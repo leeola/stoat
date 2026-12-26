@@ -127,7 +127,7 @@ session control. "Head" is the fixed prefix of the first argument.
 | Sub-command | Lane | Head | Notes |
 |---|---|---|---|
 | `border` | D | 12 B | Rectangle, style, color |
-| `panel` | D | 27 B, +8 B with anchor | Rectangle, fill, border, radius, shadow, insets, corners, fillets, hatch |
+| `panel` | D | 31 B, +8 B with anchor, +4 B with a stated shadow | Rectangle, fill, border, radius, shadow, insets, corners, fillets, hatch |
 | `scale` | D | 5 B | Draw the cell's glyph at N times cell size |
 | `popover` | D | 23 B, + 1 B count and 10 B per span | + streamed content, closed by `popover_end`; a span colors and weights a run of the content |
 | `popover_end` | D | -- | Commits the capture |
@@ -298,16 +298,16 @@ The terminal lays the color at that alpha over the surface from `top_px`
 logical px under the top of the row `top_row` down to the bottom. The scrim is
 a decoration of its lane. A lane declared again without the frame holds none,
 and where two lanes hold one, the higher lane's draws. A floating box is a
-`panel` whose shadow is a drop or a halo. The scrim leaves the box of each one
-clear, by the half pixel coverage its fill draws with, so a dialog and what it
-holds stay bright. The scrim draws after the frame's cells, decorations,
-images, and pane pools, and before the riding panels, the pools of the boxes,
-the frame strokes, and the cursor. A stroke drawn outside the floating boxes
-reads as it would under the scrim. While a scrim is set, the exterior shadow
-of a floating box draws after the scrim and over the text beneath it, as a
-CSS `box-shadow` lies over all that a box stands on. The tucked, overhang,
-and cast shadows keep their places. A terminal below version 43 ignores the
-frame, so send a scrim only to a terminal at version 43 or later.
+`panel` whose shadow is a drop, a halo, or a stated one. The scrim leaves the
+box of each one clear, by the half pixel coverage its fill draws with, so a
+dialog and what it holds stay bright. The scrim draws after the frame's cells,
+decorations, images, and pane pools, and before the riding panels, the pools of
+the boxes, the frame strokes, and the cursor. A stroke drawn outside the
+floating boxes reads as it would under the scrim. While a scrim is set, the
+exterior shadow of a floating box draws after the scrim and over the text
+beneath it, as a CSS `box-shadow` lies over all that a box stands on. The
+tucked, overhang, and cast shadows keep their places. A terminal below version
+43 ignores the frame, so send a scrim only to a terminal at version 43 or later.
 
 From protocol version 44, an `ink` frame carries a 2-byte argument: a 1 and a
 palette index, or two zeros for no entry. Every `text_run`, `text_runs` entry,
@@ -369,6 +369,17 @@ layout at version 47, where `<w>` is the window the line describes:
 The cell is in physical px and the scale in thousandths, so a program can size
 a pixel surface for each window from its `resized` line. Each window numbers
 its pools on its own, so a pool line means nothing without its window.
+
+From protocol version 48, a `panel` states its own drop shadow with shadow code
+6 and the last four bytes of its argument, which follow the anchor where the
+panel has one. The four bytes are the shadow's x and y offset, each an i8 in
+logical px, positive right and down, then its margin in logical px and its peak
+alpha out of 255. The shadow draws as a drop shadow does, with these values in
+place of the terminal's own. The margin is the distance the shadow fades over
+past its rectangle, one and a half times the blur radius of a CSS `box-shadow`,
+and a margin of zero draws no shadow. A terminal below version 48 reads the
+code as a drop shadow, still finds the anchor, and ignores the last four bytes,
+so a program sends the code to any terminal.
 
 `ident` travels the other way, terminal to program, and arrives as input bytes
 on stdin. `decode` never yields it; use `decode_ident_reply`.

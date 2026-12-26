@@ -304,9 +304,14 @@
 /// screen, so a program sends a span only to a terminal at
 /// [`WINDOW_STREAM_PROTOCOL`] or later.
 ///
+/// Version 48 reads a drop shadow that a `panel` states itself, as shadow code 6
+/// and the argument's last four bytes. A terminal that predates it reads the
+/// code as its own drop shadow, still finds the anchor, and ignores those bytes,
+/// so a program states a shadow to any terminal.
+///
 /// Zero is reserved for a peer whose handshake carries no version at all, which
 /// is every build from before the field existed.
-pub const PROTOCOL_VERSION: u32 = 47;
+pub const PROTOCOL_VERSION: u32 = 48;
 
 /// The first [`PROTOCOL_VERSION`] whose terminal reads the `text_runs` and
 /// `bars` batches.

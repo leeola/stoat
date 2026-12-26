@@ -35,8 +35,16 @@ pub const FILLET_BOTTOM_LEFT: u8 = 1;
 /// surface below the panel.
 pub const FILLET_BOTTOM_RIGHT: u8 = 2;
 
-/// The length of a panel frame's fixed head, which the optional anchor follows.
+/// The length of a panel frame's fixed head, which the optional anchor and then
+/// the bytes of a stated shadow follow.
 const HEAD_LEN: usize = 31;
+
+/// The length of the anchor behind the head of a panel that rides a pool.
+const ANCHOR_LEN: usize = 8;
+
+/// The shadow byte of a panel that states its own shadow, as
+/// [`PanelShadow::Stated`] does.
+const STATED_SHADOW: u8 = 6;
 
 /// Where one side of a panel's box stands against the panel's cells.
 ///
@@ -135,6 +143,28 @@ pub fn nudged(edges: [Edge; 4], [dx, dy]: [i16; 2]) -> [Edge; 4] {
     })
 }
 
+/// The drop shadow that a panel states for itself with [`PanelShadow::Stated`].
+///
+/// The terminal fixes the values of [`PanelShadow::Drop`], so a panel whose
+/// design gives it another drop shadow states that shadow here.
+///
+/// Each length is in logical pixels, which the terminal scales to the display.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BoxShadow {
+    /// The `[x, y]` displacement of the shadow from the box, positive right
+    /// and down.
+    pub offset: [i8; 2],
+    /// The distance the shadow fades over past its rectangle, three sigma of
+    /// its gaussian blur.
+    ///
+    /// The blur radius of a CSS `box-shadow` is two sigma, so the margin is one
+    /// and a half times that radius. A margin of zero draws no shadow.
+    pub margin: u8,
+    /// The shadow's peak alpha, of 255, where the blur covers its rectangle
+    /// whole.
+    pub alpha: u8,
+}
+
 /// How a panel's shadow is drawn.
 ///
 /// [`PanelShadow::None_`] draws no shadow. [`PanelShadow::Drop`] is a displaced,
@@ -148,6 +178,10 @@ pub fn nudged(edges: [Edge; 4], [dx, dy]: [i16; 2]) -> [Edge; 4] {
 /// from beneath what sits below and right of it. [`PanelShadow::Cast`] falls a
 /// short way below the panel's bottom edge and only between its sides, as a
 /// pinned row casts onto the rows that scroll under it.
+///
+/// [`PanelShadow::Stated`] is displaced and blurred as [`PanelShadow::Drop`] is,
+/// by the values of its [`BoxShadow`]. A terminal before protocol version 48
+/// draws it as a drop shadow.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PanelShadow {
     None_,
@@ -156,6 +190,7 @@ pub enum PanelShadow {
     Overhang,
     Halo,
     Cast,
+    Stated(BoxShadow),
 }
 
 /// Draw off-grid modal chrome framing a cell rectangle.
@@ -289,6 +324,12 @@ pub fn encode_panel_into(out: &mut Vec<u8>, command: &PanelCommand) {
             w.write_all(&host.to_be_bytes())?;
             w.write_all(&top_rows.to_be_bytes())?;
         }
+        // The shadow's bytes come last, since a terminal before version 48
+        // reads the anchor right behind the head.
+        if let PanelShadow::Stated(shadow) = command.shadow {
+            let [x, y] = shadow.offset;
+            w.write_all(&[x as u8, y as u8, shadow.margin, shadow.alpha])?;
+        }
         Ok(())
     });
     frame::end(out);
@@ -318,6 +359,7 @@ pub(super) fn decode_panel(args: &[Vec<u8>]) -> Option<PanelCommand> {
     if arg.len() < HEAD_LEN {
         return None;
     }
+    let (anchor, stated) = split_tail(arg[17], &arg[HEAD_LEN..]);
 
     Some(PanelCommand {
         top: u16::from_be_bytes([arg[0], arg[1]]),
@@ -328,7 +370,7 @@ pub(super) fn decode_panel(args: &[Vec<u8>]) -> Option<PanelCommand> {
         border: [arg[9], arg[10], arg[11]],
         corner_radius: arg[12],
         fill: (arg[13] != 0).then_some([arg[14], arg[15], arg[16]]),
-        shadow: decode_shadow(arg[17]),
+        shadow: decode_shadow(arg[17], stated),
         edges: decode_edges(arg[18], [arg[20], arg[21], arg[22], arg[23]]),
         // A bit this decoder does not know reads as above pools, the layer every
         // nonzero byte meant before the flags had more than one bit.
@@ -338,13 +380,27 @@ pub(super) fn decode_panel(args: &[Vec<u8>]) -> Option<PanelCommand> {
         fillets: arg[25],
         fillet_radius: arg[26],
         hatch: (arg[27] != 0).then_some([arg[28], arg[29], arg[30]]),
-        anchor: arg.get(HEAD_LEN..HEAD_LEN + 8).map(|tail| {
+        anchor: anchor.get(..ANCHOR_LEN).map(|tail| {
             (
                 u32::from_be_bytes([tail[0], tail[1], tail[2], tail[3]]),
                 f32::from_be_bytes([tail[4], tail[5], tail[6], tail[7]]),
             )
         }),
     })
+}
+
+/// The anchor's bytes and the bytes of a stated shadow in `tail`, which is what
+/// follows the head of a panel whose shadow byte is `code`.
+///
+/// The shadow's bytes end the argument. A tail as long as an anchor holds that
+/// anchor alone, so a frame cut short of its shadow still rides its pool.
+fn split_tail(code: u8, tail: &[u8]) -> (&[u8], Option<[u8; 4]>) {
+    match tail.split_last_chunk() {
+        Some((anchor, stated)) if code == STATED_SHADOW && tail.len() != ANCHOR_LEN => {
+            (anchor, Some(*stated))
+        },
+        _ => (tail, None),
+    }
 }
 
 /// The flags byte that carries `command`'s layering bits.
@@ -362,18 +418,25 @@ fn shadow_code(shadow: PanelShadow) -> u8 {
         PanelShadow::Overhang => 3,
         PanelShadow::Halo => 4,
         PanelShadow::Cast => 5,
+        PanelShadow::Stated(_) => STATED_SHADOW,
     }
 }
 
 /// An unknown code falls back to [`PanelShadow::Drop`], the visible default, so a
-/// newer emitter's added style still shows a shadow on an older reader.
-fn decode_shadow(code: u8) -> PanelShadow {
-    match code {
-        0 => PanelShadow::None_,
-        2 => PanelShadow::Tucked,
-        3 => PanelShadow::Overhang,
-        4 => PanelShadow::Halo,
-        5 => PanelShadow::Cast,
+/// newer emitter's added style still shows a shadow on an older reader. A stated
+/// shadow whose bytes are missing does the same.
+fn decode_shadow(code: u8, stated: Option<[u8; 4]>) -> PanelShadow {
+    match (code, stated) {
+        (0, _) => PanelShadow::None_,
+        (2, _) => PanelShadow::Tucked,
+        (3, _) => PanelShadow::Overhang,
+        (4, _) => PanelShadow::Halo,
+        (5, _) => PanelShadow::Cast,
+        (STATED_SHADOW, Some([x, y, margin, alpha])) => PanelShadow::Stated(BoxShadow {
+            offset: [x as i8, y as i8],
+            margin,
+            alpha,
+        }),
         _ => PanelShadow::Drop,
     }
 }
@@ -648,14 +711,92 @@ mod tests {
         );
     }
 
+    /// A panel that states a shadow 3 px left and 14 px down, riding the pool of
+    /// `anchor`.
+    fn stated_panel(anchor: Option<(u32, f32)>) -> PanelCommand {
+        PanelCommand {
+            top: 3,
+            left: 12,
+            width: 40,
+            height: 10,
+            style: BorderStyle::None_,
+            border: [1, 2, 3],
+            corner_radius: 8,
+            fill: Some([30, 33, 39]),
+            shadow: PanelShadow::Stated(BoxShadow {
+                offset: [-3, 14],
+                margin: 48,
+                alpha: 140,
+            }),
+            edges: Edge::symmetric(0, 0),
+            corners: 0,
+            fillets: 0,
+            fillet_radius: 2,
+            hatch: None,
+            above_pools: true,
+            backdrop: false,
+            anchor,
+        }
+    }
+
+    #[test]
+    fn a_stated_shadow_round_trips_with_and_without_an_anchor() {
+        for command in [None, Some((7, 12.5))].map(stated_panel) {
+            assert_eq!(
+                decode(&encode_panel(&command)),
+                Some(Command::Panel(command))
+            );
+        }
+    }
+
+    /// The offset, the margin, and the alpha are the argument's last four bytes.
+    /// What stands before them is the head and the anchor that every version
+    /// reads, so a frame cut there draws a drop shadow at the same place.
+    #[test]
+    fn a_stated_shadow_without_its_bytes_reads_as_a_drop() {
+        for command in [None, Some((7, 12.5))].map(stated_panel) {
+            let mut args = frame::decode(&encode_panel(&command))
+                .expect("a panel frame")
+                .args;
+            let shadow_at = args[0].len() - 4;
+
+            assert_eq!(args[0].split_off(shadow_at), [253, 14, 48, 140]);
+            assert_eq!(
+                decode_panel(&args),
+                Some(PanelCommand {
+                    shadow: PanelShadow::Drop,
+                    ..command
+                })
+            );
+        }
+    }
+
+    /// Only a stated shadow's bytes count from the argument's end. A code that a
+    /// later version adds can bring bytes of its own after the anchor, and the
+    /// panel still rides its pool.
+    #[test]
+    fn an_unknown_shadow_with_bytes_of_its_own_keeps_the_anchor() {
+        let command = PanelCommand {
+            shadow: PanelShadow::Drop,
+            ..stated_panel(Some((7, 12.5)))
+        };
+        let mut args = frame::decode(&encode_panel(&command))
+            .expect("a panel frame")
+            .args;
+        args[0][17] = STATED_SHADOW + 1;
+        args[0].push(9);
+
+        assert_eq!(decode_panel(&args), Some(command));
+    }
+
     #[test]
     fn unknown_shadow_code_falls_back_to_drop() {
         assert_eq!(
-            [decode_shadow(3), decode_shadow(4), decode_shadow(5)],
+            [3, 4, 5].map(|code| decode_shadow(code, None)),
             [PanelShadow::Overhang, PanelShadow::Halo, PanelShadow::Cast]
         );
         assert_eq!(
-            decode_shadow(6),
+            decode_shadow(7, None),
             PanelShadow::Drop,
             "unknown code is a drop shadow"
         );

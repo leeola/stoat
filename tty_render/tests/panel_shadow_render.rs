@@ -16,7 +16,7 @@ use stoatty_render::{
     },
 };
 use stoatty_term::{
-    grid::{BorderStyle, Grid, Overlay, Panel, PanelShadow, PopoverChrome, Rgb},
+    grid::{BorderStyle, BoxShadow, Grid, Overlay, Panel, PanelShadow, PopoverChrome, Rgb},
     term::Damage,
 };
 
@@ -534,5 +534,73 @@ fn a_popover_draws_in_its_own_chrome() {
     assert!(
         below[0] < SURFACE[0] / 2,
         "the full-alpha shadow darkens the ground past half, got {below:?}"
+    );
+}
+
+/// A panel casts the shadow it states, on the live grid and on a pane pool's
+/// composite. A shadow cast 10 px down at the full peak alpha darkens the ground
+/// 5 px under the box past half, where the drop shadow leaves it lighter.
+#[test]
+fn a_panel_casts_the_shadow_it_states() {
+    let stated = PanelShadow::Stated(BoxShadow {
+        offset: [0, 10],
+        margin: 36,
+        alpha: 255,
+    });
+    let pool = Rgb::new(60, 140, 200);
+
+    for (pool, ground) in [
+        (None, SURFACE),
+        (Some((pool, false)), [pool.r, pool.g, pool.b]),
+    ] {
+        let [own, dropped] = [stated, PanelShadow::Drop].map(|shadow| {
+            let r = render_scene_over(1.0, pool, |grid, _, _| {
+                grid.set_panels(vec![Panel {
+                    height: 3,
+                    corner_radius: 2,
+                    fill: Some(Rgb::new(20, 22, 30)),
+                    ..unframed(4, shadow)
+                }]);
+            });
+            r.px((3.0 * r.cell[0]) as u32, (4.0 * r.cell[1]) as u32 + 5)
+        });
+
+        let half = ground.map(|channel| channel / 2);
+        assert!(
+            own.iter().zip(half).all(|(&got, half)| got < half)
+                && dropped.iter().zip(half).all(|(&got, half)| got > half),
+            "the stated shadow takes over half of {ground:?} and the drop shadow under half, \
+             got {own:?} and {dropped:?}"
+        );
+    }
+}
+
+/// A shadow can stand farther from its box than it blurs, on any side of the
+/// box, and it still draws whole. The middle of each shadow here lies seven
+/// sigma inside its edges, so the ground there is black.
+#[test]
+fn a_shadow_displaced_past_its_blur_draws_whole() {
+    let middles = [[90, 0], [-90, 0], [0, 70], [0, -70]].map(|offset| {
+        let shadow = PanelShadow::Stated(BoxShadow {
+            offset,
+            margin: 6,
+            alpha: 255,
+        });
+        let r = render_panel(|_, _| Panel {
+            top: 3,
+            left: 8,
+            height: 1,
+            ..unframed(2, shadow)
+        });
+        let [x, y] = [9.0 * r.cell[0], 3.5 * r.cell[1]];
+        r.px(
+            (x + f32::from(offset[0])) as u32,
+            (y + f32::from(offset[1])) as u32,
+        )
+    });
+
+    assert_eq!(
+        middles, [[0; 3]; 4],
+        "each shadow should black out the ground at its middle"
     );
 }

@@ -31,7 +31,7 @@ var<uniform> globals: Globals;
 @group(0) @binding(1)
 var<storage, read> instances: array<f32>;
 
-const INSTANCE_STRIDE: u32 = 28u;
+const INSTANCE_STRIDE: u32 = 29u;
 
 // The box of one floating panel, which the scrim leaves clear, placed on the
 // CPU: its corners in physical pixels, its corner radius held to its shorter
@@ -69,18 +69,9 @@ const STYLE_ROUNDED: u32 = 3u;
 const STYLE_NONE: u32 = 4u;
 const STYLE_DASHED: u32 = 5u;
 
-// Drop-shadow color and peak alpha, the alpha of the boards'
-// `box-shadow: 0 18px 40px rgba(0, 0, 0, 0.6)` under every modal. The shadow
-// paints only outside the box exterior (fs_main gates it by interior coverage);
-// this is its opacity where the blur covers the shadow rect whole, which is
-// well inside the rect. Its own edge carries half of it, and three sigma out it
-// reaches zero.
+// The color of every shadow. An exterior shadow's peak alpha comes with its
+// panel, and the two bands inside a box take theirs from the constants below.
 const SHADOW_COLOR: vec3<f32> = vec3<f32>(0.0, 0.0, 0.0);
-const SHADOW_ALPHA: f32 = 0.6;
-// Peak opacity of a halo shadow, the alpha of the boards'
-// `box-shadow: 0 -10px 14px -10px rgba(0, 0, 0, 0.5)` and its leftward twin
-// on a docked box. As for SHADOW_ALPHA, the box's own edge carries half of it.
-const SHADOW_ALPHA_HALO: f32 = 0.5;
 // Opacity of a tucked shadow's interior bottom band, the alpha of the boards'
 // `box-shadow: inset 0 -6px 8px -6px rgba(0, 0, 0, 0.6)`. That shadow's
 // negative spread cancels its offset, so only its blur reaches inside the box.
@@ -88,12 +79,9 @@ const SHADOW_ALPHA_HALO: f32 = 0.5;
 // at the edge and fades out across the margin as it rises.
 const SHADOW_ALPHA_TUCKED: f32 = 0.6;
 // Peak opacity of an overhang shadow's interior bottom band, at the box's bottom
-// edge, falling to zero across the margin as it rises. Fainter than SHADOW_ALPHA
-// so it reads as a soft cast rather than a hard line.
+// edge, falling to zero across the margin as it rises. Fainter than a drop
+// shadow so it reads as a soft cast rather than a hard line.
 const SHADOW_ALPHA_OVERHANG: f32 = 0.14;
-// Peak opacity of a cast shadow, the alpha of the boards'
-// `box-shadow: 0 4px 8px rgba(0, 0, 0, 0.55)` under a pinned row.
-const SHADOW_ALPHA_CAST: f32 = 0.55;
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -102,8 +90,9 @@ struct VsOut {
     // Box rectangle in the same quad-pixel space.
     @location(1) @interpolate(flat) box_min: vec2<f32>,
     @location(2) @interpolate(flat) box_max: vec2<f32>,
-    // Shadow displacement (xy) and blur radius (z), in pixels.
-    @location(3) @interpolate(flat) shadow: vec3<f32>,
+    // Shadow displacement (xy) and blur radius (z), in pixels, and the peak
+    // alpha of an exterior shadow (w).
+    @location(3) @interpolate(flat) shadow: vec4<f32>,
     @location(4) @interpolate(flat) fill: vec3<f32>,
     @location(5) @interpolate(flat) border: vec3<f32>,
     @location(6) @interpolate(flat) corner_radius: f32,
@@ -115,11 +104,11 @@ struct VsOut {
     // This panel's draw index, so the fragment shader can occlude against every
     // later (higher-index, on-top) panel.
     @location(9) @interpolate(flat) instance: u32,
-    // Shadow mode: 0.0 drop (exterior, offset), 1.0 tucked (an interior band along
-    // the bottom edge), 2.0 overhang (a fainter, shorter interior band along the
-    // bottom edge), 3.0 halo (exterior, clipped at the box's bottom and right
-    // edges), 4.0 cast
-    // (exterior, offset down, clipped to below the box bottom between its sides).
+    // Shadow mode: 0.0 drop or stated (exterior, offset), 1.0 tucked (an interior
+    // band along the bottom edge), 2.0 overhang (a fainter, shorter interior band
+    // along the bottom edge), 3.0 halo (exterior, clipped at the box's bottom and
+    // right edges), 4.0 cast (exterior, offset down, clipped to below the box
+    // bottom between its sides).
     @location(10) @interpolate(flat) shadow_mode: f32,
     // The rounded corners in bits 0-3, top-left clockwise, and the fillets in
     // FILLET_BOTTOM_LEFT and FILLET_BOTTOM_RIGHT.
@@ -140,8 +129,9 @@ struct PanelIn {
     @location(1) size: vec2<f32>,
     @location(2) fill: vec3<f32>,
     @location(3) border: vec3<f32>,
-    @location(4) shadow_offset: vec2<f32>,
-    @location(5) shadow_margin: f32,
+    // Shadow displacement (xy) and blur radius (z).
+    @location(4) shadow: vec3<f32>,
+    @location(5) shadow_alpha: f32,
     @location(6) corner_radius: f32,
     @location(7) fill_flag: f32,
     @location(8) style: u32,
@@ -171,12 +161,12 @@ fn vs_under(
     let side = radius + 2.0;
     let bottom = select(
         side,
-        max(radius, panel.shadow_margin) + 2.0,
+        max(radius, panel.shadow.z) + 2.0,
         casts_band(panel.shadow_mode)
     );
     // While a scrim is set, a floating box's exterior shadow draws over it in
     // fs_float_shadow, so this stage pads for no shadow there.
-    let lifted = globals.scrim.a > 0.0 && floats(panel.shadow_mode, panel.shadow_margin);
+    let lifted = globals.scrim.a > 0.0 && floats(panel.shadow_mode, panel.shadow.z);
     let shadow = select(exterior_reach(panel), 0.0, lifted);
     return panel_vertex(
         vertex_index,
@@ -226,13 +216,13 @@ fn vs_shadow(
     );
 }
 
-// How far past its box a drop, halo, or cast panel's exterior shadow reaches,
-// which is the blur's margin past the shadow rect that the offset moves. A
-// band cast inside the box reaches nothing, as no shadow does.
+// How far past its box a panel's exterior shadow reaches, which is the blur's
+// margin past the shadow rect that the offset moves. A band cast inside the box
+// reaches nothing, as no shadow does.
 fn exterior_reach(panel: PanelIn) -> f32 {
-    let exterior = panel.shadow_margin > 0.0 && !casts_band(panel.shadow_mode);
-    let offset = max(abs(panel.shadow_offset.x), abs(panel.shadow_offset.y));
-    return select(0.0, panel.shadow_margin + offset, exterior);
+    let exterior = panel.shadow.z > 0.0 && !casts_band(panel.shadow_mode);
+    let offset = max(abs(panel.shadow.x), abs(panel.shadow.y));
+    return select(0.0, panel.shadow.z + offset, exterior);
 }
 
 // How far a panel's fillets reach past the box's bottom corners, 0 for a
@@ -355,7 +345,7 @@ fn panel_vertex(
     out.quad_px = local;
     out.box_min = box_min;
     out.box_max = box_max;
-    out.shadow = vec3<f32>(panel.shadow_offset.x, panel.shadow_offset.y, panel.shadow_margin);
+    out.shadow = vec4<f32>(panel.shadow, panel.shadow_alpha);
     out.fill = panel.fill;
     out.border = panel.border;
     out.corner_radius = panel.corner_radius;
@@ -509,7 +499,8 @@ fn boxed(frag: vec2<f32>) -> bool {
 }
 
 /// Whether a panel whose shadow takes `mode` and blurs over `margin` floats
-/// over the window, as a box with a drop (0) or a halo (3) shadow does.
+/// over the window, as a box with a drop or stated (0) or a halo (3) shadow
+/// does.
 fn floats(mode: f32, margin: f32) -> bool {
     let drop_or_halo = mode < 0.5 || (mode > 2.5 && mode < 3.5);
     return margin > 0.0 && drop_or_halo;
@@ -719,14 +710,17 @@ fn coverage_of(in: VsOut, blur: bool) -> Coverage {
     return Coverage(stroke, fill_alpha, shadow, band);
 }
 
-/// The panel's exterior shadow at the fragment, for a drop (mode 0), a halo
-/// (mode 3), or a cast (mode 4), and 0 for any other.
+/// The panel's exterior shadow at the fragment, for a drop or a stated shadow
+/// (mode 0), a halo (mode 3), or a cast (mode 4), and 0 for any other.
 ///
 /// The shadow rectangle is the box shifted by the offset, blurred by a
 /// gaussian that reaches zero at the margin. A zero margin means no shadow. The
-/// shadow is gated to the box exterior, so an unfilled panel's interior is not
-/// washed by its own shadow. The stages that draw the shadow alone take it here
-/// rather than from coverage_of, which pays for the box's other coverages too.
+/// panel's peak alpha is the opacity where the blur covers that rectangle
+/// whole, which is well inside it, and the rectangle's own edge carries half of
+/// it. The shadow is gated to the box exterior, so an unfilled panel's interior
+/// is not washed by its own shadow. The stages that draw the shadow alone take
+/// it here rather than from coverage_of, which pays for the box's other
+/// coverages too.
 fn exterior_shadow(in: VsOut) -> f32 {
     let margin = in.shadow.z;
     if margin <= 0.0 || casts_band(in.shadow_mode) {
@@ -753,9 +747,8 @@ fn exterior_shadow(in: VsOut) -> f32 {
         select(clamp(p.y - in.box_max.y + 0.5, 0.0, 1.0), 0.0, beside),
         casts_down
     );
-    let peak = select(select(SHADOW_ALPHA, SHADOW_ALPHA_HALO, halo), SHADOW_ALPHA_CAST, casts_down);
     let blurred = shadow_alpha(p, shadow_min, shadow_max, box_radius(in), margin / 3.0);
-    return peak * blurred * (1.0 - interior) * clip;
+    return in.shadow.w * blurred * (1.0 - interior) * clip;
 }
 
 /// Hand an accumulated premultiplied color back as the unpremultiplied color the

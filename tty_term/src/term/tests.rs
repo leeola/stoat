@@ -7,9 +7,9 @@ use super::{
 };
 use crate::{
     grid::{
-        Bar, Border, BorderStyle, Cell, DocumentOffset, Flags, Grid, GridInset, Icon, IconKind,
-        MarkId, Minimap, MinimapView, Overlay, OverlaySpan, Panel, PanelShadow, Polyline, Rgb,
-        Scale, Scrim, ScrollRegion, Sketch, TextRun, UnderlineStyle,
+        Bar, Border, BorderStyle, BoxShadow, Cell, DocumentOffset, Flags, Grid, GridInset, Icon,
+        IconKind, MarkId, Minimap, MinimapView, Overlay, OverlaySpan, Panel, PanelShadow, Polyline,
+        Rgb, Scale, Scrim, ScrollRegion, Sketch, TextRun, UnderlineStyle,
     },
     theme::Theme,
 };
@@ -1736,6 +1736,38 @@ fn panel_apc_frame_sets_a_grid_panel() {
             seq: 1,
         }]
     );
+}
+
+#[test]
+fn a_stated_panel_shadow_reaches_the_grid() {
+    let shadow = BoxShadow {
+        offset: [-3, 14],
+        margin: 48,
+        alpha: 140,
+    };
+    let frame = encode_panel(&PanelCommand {
+        top: 1,
+        left: 2,
+        width: 4,
+        height: 3,
+        style: ProtoBorderStyle::None_,
+        border: [40, 50, 60],
+        corner_radius: 8,
+        fill: Some([10, 20, 30]),
+        shadow: ProtoPanelShadow::Stated(shadow),
+        edges: Edge::symmetric(0, 0),
+        corners: 0,
+        fillets: 0,
+        fillet_radius: 2,
+        hatch: None,
+        above_pools: false,
+        backdrop: false,
+        anchor: None,
+    });
+
+    let (grid, _) = project(8, 8, &frame);
+    let shadows: Vec<PanelShadow> = grid.panels().iter().map(|panel| panel.shadow).collect();
+    assert_eq!(shadows, [PanelShadow::Stated(shadow)]);
 }
 
 #[test]

@@ -88,8 +88,8 @@ pub use minimap::{
 };
 pub use nudge::{encode_nudge, encode_nudge_into};
 pub use panel::{
-    Edge, PanelCommand, PanelShadow, decode_panels, edge_modes, encode_panel, encode_panel_into,
-    nudged,
+    BoxShadow, Edge, PanelCommand, PanelShadow, decode_panels, edge_modes, encode_panel,
+    encode_panel_into, nudged,
 };
 pub use polyline::{PolylineCommand, encode_polyline, encode_polyline_into};
 pub use pool::{

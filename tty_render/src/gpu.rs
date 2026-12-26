@@ -3221,8 +3221,8 @@ mod tests {
     use stoatty_protocol::command::Edge;
     use stoatty_term::{
         grid::{
-            BorderStyle, Cell, Grid, GridInset, Icon, IconKind, Panel, PanelShadow, Rgb, Scrim,
-            ScrollRegion, UnderlineStyle,
+            BorderStyle, BoxShadow, Cell, Grid, GridInset, Icon, IconKind, Panel, PanelShadow, Rgb,
+            Scrim, ScrollRegion, UnderlineStyle,
         },
         term::Damage,
     };
@@ -3828,7 +3828,7 @@ mod tests {
     }
 
     /// A scrim lays its color over the grid outside a floating box, which is a
-    /// box with a drop or a halo shadow, and the box keeps its fill.
+    /// box with a drop, a halo, or a stated shadow, and the box keeps its fill.
     #[test]
     fn a_scrim_blends_its_color_over_the_grid_outside_a_floating_box() {
         let (device, queue) = require_headless_device();
@@ -3836,7 +3836,13 @@ mod tests {
         let (rows, cols) = renderer.grid_size();
         let fill = [BOX_FILL.r, BOX_FILL.g, BOX_FILL.b];
 
-        for shadow in [PanelShadow::Drop, PanelShadow::Halo] {
+        let stated = PanelShadow::Stated(BoxShadow {
+            offset: [0, 14],
+            margin: 48,
+            alpha: 140,
+        });
+
+        for shadow in [PanelShadow::Drop, PanelShadow::Halo, stated] {
             let mut live = filled_grid(rows, cols, GROUND);
             live.set_panels(vec![corner_box(shadow)]);
             live.set_scrim(Some(board_scrim(0, 0)));

@@ -58,14 +58,22 @@ const REGION_VERTICES: u32 = 30;
 /// pixel sigma that the boards' 40 px CSS blur stands for.
 ///
 /// The boards draw every modal with `box-shadow: 0 18px 40px rgba(0,0,0,0.6)`,
-/// and one drop shadow serves every overlay. The shadow's alpha fades to zero
-/// across this distance past the shadow rectangle.
+/// and one drop shadow serves every overlay that states none of its own. The
+/// shadow's alpha fades to zero across this distance past the shadow rectangle.
 const SHADOW_MARGIN: f32 = 60.0;
 
 /// Drop-shadow displacement in logical pixels, straight down, the boards'
 /// `box-shadow: 0 18px 40px` under a modal, so a panel reads as floating above
 /// the grid rather than pasted onto it.
 const SHADOW_OFFSET: [f32; 2] = [0.0, 18.0];
+
+/// Peak opacity of a drop shadow, the alpha of the boards'
+/// `box-shadow: 0 18px 40px rgba(0,0,0,0.6)` under every modal.
+///
+/// The shadow has this opacity where the blur covers its rectangle whole, which
+/// is well inside the rectangle. The rectangle's own edge carries half of it,
+/// and [`SHADOW_MARGIN`] past that edge it reaches zero.
+const SHADOW_ALPHA: f32 = 0.6;
 
 /// Height in logical pixels of a tucked shadow's interior bottom band, the band
 /// a raised card darkens inside its bottom edge.
@@ -88,6 +96,11 @@ const SHADOW_MARGIN_OVERHANG: f32 = 5.0;
 /// halo is undisplaced for the same reason.
 const SHADOW_MARGIN_HALO: f32 = 21.0;
 
+/// Peak opacity of a halo shadow, the alpha of the boards'
+/// `box-shadow: 0 -10px 14px -10px rgba(0,0,0,0.5)` and its leftward twin on a
+/// docked box. As for [`SHADOW_ALPHA`], the box's own edge carries half of it.
+const SHADOW_ALPHA_HALO: f32 = 0.5;
+
 /// Cast-shadow displacement in logical pixels, straight down, the boards'
 /// `box-shadow: 0 4px 8px` under a pinned row.
 const SHADOW_OFFSET_CAST: [f32; 2] = [0.0, 4.0];
@@ -95,6 +108,10 @@ const SHADOW_OFFSET_CAST: [f32; 2] = [0.0, 4.0];
 /// Blur radius in logical pixels for a cast shadow, three sigma of the 4
 /// logical pixel sigma that the boards' 8 px CSS blur stands for.
 const SHADOW_MARGIN_CAST: f32 = 12.0;
+
+/// Peak opacity of a cast shadow, the alpha of the boards'
+/// `box-shadow: 0 4px 8px rgba(0,0,0,0.55)` under a pinned row.
+const SHADOW_ALPHA_CAST: f32 = 0.55;
 
 /// The bit of an instance's shape word that marks a panel no pane pool takes
 /// as an occluder, which a backdrop and a panel riding a pool this frame are.
@@ -115,11 +132,11 @@ const BACKDROP: u32 = 1 << 7;
 /// The per-panel instance data. Carries the anchor cell, the size in cells, the
 /// fill and stroke colors, the shadow displacement and blur radius, the corner
 /// radius, a flag selecting how the fill paints, the border style code, the
-/// shadow mode (0 drop, 1 tucked, 2 overhang, 3 halo, 4 cast), the shape bits
-/// (the rounded corners in bits 0-3, the fillets in bits 4-5,
+/// shadow mode (0 drop or stated, 1 tucked, 2 overhang, 3 halo, 4 cast), the
+/// shape bits (the rounded corners in bits 0-3, the fillets in bits 4-5,
 /// [`PASSES_POOLS`] in bit 6, and [`BACKDROP`] in bit 7), the hatch color with
 /// a flag selecting whether it draws, each edge's pixels with the packed edge
-/// modes, and the fillet radius.
+/// modes, the fillet radius, and the shadow's peak alpha.
 ///
 /// The fill flag is 0 for no fill and 1 for a fill. A backdrop's fill takes 2,
 /// which paints the fill only outside the panel's own cells.
@@ -146,6 +163,7 @@ struct PanelInstance {
     edge_px: [f32; 4],
     edge_modes: u32,
     fillet_radius: f32,
+    shadow_alpha: f32,
 }
 
 /// The uniform shared by every instance. Carries the surface resolution, the
@@ -308,13 +326,16 @@ impl PanelPass {
             immediate_size: 0,
         });
 
+        // The list follows the struct, since each attribute stands right behind
+        // the one listed before it. The shadow's offset and margin share location
+        // 4 and leave location 5 to its alpha, because wgpu grants 16 locations
+        // by default and a panel takes them all.
         let attributes = vertex_attr_array![
             0 => Float32x2,
             1 => Float32x2,
             2 => Float32x3,
             3 => Float32x3,
-            4 => Float32x2,
-            5 => Float32,
+            4 => Float32x3,
             6 => Float32,
             7 => Float32,
             8 => Uint32,
@@ -325,6 +346,7 @@ impl PanelPass {
             13 => Float32x4,
             14 => Uint32,
             15 => Float32,
+            5 => Float32,
         ];
         let instance = [Some(VertexBufferLayout {
             array_stride: size_of::<PanelInstance>() as u64,
@@ -486,7 +508,7 @@ impl PanelPass {
         self.casts = grid.panels().iter().enumerate().any(|(index, panel)| {
             let exterior = matches!(
                 panel.shadow,
-                PanelShadow::Drop | PanelShadow::Halo | PanelShadow::Cast
+                PanelShadow::Drop | PanelShadow::Halo | PanelShadow::Cast | PanelShadow::Stated(_)
             );
             exterior
                 && !self
@@ -543,15 +565,18 @@ impl PanelPass {
     /// List the floating panels while a scrim is set, place their boxes, and
     /// upload the boxes when they moved.
     ///
-    /// A floating panel casts a drop or a halo shadow. A frame with no scrim
-    /// lists none, so the scrim's walk ends at once.
+    /// A floating panel casts a drop, a halo, or a stated shadow. A frame with
+    /// no scrim lists none, so the scrim's walk ends at once.
     fn place_float_boxes(&mut self, device: &Device, queue: &Queue, grid: &Grid) {
         self.floating_slots.clear();
         self.float_boxes.clear();
         if self.scrim {
             let cell = [self.metrics.width, self.metrics.height];
             for (index, panel) in grid.panels().iter().enumerate() {
-                if matches!(panel.shadow, PanelShadow::Drop | PanelShadow::Halo) {
+                if matches!(
+                    panel.shadow,
+                    PanelShadow::Drop | PanelShadow::Halo | PanelShadow::Stated(_)
+                ) {
                     self.floating_slots.push(index as u32);
                     self.float_boxes.push(float_box(&self.built[index], cell));
                 }
@@ -835,13 +860,24 @@ fn build_panel_instances_into(panels: &[Panel], scale_factor: f32, out: &mut Vec
 
     out.clear();
     out.extend(panels.iter().map(|panel| {
-        let (shadow_offset, shadow_margin, shadow_mode) = match panel.shadow {
-            PanelShadow::Drop => (SHADOW_OFFSET, SHADOW_MARGIN, 0.0),
-            PanelShadow::Tucked => ([0.0, 0.0], SHADOW_MARGIN_TUCKED, 1.0),
-            PanelShadow::Overhang => ([0.0, 0.0], SHADOW_MARGIN_OVERHANG, 2.0),
-            PanelShadow::Halo => ([0.0, 0.0], SHADOW_MARGIN_HALO, 3.0),
-            PanelShadow::Cast => (SHADOW_OFFSET_CAST, SHADOW_MARGIN_CAST, 4.0),
-            PanelShadow::None_ => ([0.0, 0.0], 0.0, 0.0),
+        let (shadow_offset, shadow_margin, shadow_mode, shadow_alpha) = match panel.shadow {
+            PanelShadow::Drop => (SHADOW_OFFSET, SHADOW_MARGIN, 0.0, SHADOW_ALPHA),
+            PanelShadow::Stated(shadow) => (
+                shadow.offset.map(f32::from),
+                f32::from(shadow.margin),
+                0.0,
+                f32::from(shadow.alpha) / 255.0,
+            ),
+            PanelShadow::Tucked => ([0.0, 0.0], SHADOW_MARGIN_TUCKED, 1.0, 0.0),
+            PanelShadow::Overhang => ([0.0, 0.0], SHADOW_MARGIN_OVERHANG, 2.0, 0.0),
+            PanelShadow::Halo => ([0.0, 0.0], SHADOW_MARGIN_HALO, 3.0, SHADOW_ALPHA_HALO),
+            PanelShadow::Cast => (
+                SHADOW_OFFSET_CAST,
+                SHADOW_MARGIN_CAST,
+                4.0,
+                SHADOW_ALPHA_CAST,
+            ),
+            PanelShadow::None_ => ([0.0, 0.0], 0.0, 0.0, 0.0),
         };
         PanelInstance {
             cell: [panel.left as f32, panel.top as f32],
@@ -873,6 +909,7 @@ fn build_panel_instances_into(panels: &[Panel], scale_factor: f32, out: &mut Vec
             edge_px: panel.edges.map(|edge| physical(edge.px())),
             edge_modes: u32::from(command::edge_modes(panel.edges)),
             fillet_radius: physical(panel.fillet_radius),
+            shadow_alpha,
         }
     }));
 }
@@ -1021,7 +1058,7 @@ mod tests {
         test_support::{read_back, require_headless_device},
     };
     use stoatty_protocol::command::Edge;
-    use stoatty_term::grid::{BorderStyle, Grid, Panel, PanelShadow, Rgb};
+    use stoatty_term::grid::{BorderStyle, BoxShadow, Grid, Panel, PanelShadow, Rgb};
     use wgpu::{
         Color, CommandEncoderDescriptor, Device, Extent3d, LoadOp, Operations, Queue,
         RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureDescriptor,
@@ -2188,6 +2225,7 @@ mod tests {
         assert_eq!(instances[0].shadow_offset, super::SHADOW_OFFSET);
         assert_eq!(instances[0].shadow_margin, super::SHADOW_MARGIN);
         assert_eq!(instances[0].shadow_mode, 0.0);
+        assert_eq!(instances[0].shadow_alpha, super::SHADOW_ALPHA);
         assert_eq!(instances[0].corner_radius, 6.0);
         assert_eq!(instances[0].fill_flag, 1.0);
         assert_eq!(instances[0].style, style_code(BorderStyle::Heavy));
@@ -2222,10 +2260,12 @@ mod tests {
         assert_eq!(instances[0].shadow_offset, [0.0, 0.0]);
         assert_eq!(instances[0].shadow_margin, 0.0);
         assert_eq!(instances[0].shadow_mode, 0.0);
+        assert_eq!(instances[0].shadow_alpha, 0.0);
     }
 
     /// A tucked band and a halo both stay on the box, so neither displaces its
-    /// shadow. Each reaches the shader as its own mode and margin.
+    /// shadow. Each reaches the shader as its own mode and margin, and only the
+    /// halo has a peak alpha, since the band's stands in the shader.
     #[test]
     fn tucked_and_halo_panels_keep_their_shadows_on_the_box() {
         assert_eq!(
@@ -2234,8 +2274,13 @@ mod tests {
                 shadow_instance(PanelShadow::Halo)
             ],
             [
-                ([0.0, 0.0], super::SHADOW_MARGIN_TUCKED, 1.0),
-                ([0.0, 0.0], super::SHADOW_MARGIN_HALO, 3.0),
+                ([0.0, 0.0], super::SHADOW_MARGIN_TUCKED, 1.0, 0.0),
+                (
+                    [0.0, 0.0],
+                    super::SHADOW_MARGIN_HALO,
+                    3.0,
+                    super::SHADOW_ALPHA_HALO
+                ),
             ],
         );
     }
@@ -2246,13 +2291,32 @@ mod tests {
     fn a_cast_panel_drops_its_shadow_under_the_box() {
         assert_eq!(
             shadow_instance(PanelShadow::Cast),
-            ([0.0, 4.0], super::SHADOW_MARGIN_CAST, 4.0),
+            (
+                [0.0, 4.0],
+                super::SHADOW_MARGIN_CAST,
+                4.0,
+                super::SHADOW_ALPHA_CAST
+            ),
         );
     }
 
-    /// The shadow displacement, margin, and mode that a filled panel with
-    /// `shadow` reaches the shader with at scale 1.
-    fn shadow_instance(shadow: PanelShadow) -> ([f32; 2], f32, f32) {
+    /// The boards' `box-shadow: 0 14px 32px rgba(0,0,0,0.55)` reaches the shader
+    /// with its own offset, margin, and alpha, as the drop shadow's mode 0.
+    #[test]
+    fn a_stated_shadow_keeps_its_own_values() {
+        assert_eq!(
+            shadow_instance(PanelShadow::Stated(BoxShadow {
+                offset: [0, 14],
+                margin: 48,
+                alpha: 140,
+            })),
+            ([0.0, 14.0], 48.0, 0.0, 140.0 / 255.0),
+        );
+    }
+
+    /// The shadow displacement, margin, mode, and peak alpha that a filled panel
+    /// with `shadow` reaches the shader with at scale 1.
+    fn shadow_instance(shadow: PanelShadow) -> ([f32; 2], f32, f32, f32) {
         let panels = [Panel {
             top: 2,
             left: 2,
@@ -2278,6 +2342,7 @@ mod tests {
             instance.shadow_offset,
             instance.shadow_margin,
             instance.shadow_mode,
+            instance.shadow_alpha,
         )
     }
 

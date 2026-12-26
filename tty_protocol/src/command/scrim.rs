@@ -9,9 +9,9 @@
 //!
 //! The scrim covers the surface from `top_px` logical px under the top of the
 //! cell row `top_row` down to the bottom, at `alpha` out of 255. It leaves the
-//! box of each floating panel clear, which is a panel whose shadow is a drop or
-//! a halo, so a dialog and what it holds stay bright. The exterior shadow of
-//! such a box falls on the scrim.
+//! box of each floating panel clear, which is a panel whose shadow is a drop, a
+//! halo, or a stated one, so a dialog and what it holds stay bright. The
+//! exterior shadow of such a box falls on the scrim.
 //!
 //! The frame is a decoration of its lane. A lane declared again without it
 //! holds no scrim, and where two lanes hold one, the higher lane's scrim draws.

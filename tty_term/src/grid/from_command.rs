@@ -272,5 +272,6 @@ fn grid_panel_shadow(shadow: command::PanelShadow) -> PanelShadow {
         command::PanelShadow::Overhang => PanelShadow::Overhang,
         command::PanelShadow::Halo => PanelShadow::Halo,
         command::PanelShadow::Cast => PanelShadow::Cast,
+        command::PanelShadow::Stated(shadow) => PanelShadow::Stated(shadow),
     }
 }

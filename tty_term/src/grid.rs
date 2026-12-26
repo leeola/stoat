@@ -24,6 +24,11 @@ use stoatty_protocol::command::{
 
 pub(crate) mod from_command;
 
+/// The drop shadow a panel states for itself, re-exported so a consumer of
+/// [`PanelShadow::Stated`] has a name for it.
+///
+/// Kept as the wire type for the reason that [`PopoverChrome`] is.
+pub use stoatty_protocol::command::BoxShadow;
 /// The shape of a popover's box, re-exported so a consumer of
 /// [`Overlay::chrome`] has a name for it.
 ///
@@ -1824,7 +1829,8 @@ pub enum BorderStyle {
 /// reads as emerging from beneath what sits below it. [`PanelShadow::Cast`]
 /// drops the shadow a short way and clips it to below the bottom edge and
 /// between the panel's sides, so a pinned row reads as lying over the rows that
-/// scroll under it.
+/// scroll under it. [`PanelShadow::Stated`] displaces and blurs the shadow as
+/// [`PanelShadow::Drop`] does, by the values of its [`BoxShadow`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PanelShadow {
     None_,
@@ -1833,6 +1839,7 @@ pub enum PanelShadow {
     Overhang,
     Halo,
     Cast,
+    Stated(BoxShadow),
 }
 
 /// A cell's role in a scaled glyph block.
@@ -2120,7 +2127,7 @@ impl ScrollRegion {
 /// It covers the surface from [`Self::top_px`] logical px under the top of the
 /// row [`Self::top_row`] down to the bottom, at [`Self::alpha`] out of 255. The
 /// box of each floating panel stays clear, which is a panel whose shadow is
-/// [`PanelShadow::Drop`] or [`PanelShadow::Halo`].
+/// [`PanelShadow::Drop`], [`PanelShadow::Halo`], or [`PanelShadow::Stated`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Scrim {
     pub color: Rgb,
