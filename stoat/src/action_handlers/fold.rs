@@ -329,7 +329,7 @@ fn on_last_row(snapshot: &DisplaySnapshot, cursor: usize) -> bool {
 /// rather than makes one.
 fn opens_fold(snapshot: &DisplaySnapshot, cursor: usize) -> bool {
     match snapshot.gutter_numbering() {
-        GutterNumbering::Line => {
+        GutterNumbering::Line | GutterNumbering::Records => {
             let point = snapshot.buffer_snapshot().rope().offset_to_point(cursor);
             snapshot.is_line_folded(point.row)
         },

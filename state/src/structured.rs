@@ -287,6 +287,9 @@ pub(crate) struct ViewFormat {
     /// Each layout inlay with the anchor and text it was spliced in with, in
     /// text order.
     inlays: Vec<LayoutInlay>,
+    /// What the editor's gutter showed before the layout, which it shows again
+    /// once the layout goes.
+    numbering: GutterNumbering,
 }
 
 /// The store's part of one buffer.
@@ -1841,11 +1844,10 @@ fn install_layout(editor: &mut EditorState, revision: u64, gaps: &[LayoutGap]) -
 
     let snapshot = editor.display_map.snapshot();
     let drawn = drawing_gaps(&snapshot, gaps);
-    let held = editor
-        .view_format
-        .take()
-        .map(|held| held.inlays)
-        .unwrap_or_default();
+    let (held, numbering) = match editor.view_format.take() {
+        Some(held) => (held.inlays, held.numbering),
+        None => (Vec::new(), editor.display_map.gutter_numbering()),
+    };
     let inlays = splice_layout(editor, held, &drawn);
     fold_layout(editor, &snapshot, &drawn);
     editor
@@ -1853,7 +1855,11 @@ fn install_layout(editor: &mut EditorState, revision: u64, gaps: &[LayoutGap]) -
         .set_gutter_numbering(GutterNumbering::LineColumn);
 
     let stamp = (revision, editor.display_map.snapshot().version());
-    editor.view_format = Some(ViewFormat { stamp, inlays });
+    editor.view_format = Some(ViewFormat {
+        stamp,
+        inlays,
+        numbering,
+    });
     editor.leave_hidden_runs(None, false);
     true
 }
@@ -2048,8 +2054,8 @@ fn fold_layout(editor: &mut EditorState, snapshot: &DisplaySnapshot, drawn: &[Dr
 
 /// Takes View Format's layout out of `editor`, answering whether it held one.
 ///
-/// The inlays and the folds over hidden runs go, and the rows number by line
-/// again.
+/// The inlays and the folds over hidden runs go, and the gutter shows what it
+/// did before the layout.
 fn remove_layout(editor: &mut EditorState) -> bool {
     let Some(held) = editor.view_format.take() else {
         return false;
@@ -2060,9 +2066,7 @@ fn remove_layout(editor: &mut EditorState) -> bool {
     editor
         .display_map
         .remove_folds_tagged(TypeId::of::<LayoutFold>());
-    editor
-        .display_map
-        .set_gutter_numbering(GutterNumbering::Line);
+    editor.display_map.set_gutter_numbering(held.numbering);
     true
 }
 

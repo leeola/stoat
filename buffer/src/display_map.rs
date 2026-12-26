@@ -225,6 +225,12 @@ pub enum GutterNumbering {
     /// One number per buffer line, on the line's first row.
     #[default]
     Line,
+    /// The count from 1 of each line between the buffer's first line and its
+    /// last, which hold no number.
+    ///
+    /// The text of an array with a record on each line reads its records this
+    /// way, since its brackets take the first line and the last.
+    Records,
     /// A `line:column` label on every text row, soft-wrap rows included, for
     /// the first real character the row shows. Both count from 1, and the
     /// column counts characters.

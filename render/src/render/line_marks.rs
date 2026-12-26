@@ -447,7 +447,9 @@ pub(crate) fn paint_guides(
     };
     let rows = match snapshot.gutter_numbering() {
         GutterNumbering::LineColumn => layout_row_guides(snapshot, scroll_row..end_row),
-        GutterNumbering::Line => line_guides(marks, snapshot, scroll_row..end_row),
+        GutterNumbering::Line | GutterNumbering::Records => {
+            line_guides(marks, snapshot, scroll_row..end_row)
+        },
     };
     if rows.is_empty() {
         return;
@@ -1611,6 +1613,27 @@ mod tests {
                     "]",
                 ]
             ),
+        );
+    }
+
+    /// The rows that a wrapped record continues on draw the guides of its line,
+    /// as under line numbers. The ones that a wrapped row of a layout continues
+    /// on draw none.
+    #[test]
+    fn a_wrapped_record_draws_its_guides_on_each_row() {
+        let mut editor = editor_of("[\n  [10, 20, 30]\n]");
+        let marks = depth_marks(&editor, 2, &[(1, 1), (2, 0)]);
+        let mut rows = |numbering| {
+            editor.display_map.set_gutter_numbering(numbering);
+            guides_over(&mut editor, 12, &marks).0
+        };
+
+        assert_eq!(
+            [GutterNumbering::Records, GutterNumbering::LineColumn].map(&mut rows),
+            [
+                padded(12, &["[", "\u{258f} [10, 20,", "\u{258f}     30]", "]"]),
+                padded(12, &["[", "\u{258f} [10, 20,", "      30]", "]"]),
+            ],
         );
     }
 

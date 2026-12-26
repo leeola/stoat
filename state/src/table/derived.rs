@@ -20,6 +20,7 @@ use crate::{
     buffer::{BufferId, SharedBuffer},
     buffer_registry::ReadOnly,
     data_view::Presentation,
+    display_map::GutterNumbering,
     editor_state::{EditorId, EditorState},
     pane::View,
     table::{self, TableFocus, TableId, TableState, hosted},
@@ -312,7 +313,7 @@ fn open_result(ws: &mut Workspace, executor: &Executor, run: EndedRun) -> Result
         .set_presentation(buffer, Some(Presentation::DataView));
 
     let version = replace_text(&shared, &run.text);
-    let mut editor = ws.seeded_editor(buffer, shared, executor.clone());
+    let mut editor = result_editor(ws, buffer, shared, executor);
     put_cursor(&mut editor, first_record(&run.text));
     ResultPane {
         editor: ws.editors.insert(editor),
@@ -366,7 +367,7 @@ fn write_run(ws: &mut Workspace, executor: &Executor, result: &mut ResultPane, r
     let first = first_record(&result.text);
     let was_empty = first_record(&held) == 0;
     for (id, point, screen_row) in places {
-        let mut editor = ws.seeded_editor(result.buffer, Arc::clone(&shared), executor.clone());
+        let mut editor = result_editor(ws, result.buffer, Arc::clone(&shared), executor);
         let offset = match was_empty {
             true => first,
             false => kept_offset(&mut editor, point, records),
@@ -382,6 +383,21 @@ fn write_run(ws: &mut Workspace, executor: &Executor, result: &mut ResultPane, r
         editor.wrap_override = before.wrap_override;
         *before = editor;
     }
+}
+
+/// An editor over `shared`, the text of the result in `buffer`, whose gutter
+/// numbers the records.
+fn result_editor(
+    ws: &Workspace,
+    buffer: BufferId,
+    shared: SharedBuffer,
+    executor: &Executor,
+) -> EditorState {
+    let mut editor = ws.seeded_editor(buffer, shared, executor.clone());
+    editor
+        .display_map
+        .set_gutter_numbering(GutterNumbering::Records);
+    editor
 }
 
 /// Take back each edit of `result`'s text, answering whether there was one.

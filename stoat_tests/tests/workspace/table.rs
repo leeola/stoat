@@ -2326,18 +2326,19 @@ fn only_a_long_result_folds_its_tail() {
     let by_n = "group {n} (take 1)";
     let (mut h, editor, _) = reshaped_over(&numbered_records(300), by_n);
     let result = focused_editor(&h);
-    let numbers = ["", "\ntake 2", "\ntake 250"].map(|take| {
+    let shown = ["", "\ntake 2", "\ntake 250"].map(|take| {
         run_query(&mut h, editor, &format!("{by_n}{take}"));
         let rows = text_rows(&mut h, result).into_iter();
-        rows.map(|(number, _)| number).collect::<Vec<_>>()
+        let records: Vec<u32> = rows.filter_map(|(number, _)| number.parse().ok()).collect();
+        (tail_records(&h, result), records)
     });
 
     assert_eq!(
-        numbers,
+        shown,
         [
-            vec!["1", "2", "3", "4", "302"],
-            vec!["1", "2", "3", "4"],
-            vec!["1", "2", "3", "4", "252"],
+            (vec![(300, 3)], vec![1, 2, 3]),
+            (vec![], vec![1, 2]),
+            (vec![(250, 3)], vec![1, 2, 3]),
         ]
     );
 }
@@ -2925,13 +2926,41 @@ fn a_result_draws_its_lines_without_notes() {
     let (mut h, ..) = reshaped(BY_TIER);
     let result = focused_editor(&h);
     let parsed = h.stoat.active_workspace().editors[result].parse.is_some();
-    let lines: Vec<(String, String)> = TIERS
-        .lines()
-        .zip(1..)
-        .map(|(line, number)| (number.to_string(), guided(line)))
+    let lines: Vec<(String, String)> = ["", "1", "2", ""]
+        .into_iter()
+        .zip(TIERS.lines())
+        .map(|(number, line)| (number.to_string(), guided(line)))
         .collect();
 
     assert_eq!((parsed, text_rows(&mut h, result)), (true, lines));
+}
+
+/// A result's gutter counts its records from 1 under relative line numbers too,
+/// with no number on the lines of the brackets. It reads the same once View
+/// Format goes, also after a fold that laid the text out anew.
+#[test]
+fn a_result_pane_numbers_its_records() {
+    let (mut h, ..) = reshaped(BY_TIER);
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Relative);
+    let result = focused_editor(&h);
+    let numbers = |h: &mut TestHarness| {
+        let rows = text_rows(h, result).into_iter();
+        rows.map(|(number, _)| number).collect::<Vec<_>>()
+    };
+    let opened = numbers(&mut h);
+    run_command(&mut h, "view-format");
+    h.settle();
+    h.type_keys("z a z a");
+    h.settle();
+    let laid_out = h.stoat.active_workspace().editors[result].view_formatted();
+    run_command(&mut h, "view-format");
+    h.settle();
+
+    let records = ["", "1", "2", ""].map(String::from).to_vec();
+    assert_eq!(
+        (opened, laid_out, numbers(&mut h)),
+        (records.clone(), true, records),
+    );
 }
 
 /// A result shows in Data View on lines of its own, also where the settings open

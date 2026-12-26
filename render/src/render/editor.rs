@@ -2046,15 +2046,17 @@ fn decimal_digits(mut n: u32) -> u16 {
 /// it numbers like any other. A bare `"\n"` scratch shows two numbered rows.
 ///
 /// Under [`GutterNumbering::LineColumn`] every row takes an entry of its own,
-/// labeled by [`line_column_rows`].
+/// labeled by [`line_column_rows`]. Under [`GutterNumbering::Records`] the lines
+/// keep their entries, labeled by [`label_records`].
 pub(crate) fn gutter_geometry(
     snapshot: &DisplaySnapshot,
     scroll_row: u32,
     visible: u32,
 ) -> (Vec<GutterRow>, u16) {
     let rows = scroll_row..scroll_row + visible;
-    let folded = match snapshot.gutter_numbering() {
-        GutterNumbering::Line => {
+    let numbering = snapshot.gutter_numbering();
+    let mut folded = match numbering {
+        GutterNumbering::Line | GutterNumbering::Records => {
             let kinds: Vec<RowKind> = rows
                 .map(|display_row| row_kind(snapshot, display_row))
                 .collect();
@@ -2066,8 +2068,31 @@ pub(crate) fn gutter_geometry(
         },
         GutterNumbering::LineColumn => line_column_rows(snapshot, rows),
     };
+    if numbering == GutterNumbering::Records {
+        label_records(&mut folded, snapshot.buffer_line_count());
+    }
 
     (folded, gutter_width_digits(snapshot))
+}
+
+/// Labels each line's entry in `rows` with the number of the record on the line,
+/// for a buffer of `line_count` lines.
+///
+/// The first line and the last hold no record. They take an empty label, which
+/// draws nothing, since an entry with no label draws the number of its line.
+fn label_records(rows: &mut [GutterRow], line_count: u32) {
+    let mut text = String::new();
+    for row in rows {
+        let Some(number) = row.number else {
+            continue;
+        };
+
+        text.clear();
+        if (2..line_count).contains(&number) {
+            write!(text, "{}", number - 1).expect("writing to a String is infallible");
+        }
+        row.label = Some(GutterLabel::new(&text));
+    }
 }
 
 /// One gutter entry for each text row of `rows`, labeled with the
@@ -2154,7 +2179,7 @@ pub(crate) fn number_column_digits(
 ) -> u16 {
     let line = gutter_digits(line_count);
     match numbering {
-        GutterNumbering::Line => line,
+        GutterNumbering::Line | GutterNumbering::Records => line,
         GutterNumbering::LineColumn => {
             let column = decimal_digits(longest_row_chars.saturating_add(1));
             line + 1 + column.max(MIN_COLUMN_DIGITS)
@@ -3309,7 +3334,9 @@ pub(crate) fn paint_line_diagnostics(
     buf: &mut Buffer,
 ) {
     let picks = match snapshot.gutter_numbering() {
-        GutterNumbering::Line => line_end_diagnostics(spans, cursor, snapshot, scroll_row, end_row),
+        GutterNumbering::Line | GutterNumbering::Records => {
+            line_end_diagnostics(spans, cursor, snapshot, scroll_row, end_row)
+        },
         GutterNumbering::LineColumn => {
             row_end_diagnostics(spans, cursor, snapshot, scroll_row, end_row)
         },
@@ -4406,6 +4433,29 @@ mod tests {
         );
     }
 
+    /// Record numbering counts the lines between the brackets of an array from
+    /// 1, in a column as wide as the numbers of its lines take.
+    #[test]
+    fn record_numbering_leaves_the_bracket_lines_blank() {
+        let mut editor = editor_over("[\n  1,\n  2\n]");
+        editor
+            .display_map
+            .set_gutter_numbering(GutterNumbering::Records);
+
+        assert_eq!(
+            super::gutter_geometry(&editor.display_map.snapshot(), 0, 4),
+            (
+                vec![
+                    labeled(1, ""),
+                    labeled(2, "1"),
+                    labeled(3, "2"),
+                    labeled(4, ""),
+                ],
+                2,
+            )
+        );
+    }
+
     /// A `line:column` label column takes the digits of the column after the
     /// longest line, so a 999-character line and a 1,200-character line each
     /// widen it a character past a file of short lines, and a hundredth line
@@ -4790,9 +4840,9 @@ mod tests {
     }
 
     /// A diagnostic on a line that a fold hides prints no message under line
-    /// numbering, where a line prints what starts on it. Under `line:column`
-    /// numbering it prints after the fold's row, which stands for its first
-    /// byte, as its gutter mark does.
+    /// or record numbering, where a line prints what starts on it. Under
+    /// `line:column` numbering it prints after the fold's row, which stands for
+    /// its first byte, as its gutter mark does.
     #[test]
     fn a_folded_diagnostic_prints_after_the_fold_row_under_line_column_numbering() {
         let mut editor = editor_over("ab\ncd\nef");
@@ -4808,8 +4858,13 @@ mod tests {
         };
 
         assert_eq!(
-            [GutterNumbering::Line, GutterNumbering::LineColumn].map(&mut messages),
-            [["", ""], ["m0", ""]],
+            [
+                GutterNumbering::Line,
+                GutterNumbering::Records,
+                GutterNumbering::LineColumn,
+            ]
+            .map(&mut messages),
+            [["", ""], ["", ""], ["m0", ""]],
         );
     }
 
