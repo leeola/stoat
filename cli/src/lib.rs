@@ -81,6 +81,10 @@ pub const FIXTURES: &[(&str, &str)] = &[
         "24 orders with nested items, for a query that filters on what a record holds",
     ),
     (
+        "json-query-group",
+        "thirty-six orders of three customer tiers, for a grouped JSON query",
+    ),
+    (
         "duck-table",
         "a sales csv and a stoat.duckdb that holds it as a table",
     ),

@@ -991,6 +991,9 @@ pub enum FixtureError {
 ///   out as the JsonQueryNested board draws an order. The first and the third order are the board's
 ///   own two, on its line numbers, and each holds a lamp in a quantity of two or more. Every other
 ///   order is a single mug, so both queries of the board leave it out.
+/// - `json-query-group`: one commit of `orders.json`, 36 orders one to a line, of customers in
+///   three tiers. The 32 paid ones group by tier into the three rows of the JsonQueryGroup board,
+///   and the gold group has the most orders and the largest revenue.
 /// - `duck-table`: one commit of the `data-view` fixture's `data/sales.csv`, then an untracked
 ///   `stoat.duckdb` whose `main.sales` table holds the csv's 59 orders in typed columns, with the
 ///   comment `imported from data/sales.csv`. The database opens as a relation's table view. SQL
@@ -1076,6 +1079,7 @@ pub fn materialize(name: &str, dest: &Path) -> Result<(), FixtureError> {
         "data-view" => materialize_data_view(dest),
         "data-tour" => materialize_data_tour(dest),
         "json-query-nested" => materialize_json_query_nested(dest),
+        "json-query-group" => materialize_json_query_group(dest),
         "duck-table" => materialize_duck_table(dest),
         "duck-nested" => materialize_duck_nested(dest),
         "duck-catalog" => materialize_duck_catalog(dest),
@@ -1456,6 +1460,54 @@ fn nested_orders() -> String {
     "total": {total:.1}
   }}"#,
                 items.join(",\n"),
+            )
+        })
+        .collect();
+    format!("[\n{}\n]\n", orders.join(",\n"))
+}
+
+/// Commit the orders of [`json_query_group_orders`].
+fn materialize_json_query_group(dest: &Path) -> Result<(), FixtureError> {
+    let mut repo = FixtureRepo::init(dest)?;
+    repo.commit(
+        "initial commit",
+        &[("orders.json", &json_query_group_orders())],
+    )?;
+    Ok(())
+}
+
+/// The `orders.json` of the JsonQueryGroup board, which the `json-query-group`
+/// fixture commits.
+///
+/// It lists 36 orders from the id 10241 on, each on a line of its own. Every
+/// ninth order is refunded and the others are paid. The paid ones are 14 gold
+/// orders with a total of 506, 12 silver orders with 450, and 6 bronze orders
+/// with 228, so a sort of the tiers by their revenue keeps the board's order.
+///
+/// No line passes 112 characters, so none wraps in a pane of the full width,
+/// and the ground right of the records stays bare.
+fn json_query_group_orders() -> String {
+    const CUSTOMERS: [(&str, &str); 6] = [
+        ("Ada Okafor", "gold"),
+        ("Bo Lindqvist", "silver"),
+        ("Chen Wei", "gold"),
+        ("Dara Singh", "bronze"),
+        ("Eli Navarro", "silver"),
+        ("Fay Tanaka", "gold"),
+    ];
+
+    let orders: Vec<String> = (0..36)
+        .map(|index| {
+            let (name, tier) = CUSTOMERS[index % CUSTOMERS.len()];
+            let status = match index % 9 {
+                8 => "refunded",
+                _ => "paid",
+            };
+            let customer = format!(r#"{{"name": "{name}", "tier": "{tier}"}}"#);
+            let (id, total) = (10241 + index, 20 + index);
+
+            format!(
+                r#"  {{"order_id": {id}, "status": "{status}", "customer": {customer}, "total": {total}.00}}"#
             )
         })
         .collect();
@@ -1859,6 +1911,7 @@ mod tests {
         walkthrough::{self, store},
     };
     use git2::{ObjectType, Sort, TreeWalkMode, TreeWalkResult};
+    use serde_json::Value;
     use std::sync::Arc;
     use stoat_state::kit::doc::ron;
 
@@ -2479,6 +2532,44 @@ mod tests {
                     r#"      {"sku": "lamp", "qty": 2, "price": 40.0},"#,
                     "  }",
                 ],
+            ),
+        );
+    }
+
+    /// The commit holds the orders alone, one to a line, and the paid ones
+    /// fall into the board's three tiers. Each tier reads as its count of
+    /// orders and their total.
+    #[test]
+    fn json_query_group_holds_paid_orders_in_three_tiers() {
+        let dir = tempfile::tempdir().unwrap();
+        materialize("json-query-group", dir.path()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("orders.json")).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+
+        let orders: Vec<Value> = serde_json::from_str(&text).unwrap();
+        let paid = ["gold", "silver", "bronze"].map(|tier| {
+            let totals: Vec<f64> = orders
+                .iter()
+                .filter(|order| order["status"] == "paid" && order["customer"]["tier"] == tier)
+                .map(|order| order["total"].as_f64().unwrap())
+                .collect();
+            (totals.len(), totals.iter().sum::<f64>())
+        });
+
+        assert_eq!(
+            (
+                head_files(dir.path()),
+                (orders.len(), lines.len()),
+                lines.iter().map(|line| line.len()).max(),
+                lines[1],
+                paid,
+            ),
+            (
+                vec!["orders.json".to_string()],
+                (36, 38),
+                Some(112),
+                r#"  {"order_id": 10241, "status": "paid", "customer": {"name": "Ada Okafor", "tier": "gold"}, "total": 20.00},"#,
+                [(14, 506.0), (12, 450.0), (6, 228.0)],
             ),
         );
     }

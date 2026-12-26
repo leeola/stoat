@@ -117,6 +117,9 @@ const DUCK_FRAME: [u8; 3] = [0x2f, 0x5a, 0x61];
 /// A table header's DuckDB Type Tag, `ui.table.header.type`.
 const TYPE_TAG: [u8; 3] = [0x5b, 0x61, 0x6d];
 const TABLE_QUERY: [u8; 3] = [0x14, 0x16, 0x19];
+/// [`TABLE_QUERY`] in a pane without the keys, whose colors blend 14 percent
+/// toward [`BASE`] as `ui.inactive_dim` sets.
+const FADED_TABLE_QUERY: [u8; 3] = [0x14, 0x16, 0x1a];
 const TABLE_CURSOR_ROW: [u8; 3] = [0x1c, 0x1f, 0x25];
 const SELECT: [u8; 3] = [0x23, 0x32, 0x4a];
 const TINT_OURS: [u8; 3] = [0x18, 0x24, 0x1b];
@@ -6457,6 +6460,149 @@ fn a_filter_over_structured_text_reshapes_it() {
         ("the third record's tested ground", tested(175) > 0),
     ];
     expect_checks(&shot, &mut home, &checks, "structured_filter");
+}
+
+/// A grouped query shows its result, boxes the edit it refuses under it, and
+/// drills into the records behind a group in a pane beside it, as the board
+/// JsonQueryGroup draws them.
+///
+/// The first keys type a `filter`, a `group` and a `sort` on the Query
+/// Editor's three lines and move to the text, which is `[`, the three groups,
+/// and `]`. Three query lines make the head 94 px tall under the content top
+/// at pixel row 36, so each chip's 16 px box takes the pixel rows 104 to 119.
+/// The tag `derived · read only` closes that row in a box 157 px wide from
+/// x 1193, whose round corners take 2 px off either end of its first and last
+/// pixel row.
+///
+/// The text rows start at pixel row 130, so the groups start at the pixel rows
+/// 148, 166 and 184. The cursor stands on the first group. The note past its
+/// text counts its source records in the info color, where the notes of the
+/// other two are gray.
+///
+/// The second keys add a `set` on a fourth line, which the result refuses. The
+/// head is 112 px tall then, and `]` takes the pixel rows 220 to 237. The box
+/// stands 12 px under it and 8 px inside the pane, 34 px tall for its one line
+/// of text.
+///
+/// `<Enter>` opens the first group's records in a split, from x 684, under two
+/// `filter` lines that make a 76 px head with its chip boxes on the pixel rows
+/// 86 to 101. The result keeps its box in the 667 px at the left, 52 px tall
+/// there for two lines of text. `<Backspace>` closes the split again.
+///
+/// The chips and the query's tints follow the typed text, and a run lands a
+/// debounce after the last edit. So each wait reads a mark that only a run
+/// draws: the tag, the box, and the cyan `Backspace` at the end of the drilled
+/// pane's chip row.
+#[test]
+fn a_grouped_query_shows_its_result_and_drills_in() {
+    let mut home = support::scratch_home();
+    let mut session = structured_session(home.path(), "json-query-group", "orders.json");
+    let inked_in = |shot: &Snapshot, rect: PixelRect, color: [u8; 3]| {
+        pixels_where(shot, rect, |pixel| near(pixel, color)) > 0
+    };
+    let box_rows = |shot: &Snapshot, width: u32, ground: [u8; 3]| -> Vec<u32> {
+        (230..700)
+            .filter(|&y| pixels_of(shot, (9, y, width, 1), ground) > 0)
+            .collect()
+    };
+
+    let tag = (700, 104, 650, 16);
+    play(
+        &mut session,
+        "<Space>Tqifilter status == \"paid\"<Enter>\
+         group {customer.tier} (aggregate {orders = count this, revenue = sum total})<Enter>\
+         sort {-revenue}<Esc><Tab>",
+    );
+    wait_for(&mut session, "the result's tag", |shot| {
+        pixels_of(shot, tag, TINT_STEP) > 0
+    });
+    let result = session.snapshot().expect("a snapshot");
+
+    expect_region(
+        &result,
+        &mut home,
+        (1100, 148, 100, 18),
+        DATA_CURSOR_LINE,
+        "group_cursor_line",
+    );
+    let checks = [
+        (
+            "the tag's ground",
+            pixels_of(&result, tag, TINT_STEP) > 16 * 90,
+        ),
+        (
+            "the tag's box alone at the row's end",
+            [104, 119].map(|y| fill_runs(&result, (700, y, 659), TINT_STEP)) == [[(1195, 153)]; 2],
+        ),
+        (
+            "the info color on the cursor's row alone",
+            [148, 166, 184].map(|y| inked_in(&result, (400, y, 959, 18), INFO))
+                == [true, false, false],
+        ),
+        (
+            "no box under the result",
+            box_rows(&result, 1350, TABLE_QUERY).is_empty(),
+        ),
+    ];
+    expect_checks(&result, &mut home, &checks, "group_result");
+
+    play(&mut session, "<Space>Tqoset {orders = 0}<Esc><Tab>");
+    wait_for_color(
+        &mut session,
+        (100, 256, 1000, 20),
+        TABLE_QUERY,
+        "the refusal's box",
+    );
+    let refused = session.snapshot().expect("a snapshot");
+
+    let boxed = (17, 250, 1334, 34);
+    let checks = [
+        (
+            "the box 12 px under the result",
+            box_rows(&refused, 1350, TABLE_QUERY) == Vec::from_iter(250..284),
+        ),
+        (
+            "the box 8 px inside the pane",
+            pixels_of(&refused, (17, 256, 1334, 4), TABLE_QUERY) == 1334 * 4
+                && pixels_of(&refused, (9, 256, 1350, 4), BASE) == 16 * 4,
+        ),
+        (
+            "the refusal's code in the danger color",
+            inked_in(&refused, boxed, DANGER),
+        ),
+        (
+            "the steps' keywords in the special color",
+            inked_in(&refused, boxed, SPECIAL),
+        ),
+    ];
+    expect_checks(&refused, &mut home, &checks, "group_refusal");
+
+    let cyan = |[r, g, b]: [u8; 3]| g > r.saturating_add(40) && b > r.saturating_add(40);
+    play(&mut session, "<Enter>");
+    wait_for(&mut session, "the drilled pane's way back", |shot| {
+        pixels_where(shot, (684, 86, 666, 16), cyan) > 0
+    });
+    let drilled = session.snapshot().expect("a snapshot");
+
+    let checks = [
+        (
+            "the drilled pane's two filter lines",
+            pixels_of(&drilled, (1000, 40, 200, 36), TINT_FILTER) == 200 * 36,
+        ),
+        (
+            "the box under the result at the left",
+            box_rows(&drilled, 667, FADED_TABLE_QUERY) == Vec::from_iter(250..302),
+        ),
+    ];
+    expect_checks(&drilled, &mut home, &checks, "group_drilled");
+
+    play(&mut session, "<Backspace>");
+    wait_for_color(
+        &mut session,
+        (800, 58, 500, 18),
+        TINT_STEP,
+        "the result at its full width",
+    );
 }
 
 /// A filter over nested items keeps the orders that hold a match and marks the
