@@ -451,7 +451,7 @@ pub struct EditorState {
     /// starts its pages there too. Transient render state, not persisted.
     pub text_inset: u8,
     /// Whether the last paint showed the buffer as a data file, as Structured
-    /// Text or as Text under its header strip.
+    /// Text or as Text under its header strip or the head of a hosted query.
     ///
     /// Such an editor fills its cursor line from `ui.cursorline.data` in place
     /// of `ui.cursorline`, in the live paint and on its pooled pages. False
@@ -473,6 +473,10 @@ pub struct EditorState {
     /// while the parse of an edit is out the editor keeps the path it holds.
     /// `None` before a document of the buffer's text lands and while the
     /// buffer does not show in Data View. Transient state, not persisted.
+    ///
+    /// It stays `None` over a text that a hosted query gives in place of its
+    /// file's. The pane goes by the name of that file, where the path would read
+    /// as a place in the file.
     ///
     /// The fourth element says whether the value lies three or more levels
     /// inside the first value of its line, where the line's text buries the
@@ -524,7 +528,8 @@ pub struct EditorState {
     /// too.
     ///
     /// Over the text of a query's result the notes count the source records
-    /// behind each of its records. Transient state, not persisted.
+    /// behind each of its records. Over the text that its `into` would write each
+    /// line has the sign of a written one. Transient state, not persisted.
     pub query_marks: Option<Arc<MarkLayer>>,
     /// What each record of a query's result notes while the cursor is on it, such
     /// as `↵ 412 source records`, in the order of the records, `None` for a

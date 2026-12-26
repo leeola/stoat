@@ -462,7 +462,7 @@ struct Reader<'a> {
     /// Whether the parse lays the document out for View Format.
     layout: bool,
     /// Whether the editors draw the document's line notes, which count the keys
-    /// and the items of the file's values. The result of a query draws none.
+    /// and the items of the file's values. A text that a query gives draws none.
     noted: bool,
     /// The editor's languages, whose YAML grammar a YAML text parses with.
     languages: &'a LanguageRegistry,
@@ -894,8 +894,10 @@ impl BufferEdits {
 /// them. Each landing replaces them, and they clear when the buffer turns
 /// away or leaves the store.
 ///
-/// The result of a query reads as a JSON file does, but its editors draw no
-/// line notes, and it publishes no diagnostics, since it has no path.
+/// A text that a query gives, its result or the JSON or NDJSON that its `into`
+/// would write, reads as a file of its format does. Its editors draw no line notes
+/// and take no path under their cursors, and it publishes no diagnostics, since it
+/// is the text of no file.
 ///
 /// While an editor shows the buffer in Data View, it holds the path of the
 /// value under its cursor in the last document, which is read again when the
@@ -980,7 +982,10 @@ pub fn pump(stoat: &mut Stoat) -> bool {
             path,
             format,
             layout: shown && shows_view_format(&ws.buffers, buffer, data_format(format)),
-            noted: ws.buffers.read_only(buffer) != Some(ReadOnly::Derived),
+            noted: !ws
+                .buffers
+                .read_only(buffer)
+                .is_some_and(ReadOnly::is_query_text),
             languages: language_registry,
             styles: syntax_styles,
         };
@@ -1026,7 +1031,7 @@ pub fn pump(stoat: &mut Stoat) -> bool {
             buffer,
             entry.marks.as_ref().filter(|_| shown),
         );
-        if shown {
+        if shown && reader.noted {
             locate(&mut ws.editors, buffer, entry.doc.as_ref());
         } else {
             forget_paths(&mut ws.editors, buffer);
@@ -1216,7 +1221,8 @@ pub fn standing_doc(ws: &Workspace, buffer: BufferId) -> Option<Arc<Doc>> {
 /// cursor where it stands, so it holds for a cursor that moved since the last
 /// pump, as the keys of one batch move it. While the parse of an edit is out
 /// it reads the path the editor holds, and before a document of the buffer
-/// lands it reads `None`.
+/// lands it reads `None`. Over a text that a hosted query gives, where the
+/// editor holds no path, it reads the one in that text.
 pub fn cursor_path(ws: &Workspace, editor: EditorId) -> Option<String> {
     let editor = ws.editors.get(editor)?;
     let doc = ws

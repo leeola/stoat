@@ -13,7 +13,7 @@ use crate::{
     badge::BadgeTray,
     blame::BlameState,
     buffer::{BufferId, SharedBuffer, TextBufferSnapshot},
-    buffer_registry::BufferRegistry,
+    buffer_registry::{BufferRegistry, ReadOnly},
     cell_text,
     code_index::{
         build::{Extraction, IndexUpdate, ReindexTarget, indexable, reindex_buffer},
@@ -1310,7 +1310,8 @@ impl Workspace {
     /// A gzip file's suffix holds both extensions, so `CHANGELOG.md.gz` reads
     /// `CHANGELOG` then `.md.gz`. A data diff's tab reads the same with `±`
     /// before the stem, as its title leads. A query's result has no file, and
-    /// its tab reads `result` then `.json`. Every other tab reads as
+    /// its tab reads `result` then `.json`. The text that a query's `into` would
+    /// write keeps the tab of the file the query reads. Every other tab reads as
     /// [`Self::tab_title`] names it, with no suffix. So does a renamed tab,
     /// whose name is the user's, and a diff view, whose title leads with `±`.
     pub fn tab_label(&self, idx: usize) -> (String, Option<(String, &'static str)>) {
@@ -1410,7 +1411,9 @@ impl Workspace {
     /// The conflict view's merged column edits a scratch buffer, so its editor
     /// answers the file the view resolves. An editor on a query's result
     /// answers the result's name with no directory, so no file of the
-    /// repository matches it.
+    /// repository matches it. One on the text that a query's `into` would write
+    /// answers the file the query reads, since that text is a preview in the pane
+    /// of the file.
     fn editor_file(&self, id: EditorId) -> Option<&Path> {
         if let Some(session) = self
             .conflict
@@ -1419,15 +1422,23 @@ impl Workspace {
         {
             return Some(&session.file.path);
         }
-        let editor = self.editors.get(id)?;
-        self.buffers.data_name(editor.buffer_id)
+
+        let buffer = self.editors.get(id)?.buffer_id;
+        match self.buffers.read_only(buffer) {
+            Some(ReadOnly::Output(_)) => {
+                let (table, _) = derived::result_of(self, id)?;
+                self.buffers.path_for(self.tables[table].source.buffer()?)
+            },
+            _ => self.buffers.data_name(buffer),
+        }
     }
 
     /// What a pane that shows `view` calls itself in the tab bar.
     ///
     /// An editor names its file, or reads as scratch when it has none. A
     /// query's result has none either, and its editor reads as `result.json`.
-    /// The conflict view's merged column names the file the view resolves. A
+    /// The text that a query's `into` would write reads as the file the query
+    /// reads. The conflict view's merged column names the file the view resolves. A
     /// terminal or an agent names itself by the title its child set, cut to
     /// [`TAB_TITLE_MAX_COLS`], and by its kind until the child sets one. A
     /// commits list reads `commits`, in a parked tab too, and so does a rebase

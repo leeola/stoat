@@ -5,7 +5,8 @@ use crate::{
     buffer::BufferId,
     buffer_lifecycle::{self, open_file},
     buffer_registry::{
-        AutoReloadMode, FormatOnSaveOutcome, OpenOrigin, PendingFormatOnSave, PendingSave, ReadOnly,
+        AutoReloadMode, FormatOnSaveOutcome, OpenOrigin, PendingFormatOnSave, PendingSave,
+        RESULT_NAME, ReadOnly,
     },
     host::LanguageServerFeature,
     lsp::{sync, util},
@@ -287,26 +288,30 @@ fn save_buffer_flow(stoat: &mut Stoat, buffer_id: BufferId, force: bool) -> Save
 }
 
 /// Refuse the save of `buffer_id`, a buffer with no path, when it holds a
-/// revision or a query's result, and find nothing to save in any other buffer
-/// with no path.
+/// revision, a query's result, or the text a query's `into` would write, and find
+/// nothing to save in any other buffer with no path.
 ///
 /// A revision buffer's text is a commit's, so its save refuses as a read-only
 /// buffer's does and names the working file the buffer stands for. A result's
 /// text is its query's, so its save refuses the same way, under the name the
-/// result shows.
+/// result shows. So does a save of what an `into` would write, under `output` with
+/// the extension of its format.
 fn refuse_pathless(stoat: &mut Stoat, buffer_id: BufferId) -> SaveFlow {
     let buffers = &stoat.active_workspace().buffers;
     let refused = match buffers.read_only(buffer_id) {
-        Some(kind @ ReadOnly::Derived) => buffers.data_name(buffer_id).map(|name| (kind, name)),
+        Some(kind @ ReadOnly::Derived) => Some((kind, PathBuf::from(RESULT_NAME))),
+        Some(kind @ ReadOnly::Output(format)) => {
+            Some((kind, PathBuf::from(format!("output.{}", format.label()))))
+        },
         _ => buffers
             .revision(buffer_id)
-            .map(|source| (ReadOnly::Revision, source.path.as_path())),
+            .map(|source| (ReadOnly::Revision, source.path.clone())),
     };
     let Some((kind, path)) = refused else {
         return SaveFlow::NoTarget;
     };
 
-    let message = read_only_message(stoat, buffer_id, kind, path);
+    let message = read_only_message(stoat, buffer_id, kind, &path);
     stoat.set_status(message);
     SaveFlow::RefusedReadOnly
 }
@@ -328,6 +333,7 @@ fn read_only_message(stoat: &Stoat, buffer_id: BufferId, kind: ReadOnly, path: &
             format!("{name} is read only: a revision of {sha}")
         },
         ReadOnly::Derived => format!("{name} is read only: a query's result"),
+        ReadOnly::Output(_) => format!("{name} is read only: the preview of an into"),
     }
 }
 

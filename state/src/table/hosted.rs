@@ -402,6 +402,10 @@ fn unmet_reason(plan: &Plan, record: &NodeRef) -> Option<String> {
 
 /// Bring the shape of editor `editor_id`'s text in line with table `id`,
 /// which covers it, answering whether the shape changed.
+///
+/// The text is whole under a query that ends in an `into` a file. The pane shows
+/// what that file would hold in its place, and neither the lines the query keeps
+/// nor the rows of its `flatten`.
 fn sync_editor(
     ws: &mut Workspace,
     open: &BTreeMap<String, DataOpen>,
@@ -418,8 +422,12 @@ fn sync_editor(
         return false;
     };
     let blank = tables[id].query_blank(buffers);
+    let output = tables[id]
+        .query_facts()
+        .is_some_and(|facts| facts.into.is_some());
     let shows = table::hosted_head(tables, buffers, editor_id) == Some(id)
         && !blank
+        && !output
         && presents_data(editor, buffers, open);
     let table = &mut tables[id];
     if blank && let Some(query) = buffers.get(table.query_buffer) {
@@ -1627,6 +1635,7 @@ mod tests {
             edits: None,
             values: None,
             written: None,
+            into: None,
         };
         let snapshot = TextBuffer::with_text(BufferId::new(0), doc.text()).snapshot;
         let layer = marks(

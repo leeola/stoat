@@ -40,6 +40,7 @@ use stoat::{
     line_marks::NoteKind,
     lsp::sync,
     pane::{PaneId, PaneTree, View},
+    structured,
     table::{
         self, CellEdit, DerivedFacts, GridSpot, MenuEntry, QueryFacts, Scope, SourceFormat,
         TableFocus, TableId, TableLayout, TableResult, TableSource, TableState,
@@ -58,6 +59,7 @@ use stoat::{
         },
     },
     test_harness::{self, TestHarness, editor},
+    theme::scope,
     window::{MAIN_WINDOW, WindowId},
     workspace::BridgeWaiter,
 };
@@ -1265,7 +1267,8 @@ fn a_hosted_query_runs_while_parked() {
 /// A run that ends in `set` counts the records it writes and its writes, here
 /// two values of one record. After an `at` it counts the items it writes. The
 /// records that hold its writes count apart from those that hold the rows, here
-/// two of three. Two keys that an item gains are one write of two values.
+/// two of three. Two keys that an item gains are one write of two values. An
+/// `into` a file counts the records that the file would hold.
 #[test]
 fn query_facts_count_rows_and_records() {
     let facts = |query: &str| {
@@ -1290,6 +1293,13 @@ fn query_facts_count_rows_and_records() {
             edits: None,
             values: None,
             written: None,
+            into: None,
+        })
+    };
+    let into = |records, facts: Option<QueryFacts>| {
+        facts.map(|facts| QueryFacts {
+            into: Some(records),
+            ..facts
         })
     };
     let found = |shown, matched, depths| {
@@ -1350,6 +1360,7 @@ fn query_facts_count_rows_and_records() {
             "at items | sort {-qty} | set many:true {qty = 2}",
             "flatten items | set many:true {items.qty = 2}",
             "at items | set many:true {a = 1, b = 2}",
+            "filter status == \"paid\" | into \"paid.json\"",
         ]
         .map(facts),
         [
@@ -1396,6 +1407,7 @@ fn query_facts_count_rows_and_records() {
                 3,
                 within(3, Some(Scope::At), kept(false, false, 6, true))
             ),
+            into(2, kept(true, false, 2, true)),
         ],
     );
 }
@@ -1503,6 +1515,7 @@ fn a_run_in_flight_keeps_the_last_query_facts() {
             edits: None,
             values: None,
             written: None,
+            into: None,
         })
     };
 
@@ -2006,13 +2019,15 @@ fn result_buffer(h: &TestHarness, editor: EditorId) -> BufferId {
     result.expect("a result").buffer
 }
 
-/// How many buffers of the workspace hold the result of a query.
+/// How many buffers of the workspace hold a text that a query gives, its result
+/// or what its `into` would write.
 fn results_held(h: &TestHarness) -> usize {
     let buffers = &h.stoat.active_workspace().buffers;
     buffers
         .summaries()
         .iter()
-        .filter(|buffer| buffers.read_only(buffer.id) == Some(ReadOnly::Derived))
+        .filter_map(|buffer| buffers.read_only(buffer.id))
+        .filter(|kind| kind.is_query_text())
         .count()
 }
 
@@ -2379,7 +2394,7 @@ fn a_run_with_the_same_records_leaves_the_text_alone() {
         (
             version,
             result.query.to_string(),
-            result.regrouped.step,
+            result.regrouped.map(|regrouped| regrouped.step),
             behind,
         )
     };
@@ -2391,8 +2406,13 @@ fn a_run_with_the_same_records_leaves_the_text_alone() {
     assert_eq!(
         [held, read(&h)],
         [
-            (version, statuses.to_string(), 0, vec![Some(2), Some(1)]),
-            (version, filtered, 1, vec![Some(1), Some(1)]),
+            (
+                version,
+                statuses.to_string(),
+                Some(0),
+                vec![Some(2), Some(1)]
+            ),
+            (version, filtered, Some(1), vec![Some(1), Some(1)]),
         ]
     );
 }
@@ -3301,6 +3321,33 @@ fn table_result_tells_a_result_from_its_drill() {
     );
 }
 
+/// The text that an `into` would write is no result, also where the query regroups
+/// its records. So a drill over it opens nothing and Enter keeps the binding it has
+/// over the file's text. A drilled pane that shows one still reads as a drill.
+#[test]
+fn a_preview_drills_into_no_records() {
+    let out = format!("{BY_TIER}\ninto \"tiers.json\"");
+    let (mut h, editor, _) = reshaped_at_root(&out);
+    let shows = predicate(&h, "table_result");
+    h.type_keys("Tab j Enter");
+    action_handlers::dispatch(&mut h.stoat, &DrillIntoRecords);
+    h.settle();
+    assert_eq!(
+        (shows, split_panes(&h), h.stoat.pending_message.as_deref()),
+        (None, 1, None)
+    );
+
+    run_query(&mut h, editor, BY_TIER);
+    h.type_keys("Tab Enter");
+    h.settle();
+    let drilled = focused_editor(&h);
+    run_query(&mut h, drilled, &out);
+    assert_eq!(
+        predicate(&h, "table_result"),
+        Some(StateValue::String("drill".into()))
+    );
+}
+
 /// The focused pane of `h`'s active workspace.
 fn focused_pane(h: &TestHarness) -> PaneId {
     h.stoat.active_workspace().panes.focus()
@@ -3364,6 +3411,312 @@ fn a_result_shows_as_data_on_its_own_lines() {
             [true, false]
         ),
     );
+}
+
+/// The ids and the statuses of the paid orders, written into a file.
+const PAID_OUT: &str = "filter status == \"paid\"\nselect {order_id, status}\ninto \"paid.json\"";
+
+/// The text that [`PAID_OUT`] would write, up to its last line break.
+const PAID_TEXT: &str = "[\n  { \"order_id\": 10241, \"status\": \"paid\" },\n  { \"order_id\": 10243, \"status\": \"paid\" }\n]";
+
+/// [`PAID_OUT`] with `file` for its target.
+fn paid_into(file: &str) -> String {
+    PAID_OUT.replace("paid.json", file)
+}
+
+/// What [`focused_text`] reads over a preview of `text` as a file of `format`,
+/// with the cursor at `row` and `column`.
+fn previewed(
+    text: &str,
+    format: DataFormat,
+    [row, column]: [u32; 2],
+) -> (String, Option<ReadOnly>, Point) {
+    let read_only = Some(ReadOnly::Output(format));
+    (text.to_string(), read_only, Point::new(row, column))
+}
+
+/// The rows [`text_rows`] reads over `text`, each line numbered from 1 with no
+/// note after it.
+fn plain_rows(text: &str) -> Vec<(String, String)> {
+    (1..)
+        .zip(text.lines())
+        .map(|(number, line)| (number.to_string(), guided(line)))
+        .collect()
+}
+
+/// A query that ends in an `into` a file shows the text it would write there in
+/// its pane, each line numbered and the cursor at the start. The tab still reads
+/// the name of the file that the query reads, and nothing is written.
+#[test]
+fn an_into_a_file_shows_the_text_it_would_write() {
+    let (mut h, ..) = reshaped_at_root(PAID_OUT);
+    let preview = focused_editor(&h);
+    assert_eq!(text_rows(&mut h, preview), plain_rows(PAID_TEXT));
+
+    let tab = h.stoat.active_workspace().tab_label(0);
+    let suffix = (".json".to_string(), scope::UI_TAG_DATA);
+    assert_eq!(
+        (focused_text(&mut h), tab, disk(&h, "paid.json")),
+        (
+            previewed(PAID_TEXT, DataFormat::Json, [0, 0]),
+            ("orders".to_string(), Some(suffix)),
+            None
+        ),
+    );
+}
+
+/// The pane shows the file again once the `into` leaves the query, with the
+/// records that the rest of the query keeps.
+#[test]
+fn a_query_without_its_into_shows_the_file_again() {
+    let (mut h, editor, _) = reshaped_at_root(PAID_OUT);
+    let held = results_held(&h);
+    run_query(&mut h, editor, PAID);
+
+    assert_eq!(
+        (held, results_held(&h), focused_view(&h)),
+        (1, 0, View::Editor(editor)),
+    );
+    assert_eq!(text_rows(&mut h, editor), paid_rows());
+}
+
+/// A preview reads as the file of its format would, in a buffer of that format,
+/// also when it follows a preview in another one.
+#[test]
+fn each_format_previews_its_own_text() {
+    let (mut h, editor, _) = reshaped_at_root(PAID_OUT);
+    let shown = ["paid.ndjson", "paid.csv", "paid.json"].map(|file| {
+        run_query(&mut h, editor, &paid_into(file));
+        (focused_text(&mut h), results_held(&h))
+    });
+
+    let lines = "{ \"order_id\": 10241, \"status\": \"paid\" }\n{ \"order_id\": 10243, \"status\": \"paid\" }";
+    let cells = "order_id,status\n10241,paid\n10243,paid";
+    let expected = [
+        (lines, DataFormat::Ndjson),
+        (cells, DataFormat::Csv),
+        (PAID_TEXT, DataFormat::Json),
+    ];
+    assert_eq!(
+        shown,
+        expected.map(|(text, format)| (previewed(text, format, [0, 0]), 1)),
+    );
+}
+
+/// A query that regroups the records shows the file its `into` would write, each
+/// line numbered. The same records show as a result once the `into` is gone, with
+/// the count of the source records behind each.
+#[test]
+fn a_group_into_a_file_previews_the_file() {
+    let counted = "group {status} (aggregate {n = count this})";
+    let (mut h, editor, _) = reshaped_at_root(&format!("{counted}\ninto \"n.json\""));
+    let read = |h: &mut TestHarness| {
+        let shown = focused_editor(h);
+        let pane = hosted_table(h, editor).derived.as_ref().expect("a pane");
+        let regrouped = pane.regrouped.map(|step| step.keyword);
+        (regrouped, focused_text(h).0, text_rows(h, shown))
+    };
+    let preview = read(&mut h);
+    run_query(&mut h, editor, counted);
+    let result = read(&mut h);
+
+    let text = preview.1.clone();
+    assert_eq!(
+        [preview, result],
+        [
+            (None, text.clone(), plain_rows(&text)),
+            (Some("group"), text.clone(), result_rows(&text, ["2", "1"])),
+        ],
+    );
+}
+
+/// The file's text waits whole behind a preview, with no line hidden, and the rows
+/// of a `flatten` that go into a file show no table.
+#[test]
+fn a_preview_leaves_the_text_behind_it_whole() {
+    let (mut h, editor, _) = reshaped_at_root(PAID);
+    let shapes = [PAID, PAID_OUT, "flatten items\ninto \"items.json\""].map(|query| {
+        run_query(&mut h, editor, query);
+        let flattened = hosted_table(&h, editor).flattened;
+        (shows_ranges(&mut h, editor), flattened, results_held(&h))
+    });
+
+    let previewed = (false, false, 1);
+    assert_eq!(shapes, [(true, false, 0), previewed, previewed]);
+}
+
+/// The query stays over a CSV preview and takes the keys back from it, though the
+/// pane of a CSV file hosts none.
+#[test]
+fn a_csv_preview_keeps_its_query_editor() {
+    let (mut h, editor, _) = reshaped_at_root(&paid_into("paid.csv"));
+    let preview = focused_editor(&h);
+    text_rows(&mut h, preview);
+    let editors = &h.stoat.active_workspace().editors;
+    let headed = editors[preview].query_head.is_some();
+
+    let focus = ["Tab", "space T q"].map(|keys| {
+        h.type_keys(keys);
+        hosted_table(&h, editor).focus
+    });
+    assert_eq!(
+        (headed, focus),
+        (true, [TableFocus::Grid, TableFocus::Query])
+    );
+}
+
+/// A view command over a CSV preview reads how the file under it shows. So a
+/// switch to Data View leaves the preview, and a switch to text shows the file
+/// until it is back in Data View.
+#[test]
+fn a_view_command_over_a_csv_preview_acts_on_the_file() {
+    let (mut h, editor, buffer) = reshaped_at_root(&paid_into("paid.csv"));
+    let commands: [&dyn Action; 3] = [&ShowDataView, &ShowText, &ToggleDataView];
+    let shown = commands.map(|command| {
+        action_handlers::dispatch(&mut h.stoat, command);
+        h.settle();
+        let shows_file = focused_view(&h) == View::Editor(editor);
+        let buffers = &h.stoat.active_workspace().buffers;
+        (shows_file, buffers.presentation(buffer), results_held(&h))
+    });
+
+    assert_eq!(
+        shown,
+        [
+            (false, None, 1),
+            (true, Some(Presentation::Text), 0),
+            (false, Some(Presentation::DataView), 1),
+        ],
+    );
+}
+
+/// A preview belongs to its query, so an edit typed into its text is taken back
+/// and leaves no unsaved buffer. The cursor keeps its line.
+#[test]
+fn an_edit_of_a_preview_is_taken_back() {
+    let (mut h, ..) = reshaped_at_root(PAID_OUT);
+    h.type_keys("Tab j j j");
+    let shown = ["x", "i { Escape", "% d"].map(|keys| {
+        h.type_keys(keys);
+        h.settle();
+        let unsaved = h.stoat.active_workspace().buffers.dirty_buffers().len();
+        let (text, _, cursor) = focused_text(&mut h);
+        (text, cursor.row, unsaved)
+    });
+
+    let kept = |row| (PAID_TEXT.to_string(), row, 0);
+    assert_eq!(shown, [kept(3), kept(3), kept(0)]);
+}
+
+/// The cursor of a preview keeps its line and its column in the text of the next
+/// run, on the last line at most, also where that text is one record's line. It
+/// stays at the start after a text of no record.
+#[test]
+fn another_preview_keeps_the_place_of_the_cursor() {
+    let ids = |kept: usize| format!("take {kept}\nselect {{order_id}}\ninto \"ids.ndjson\"");
+    let (mut h, editor, _) = reshaped_at_root(&ids(3));
+    h.type_keys("Tab j j 5 l");
+    let places = [2, 1, 0, 3].map(|kept| {
+        run_query(&mut h, editor, &ids(kept));
+        focused_text(&mut h).2
+    });
+
+    assert_eq!(
+        places,
+        [(1, 5), (0, 5), (0, 0), (0, 0)].map(|(row, column)| Point::new(row, column)),
+    );
+}
+
+/// A preview that is to take the place of a result waits while a selection or an
+/// insert session holds the keys of the result, so none of them lands on it.
+#[test]
+fn a_preview_waits_until_the_keys_of_a_result_rest() {
+    for keys in ["v", "i x"] {
+        let (mut h, editor, _) = reshaped_at_root(BY_TIER);
+        let result = focused_view(&h);
+        h.type_keys("Tab");
+        hold_a_run(&mut h, editor, PAID_OUT);
+        h.type_keys(keys);
+        h.run_held_blocking();
+        h.settle();
+        let waits = (focused_view(&h) == result, focused_text(&mut h).0);
+        h.type_keys("Escape");
+        h.settle();
+
+        assert_eq!(
+            (waits, focused_text(&mut h)),
+            (
+                (true, TIERS.to_string()),
+                previewed(PAID_TEXT, DataFormat::Json, [0, 0])
+            ),
+            "{keys:?} should hold the preview back until Escape",
+        );
+    }
+}
+
+/// A value deep in a line of a preview notes no path, since the pane goes by the
+/// name of the file that the query reads. The path a copy takes is the one in the
+/// text that shows.
+#[test]
+fn a_preview_notes_no_path_at_its_cursor() {
+    let (mut h, ..) = reshaped_at_root("take 1\nselect {items}\ninto \"one.json\"");
+    let preview = focused_editor(&h);
+    h.type_keys("Tab");
+    let text = focused_text(&mut h).0;
+    put_cursor(
+        &mut h,
+        text.find("\"tee\"").expect("a value three levels deep"),
+    );
+    h.settle();
+
+    let path = structured::cursor_path(h.stoat.active_workspace(), preview);
+    assert_eq!(
+        (path.as_deref(), text_rows(&mut h, preview)),
+        (Some("$[0].items[1].sku"), plain_rows(&text)),
+    );
+}
+
+/// A close in a preview closes the file that the query reads, as a close over the
+/// file's own text does.
+#[test]
+fn a_close_in_a_preview_closes_its_file() {
+    let (mut h, ..) = reshaped_at_root(PAID_OUT);
+    h.type_keys("Tab");
+    run_command(&mut h, "buffer-close");
+    h.settle();
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (ws.tables.len(), results_held(&h), ws.buffers.open_paths()),
+        (0, 0, Vec::new())
+    );
+}
+
+/// The file whose preview has the keys is the focused one to a close of the
+/// others, so it stays open with its query.
+#[test]
+fn a_close_of_the_other_buffers_in_a_preview_keeps_its_file() {
+    let (mut h, _, file) = reshaped_at_root(PAID_OUT);
+    h.type_keys("Tab");
+    let preview = focused_view(&h);
+    run_command(&mut h, "buffer-close-others");
+    h.settle();
+
+    let open = h.stoat.active_workspace().buffers.get(file).is_some();
+    assert_eq!((open, focused_view(&h)), (true, preview));
+}
+
+/// A session saves nothing of a preview, also while an edit of its text waits for
+/// the pump that takes it back.
+#[test]
+fn a_session_saves_nothing_of_a_preview() {
+    let (h, editor, file) = reshaped_at_root(PAID_OUT);
+    edit_file(&h, result_buffer(&h, editor), 0..1, "");
+    let saved = h.stoat.active_workspace().to_state().buffers.entries;
+
+    let buffers: BTreeSet<_> = saved.iter().map(|entry| entry.id).collect();
+    let query = hosted_table(&h, editor).query_buffer;
+    assert_eq!(buffers, BTreeSet::from([file, query]));
 }
 
 /// Records that share a line leave the text whole and mark the table flat,
@@ -5374,11 +5727,25 @@ fn reshaped(query: &str) -> (TestHarness, EditorId, BufferId) {
 /// lines of an order, numbered from 1, once the query's run has landed.
 pub(crate) fn reshaped_over(file: &str, query: &str) -> (TestHarness, EditorId, BufferId) {
     let (mut h, editor, buffer) = hosted_over("orders.json", file, query);
+    run_in_a_wide_window(&mut h);
+    (h, editor, buffer)
+}
+
+/// [`reshaped`] in a workspace rooted at its file's folder, which the file of an
+/// `into` goes to.
+pub(crate) fn reshaped_at_root(query: &str) -> (TestHarness, EditorId, BufferId) {
+    let (mut h, editor, buffer) = rooted_query(query);
+    run_in_a_wide_window(&mut h);
+    (h, editor, buffer)
+}
+
+/// Lands the hosted query's run in a window wide enough for the lines of an order,
+/// numbered from 1.
+fn run_in_a_wide_window(h: &mut TestHarness) {
     h.resize(160, 30);
     h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
     h.advance_clock(table::TABLE_RUN_DEBOUNCE);
     h.settle();
-    (h, editor, buffer)
 }
 
 /// A [`value_menu_over`] of [`ORDERS_JSON`].

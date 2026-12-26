@@ -614,6 +614,15 @@ fn the_cursor_line_of_a_json_file_fills_in_the_data_color() {
     assert_eq!(cursor_row(&h), filled(&h, 'd'), "Text");
 }
 
+/// The CSV text that a query's `into` would write fills its cursor line in the
+/// data color, as the pane of the file it stands in does.
+#[test]
+fn the_cursor_line_of_a_csv_preview_fills_in_the_data_color() {
+    let h = hosted_in_cells(80, "select {order_id}\ninto \"ids.csv\"");
+
+    assert_eq!(cursor_row(&h), filled(&h, 'd'));
+}
+
 /// A file that is not data fills its cursor line in the plain fill.
 #[test]
 fn a_rust_file_keeps_the_plain_cursor_line() {
@@ -1512,6 +1521,46 @@ fn a_written_line_marks_plus_in_the_mark_lane() {
     );
 }
 
+/// The ids and the statuses of the paid orders, written into a file.
+const PAID_OUT: &str = "filter status == \"paid\"\nselect {order_id, status}\ninto \"paid.json\"";
+
+/// Every line of the text that an `into` would write sets the `+` of a line that a
+/// `set` would write, as the JsonQueryInto board draws it, since none of them
+/// stands in a file yet. The blank rows after the text carry no mark.
+#[test]
+fn every_line_of_an_into_preview_marks_plus() {
+    let h = hosted_in_pixels(PAID_OUT);
+    let plus = vec![(0..16, "+".to_string(), SET_CHIP[1])];
+
+    assert_eq!(
+        [0, 1, 2, 3, 4].map(|row| mark_lane(&h, row)),
+        [plus.clone(), plus.clone(), plus.clone(), plus, vec![]],
+    );
+}
+
+/// The marks of a preview stand on each line of the text of the next run, and on
+/// each line of a text that an edit was taken back from.
+#[test]
+fn the_marks_of_a_preview_follow_its_text() {
+    let mut h = hosted_in_pixels(PAID_OUT);
+    let marked = |h: &TestHarness| -> Vec<bool> {
+        (0..5).map(|row| !mark_lane(h, row).is_empty()).collect()
+    };
+    h.type_keys("% d");
+    h.settle();
+    h.snapshot();
+    let edited = marked(&h);
+    host_query(&mut h, &PAID_OUT.replace("into", "take 1\ninto"));
+
+    assert_eq!(
+        [edited, marked(&h)],
+        [
+            [true, true, true, true, false],
+            [true, true, true, false, false]
+        ],
+    );
+}
+
 /// A line that a sort wrote and that a `set` would write sets the `+` of the
 /// write, since the query's marks join its row after the sort's. The sort's
 /// other line keeps its arrow.
@@ -2378,6 +2427,35 @@ fn the_result_status_row_names_the_source_file() {
     let words: Vec<&str> = name[1..].iter().map(|(word, _)| word.as_str()).collect();
     assert_eq!(words, ["orders", ".json"]);
     assert_eq!(status_row_runs(&result)[3..], [name, &tail[..]].concat());
+}
+
+/// The status row over the text that a query's `into` would write names the file
+/// the query reads. It shows no path beside the position, since the values of that
+/// text stand at no path of the file.
+#[test]
+fn the_preview_status_row_names_the_source_file() {
+    let file = status_row_runs(&in_pixels(120, "orders.json", ORDERS_JSON.as_bytes()));
+    let name = &file[3..6];
+    let path = |runs: &[(String, [u8; 3])]| runs.iter().any(|(text, _)| text.starts_with('$'));
+
+    let read = ["paid.json", "paid.csv"].map(|target| {
+        let h = hosted_in_pixels(&PAID_OUT.replace("paid.json", target));
+        let runs = status_row_runs(&h);
+        let named = runs.windows(name.len()).any(|runs| runs == name);
+        (
+            named,
+            path(&runs),
+            runs.last().map(|(text, _)| text.clone()),
+        )
+    });
+
+    assert_eq!(
+        (path(&file), read),
+        (
+            true,
+            [(); 2].map(|()| (true, false, Some("1:1".to_string()))),
+        ),
+    );
 }
 
 /// The status row over a query's result marks the unsaved edits of the file that

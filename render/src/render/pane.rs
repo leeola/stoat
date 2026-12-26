@@ -208,11 +208,17 @@ pub(crate) fn render_pane(
                 .get(*editor_id)
                 .and_then(|editor| data_strip::model(editor, buffers, frame.data_view_open));
             // A query hosted over Structured Text draws its head there in
-            // place of the strip. The query's editor shares the map the text's
-            // editor stays borrowed from for the rest of the paint, so the
-            // head paints first.
+            // place of the strip. The text its `into` would write has the head
+            // too, also as CSV, which has no strip. The query's editor shares the
+            // map the text's editor stays borrowed from for the rest of the paint,
+            // so the head paints first.
+            let output = editors
+                .get(*editor_id)
+                .and_then(|editor| buffers.read_only(editor.buffer_id))
+                .is_some_and(|kind| matches!(kind, ReadOnly::Output(_)));
             let hosted = match &model {
                 Some(StripModel::Structured(_)) => table::hosted_head(tables, buffers, *editor_id),
+                _ if output => table::hosted_head(tables, buffers, *editor_id),
                 _ => None,
             };
             let head = hosted.and_then(|id| {
@@ -325,7 +331,7 @@ pub(crate) fn render_pane(
                 editor.foot_list_rows = tray.as_ref().map_or(0, |(_, layout)| {
                     u16::try_from(layout.commits.len()).unwrap_or(u16::MAX)
                 });
-                editor.data_chrome = model.is_some();
+                editor.data_chrome = model.is_some() || hosted.is_some();
                 let strip = model.filter(|_| head.is_none()).and_then(|model| {
                     let metrics = data_strip::metrics(theme, scene);
                     let head = head_reserve(data_strip::HEAD_PX, metrics);
@@ -1359,6 +1365,7 @@ fn render_read_only_frame(
         ReadOnly::Permission => "read only \u{b7} no write access",
         ReadOnly::Revision => "read only \u{b7} revision",
         ReadOnly::Derived => "read only \u{b7} derived",
+        ReadOnly::Output(_) => "read only \u{b7} preview",
     };
     let spec = LabeledRing {
         style: BorderStyle::Dashed,
@@ -4582,8 +4589,8 @@ fn push_left(left: &mut Vec<StatusSeg>, cursor: &mut u16, end_x: u16, text: Stri
 /// The muted segment the status row names a read-only buffer's kind in, or
 /// `None` for a buffer that writes back.
 ///
-/// The result of a query has no segment either, since the row counts its groups
-/// or its records in words of their own.
+/// A text that a query gives has no segment either, since the row counts the
+/// query's groups or its records in words of their own.
 ///
 /// A compressed buffer reads the file's size on disk and its text's size,
 /// `disk_len` and `text_len` in bytes. A buffer a state file restored without
@@ -4607,7 +4614,7 @@ fn read_only_note(
         },
         ReadOnly::Permission => " read only ".to_owned(),
         ReadOnly::Revision => format!(" at {} ", revision?),
-        ReadOnly::Derived => return None,
+        ReadOnly::Derived | ReadOnly::Output(_) => return None,
     })
 }
 
@@ -5250,9 +5257,9 @@ fn pane_status_info(
 /// and a table with no rows has neither. The selections of the text do not
 /// count there.
 ///
-/// Where the query's result shows in place of the text, the name and the
-/// unsaved mark are those of the text's file. The path is absent there, since
-/// the values of the result stand at no path of that file.
+/// Where the query's result or the text its `into` would write shows in place of
+/// the file's, the name and the unsaved mark are those of the file. The path is
+/// absent there, since the values shown stand at no path of that file.
 fn editor_status_info(
     editor_id: EditorId,
     workspace_root: &Path,
@@ -5271,7 +5278,7 @@ fn editor_status_info(
     let read_only = buffers.read_only(buffer_id);
     let hosted = table::hosted_head(tables, buffers, editor_id).map(|id| &tables[id]);
     let origin = hosted
-        .filter(|_| read_only == Some(ReadOnly::Derived))
+        .filter(|_| read_only.is_some_and(ReadOnly::is_query_text))
         .and_then(|table| table.source.buffer());
     let path = buffers
         .path_for(buffer_id)
@@ -5336,7 +5343,6 @@ fn editor_status_info(
             editor
                 .data_path
                 .as_ref()
-                .filter(|_| read_only != Some(ReadOnly::Derived))
                 .map(|(_, _, path, _)| path.clone()),
             Some((
                 editor.selections.primary_index() + 1,
@@ -5718,6 +5724,7 @@ mod tests {
         buffer::{BufferId, TextBuffer},
         buffer_registry::ReadOnly,
         conflict_session::{ConflictLabels, ConflictPosition},
+        data_view::DataFormat,
         diff_map::MarkKind,
         editor_state::EditorState,
         host::git::MergeState,
@@ -6582,8 +6589,8 @@ mod tests {
 
     /// A compressed buffer names both sizes, or the kind alone without the size
     /// on disk, and a buffer the process lacks write access to reads `read only`.
-    /// A revision buffer names its commit. A buffer that writes back and the
-    /// result of a query have no segment.
+    /// A revision buffer names its commit. A buffer that writes back and a text
+    /// that a query gives have no segment.
     #[test]
     fn the_read_only_note_names_the_kind_and_the_sizes() {
         assert_eq!(
@@ -6594,6 +6601,7 @@ mod tests {
                 read_only_note(Some(ReadOnly::Permission), None, 5, None),
                 read_only_note(Some(ReadOnly::Revision), None, 5, Some("a1b2c3d")),
                 read_only_note(Some(ReadOnly::Derived), None, 5, None),
+                read_only_note(Some(ReadOnly::Output(DataFormat::Csv)), None, 5, None),
             ],
             [
                 None,
@@ -6601,6 +6609,7 @@ mod tests {
                 Some(" gzip ".to_owned()),
                 Some(" read only ".to_owned()),
                 Some(" at a1b2c3d ".to_owned()),
+                None,
                 None,
             ],
         );

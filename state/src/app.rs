@@ -6284,9 +6284,9 @@ impl Stoat {
     /// cell edit or an applied query leaves its unsaved text. A close of a
     /// query's own text would leave its table with no query to read.
     ///
-    /// The result that a query shows in place of the file's text is a text with
-    /// no path too. The query means the file behind it, and the result answers
-    /// its own buffer while it has the keys itself.
+    /// The text that a query shows in place of the file's, its result or what its
+    /// `into` would write, has no path too. The query means the file behind it, and
+    /// that text answers its own buffer while it has the keys itself.
     ///
     /// A table over a database and a Run pane answer `None`, since neither
     /// shows a file's text. So does a paused reword, which takes the keys ahead

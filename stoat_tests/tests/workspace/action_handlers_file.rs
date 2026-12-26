@@ -897,6 +897,29 @@ fn a_save_of_a_result_says_it_is_a_query_result() {
     );
 }
 
+/// The text that a query's `into` would write is no file's text, so a save there
+/// writes nothing. It says what the text is, under the extension of its format.
+#[test]
+fn a_save_of_an_into_preview_says_it_is_a_preview() {
+    let extensions = ["json", "ndjson", "csv"];
+    let said = extensions.map(|extension| {
+        let query = format!("select {{order_id}}\ninto \"ids.{extension}\"");
+        let (mut h, ..) = table::reshaped_at_root(&query);
+        h.type_keys("Tab");
+        table::run_command(&mut h, "w");
+
+        let mut written = h.fake_fs().ops();
+        written.retain(|op| matches!(op, FakeFsOp::Write { .. } | FakeFsOp::WriteAtomic { .. }));
+        (h.stoat.pending_message.take(), written)
+    });
+
+    let refusal = |extension| format!("output.{extension} is read only: the preview of an into");
+    assert_eq!(
+        said,
+        extensions.map(|extension| (Some(refusal(extension)), vec![])),
+    );
+}
+
 /// The force overrides the disk guard alone, so `:w!` still refuses a file
 /// the process lacks write access to.
 #[test]

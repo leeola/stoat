@@ -472,10 +472,11 @@ impl Workspace {
         let buffers = {
             let held: HashSet<BufferId> =
                 editors.iter().map(|(_, editor)| editor.buffer_id).collect();
-            // An edit typed into a result leaves its buffer dirty until the next
-            // pump takes the edit back.
+            // An edit typed into a text that a query gives leaves its buffer dirty
+            // until the next pump takes the edit back.
             let unsaved = |id, buffer: &TextBuffer| {
-                buffer.dirty && self.buffers.read_only(id) != Some(ReadOnly::Derived)
+                let kind = self.buffers.read_only(id);
+                buffer.dirty && !kind.is_some_and(ReadOnly::is_query_text)
             };
             self.buffers
                 .snapshot_retaining(|id, buffer| held.contains(&id) || unsaved(id, buffer))

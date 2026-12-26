@@ -73,7 +73,8 @@ pub enum SignKind {
     /// A line whose text a sort wrote.
     #[default]
     Moved,
-    /// A line whose text a `set` would write once its preview applies.
+    /// A line whose text a `set` or an `into` a file would write once its preview
+    /// applies.
     Written,
 }
 

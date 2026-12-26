@@ -68,12 +68,14 @@ pub(in crate::action_handlers) fn into_records(stoat: &mut Stoat) -> UpdateEffec
 /// table `from`'s result, with what the table of that query holds of the drill.
 ///
 /// An `Err` is the status that says why the cursor's line has no such query. A
-/// table that shows no result answers `None`.
+/// table that shows no result answers `None`, and so does one that shows what an
+/// `into` would write.
 fn drill_at_cursor(
     ws: &mut Workspace,
     from: TableId,
 ) -> Option<Result<(String, Drilled), &'static str>> {
     let result = ws.tables.get(from)?.derived.as_ref()?;
+    let regrouped = result.regrouped?;
     let editor = ws.editors.get_mut(result.editor)?;
 
     // The bracket that opens the array is on line 0, so the line of a record is
@@ -86,10 +88,10 @@ fn drill_at_cursor(
         return Some(Err(NO_FILTER));
     };
 
-    let query = drill::back(&result.query, result.regrouped.step, &behind.keys);
+    let query = drill::back(&result.query, regrouped.step, &behind.keys);
     let drilled = Drilled {
         record,
-        keyword: result.regrouped.keyword,
+        keyword: regrouped.keyword,
         from,
     };
     // A query that opens on the regrouping step has no text before the first

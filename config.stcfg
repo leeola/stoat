@@ -963,7 +963,8 @@ on init {
 #   tabular        the focused file has a data extension (csv, tsv, json,
 #                  jsonc, json5, ndjson, jsonl, ron, yaml, yml), which a
 #                  query hosted over the file's text reads too while it has
-#                  the keys. The result of such a query reads as a data file
+#                  the keys. The result of such a query reads as a data file,
+#                  and so does the text that its into would write
 #   table_focus    the part of the focused table view that takes the keys,
 #                  grid, query, menu, cell, or catalog, absent with no table
 #                  focused. Over a structured text pane that hosts a query it

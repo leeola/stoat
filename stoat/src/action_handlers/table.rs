@@ -8,7 +8,7 @@ use crate::{
         data_diff, pane,
     },
     app::{Stoat, UpdateEffect},
-    data_view::{DataKind, Presentation},
+    data_view::{self, DataFormat, DataKind, Presentation},
     data_yaml,
     editor_state::EditorId,
     input_view::{InputView, SubmitTarget},
@@ -163,8 +163,9 @@ pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
 ///
 /// A query hosted behind the focused text gives the keys back to the text
 /// first, so the switch reads the file rather than the query. A switch that
-/// changes the presentation takes the query's result out of the pane too, and
-/// the result shows again once the file is back in Data View.
+/// changes the presentation takes the query's result, or what its `into` would
+/// write, out of the pane too, which shows again once the file is back in Data
+/// View.
 ///
 /// The text that takes the place of a table has its cursor on the value under
 /// the grid's cursor, whether the table was a view of its own or the rows of a
@@ -177,7 +178,7 @@ pub(super) fn set_presentation(stoat: &mut Stoat, to: Option<Presentation>) -> U
         return UpdateEffect::Redraw;
     }
     leave_query(stoat);
-    let Some((format, shown)) = stoat.focused_presentation() else {
+    let Some((format, shown)) = file_presentation(stoat) else {
         stoat.set_status(NO_DATA_VIEW);
         return UpdateEffect::Redraw;
     };
@@ -201,6 +202,23 @@ pub(super) fn set_presentation(stoat: &mut Stoat, to: Option<Presentation>) -> U
     table::sync_data_views(stoat);
     stoat.set_focused_mode("normal".to_string());
     UpdateEffect::Redraw
+}
+
+/// The data format of the file that the focused pane is about and how that file
+/// shows, or `None` when the pane shows no data file.
+///
+/// The CSV text that a query's `into` would write has no format of its own, as
+/// [`BufferRegistry::data_name`] tells, so the file that the query reads answers
+/// for the pane.
+///
+/// [`BufferRegistry::data_name`]: crate::buffer_registry::BufferRegistry::data_name
+fn file_presentation(stoat: &Stoat) -> Option<(DataFormat, Presentation)> {
+    stoat.focused_presentation().or_else(|| {
+        let ws = stoat.active_workspace();
+        let table = &ws.tables[table::query_table_id(ws)?];
+        let open = &stoat.settings.data_view_open;
+        data_view::presented(&ws.buffers, open, table.source.buffer()?)
+    })
 }
 
 /// Move the focused grid's or data diff's cursor `rows` rows and `columns`
@@ -268,7 +286,7 @@ pub(crate) fn focus_query(stoat: &mut Stoat) -> UpdateEffect {
     }
 
     leave_query(stoat);
-    let structured = stoat.focused_presentation().is_some_and(|(format, shown)| {
+    let structured = file_presentation(stoat).is_some_and(|(format, shown)| {
         format.kind() == DataKind::StructuredText && shown == Presentation::DataView
     });
     let executor = stoat.executor.clone();
@@ -328,12 +346,12 @@ pub(crate) fn leave_query(stoat: &mut Stoat) -> bool {
     table::leave_query(ws, pane)
 }
 
-/// Put the file's text in the focused split pane in place of its query's result,
-/// as [`derived::show_source`] does.
+/// Put the file's text in the focused split pane in place of its query's result
+/// or of what the query's `into` would write, as [`derived::show_source`] does.
 ///
-/// A result has no file and goes with the query's table, so a view switch calls
-/// this before it takes the pane's editor. The next [`table::pump_tables`] shows
-/// the result again when the pane still shows the file's Structured Text.
+/// Either has no file and goes with the query's table, so a view switch calls this
+/// before it takes the pane's editor. The next [`table::pump_tables`] shows it
+/// again when the pane still shows the file's Structured Text.
 fn leave_result(stoat: &mut Stoat) {
     let ws = stoat.active_workspace_mut();
     if let Some(id) = table::query_table_id(ws) {

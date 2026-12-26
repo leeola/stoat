@@ -1,6 +1,6 @@
 use crate::{
     buffer::{BufferHistory, BufferId, SharedBuffer, TextBuffer},
-    data_view::Presentation,
+    data_view::{DataFormat, Presentation},
     display_map::{BufferSemanticTokens, HighlightStyleInterner, SemanticTokenSpans},
     lsp::LspSymbolKind,
     workspace::WorkspaceId,
@@ -115,6 +115,21 @@ pub enum ReadOnly {
     /// The text is the result of a query over a data file, which the hosted
     /// table writes. The buffer has no path, so no save writes it.
     Derived,
+    /// The text is what a query's `into` would write to a file of this format.
+    /// The hosted table writes the buffer, which has no path, so no save writes
+    /// it.
+    Output(DataFormat),
+}
+
+impl ReadOnly {
+    /// Whether the text is one that a hosted query gives in place of its file's,
+    /// its result or what its `into` would write.
+    ///
+    /// The text stands in the pane of that file. So a command on the pane's file
+    /// means the file the query reads, and not this buffer.
+    pub fn is_query_text(self) -> bool {
+        matches!(self, ReadOnly::Derived | ReadOnly::Output(_))
+    }
 }
 
 /// The file and the commit whose text a revision buffer holds.
@@ -553,18 +568,28 @@ impl BufferRegistry {
     /// file name the text shows under.
     ///
     /// It is the buffer's own path, or [`RESULT_NAME`] for the result of a
-    /// query, which has no file. Any other buffer with no path answers `None`,
-    /// and so does an unknown id.
+    /// query, which has no file. The JSON or NDJSON text that a query's `into`
+    /// would write answers `output.json` or `output.ndjson`. Any other buffer
+    /// with no path answers `None`, and so does an unknown id.
+    ///
+    /// The CSV text of an `into` answers `None` too. A pane shows a CSV file as a
+    /// table, which reads its rows from a file, so that text shows as plain text.
     ///
     /// A reader of the format or of the shown name calls this. A reader of the
     /// disk calls [`Self::path_for`], since no file stands behind a result.
     pub fn data_name(&self, id: BufferId) -> Option<&Path> {
         let entry = self.buffers.get(&id)?;
-        let derived = entry.read_only == Some(ReadOnly::Derived);
-        entry
-            .path
-            .as_deref()
-            .or_else(|| derived.then(|| Path::new(RESULT_NAME)))
+        if let Some(path) = &entry.path {
+            return Some(path);
+        }
+
+        let name = match entry.read_only? {
+            ReadOnly::Derived => RESULT_NAME,
+            ReadOnly::Output(DataFormat::Json) => "output.json",
+            ReadOnly::Output(DataFormat::Ndjson) => "output.ndjson",
+            _ => return None,
+        };
+        Some(Path::new(name))
     }
 
     /// Record how the reader chose to show `id`, or `None` to forget the
@@ -1628,23 +1653,37 @@ mod tests {
         );
     }
 
-    /// A file's buffer goes by its path and a query's result by the name it reads
-    /// as. A scratch buffer has no name.
+    /// A file's buffer goes by its path, and a text that a query gives by the name
+    /// it reads as. A scratch buffer has no name, and neither has a CSV text of a
+    /// query, which would show as a table under one.
     #[test]
-    fn data_name_reads_a_path_or_the_result_name() {
+    fn data_name_reads_a_path_or_the_name_of_a_query_text() {
         let mut reg = BufferRegistry::new();
         let (file, _) = reg.open(Path::new("/orders.json"), "[]");
-        let (result, _) = reg.new_scratch();
-        reg.set_read_only(result, Some(ReadOnly::Derived));
-        let (scratch, _) = reg.new_scratch();
+        let named = [
+            None,
+            Some(ReadOnly::Derived),
+            Some(ReadOnly::Output(DataFormat::Json)),
+            Some(ReadOnly::Output(DataFormat::Ndjson)),
+            Some(ReadOnly::Output(DataFormat::Csv)),
+        ]
+        .map(|kind| {
+            let (id, _) = reg.new_scratch();
+            reg.set_read_only(id, kind);
+            reg.data_name(id).map(Path::to_path_buf)
+        });
 
+        assert_eq!(reg.data_name(file), Some(Path::new("/orders.json")));
         assert_eq!(
-            [file, result, scratch].map(|id| reg.data_name(id)),
+            named,
             [
-                Some(Path::new("/orders.json")),
-                Some(Path::new("result.json")),
+                None,
+                Some("result.json"),
+                Some("output.json"),
+                Some("output.ndjson"),
                 None
-            ],
+            ]
+            .map(|name| name.map(PathBuf::from)),
         );
     }
 

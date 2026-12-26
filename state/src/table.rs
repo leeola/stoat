@@ -1114,6 +1114,9 @@ pub struct QueryFacts {
     /// record whose values all read as the `set` gives them counts there, though
     /// no write changes it.
     pub written: Option<u64>,
+    /// The records an `into` a file would write, or `None` for a run with no
+    /// such step.
+    pub into: Option<usize>,
 }
 
 /// The last `distinct`, `group`, `aggregate`, or `join` among a query's own
@@ -1231,6 +1234,7 @@ impl CellRefusal {
             CellRefusal::ReadOnly(ReadOnly::Permission) => "read only: no write access",
             CellRefusal::ReadOnly(ReadOnly::Revision) => "read only: revision",
             CellRefusal::ReadOnly(ReadOnly::Derived) => "read only: query result",
+            CellRefusal::ReadOnly(ReadOnly::Output(_)) => "read only: into preview",
             CellRefusal::Structured(SourceFormat::Ron) => "read only: ron file",
             CellRefusal::Structured(SourceFormat::Yaml) => "read only: yaml file",
             CellRefusal::Structured(_) => "read only: json file",
@@ -1625,7 +1629,8 @@ pub struct TableState {
     /// keys in between.
     follow: Option<usize>,
     /// The version of the query's text at the last jump into the file, whose
-    /// text shows in place of the query's result while the query stays as it is.
+    /// text shows in place of what [`Self::derived`] holds while the query stays as
+    /// it is.
     ///
     /// [`enter_text`] sets it, and [`derived::sync`] takes it once the query has
     /// the keys.
@@ -1697,14 +1702,16 @@ pub struct TableState {
     /// shows whole, as the head's chip row says.
     pub flat: bool,
     /// Whether the pane that hosts the query shows the last run's rows as a table
-    /// in place of the text, as it does for a `flatten` that no `set` follows.
+    /// in place of the text, as it does for a `flatten` that neither a `set` nor
+    /// an `into` a file follows.
     pub flattened: bool,
-    /// The result that the pane which hosts the query shows in place of the text,
-    /// or `None` while it shows the text.
+    /// The result or the output of the query that the pane which hosts it shows in
+    /// place of the text, or `None` while it shows the text.
     ///
-    /// Only a query whose own steps regroup the records has one, which
-    /// [`QueryFacts::derived`] tells. The table owns the result's editor and
-    /// buffer, so a close of the table disposes them.
+    /// A query has a result to show when its own steps regroup the records, which
+    /// [`QueryFacts::derived`] tells, and an output when it ends in an `into` a
+    /// file, which [`QueryFacts::into`] tells. The table owns the editor and the
+    /// buffer that show it, so a close of the table disposes them.
     pub derived: Option<ResultPane>,
     /// The record of another query's result whose source records this table's
     /// query keeps, or `None` for a table that no drill opened.
@@ -1726,13 +1733,13 @@ pub struct TableState {
     /// The frame the grid draws in, by whether the last planned run's rows
     /// each map to one record of the source.
     pub frame: FrameKind,
-    /// The text of the last planned run's query and the last of its own steps
-    /// that makes rows out of many records, or `None` for a query with no such
-    /// step.
+    /// The text of the last planned run's query, with the last of its own steps
+    /// that makes rows out of many records, or `None` before the first plan.
     ///
-    /// The query's buffer can hold another text, since the reader can type on
-    /// while the run is out.
-    regrouped: Option<(Arc<str>, Regrouped)>,
+    /// A query with no such step has `None` in the place of the step. The query's
+    /// buffer can hold another text, since the reader can type on while the run
+    /// is out.
+    planned: Option<(Arc<str>, Option<Regrouped>)>,
     /// Whether the steps of the last planned run's query read a relation's scan,
     /// so that [`Summary::scanned`] counts the records which reach the first.
     ///
@@ -1908,7 +1915,7 @@ impl TableState {
             diagnostics: DiagnosticSet::default(),
             resolved: Vec::new(),
             frame,
-            regrouped: None,
+            planned: None,
             scans: false,
             layout,
             tree: Vec::new(),
@@ -3491,6 +3498,7 @@ impl TableState {
             TableMsg::Planned {
                 resolved,
                 keeps_provenance,
+                query,
                 regrouped,
                 scans,
             } => {
@@ -3499,7 +3507,7 @@ impl TableState {
                     true => self.source.own_frame(),
                     false => FrameKind::Query,
                 };
-                self.regrouped = regrouped;
+                self.planned = Some((query, regrouped));
                 self.scans = scans;
             },
             TableMsg::Refused(diagnostics) => self.refuse_all(query, diagnostics),
@@ -3746,12 +3754,13 @@ impl TableState {
                 .write
                 .as_ref()
                 .map(|write| hosted::holders(write, doc)),
+            into: summary.output.as_ref().map(|output| output.records.len()),
         })
     }
 
     /// The [`QueryFacts::derived`] of the run that ended in `summary`.
     fn derived_facts(&self, summary: &Summary) -> Option<DerivedFacts> {
-        let &(_, Regrouped { step, keyword }) = self.regrouped.as_ref()?;
+        let Regrouped { step, keyword } = self.planned.as_ref()?.1?;
         let from = match step.checked_sub(1) {
             Some(before) => summary.step_counts.get(before).copied().flatten(),
             None => self.scans.then_some(summary.scanned),
@@ -4291,12 +4300,14 @@ enum TableMsg {
     /// It holds what each name or path the sources wrote became, and whether
     /// each row maps to one record of the source.
     ///
-    /// The last two are the [`TableState::regrouped`] and the
-    /// [`TableState::scans`] of the run.
+    /// The query's text and the step that regroups are the
+    /// [`TableState::planned`] of the run, and the last is its
+    /// [`TableState::scans`].
     Planned {
         resolved: Vec<(String, String)>,
         keeps_provenance: bool,
-        regrouped: Option<(Arc<str>, Regrouped)>,
+        query: Arc<str>,
+        regrouped: Option<Regrouped>,
         scans: bool,
     },
     /// Why the text or the query cannot run.
@@ -4485,9 +4496,8 @@ impl Job {
         let planned = TableMsg::Planned {
             resolved: plan.resolved.clone(),
             keeps_provenance: plan.keeps_provenance(),
-            regrouped: plan
-                .regrouped()
-                .map(|regrouped| (Arc::from(query.as_str()), regrouped)),
+            query: Arc::from(query.as_str()),
+            regrouped: plan.regrouped(),
             scans: matches!(
                 &plan.source,
                 PlanSource::Relation(relation) if relation.sql().is_none()
@@ -5342,7 +5352,7 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
 /// that the query's last run over that text kept, in the run's order, with a
 /// row that counts each run of lines it hides. A run that regrouped the records
 /// has no such lines, so its rows show in the text's place, as [`derived`]
-/// describes.
+/// describes, and so does the text that an `into` a file would write.
 ///
 /// A cell editor lives only while its table gives it the keys. A press on the
 /// table or a palette action can give them to another part, and the editor of
@@ -5351,8 +5361,8 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
 /// Answers whether a write or a walk landed, a pane changed its view, a table
 /// closed, a cell editor closed, a query was read, a run started, a message
 /// came in, a seek moved a cursor, or a hosted query's text changed shape or
-/// gave its place to a result, so a caller that drives the pumps to rest stops
-/// once nothing moves.
+/// gave its place to a result or an output, so a caller that drives the pumps to
+/// rest stops once nothing moves.
 ///
 /// See also:
 /// - [`write::apply`] and [`export::apply`], whose writes land here before any run starts.
@@ -6354,8 +6364,8 @@ pub fn head_height(lines: u32, noted: bool) -> u16 {
 /// The parked table of a JSON, NDJSON, RON, or YAML file that waits behind
 /// `editor`, among `tables`, which [`hosted`] and [`hosted_head`] answer from.
 ///
-/// It waits behind the file's editor, and behind the editor that shows its
-/// query's result in place of the file's.
+/// It waits behind the file's editor, and behind the editor that shows what its
+/// query gives in place of the file's text.
 fn hosted_among(tables: &SlotMap<TableId, TableState>, editor: EditorId) -> Option<TableId> {
     let covered = Some(View::Editor(editor));
     let shows_result = |table: &TableState| {
@@ -8157,6 +8167,7 @@ mod tests {
             edits: None,
             values: None,
             written: None,
+            into: None,
         };
         table.query_facts = Some((0, facts));
 

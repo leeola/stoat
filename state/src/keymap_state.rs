@@ -1,6 +1,7 @@
 use crate::{
     app::{ModalKind, Stoat},
     buffer::{BufferId, TextBufferSnapshot},
+    buffer_registry::ReadOnly,
     cursor_motion,
     data_view::DataFormat,
     diagnostics::DiagnosticSet,
@@ -9,7 +10,7 @@ use crate::{
     lsp::{LspSymbolKind, registry::LspRegistry},
     pane::{FocusTarget, View},
     rebase::RebasePause,
-    table::{self, GridSpot, TableFocus, TableLayout, TableState, derived},
+    table::{self, GridSpot, TableFocus, TableLayout, TableState},
     workspace::{self, Workspace},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -136,7 +137,8 @@ pub struct Flags {
     /// See [`TableState::derived`] and [`TableState::drilled`].
     ///
     /// A drill whose own query regroups the records shows a result, so it reads
-    /// `derived`.
+    /// `derived`. The text that a query's `into` would write is no result, so a
+    /// pane that shows it reads as one that shows the file's text.
     pub(crate) table_result: Option<&'static str>,
     /// The number of split panes in the active tab of [`Workspace::panes`].
     pub(crate) panes: u32,
@@ -771,11 +773,12 @@ fn table_result(ws: &Workspace) -> Option<&'static str> {
     let View::Editor(editor) = *focused_view(ws)? else {
         return None;
     };
-    if derived::result_of(ws, editor).is_some() {
+    let table = ws.tables.get(table::hosted(ws, editor)?)?;
+    let shown = table.derived.as_ref();
+    if shown.is_some_and(|result| result.editor == editor && result.regrouped.is_some()) {
         return Some("derived");
     }
 
-    let table = ws.tables.get(table::hosted(ws, editor)?)?;
     table.drilled.as_ref().map(|_| "drill")
 }
 
@@ -836,10 +839,13 @@ pub fn focus_flags(
     // says nothing about it.
     let blame = matches!(ws.focus, FocusTarget::SplitPane)
         && ws.panes.pane(ws.panes.focus()).blames(editor);
+    // The CSV text that a query's `into` would write has no name to read a format
+    // from, though the file it stands for is a data file.
     let tabular = ws
         .buffers
         .data_name(buffer_id)
         .is_some_and(|name| DataFormat::of(name).is_some())
+        || matches!(ws.buffers.read_only(buffer_id), Some(ReadOnly::Output(_)))
         || hosted_query_has_keys(ws);
     FocusFlags {
         lsp,

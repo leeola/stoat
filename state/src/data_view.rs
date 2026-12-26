@@ -15,7 +15,7 @@ use stoat_config::DataOpen;
 ///
 /// Two extensions read as one format where they spell the same grammar, so
 /// jsonl is [`DataFormat::Ndjson`] and yml is [`DataFormat::Yaml`].
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Serialize, Deserialize)]
 pub enum DataFormat {
     Csv,
     Tsv,
@@ -116,7 +116,7 @@ impl DataFormat {
 /// with no [`BufferRegistry::data_name`] and for a file that is not data.
 ///
 /// The result of a query has such a name but no file, so it presents as a JSON
-/// file does.
+/// file does. So does the JSON or NDJSON text that a query's `into` would write.
 ///
 /// A choice the reader made for the buffer wins. Without one, `open`, the
 /// `data_view.open.<ext>` setting, decides by the file's extension, and an

@@ -1210,15 +1210,15 @@ pub fn goto_last_accessed(stoat: &mut Stoat) -> UpdateEffect {
 ///
 /// The focused buffer is the one [`Stoat::focused_file_buffer`] answers, so a
 /// close over a grid or from a query closes the file they read, and the table
-/// goes with it. A close in the result that a query shows in place of its file's
-/// text closes that file.
+/// goes with it. A close in the text that a query shows in place of its file's
+/// closes that file.
 ///
 /// A pane that showed the buffer over a shell or an agent returns to it.
 /// Each other pane that showed the buffer returns to the buffer it showed most
 /// recently that is still open, and a latched diff pane re-enters the diff
 /// there. A pane that has shown nothing else still open gets a fresh scratch
 /// buffer, and so does an editor no pane of the active tab shows. Text, a grid,
-/// a data diff and the result of a query over the buffer all count as showing
+/// a data diff and a text that a query over the buffer gives all count as showing
 /// it.
 ///
 /// On the conflict view the focused buffer is the merged text. Its close ends
@@ -1226,8 +1226,8 @@ pub fn goto_last_accessed(stoat: &mut Stoat) -> UpdateEffect {
 ///
 /// Without `force`, refuses to close when the buffer is dirty, so unsaved
 /// edits are not silently lost. The status then names the buffer in the words
-/// of the `:q` refusal, and a query's result stays in its pane as it was. With
-/// `force` the edits go with the buffer.
+/// of the `:q` refusal, and a text that a query gives stays in its pane as it was.
+/// With `force` the edits go with the buffer.
 ///
 /// Session state keyed by the buffer goes with it, buffer-local marks
 /// included. Global marks stay. They hold a path and an offset rather
@@ -1324,8 +1324,8 @@ pub fn close_all_buffers(stoat: &mut Stoat, force: bool) -> UpdateEffect {
 /// Close every buffer that [`close_all_buffers`] closes but the focused one,
 /// which is the one that [`close_buffer`] closes.
 ///
-/// In a pane that shows the result of a query, that is the file the query reads.
-/// It stays open, and `force` leaves its unsaved edits alone.
+/// In a pane that shows a text that a query gives, that is the file the query
+/// reads. It stays open, and `force` leaves its unsaved edits alone.
 ///
 /// Without `force`, each clean buffer closes and each one with unsaved edits
 /// stays. The status then names the buffers that stay in the words of the
@@ -1384,13 +1384,14 @@ pub fn close_other_buffers(stoat: &mut Stoat, force: bool) -> UpdateEffect {
 
 /// The buffer that the close commands take as the focused one.
 ///
-/// It is the one [`Stoat::focused_file_buffer`] answers, unless that is the
-/// result of a query, which stands for the file the query reads. A close of the
-/// result alone would take nothing away, since the query shows it again.
+/// It is the one [`Stoat::focused_file_buffer`] answers, unless that is a text
+/// that a query gives, which stands for the file the query reads. A close of that
+/// text alone would take nothing away, since the query shows it again.
 fn close_subject(stoat: &Stoat) -> Option<BufferId> {
     let focused = stoat.focused_file_buffer()?;
     let ws = stoat.active_workspace();
-    if ws.buffers.read_only(focused) != Some(ReadOnly::Derived) {
+    let given = ws.buffers.read_only(focused);
+    if !given.is_some_and(ReadOnly::is_query_text) {
         return Some(focused);
     }
 
