@@ -113,6 +113,16 @@ const APPLY: [(&str, &str); 4] = [
     (" discard", scope::UI_TEXT_MUTED),
 ];
 
+/// The runs that close a hosted head's chip row over the preview of an `into` a
+/// file, each in its scope's foreground, which give the key that writes the file
+/// and the key that drops the `into`.
+const WRITE: [(&str, &str); 4] = [
+    ("Enter", scope::UI_DATA_STRIP_KEY),
+    (" write \u{b7} ", scope::UI_TEXT_MUTED),
+    ("Esc", scope::UI_DATA_STRIP_KEY),
+    (" discard", scope::UI_TEXT_MUTED),
+];
+
 /// The board px between the pieces of a hosted head chip row's right side.
 const END_GAP_PX: u16 = 6;
 
@@ -459,10 +469,10 @@ pub(crate) fn writable(table: &TableState, buffers: &BufferRegistry) -> bool {
 ///
 /// A run of a [`TableState::drilled`] table that regroups nothing counts its rows
 /// as records in `ui.text`, whatever its steps are. A muted word then says whether
-/// the text takes edits. The text of a `writable` file does, and what an `into`
-/// would write does not. A rule and [`BACK`] close the row with what the key goes
-/// back to, such as `412 records · editable │ Backspace back to groups`. Rows that
-/// share lines, or that are no records of the file, get no note of it there.
+/// the text takes edits, as that of a `writable` file does. A rule and [`BACK`]
+/// close the row with what the key goes back to, such as `412 records · editable │
+/// Backspace back to groups`. Rows that share lines, or that are no records of the
+/// file, get no note of it there.
 ///
 /// A run that ends in `set` reads the [`PREVIEW`] chip in the set chip's
 /// colors in place of all of those, then the records its writes change in
@@ -470,6 +480,10 @@ pub(crate) fn writable(table: &TableState, buffers: &BufferRegistry) -> bool {
 /// edits`, a rule, and the keys of [`APPLY`]. After an `at` or a `flatten` the
 /// counts stand under the query's lines, by [`preview_runs`], and leave off
 /// here.
+///
+/// A run that ends in an `into` a file counts the records that the file would hold,
+/// in `ui.text` with their noun muted, in place of all of those too. A rule and the
+/// keys of [`WRITE`] follow, such as `412 records │ Enter write · Esc discard`.
 fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
     let Some(facts) = table.query_facts() else {
         return Vec::new();
@@ -481,18 +495,22 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
             .collect(),
         chip: None,
     };
-    let count = |after: String| Piece {
+    let count = |number: usize, after: String| Piece {
         runs: vec![
-            (cell_text::grouped(facts.shown).into(), scope::UI_TEXT),
+            (cell_text::grouped(number).into(), scope::UI_TEXT),
             (after.into(), scope::UI_TEXT_MUTED),
         ],
         chip: None,
     };
     let rule = runs(&[(RULE, scope::UI_DATA_STRIP_GAP)]);
-    let records = match facts.shown {
+    let records = |number: usize| match number {
         1 => "record",
         _ => "records",
     };
+    if let Some(written) = facts.into {
+        let noun = format!(" {}", records(written));
+        return vec![count(written, noun), rule, runs(&WRITE)];
+    }
     if let Some(edits) = facts.edits {
         let chip = Piece {
             runs: vec![(PREVIEW.into(), scope::UI_TABLE_CHIP_SET)],
@@ -502,18 +520,20 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
             return vec![chip, rule, runs(&APPLY)];
         }
 
-        let writes = format!(" {records} \u{b7} {}", table::counted(edits, "edit"));
-        return vec![chip, count(writes), rule, runs(&APPLY)];
+        let noun = records(facts.shown);
+        let writes = format!(" {noun} \u{b7} {}", table::counted(edits, "edit"));
+        return vec![chip, count(facts.shown, writes), rule, runs(&APPLY)];
     }
     if let Some(derived) = facts.derived {
         let chip = Piece {
             runs: vec![(DERIVED.into(), scope::UI_TABLE_CHIP_STEP)],
             chip: Some(scope::UI_TABLE_CHIP_STEP),
         };
-        return vec![count(derived_words(facts.shown, derived)), rule, chip];
+        let words = derived_words(facts.shown, derived);
+        return vec![count(facts.shown, words), rule, chip];
     }
     if let Some(drilled) = &table.drilled {
-        let access = match writable && facts.into.is_none() {
+        let access = match writable {
             true => "editable",
             false => "read only",
         };
@@ -522,8 +542,9 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
             "distinct" => " back to records",
             _ => " back to groups",
         };
+        let noun = records(facts.shown);
         return vec![
-            count(format!(" {records} \u{b7} {access}")),
+            count(facts.shown, format!(" {noun} \u{b7} {access}")),
             rule,
             runs(&[BACK, (result, scope::UI_TEXT_MUTED)]),
         ];
@@ -539,9 +560,9 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
         let noun = table.item_noun(facts.shown);
         let items = format!(" {noun} in {}", table.parent_count(parents));
         return match (table.flat, writable) {
-            (true, _) => vec![count(items), rule, runs(&SCOPED_SHARED)],
-            (false, true) => vec![count(items + " \u{b7} editable")],
-            (false, false) => vec![count(items)],
+            (true, _) => vec![count(facts.shown, items), rule, runs(&SCOPED_SHARED)],
+            (false, true) => vec![count(facts.shown, items + " \u{b7} editable")],
+            (false, false) => vec![count(facts.shown, items)],
         };
     }
     if !facts.sourced {
@@ -555,10 +576,7 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
         },
         Some((least, most)) => format!(" of {total} \u{b7} matches at @depth {least}..{most}"),
         None => {
-            let noun = match facts.total {
-                1 => "record",
-                _ => "records",
-            };
+            let noun = records(facts.total);
             let items = match facts.matched {
                 0 => String::new(),
                 matched => format!(" \u{b7} {} matched", table::counted(matched, "item")),
@@ -567,10 +585,10 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
         },
     };
     match (table.flat, facts.depths) {
-        (true, _) => vec![count(words), rule, runs(&SHARED)],
-        (false, Some(_)) => vec![count(words)],
+        (true, _) => vec![count(facts.shown, words), rule, runs(&SHARED)],
+        (false, Some(_)) => vec![count(facts.shown, words)],
         (false, None) => vec![
-            count(words),
+            count(facts.shown, words),
             rule,
             runs(&[(VIEW_ONLY, scope::UI_TEXT_MUTED)]),
         ],

@@ -48,7 +48,7 @@ use stoat_state::{
     cell_text,
     conflict_session::{ConflictLabels, ConflictLayout, ConflictPosition},
     data_diff::{DataDiffBody, DataDiffId, DataDiffState},
-    data_view::{DataFormat, DataKind, Presentation},
+    data_view::{self, DataFormat, DataKind, Presentation},
     diff_changes::{DiffChangesId, DiffChangesState, ExcerptStats},
     diff_map::{MarkKind, MarkState},
     display_map::FoldScope,
@@ -3895,6 +3895,10 @@ fn structured_format(status: &PaneStatusInfo) -> Option<DataFormat> {
 /// text, `preview` and the count of the writes read in the set chip's color
 /// in place of the query's words and count, such as `preview · 412 edits`.
 /// The preview leaves the buffer clean, so no `[+]` follows for it alone.
+///
+/// While the head of a query that ends in an `into` a file counts the records it
+/// would write, `into · preview` reads in the sink chip's color in place of all of
+/// those words.
 fn structured_segments(
     status: &PaneStatusInfo,
     bar_style: Style,
@@ -3915,6 +3919,14 @@ fn structured_segments(
     }
     let muted = muted_tint(bar_style, theme);
     match &status.query {
+        Some(QueryFacts { into: Some(_), .. }) => {
+            let ink = tinted(
+                bar_style,
+                theme,
+                stoat_state::theme::scope::UI_TABLE_CHIP_SINK,
+            );
+            segments.push((" into \u{b7} preview ".to_owned(), ink));
+        },
         Some(QueryFacts {
             edits: Some(edits), ..
         }) => {
@@ -4589,8 +4601,8 @@ fn push_left(left: &mut Vec<StatusSeg>, cursor: &mut u16, end_x: u16, text: Stri
 /// The muted segment the status row names a read-only buffer's kind in, or
 /// `None` for a buffer that writes back.
 ///
-/// A text that a query gives has no segment either, since the row counts the
-/// query's groups or its records in words of their own.
+/// A text that a query gives has no segment either, since the row reads what the
+/// query made in words of its own.
 ///
 /// A compressed buffer reads the file's size on disk and its text's size,
 /// `disk_len` and `text_len` in bytes. A buffer a state file restored without
@@ -5260,6 +5272,9 @@ fn pane_status_info(
 /// Where the query's result or the text its `into` would write shows in place of
 /// the file's, the name and the unsaved mark are those of the file. The path is
 /// absent there, since the values shown stand at no path of that file.
+///
+/// Over the text of an `into` the format and the presentation are the file's as
+/// well. The text's own are those of the file to come, and a CSV text has none.
 fn editor_status_info(
     editor_id: EditorId,
     workspace_root: &Path,
@@ -5273,13 +5288,16 @@ fn editor_status_info(
         return PaneStatusInfo::default();
     };
     let buffer_id = editor.buffer_id;
-    let data = data_strip::presented(editor, buffers, open);
     let revision = buffers.revision(buffer_id);
     let read_only = buffers.read_only(buffer_id);
     let hosted = table::hosted_head(tables, buffers, editor_id).map(|id| &tables[id]);
     let origin = hosted
         .filter(|_| read_only.is_some_and(ReadOnly::is_query_text))
         .and_then(|table| table.source.buffer());
+    let data = match (read_only, origin) {
+        (Some(ReadOnly::Output(_)), Some(file)) => data_view::presented(buffers, open, file),
+        _ => data_strip::presented(editor, buffers, open),
+    };
     let path = buffers
         .path_for(buffer_id)
         .or(revision.map(|source| source.path.as_path()))
@@ -5312,7 +5330,10 @@ fn editor_status_info(
 
     let query = hosted.and_then(TableState::query_facts).filter(|facts| {
         let shaped = facts.filtered || facts.sorted || facts.edits.is_some();
-        facts.scope.is_some() || facts.derived.is_some() || (facts.sourced && shaped)
+        facts.scope.is_some()
+            || facts.derived.is_some()
+            || facts.into.is_some()
+            || (facts.sourced && shaped)
     });
     let scope = hosted.zip(query).and_then(|(table, facts)| {
         let keyword = match facts.scope? {
@@ -5565,6 +5586,9 @@ struct PaneStatusInfo {
     /// the bar names in a chip before the name in Data View and in muted words
     /// after it in Text. `None` for a file that is not data, and for a diff or
     /// a conflict view.
+    ///
+    /// The text that an `into` would write gives those of the file its query
+    /// reads.
     data: Option<(DataFormat, Presentation)>,
     /// The facts of the last document parsed from the buffer, which the bar
     /// reads after the name of Structured Text in Data View.
@@ -5573,8 +5597,8 @@ struct PaneStatusInfo {
     /// while the query's head shows a result of the file's own records that
     /// a filter or a sort shaped, the rows that an `at` or a `flatten` took
     /// from inside them or that a step such as a `group` made of them, or the
-    /// writes of a `set` it previews. The bar reads it in place of
-    /// [`Self::parse`]'s facts.
+    /// writes of a `set` or the file of an `into` it previews. The bar reads it
+    /// in place of [`Self::parse`]'s facts.
     query: Option<QueryFacts>,
     /// The last `at` or `flatten` of the query hosted over the text, as its
     /// chip reads it, and the count of its items, such as `at items` and

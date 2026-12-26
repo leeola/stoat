@@ -511,7 +511,7 @@ fn shown_under(src: &str, theme: &str, name: &str, text: &str) -> TestHarness {
 }
 
 /// `h` under theme `theme` of the config `src`.
-fn themed(mut h: TestHarness, src: &str, theme: &str) -> TestHarness {
+pub(crate) fn themed(mut h: TestHarness, src: &str, theme: &str) -> TestHarness {
     let (config, _) = stoat_config::parse(src);
     h.stoat.theme = Theme::from_config(&config.expect("the config parses"), theme)
         .expect("the theme loads")

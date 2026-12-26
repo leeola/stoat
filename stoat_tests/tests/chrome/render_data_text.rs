@@ -1,3 +1,4 @@
+use crate::render_table;
 use crossterm::event::{MouseButton, MouseEventKind};
 use lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range as LspRange};
 use ratatui::{
@@ -2462,6 +2463,25 @@ fn the_preview_status_row_names_the_source_file() {
     );
 }
 
+/// The words of the status row over the text of an `into` take the sink chip's
+/// color. The theme colors it apart from the set chip's, which is the same in
+/// ermine_night.
+#[test]
+fn the_preview_words_take_the_sink_chips_color() {
+    let src = "theme apart { \
+               ui.table.chip.set.fg = \"#000006\"; \
+               ui.table.chip.sink.fg = \"#000007\"; }";
+    let mut h = render_table::themed(shown("orders.json", ORDERS_JSON), src, "apart");
+    h.resize(120, 12);
+    host_query(&mut h, PAID_OUT);
+
+    let sunk: Vec<_> = "into\u{b7}preview"
+        .chars()
+        .map(|glyph| (glyph, Color::Rgb(0, 0, 7)))
+        .collect();
+    assert_eq!(inks(&h, "into \u{b7} preview"), sunk);
+}
+
 /// The status row over a query's result marks the unsaved edits of the file that
 /// it names, though the result's own text has none.
 #[test]
@@ -2986,6 +3006,80 @@ fn the_preview_chip_row_names_enter_and_esc() {
     );
 }
 
+/// The right side of a chip row over the preview of an `into` counts the records
+/// of the file to come in `ui.text` with their noun muted, then a rule and the keys
+/// that write the file and that drop the `into`, as the JsonQueryInto board sets
+/// them. The status row reads `into · preview` in the sink chip's color.
+///
+/// A target in another format changes none of it. The word before `into · preview`
+/// is the format of the file that the query reads.
+#[test]
+fn an_into_preview_counts_its_records_and_names_its_keys() {
+    let read = ["paid.json", "paid.ndjson", "paid.csv"].map(|target| {
+        let h = hosted_in_pixels_of(200, &PAID_OUT.replace("paid.json", target));
+        (end_words(&h, 3, 7), status_tail(&h))
+    });
+
+    let end = inked(&[
+        ("2", COUNT_INK),
+        (" records", MUTED),
+        ("\u{2502}", GAP_RULE),
+        ("Enter", CHORD),
+        (" write \u{b7} ", MUTED),
+        ("Esc", CHORD),
+        (" discard", MUTED),
+    ]);
+    let status = inked(&[
+        ("json", JSON_WORD),
+        ("into \u{b7} preview", SINK_CHIP[1]),
+        ("1:1", MUTED),
+    ]);
+    assert_eq!(read, [(); 3].map(|()| (end.clone(), status.clone())));
+}
+
+/// The preview of a file with one record counts it in the singular.
+#[test]
+fn one_previewed_record_reads_in_the_singular() {
+    let h = hosted_in_pixels_of(200, "filter order_id == 10242\ninto \"one.json\"");
+
+    assert_eq!(
+        end_words(&h, 2, 7)[..2],
+        inked(&[("1", COUNT_INK), (" record", MUTED)]),
+    );
+}
+
+/// The words over a preview are the same after any step, and they count what the
+/// file would hold. The customer of an order stands in it once for each item that a
+/// `flatten` repeats the order for.
+#[test]
+fn a_preview_counts_the_records_written_after_any_step() {
+    let read = [
+        "",
+        "group {status} (take 1)\n",
+        "at items\n",
+        "flatten items\n",
+        "filter order_id == 10241\nflatten items\nat **.customer\n",
+    ]
+    .map(|steps| {
+        let h = hosted_in_pixels_of(200, &format!("{steps}into \"out.json\""));
+        let end = end_words(&h, steps.lines().count() + 1, 7);
+        let count: String = end[..2].iter().map(|(word, _)| word.as_str()).collect();
+        (count, status_tail(&h).swap_remove(1).0)
+    });
+
+    assert_eq!(
+        read,
+        [
+            "3 records",
+            "2 records",
+            "6 records",
+            "6 records",
+            "2 records"
+        ]
+        .map(|count| (count.to_string(), "into \u{b7} preview".to_string())),
+    );
+}
+
 /// A hosted chip that would cross into the chip row's right side gives way,
 /// with every chip after it, to a count of how many are left off.
 ///
@@ -3248,13 +3342,18 @@ fn a_drill_words_its_way_back_by_the_step_that_made_the_result() {
 }
 
 /// A query typed over the source records reads as it does over any file. A `set`
-/// ends in the keys of its preview, and a step that regroups the records in the tag
-/// of a result.
+/// and an `into` end in the keys of their previews, and a step that regroups the
+/// records in the tag of a result.
 #[test]
 fn a_drilled_query_that_writes_or_regroups_gives_no_way_back() {
     let mut h = hosted_in_cells(240, GROUPED);
     drill(&mut h);
-    let ends = ["set many:true {status = \"shipped\"}", "distinct {status}"].map(|step| {
+    let ends = [
+        "set many:true {status = \"shipped\"}",
+        "into \"gold.json\"",
+        "distinct {status}",
+    ]
+    .map(|step| {
         host_query(&mut h, &format!("{GOLD_FILTER}\n{step}"));
         h.type_keys("Tab");
         chip_row_end(&h)
@@ -3264,23 +3363,9 @@ fn a_drilled_query_that_writes_or_regroups_gives_no_way_back() {
         ends,
         [
             "2 records \u{b7} 2 edits \u{2502} Enter apply as one undo \u{b7} Esc discard",
+            "2 records \u{2502} Enter write \u{b7} Esc discard",
             "derived \u{b7} read only",
         ],
-    );
-}
-
-/// What an `into` would write takes no edits, so the count reads as read only while
-/// a drilled pane shows it in place of the source records.
-#[test]
-fn a_drilled_pane_reads_what_an_into_would_write_as_read_only() {
-    let mut h = hosted_in_cells(240, GROUPED);
-    drill(&mut h);
-    host_query(&mut h, &format!("{GOLD_FILTER}\ninto \"gold.json\""));
-    h.type_keys("Tab");
-
-    assert_eq!(
-        chip_row_end(&h),
-        "2 records \u{b7} read only \u{2502} Backspace back to groups"
     );
 }
 
@@ -5374,6 +5459,17 @@ pub(crate) fn row_words(h: &TestHarness, top: i32) -> Vec<(i16, String, [u8; 3])
         .collect();
     words.sort_by_key(|word| word.0);
     words
+}
+
+/// The last `n` words of the chip row under a hosted query of `lines` lines, as
+/// [`row_words`] reads them less their places.
+fn end_words(h: &TestHarness, lines: usize, n: usize) -> Vec<(String, [u8; 3])> {
+    let mut words = row_words(h, 13 + 18 * lines as i32);
+    words
+        .split_off(words.len().saturating_sub(n))
+        .into_iter()
+        .map(|(_, text, color)| (text, color))
+        .collect()
 }
 
 /// `runs` edge to edge at the Ui size from `start` px right of the focused
