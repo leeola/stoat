@@ -125,9 +125,12 @@ const SCHEMA_NOTE_MARK: &str = "\u{25b2} ";
 /// of its line for the cursor line to note the value's path.
 const PATH_NOTE_DEPTH: usize = 3;
 
-/// The chord a problem note's chip shows before the labels of the line's
-/// fixes, as the StructTextErrors board writes it.
-const FIX_CHORD: &str = "Space T a";
+/// The chord that a fix chip shows before what the fix does, as the
+/// StructTextErrors board writes it.
+///
+/// The chord spells out `ApplyDataFix`'s binding in the data chord, so a
+/// rebinding of it has to change it here too.
+pub(crate) const FIX_CHORD: &str = "Space T a";
 
 /// The mode of the data menu that Space T opens, whose `s` sorts the keys of
 /// the object around the cursor.

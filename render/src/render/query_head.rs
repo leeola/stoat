@@ -29,7 +29,10 @@ use stoat_state::{
     cell_text,
     editor_state::{EditorId, EditorState},
     kit::diag::Code,
-    table::{self, DerivedFacts, HeadRows, Scope, TableBox, TableState},
+    table::{
+        self, DerivedFacts, HeadRows, Scope, TableBox, TableState,
+        message::{HeadMessage, Run},
+    },
     theme::{PanelRole, Theme, TypeRole, scope},
 };
 use stoat_widgets::{
@@ -38,6 +41,8 @@ use stoat_widgets::{
     text_run::{self, TextRun},
 };
 use stoatty_protocol::command::panel::{CORNER_TOP_LEFT, CORNER_TOP_RIGHT};
+
+mod message;
 
 /// The words that close a hosted head's chip row over a run whose rows are
 /// records of the file, which say the head only shows them.
@@ -126,15 +131,17 @@ const WRITE: [(&str, &str); 4] = [
 /// The board px between the pieces of a hosted head chip row's right side.
 const END_GAP_PX: u16 = 6;
 
-/// The board px from a hosted head's left side to the text of its note, which
-/// the StructQueryMutate board sets by `padding-left: 40px`.
+/// The board px from a hosted head's left side to the text of its note and of the
+/// block under its chip row, which the StructQueryMutate and the JsonQueryErrors
+/// boards set by `padding-left: 40px`.
 const NOTE_LEFT_PX: u16 = 40;
 
-/// The board px between the end of a hosted head's note and the head's right
-/// side, the StructQueryMutate board's `padding-right: 10px`.
+/// The board px between the end of a hosted head's note, or of the block under its
+/// chip row, and the head's right side, the boards' `padding-right: 10px`.
 const NOTE_RIGHT_PX: u16 = 10;
 
-/// The cells between the start of a cell terminal's note row and its text.
+/// The cells between the start of a cell terminal's note row, or of a row of the
+/// block under its chip row, and the text.
 const NOTE_CELLS: u16 = 4;
 
 /// The option that ends an `E-multi` refusal's message, in the scopes Kit's
@@ -192,9 +199,6 @@ const NOTE_PAD_PX: [u16; 2] = [10, 8];
 /// The rows of text that a pane keeps over a boxed note, at least.
 const TEXT_ROWS_MIN: u16 = 3;
 
-/// A run of a hosted head's text, with the scope whose foreground it draws in.
-type Run = (Cow<'static, str>, &'static str);
-
 /// One piece of a hosted head chip row's right side, its runs drawn edge to
 /// edge, each in its scope's foreground.
 struct Piece {
@@ -231,6 +235,10 @@ struct Piece {
 /// by [`preview_runs`]. In pixels the note stands on a 28 px row inside the
 /// query box, which grows to hold it, and in cells on a row of its own.
 ///
+/// A query that does not parse reads why under the chip row in place of that note, in
+/// the block of [`TableState::head_message`]. The block stands on the pane's own
+/// surface, in pixels as tall as its board sets it and in cells a row a line.
+///
 /// A refusal that [`boxed_note`] words has no such row, and the answer
 /// holds its boxed note. The refusal keeps the row where the box would leave
 /// the pane under [`TEXT_ROWS_MIN`] rows of text, and where a hosted `flatten`
@@ -254,9 +262,10 @@ pub(crate) fn paint(
     scene: &mut ApcScene,
 ) -> Option<((u16, u16), HeadRows, Option<TextNote>)> {
     let metrics = table_view::pixel_metrics(frame, scene);
+    let message = table.head_message();
     let mut ghosts = ghost_lines(table, ctx.buffers);
     while let [_, .., last] = ghosts.as_slice()
-        && reserve(last.number, false, metrics).1 >= content.height
+        && reserve(last.number, false, message.as_ref(), metrics).1 >= content.height
     {
         ghosts.pop();
     }
@@ -266,7 +275,7 @@ pub(crate) fn paint(
     };
     let pieces = end_pieces(table, writable(table, ctx.buffers));
     let boxed = boxed_note(table).filter(|note| {
-        let head = reserve(lines, false, metrics).1;
+        let head = reserve(lines, false, message.as_ref(), metrics).1;
         let (note_area, _) = editor::split_minimap_strip(content, frame.minimap_enabled);
         let foot = note.rows(note_area, metrics, frame.theme);
         let text = content.height.saturating_sub(head).saturating_sub(foot);
@@ -276,13 +285,14 @@ pub(crate) fn paint(
         Some(_) => None,
         None => refusal_runs(table).or_else(|| preview_runs(table)),
     };
-    let reserve = reserve(lines, note.is_some(), metrics);
+    let reserve = reserve(lines, note.is_some(), message.as_ref(), metrics);
     if reserve.1 >= content.height {
         return None;
     }
     let Some(m) = metrics else {
         let noted = u16::from(note.is_some());
-        let rows = reserve.1 - noted - 1;
+        let message_rows = message.as_ref().map_or(0, message_rows);
+        let rows = reserve.1 - noted - 1 - message_rows;
 
         let query = Rect {
             height: rows,
@@ -331,6 +341,14 @@ pub(crate) fn paint(
         );
         table.strip_hits = hits;
         table.pixel_box = None;
+        if let Some(message) = &message {
+            let below = Rect {
+                y: chips.bottom(),
+                height: message_rows,
+                ..content
+            };
+            message::write(message, below, frame.theme, buf);
+        }
         let rows_at = HeadRows {
             query: query.y..query.bottom(),
             chips: chips.y..chips.bottom(),
@@ -339,12 +357,16 @@ pub(crate) fn paint(
     };
 
     let reach = pane::island_reach(content, frame, m);
-    let look = TableBox::hosted(m, content, reach, lines, note.is_some());
+    let message_px = message.as_ref().map_or(0, HeadMessage::px);
+    let look = TableBox::hosted(m, content, reach, lines, note.is_some(), message_px);
     paint_ground(&look, reach, focused, frame, buf, scene);
     if let Some(runs) = note {
         paint_note_px(runs, &look, focused, frame, buf, scene);
     }
     let edge = paint_head_end(&pieces, &look, focused, frame, buf, scene);
+    if let Some(message) = &message {
+        message::paint_px(message, &look, focused, frame, buf, scene);
+    }
     table.strip_hits =
         table_view::paint_hosted_px(&look, focused, table, edge, &ghosts, ctx, frame, buf, scene);
     table.pixel_box = Some(look);
@@ -353,16 +375,30 @@ pub(crate) fn paint(
 
 /// The logical px and the cell rows that a head over `lines` query lines keeps
 /// at the top of its pane, with a row for the note under them where it is
-/// `noted`.
+/// `noted`, and the room of `message` under the chip row.
 ///
 /// Without `metrics` the head takes a cell row for each line, one for the note,
-/// and one for the chips, and no px.
-fn reserve(lines: u32, noted: bool, metrics: Option<RowMetrics>) -> (u16, u16) {
+/// one for the chips, and one for each line of the message, and no px.
+fn reserve(
+    lines: u32,
+    noted: bool,
+    message: Option<&HeadMessage>,
+    metrics: Option<RowMetrics>,
+) -> (u16, u16) {
     if metrics.is_some() {
-        return head_reserve(table::head_height(lines, noted), metrics);
+        let message = message.map_or(0, HeadMessage::px);
+        return head_reserve(table::head_height(lines, noted, message), metrics);
     }
     let rows = u16::try_from(lines.clamp(1, table::QUERY_ROWS_MAX)).unwrap_or(1);
-    (0, rows + u16::from(noted) + 1)
+    (
+        0,
+        rows + u16::from(noted) + 1 + message.map_or(0, message_rows),
+    )
+}
+
+/// The cell rows that `message` takes under a head's chip row, one a line.
+fn message_rows(message: &HeadMessage) -> u16 {
+    u16::try_from(message.lines.len()).unwrap_or(u16::MAX)
 }
 
 /// The Ghost Lines that the head of `table`'s query shows, by
@@ -386,12 +422,12 @@ fn ghost_lines(table: &TableState, buffers: &BufferRegistry) -> Vec<GhostLine> {
 /// pane's cache key holds beside its own editor's parts.
 ///
 /// The head reads the table's focus, name, chips, pending write, corner label,
-/// diagnostics, refusal, the target that its `into` cannot write, and the facts of
-/// its last run, with whether that run's records share lines and whether the file
-/// is [`writable`]. It reads the query editor's text, highlights, scroll, and
-/// selections, and whether the terminal draws the query's cursor. None of those
-/// moves the pane's own editor, so a caret move in the query or a run that lands
-/// would otherwise replay a stale head.
+/// diagnostics, refusal, the block under its chip row, the target that its `into`
+/// cannot write, and the facts of its last run, with whether that run's records
+/// share lines and whether the file is [`writable`]. It reads the query editor's
+/// text, highlights, scroll, and selections, and whether the terminal draws the
+/// query's cursor. None of those moves the pane's own editor, so a caret move in
+/// the query or a run that lands would otherwise replay a stale head.
 ///
 /// The corner label of a drilled table stands for the drill's keyword too, which
 /// words the way back to the result.
@@ -421,6 +457,7 @@ pub(crate) fn head_key(
         .refusal()
         .map(|refusal| (refusal.code, refusal.message.as_str()))
         .hash(&mut hasher);
+    table.head_message().hash(&mut hasher);
     table.unwritable_output().hash(&mut hasher);
     (frame.terminal_cursor_editor == Some(table.query_editor)).hash(&mut hasher);
     for chip in &table.chips {
@@ -695,13 +732,22 @@ fn provenance_runs(message: &str) -> Option<Vec<Run>> {
     Some(vec![
         (
             format!("\u{25cf} {code}").into(),
-            scope::UI_DIAGNOSTIC_ERROR,
+            scope::UI_DIAGNOSTIC_ERROR.into(),
         ),
-        (" on ".into(), scope::UI_DATA_BOX),
-        (mutation.to_string().into(), scope::UI_TABLE_CHIP_STEP),
-        (" after ".into(), scope::UI_DATA_BOX),
-        (regrouping.to_string().into(), scope::UI_TABLE_CHIP_STEP),
-        (format!("{reason}{way_out}").into(), scope::UI_DATA_BOX),
+        (" on ".into(), scope::UI_DATA_BOX.into()),
+        (
+            mutation.to_string().into(),
+            scope::UI_TABLE_CHIP_STEP.into(),
+        ),
+        (" after ".into(), scope::UI_DATA_BOX.into()),
+        (
+            regrouping.to_string().into(),
+            scope::UI_TABLE_CHIP_STEP.into(),
+        ),
+        (
+            format!("{reason}{way_out}").into(),
+            scope::UI_DATA_BOX.into(),
+        ),
     ])
 }
 
@@ -715,9 +761,9 @@ fn mode_note(table: &TableState) -> Option<TextNote> {
     let target = table.unwritable_output()?.to_string();
     let words = NEEDS_MODE
         .iter()
-        .map(|&(text, scope)| (Cow::Borrowed(text), scope));
+        .map(|&(text, scope)| (text.into(), scope.into()));
     Some(TextNote {
-        runs: iter::once((target.into(), scope::UI_DATA_BOX))
+        runs: iter::once((target.into(), scope::UI_DATA_BOX.into()))
             .chain(words)
             .collect(),
         pad: NOTE_PAD_PX,
@@ -725,18 +771,21 @@ fn mode_note(table: &TableState) -> Option<TextNote> {
 }
 
 /// The runs of the row that says why `table`'s last run was refused, or `None`
-/// for a run that was not.
+/// for a run that was not, and for a query that does not parse, which reads why
+/// under the chip row by [`TableState::head_message`].
 ///
 /// The row reads U+25CF, the refusal's code, and its message in
 /// `ui.diagnostic.error`. An `E-multi` refusal draws the [`MANY_TRUE`] that
 /// ends its message in Kit's colors, then [`ADD_IT`].
 fn refusal_runs(table: &TableState) -> Option<Vec<Run>> {
-    let refusal = table.refusal()?;
+    let refusal = table
+        .refusal()
+        .filter(|refusal| refusal.code != Code::Syntax)?;
     let opening = |message: &str| -> Run {
         let code = refusal.code.as_str();
         (
-            Cow::Owned(format!("\u{25cf} {code} \u{b7} {message}")),
-            scope::UI_DIAGNOSTIC_ERROR,
+            format!("\u{25cf} {code} \u{b7} {message}").into(),
+            scope::UI_DIAGNOSTIC_ERROR.into(),
         )
     };
     let lead = match refusal.code {
@@ -755,18 +804,21 @@ fn refusal_runs(table: &TableState) -> Option<Vec<Run>> {
     let fix = MANY_TRUE
         .iter()
         .chain(&ADD_IT)
-        .map(|&(text, scope)| (Cow::Borrowed(text), scope));
+        .map(|&(text, scope)| (text.into(), scope.into()));
     Some(iter::once(opening(lead)).chain(fix).collect())
 }
 
 /// The runs of the row that says what the `set` of `table`'s last run writes
 /// into the values that an `at` or a `flatten` took from inside the records, or
-/// `None` for any other run.
+/// `None` for any other run and once a later one was refused.
 ///
 /// The row counts the values written and the records that hold them in
 /// `ui.table.chip.set`, such as `preview · 207 values in 196 orders · each
 /// written at its own line`.
 fn preview_runs(table: &TableState) -> Option<Vec<Run>> {
+    if table.refusal().is_some() {
+        return None;
+    }
     let facts = table.query_facts().filter(|facts| facts.scope.is_some())?;
     let (values, written) = facts.values.zip(facts.written)?;
     let counts = format!(
@@ -774,7 +826,7 @@ fn preview_runs(table: &TableState) -> Option<Vec<Run>> {
         table::counted(values, "value"),
         table.parent_count(written),
     );
-    Some(vec![(counts.into(), scope::UI_TABLE_CHIP_SET)])
+    Some(vec![(counts.into(), scope::UI_TABLE_CHIP_SET.into())])
 }
 
 /// Write `runs`, a note as [`refusal_runs`] or [`preview_runs`] gives it, into
@@ -791,7 +843,7 @@ fn write_note(runs: Vec<Run>, row: Rect, theme: &Theme, buf: &mut Buffer) {
     let room = end.saturating_sub(x);
     for (text, scope) in fitted_runs(runs, usize::from(room), paint::fitted_cells) {
         let ink = Style {
-            fg: theme.get(scope).fg,
+            fg: theme.get(&scope).fg,
             ..Style::default()
         };
         paint::write_cells(&text, x..end, row.y, ink, buf);
@@ -955,7 +1007,7 @@ fn paint_note_px(
     let spans: Vec<_> = fitted_runs(runs, room, table_view::fitted)
         .into_iter()
         .map(|(text, scope)| {
-            let [r, g, b] = faded(paint::style_rgb(theme.get(scope).fg).unwrap_or(fallback));
+            let [r, g, b] = faded(paint::style_rgb(theme.get(&scope).fg).unwrap_or(fallback));
             (text, Style::default().fg(Color::Rgb(r, g, b)))
         })
         .collect();
@@ -1062,13 +1114,12 @@ pub(crate) fn fader(frame: FrameCtx<'_>, focused: bool) -> impl Fn([u8; 3]) -> [
 mod tests {
     use super::{Run, derived_words, fitted_runs, provenance_runs};
     use crate::render::{paint, table_view};
-    use std::borrow::Cow;
     use stoat_state::table::DerivedFacts;
 
     fn runs(parts: &[(&'static str, &'static str)]) -> Vec<Run> {
         parts
             .iter()
-            .map(|&(text, scope)| (Cow::Borrowed(text), scope))
+            .map(|&(text, scope)| (text.into(), scope.into()))
             .collect()
     }
 

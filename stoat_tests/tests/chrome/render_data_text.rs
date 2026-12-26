@@ -138,7 +138,7 @@ const QUERY_WORDS: [u8; 3] = [0xe8, 0xbd, 0x6a];
 
 /// ermine_night's `ui.diagnostic.error`, the StructTextErrors board's
 /// `#f2777f`, which an error line's mark draws in.
-const DIAGNOSTIC_ERROR: [u8; 3] = [0xf2, 0x77, 0x7f];
+pub(crate) const DIAGNOSTIC_ERROR: [u8; 3] = [0xf2, 0x77, 0x7f];
 
 /// ermine_night's `syntax.property.kit`, `syntax.operator.kit`, and
 /// `syntax.keyword.kit` foregrounds, the StructQueryMutate board's `#7fb0ff`,
@@ -192,8 +192,8 @@ const EVERY_CORNER: u8 =
 
 /// ermine_night's `ui.data.fix`, the StructTextErrors board's `#6cc7d6` over
 /// `#1b2a2d`, which a fix chip's label and box take.
-const FIX_LABEL: [u8; 3] = [0x6c, 0xc7, 0xd6];
-const FIX_BOX: [u8; 3] = [0x1b, 0x2a, 0x2d];
+pub(crate) const FIX_LABEL: [u8; 3] = [0x6c, 0xc7, 0xd6];
+pub(crate) const FIX_BOX: [u8; 3] = [0x1b, 0x2a, 0x2d];
 
 /// ermine_night's colors for a data file's tokens, as the StructText and
 /// StructTextRon boards draw them.
@@ -308,7 +308,7 @@ const MODE_NOTE: [(&str, [u8; 3]); 9] = [
 ];
 
 /// The corner label of a query over a file.
-const RAW_CORNER: &str = "query \u{b7} Kit \u{b7} raw";
+pub(crate) const RAW_CORNER: &str = "query \u{b7} Kit \u{b7} raw";
 
 /// The corner label of an empty query that lists its file's history.
 const HISTORY_CORNER: &str = "query history \u{b7} this file";
@@ -328,9 +328,12 @@ const LISTED: [&str; 3] = [
     "\u{2191} take 2  \u{b7} yesterday",
 ];
 
-/// The words a hosted head reads under the query `filter (`, whose run the
-/// syntax refuses.
-const REFUSAL: &str = "\u{25cf} E-syntax \u{b7} expected an expression";
+/// A query that calls a function Kit has none of, which a run refuses with a message
+/// that quotes the name.
+const UNNAMED: &str = "filter frob x";
+
+/// The words a hosted head reads under [`UNNAMED`].
+const REFUSAL: &str = "\u{25cf} E-name \u{b7} `frob` is no function";
 
 /// The chips a cell terminal draws under a hosted query of a filter line and a
 /// sort line.
@@ -342,7 +345,7 @@ const CELL_END: &str = "2 of 3 records \u{2502} view only";
 
 /// The words that end the chip row a cell terminal draws under an empty query
 /// hosted over [`ORDERS_JSON`].
-const WHOLE_END: &str = "3 of 3 records \u{2502} view only";
+pub(crate) const WHOLE_END: &str = "3 of 3 records \u{2502} view only";
 
 /// The words that end a hosted chip row over a run that kept records of the
 /// file.
@@ -2681,7 +2684,7 @@ fn a_hosted_query_head_is_18n_plus_40_px() {
 /// it, so a query of one line takes an 86 px head.
 #[test]
 fn a_refused_query_reads_in_a_28_px_row_under_its_lines() {
-    let h = hosted_in_pixels("filter (");
+    let h = hosted_in_pixels(UNNAMED);
     let editor = focused_editor(&h);
     let radius = h.stoat.theme.panel(PanelRole::Island).corner_radius;
 
@@ -3519,7 +3522,7 @@ fn a_cell_chip_gives_way_to_the_count_of_kept_records() {
 /// the array's objects.
 #[test]
 fn a_cell_terminal_draws_the_refusal_on_its_own_row() {
-    let h = hosted_in_cells(80, "filter (");
+    let h = hosted_in_cells(80, UNNAMED);
     let editor = focused_editor(&h);
     let area = focused_area(&h);
     let kept = "3 of 3 records \u{2502} view only";
@@ -3545,9 +3548,9 @@ fn a_cell_terminal_draws_the_refusal_on_its_own_row() {
         ),
         (
             vec![
-                ends_row(area.width, "E 1  filter (", RAW_CORNER),
+                ends_row(area.width, "E 1  filter frob x", RAW_CORNER),
                 format!("    {REFUSAL}"),
-                ends_row(area.width, " filter  ( \u{d7}", kept),
+                ends_row(area.width, " filter  frob x \u{d7}", kept),
                 "  1\u{25be}  [   array \u{b7} 3 objects".to_string(),
             ],
             (0, 3),
@@ -3561,7 +3564,7 @@ fn a_cell_terminal_draws_the_refusal_on_its_own_row() {
 /// do.
 #[test]
 fn an_unfocused_refusal_fades_with_its_pane() {
-    let mut h = hosted_in_pixels("filter (");
+    let mut h = hosted_in_pixels(UNNAMED);
     h.stoat.settings.ui_inactive_dim = Some(0.5);
     let area = focused_area(&h);
     h.type_action("SplitDown()");
@@ -3580,47 +3583,48 @@ fn an_unfocused_refusal_fades_with_its_pane() {
 
 /// A cell pane keeps a row for its text under a hosted head, so a refused
 /// query, whose head takes a row more than an accepted one's, draws no head in
-/// a pane of three rows, and the Structured strip stands there in its place.
+/// a pane of three rows, and the Structured strip stands there in its place. That holds
+/// for a refusal that reads under the chip row too.
 #[test]
 fn a_refused_cell_head_needs_a_row_more_than_an_accepted_one() {
-    let heads = [PAID, "filter ("].map(|query| {
+    let heads = [PAID, UNNAMED, "filter ("].map(|query| {
         let mut h = hosted_in_cells(80, query);
         h.resize(80, 4);
         h.snapshot();
         (focused_area(&h).height, focused_editor(&h).head_rows)
     });
 
-    assert_eq!(heads, [(3, 2), (3, 1)]);
+    assert_eq!(heads, [(3, 2), (3, 1), (3, 1)]);
 }
 
 /// A refusal longer than its row ends in U+2026, 10 px short of the head's
 /// right side in pixels and a cell inside the row's right end in cells.
 ///
-/// The pixel pane is 38 cells, 342 px, so the refusal has the 292 px from
-/// 40 px to 332 px, room for 32 of the harness's 9 px chars. The cell pane is
-/// 30 cells, so the refusal has the 25 cells from its fifth to its 29th.
+/// The pixel pane is 34 cells, 306 px, so the refusal has the 256 px from
+/// 40 px to 296 px, room for 28 of the harness's 9 px chars. The cell pane is
+/// 31 cells, so the refusal has the 26 cells from its fifth to its 30th.
 #[test]
 fn a_long_refusal_ends_short_of_its_row() {
     let px = {
-        let h = hosted_in_pixels_of(40, "filter (");
+        let h = hosted_in_pixels_of(36, UNNAMED);
         (focused_area(&h).width, row_words(&h, 26))
     };
     let cells = {
-        let h = hosted_in_cells(30, "filter (");
+        let h = hosted_in_cells(31, UNNAMED);
         (focused_area(&h).width, pane_rows(&h, 2).swap_remove(1))
     };
-    let cut = "\u{25cf} E-syntax \u{b7} expected an expres\u{2026}";
+    let cut = "\u{25cf} E-name \u{b7} `frob` is no fun\u{2026}";
 
     assert_eq!(
         (px, cells),
         (
             (
-                38,
+                34,
                 vec![(M1.px_cols(40) as i16, cut.to_string(), DIAGNOSTIC_ERROR)]
             ),
             (
-                30,
-                "    \u{25cf} E-syntax \u{b7} expected an\u{2026}".to_string()
+                31,
+                "    \u{25cf} E-name \u{b7} `frob` is no f\u{2026}".to_string()
             ),
         ),
     );
@@ -3633,13 +3637,13 @@ fn a_long_refusal_ends_short_of_its_row() {
 /// two and end in U+2026 a cell inside the row's right end.
 #[test]
 fn a_cell_refusal_gives_a_wide_char_two_cells() {
-    let row = |width| pane_rows(&hosted_in_cells(width, "filter \u{6771}"), 2).swap_remove(1);
+    let row = |width| pane_rows(&hosted_in_cells(width, "filter \u{6771}"), 3).swap_remove(2);
 
     assert_eq!(
         [80, 30].map(row),
         [
-            "    \u{25cf} E-syntax \u{b7} `\u{6771} ` cannot be read",
-            "    \u{25cf} E-syntax \u{b7} `\u{6771} ` cannot\u{2026}",
+            "    \u{25cf} parse 1:8 \u{b7} `\u{6771} ` cannot be read",
+            "    \u{25cf} parse 1:8 \u{b7} `\u{6771} ` canno\u{2026}",
         ],
     );
 }
@@ -4060,7 +4064,7 @@ fn a_caret_move_in_a_hosted_query_repaints_its_head() {
 
 /// A refusal that lands after the query's text moved past its run marks no
 /// text, yet it repaints the head, so the frame shows what a fresh paint of
-/// the pane would, the refusal's row included.
+/// the pane would, the refusal's block included.
 #[test]
 fn a_refusal_landing_under_newer_text_repaints_the_head() {
     let mut h = in_pixels(120, "orders.json", ORDERS_JSON.as_bytes());
@@ -4079,7 +4083,7 @@ fn a_refusal_landing_under_newer_text_repaints_the_head() {
     h.stoat.surface.pane_cache.clear();
     let repainted = frame(&mut h);
 
-    assert_eq!(head, 86, "the landed head keeps the refusal's row");
+    assert_eq!(head, 90, "the landed head keeps the refusal's block");
     assert_eq!(landed, repainted, "the landed frame matches a fresh paint");
 }
 
@@ -5376,12 +5380,12 @@ pub(crate) fn in_pixels(width: u16, name: &str, bytes: &[u8]) -> TestHarness {
 /// [`ORDERS_JSON`] shown as [`in_pixels`] shows a file, with the query that
 /// its data chord hosts over the text holding `query`, run, and the keys
 /// given back to the text.
-fn hosted_in_pixels(query: &str) -> TestHarness {
+pub(crate) fn hosted_in_pixels(query: &str) -> TestHarness {
     hosted_in_pixels_of(120, query)
 }
 
 /// [`hosted_in_pixels`] in a window `width` cells wide.
-fn hosted_in_pixels_of(width: u16, query: &str) -> TestHarness {
+pub(crate) fn hosted_in_pixels_of(width: u16, query: &str) -> TestHarness {
     let mut h = in_pixels(width, "orders.json", ORDERS_JSON.as_bytes());
     host_query(&mut h, query);
     h.type_keys("Tab");
@@ -5392,7 +5396,7 @@ fn hosted_in_pixels_of(width: u16, query: &str) -> TestHarness {
 /// [`ORDERS_JSON`] shown as [`shown`] shows a file in a window `width` cells
 /// wide, with the query that its data chord hosts over the text holding
 /// `query`, run, and the keys given back to the text.
-fn hosted_in_cells(width: u16, query: &str) -> TestHarness {
+pub(crate) fn hosted_in_cells(width: u16, query: &str) -> TestHarness {
     hosted_text_in_cells(width, ORDERS_JSON, query)
 }
 
@@ -5490,7 +5494,7 @@ fn history_in_pixels() -> TestHarness {
 
 /// [`ORDERS_JSON`] shown as [`shown`] shows a file in a window 120 by `rows`
 /// cells, with the empty query hosted over its text listing [`RAN`].
-fn history_in_cells(rows: u16) -> TestHarness {
+pub(crate) fn history_in_cells(rows: u16) -> TestHarness {
     let mut h = shown("orders.json", ORDERS_JSON);
     h.resize(120, rows);
     list_history(&mut h, "/test/orders.json");
@@ -5839,7 +5843,7 @@ fn styled_runs_at(h: &TestHarness, top: i32) -> Vec<(i16, u16, String, [u8; 3], 
 
 /// The bars of `h`'s focused head in the colors of its query box and of the
 /// rules under the box and the chip row, as [`bars_in`] reads them.
-fn head_bars(h: &TestHarness) -> Vec<HeadBar> {
+pub(crate) fn head_bars(h: &TestHarness) -> Vec<HeadBar> {
     let head = i32::from(focused_editor(h).head_px);
     bars_in(h, 0..head)
         .into_iter()
@@ -5853,7 +5857,7 @@ fn head_bars(h: &TestHarness) -> Vec<HeadBar> {
 /// The box and its rules run across the Island, which stands 1 px outside the
 /// pane at either side, so they start 2 sixteenths left of the pane and end
 /// 1890 right of its left. The chip row's rule stands 27 px under the box's.
-fn box_bars(rule: i32, radius: u8) -> Vec<HeadBar> {
+pub(crate) fn box_bars(rule: i32, radius: u8) -> Vec<HeadBar> {
     vec![
         (
             0,
@@ -5894,7 +5898,7 @@ fn end_words(h: &TestHarness, lines: usize, n: usize) -> Vec<(String, [u8; 3])> 
 
 /// `runs` edge to edge at the Ui size from `start` px right of the focused
 /// pane's left, as [`row_words`] reads them.
-fn edge_to_edge(
+pub(crate) fn edge_to_edge(
     h: &TestHarness,
     start: u32,
     runs: &[(&str, [u8; 3])],

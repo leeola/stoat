@@ -18,9 +18,9 @@ use ratatui::{
     layout::Rect,
     style::{Color, Style},
 };
-use std::borrow::Cow;
 use stoat_state::{
     cell_text,
+    table::message::Run,
     theme::{Theme, TypeRole, scope},
 };
 use stoat_widgets::{ApcScene, bar::Bar};
@@ -47,7 +47,7 @@ type Line = Vec<(String, Style)>;
 /// A note in a box under the text that a query is hosted over.
 pub(crate) struct TextNote {
     /// The words, each stretch with the scope whose foreground it draws in.
-    pub(crate) runs: Vec<(Cow<'static, str>, &'static str)>,
+    pub(crate) runs: Vec<Run>,
     /// The board px between the edges of the box and its words, across and
     /// down.
     ///
@@ -227,7 +227,10 @@ mod tests {
     /// word.
     fn note() -> TextNote {
         TextNote {
-            runs: vec![("ab cd".into(), "ui.text"), (" ef".into(), "ui.text.muted")],
+            runs: vec![
+                ("ab cd".into(), "ui.text".into()),
+                (" ef".into(), "ui.text.muted".into()),
+            ],
             pad: [10, 8],
         }
     }

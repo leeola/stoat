@@ -992,6 +992,26 @@ fn a_boxed_refusal_drops_the_row_of_the_preview() {
     assert_eq!(heads, [(104, 0), (76, 3)]);
 }
 
+/// A query that does not parse reads why under its chip row, so it keeps no row under
+/// its lines, though the text still previews the writes of the run before it.
+#[test]
+fn a_parse_refusal_drops_the_row_of_the_preview() {
+    let mut h = items_in_pixels(LAMPS_REPRICED);
+    let head = |h: &TestHarness| {
+        let head = focused_editor(h).head_px;
+        let words = (0..i32::from(head)).flat_map(|top| row_words(h, top));
+        let counts = words.filter(|(_, text, _)| text.contains("each written at its own line"));
+        (head, counts.count())
+    };
+    let previewed = head(&h);
+    host_query(
+        &mut h,
+        "at items\nfilter sku == \"lamp\"\nset many:true {price = ",
+    );
+
+    assert_eq!([previewed, head(&h)], [(122, 1), (126, 0)]);
+}
+
 /// A refused run keeps the table of the `flatten` before it, and no text stands
 /// there to hang a box under, so why the run was refused takes the row under
 /// the query's lines.
@@ -1069,7 +1089,7 @@ fn the_word_for_the_one_record_stays_with_its_count() {
     h.type_keys("Tab % m s [");
     h.advance_clock(TABLE_RUN_DEBOUNCE);
     h.snapshot();
-    let refused = closing_text(&h, 59);
+    let refused = closing_text(&h, 31);
 
     host_query(&mut h, "at items");
     assert_eq!(

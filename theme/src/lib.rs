@@ -946,6 +946,9 @@ pub mod scope {
     /// a fix chord and the labels of the line's fixes, such as `Space T a
     /// remove`, as its foreground and its box.
     ///
+    /// The block under a hosted query's chip row ends in the same chip where an
+    /// edit repairs the query.
+    ///
     /// Under a terminal that reads pixel rows the chip is a box and a run, so
     /// a theme that leaves either color unset or not RGB draws no chip there.
     pub const UI_DATA_FIX: &str = "ui.data.fix";

@@ -103,6 +103,7 @@ pub mod detail;
 pub mod export;
 pub mod history;
 mod hosted;
+pub mod message;
 pub mod relation;
 mod scoped;
 pub mod write;
@@ -566,13 +567,16 @@ impl TableBox {
     /// area's left where the Island stands outside it, so the query's numbers
     /// and chips line up with the head of a file that hosts no query. A head
     /// that is `noted` keeps a row under the lines, which says why the query was
-    /// refused, or what a `set` through an `at` or a `flatten` writes.
+    /// refused, or what a `set` through an `at` or a `flatten` writes. It keeps
+    /// `message` board px between its chip row and the text for the block of
+    /// [`TableState::head_message`], 0 without one.
     pub fn hosted(
         metrics: RowMetrics,
         area: Rect,
         reach: [i32; 4],
         query_lines: u32,
         noted: bool,
+        message: u16,
     ) -> TableBox {
         let lines = query_lines.clamp(1, QUERY_ROWS_MAX);
         let left = u32::try_from(-i64::from(reach[3])).unwrap_or(0);
@@ -582,7 +586,12 @@ impl TableBox {
         TableBox {
             metrics,
             area,
-            frame: [left, 0, width, metrics.px(head_height(lines, noted))],
+            frame: [
+                left,
+                0,
+                width,
+                metrics.px(head_height(lines, noted, message)),
+            ],
             query_lines: u16::try_from(lines).unwrap_or(1),
             body_rows: 0,
             join_height: 0,
@@ -631,12 +640,21 @@ impl TableBox {
         (self.note > 0).then(|| self.lines_end() + self.metrics.px(NOTE_PAD_PX))
     }
 
+    /// The top of the block of [`TableState::head_message`] in a hosted head, right
+    /// under the chip row's rule.
+    ///
+    /// The block stands where a table view keeps its header, which the head has none
+    /// of.
+    pub fn message_top(&self) -> u32 {
+        self.header_top()
+    }
+
     /// The screen rows of a hosted head that a press reads as the query's
     /// lines and as the chip row.
     ///
     /// The head stands off the cell grid, so a row belongs to the part of the
     /// head that its middle stands on. A row whose middle stands on a pad, a
-    /// rule, or the note's row belongs to neither.
+    /// rule, the note's row, or the block under the chip row belongs to neither.
     pub fn head_rows(&self) -> HeadRows {
         let height = u32::from(self.metrics.cell[1]);
         // The rows whose middles stand above `px`, counted from the area's top.
@@ -1821,6 +1839,16 @@ pub struct TableState {
     pub catalog: Option<Catalog>,
     /// The source's and the query's buffer versions of the last run started.
     ran: Option<(u64, u64)>,
+    /// The query text of the last run started, which its refusal's place is counted
+    /// in.
+    ran_query: String,
+    /// The line and the column in the query's text, each counted from one, of what
+    /// [`Self::refusal`] concerns, or `None` after a refusal of the source and
+    /// before the first of the query.
+    ///
+    /// It is counted as the refusal lands. The refusal stands while the next run is
+    /// out, and [`Self::ran_query`] holds the text of that run by then.
+    refused_at: Option<(usize, usize)>,
     /// The versions of the run whose shape the text the query is hosted over
     /// shows, with the pages it shows, or `None` while the text shows whole.
     shaped: Option<(u64, u64, u32)>,
@@ -1955,6 +1983,8 @@ impl TableState {
             hidden: Vec::new(),
             catalog: None,
             ran: None,
+            ran_query: String::new(),
+            refused_at: None,
             shaped: None,
             streamed: None,
             blanked: None,
@@ -2669,9 +2699,10 @@ impl TableState {
         None
     }
 
-    /// Why the table's last run was refused, which the head of a query hosted
-    /// over a file's text reads under the query's lines, or `None` for a run
-    /// that was not.
+    /// Why the table's last run was refused, or `None` for a run that was not.
+    ///
+    /// A query hosted over a file's text shows it in its head, or in a box under
+    /// the text.
     ///
     /// An `E-source` diagnostic concerns the document rather than the query,
     /// so the answer is the first of the others.
@@ -2712,7 +2743,10 @@ impl TableState {
     fn refuse_all(&mut self, query: Option<&SharedBuffer>, diagnostics: Vec<Diagnostic>) {
         self.publish_current(query, &diagnostics);
 
-        let marks_query = run_marks(&diagnostics).next().is_some();
+        self.refused_at = run_marks(&diagnostics)
+            .next()
+            .map(|refusal| message::place(&self.ran_query, refusal.span.start));
+        let marks_query = self.refused_at.is_some();
         if !marks_query && self.streamed.take().is_some() {
             self.result = TableResult::default();
             self.clamp_cursor();
@@ -3522,6 +3556,7 @@ impl TableState {
             },
         };
 
+        self.ran_query.clone_from(&query);
         let job = Job {
             input,
             query,
@@ -6467,7 +6502,8 @@ pub fn flattened_over(ws: &Workspace, editor: EditorId) -> Option<TableId> {
 }
 
 /// The board px of a hosted query's head over a file's text, for a query of
-/// `lines` lines with a `noted` row under them or not.
+/// `lines` lines with a `noted` row under them or not, and a block of `message`
+/// board px under its chip row, 0 without one.
 ///
 /// The head stacks the query's lines between a 4 px pad over and under them,
 /// a 1 px rule, the 26 px chip row, a 1 px rule, and the 4 px pad over the
@@ -6475,15 +6511,18 @@ pub fn flattened_over(ws: &Workspace, editor: EditorId) -> Option<TableId> {
 /// lines, where N counts from one to eight as the head shows them. The 28 px
 /// note row stands inside the pads under the lines, as the StructQueryMutate
 /// board sets it. It says why the query was refused, or what a `set` through an
-/// `at` or a `flatten` writes.
-pub fn head_height(lines: u32, noted: bool) -> u16 {
+/// `at` or a `flatten` writes. The block of [`TableState::head_message`] stands
+/// between the chip row's rule and the pad over the text, as the JsonQueryErrors
+/// board sets it.
+pub fn head_height(lines: u32, noted: bool, message: u16) -> u16 {
     let lines = u16::try_from(lines.clamp(1, QUERY_ROWS_MAX)).unwrap_or(1);
     let note = match noted {
         true => NOTE_PX,
         false => 0,
     };
     let query = 2 * QUERY_PAD_PX + lines * ROW_PX + note;
-    query + RULE_PX + HOSTED_STRIP_PX + RULE_PX + HOSTED_TEXT_PAD_PX
+    let chips = RULE_PX + HOSTED_STRIP_PX + RULE_PX;
+    query + chips + message + HOSTED_TEXT_PAD_PX
 }
 
 /// The parked table of a JSON, NDJSON, RON, or YAML file that waits behind
@@ -7166,8 +7205,9 @@ mod tests {
         Sources, StripHit, TREE_RECORD_LIMIT, TableBox, TableCatalog, TableFocus, TableHit,
         TableLayout, TableMsg, TablePoint, TableSource, TableState, TableStatus, capabilities,
         catalog::{self, Catalog, JoinCount},
-        column_widths, count_text, frame_label, head_height, header_marks, may_need_whole, publish,
-        query_label, read_doc, read_values, regions,
+        column_widths, count_text, frame_label, head_height, header_marks, may_need_whole,
+        message::{HeadMessage, MessageLine},
+        publish, query_label, read_doc, read_values, regions,
         relation::RelationRef,
         sink_hint, span_in, spelled, splits, status, type_tag, value_seed,
     };
@@ -7182,7 +7222,11 @@ mod tests {
             duckdb::{ColumnInfo, RelationKind, types::DuckType},
         },
         structured::SharedDoc,
-        test_fixture::{render_job_list::M1, table::ORDERS_JSON},
+        test_fixture::{
+            render_job_list::{M1, M2},
+            table::ORDERS_JSON,
+        },
+        theme::scope,
     };
     use futures::FutureExt;
     use lsp_types::DiagnosticSeverity;
@@ -7813,6 +7857,55 @@ mod tests {
         let reading = table.query_fix(1);
 
         assert_eq!([refused, typed_since, reading], [Some(edit), None, None]);
+    }
+
+    /// A query that does not parse reads why in the head's block, by the place in the
+    /// text its run read. A fix adds its chord only where an edit makes it, and any
+    /// other refusal has no block.
+    #[test]
+    fn a_parse_refusal_reads_its_place_and_its_fix() {
+        let read = |refusal: Diagnostic| {
+            let (mut table, tx) = fed();
+            table.ran_query = "take 3\nfilter a = 1".to_string();
+            tx.send(TableMsg::Refused(vec![refusal]))
+                .expect("the table listens");
+            table.drain(None);
+            table.head_message()
+        };
+        let refusal = |code| Diagnostic::new(code, Span::new(16, 17), "compare with ==");
+        let edit = TextEdit {
+            range: 16..17,
+            text: "==".to_string(),
+        };
+        let block = |chip: Option<&str>| HeadMessage {
+            pad: [6, 8],
+            pitch: 18,
+            lines: vec![MessageLine {
+                runs: vec![
+                    ("\u{25cf} parse".into(), scope::UI_DIAGNOSTIC_ERROR.into()),
+                    (
+                        " 2:10 \u{b7} compare with ==".into(),
+                        scope::UI_TEXT_DIM.into(),
+                    ),
+                ],
+                chip: chip.map(str::to_string),
+            }],
+        };
+
+        assert_eq!(
+            [
+                read(refusal(Code::Syntax)),
+                read(refusal(Code::Syntax).with_fix("use ==", Some(edit.clone()))),
+                read(refusal(Code::Syntax).with_fix("quote the name", None)),
+                read(refusal(Code::Name).with_fix("use ==", Some(edit))),
+            ],
+            [
+                Some(block(None)),
+                Some(block(Some("Space T a use =="))),
+                Some(block(None)),
+                None,
+            ],
+        );
     }
 
     /// The sink hint reads the apply key, what the write does, and its target,
@@ -9857,7 +9950,7 @@ mod tests {
     #[test]
     fn a_hosted_head_stacks_its_lines_over_a_taller_chip_row() {
         let head = |reach, lines| {
-            let look = TableBox::hosted(M1, Rect::new(1, 2, 80, 20), reach, lines, false);
+            let look = TableBox::hosted(M1, Rect::new(1, 2, 80, 20), reach, lines, false, 0);
             let strip = (look.strip_top(), look.strip_px());
             (
                 look.frame,
@@ -9882,7 +9975,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            [0, 1, 3, 8, 9].map(|lines| head_height(lines, false)),
+            [0, 1, 3, 8, 9].map(|lines| head_height(lines, false, 0)),
             [58, 58, 94, 184, 184],
         );
     }
@@ -9893,8 +9986,8 @@ mod tests {
     #[test]
     fn a_noted_head_keeps_a_row_under_its_lines() {
         let head = |lines, noted| {
-            let look = TableBox::hosted(M1, Rect::new(1, 2, 80, 20), [1; 4], lines, noted);
-            let height = head_height(lines, noted);
+            let look = TableBox::hosted(M1, Rect::new(1, 2, 80, 20), [1; 4], lines, noted, 0);
+            let height = head_height(lines, noted, 0);
             (look.frame[3], height, look.strip_top(), look.note_line())
         };
 
@@ -9908,19 +10001,52 @@ mod tests {
         );
     }
 
+    /// The block of a head's message stands between the chip row's rule and the pad
+    /// over the text, so the head is as much taller and nothing above the block
+    /// moves.
+    #[test]
+    fn a_head_keeps_its_message_under_the_chip_row() {
+        let head = |metrics, noted, message| {
+            let area = Rect::new(1, 2, 80, 20);
+            let look = TableBox::hosted(metrics, area, [1; 4], 1, noted, message);
+            (look.frame[3], look.strip_top(), look.message_top())
+        };
+
+        assert_eq!(
+            [
+                head(M1, false, 0),
+                head(M1, false, 32),
+                head(M1, true, 32),
+                head(M2, false, 32),
+            ],
+            [(58, 27, 54), (90, 27, 54), (118, 55, 82), (180, 54, 108)],
+        );
+    }
+
     /// A row of a hosted head belongs to the query's lines or to the chip row
-    /// where its middle stands on them, so the note's row, the rules, and the pad
-    /// over the text belong to neither.
+    /// where its middle stands on them, so the note's row, the rules, the block of a
+    /// message, and the pad over the text belong to neither.
     #[test]
     fn a_hosted_head_reads_its_rows_by_their_middles() {
-        let rows = |lines, noted| {
-            TableBox::hosted(M1, Rect::new(1, 2, 80, 20), [1; 4], lines, noted).head_rows()
+        let rows = |lines, noted, message| {
+            let area = Rect::new(1, 2, 80, 20);
+            TableBox::hosted(M1, area, [1; 4], lines, noted, message).head_rows()
         };
         let place = |query, chips| HeadRows { query, chips };
 
         assert_eq!(
-            [rows(1, false), rows(1, true), rows(3, false)],
-            [place(2..3, 3..5), place(2..3, 5..6), place(2..5, 5..7)],
+            [
+                rows(1, false, 0),
+                rows(1, true, 0),
+                rows(3, false, 0),
+                rows(1, false, 32),
+            ],
+            [
+                place(2..3, 3..5),
+                place(2..3, 5..6),
+                place(2..5, 5..7),
+                place(2..3, 3..5),
+            ],
         );
     }
 
@@ -9940,7 +10066,7 @@ mod tests {
         };
         let cell = |x, y| cells.head_hit(&cell_rows, x, y);
         let mut px = unloaded("sales.csv", SourceFormat::Csv);
-        let look = TableBox::hosted(M1, Rect::new(1, 2, 80, 20), [1; 4], 1, false);
+        let look = TableBox::hosted(M1, Rect::new(1, 2, 80, 20), [1; 4], 1, false, 0);
         px.pixel_box = Some(look);
         px.strip_hits = vec![(StripHit::CloseChip(0), 100, 117)];
         let px_rows = look.head_rows();

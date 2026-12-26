@@ -64,15 +64,19 @@ const WRAP_MARK_CELLS: u32 = 2;
 /// numbering, the board's guide of `2ch`.
 const LAYOUT_GUIDE_STEP: u32 = 2;
 
-/// A fix chip as a pixel note draws it after its run, a box 14 px tall with a
+/// A fix chip as a row of pixels draws it after its words, a box 14 px tall with a
 /// 4 px radius, 2 px under its row's top, and its label at the small type 5 px
 /// inside it.
-struct FixChip<'a> {
-    label: &'a str,
-    fg: [u8; 3],
-    bg: [u8; 3],
-    scale: u16,
-    metrics: RowMetrics,
+///
+/// A line's note ends in one, and so does a line of the block under a hosted
+/// query's chip row.
+pub(crate) struct FixChip<'a> {
+    pub(crate) label: &'a str,
+    pub(crate) fg: [u8; 3],
+    pub(crate) bg: [u8; 3],
+    /// The text scale of the label.
+    pub(crate) scale: u16,
+    pub(crate) metrics: RowMetrics,
 }
 
 impl FixChip<'_> {
@@ -82,8 +86,9 @@ impl FixChip<'_> {
         u32::from(self.metrics.cols(CHIP_GAP_PX)) + u32::from(self.width())
     }
 
-    /// The width of the chip's box, its label's advance and a pad each side.
-    fn width(&self) -> u16 {
+    /// The sixteenths that the chip's box spans, its label's advance and a pad each
+    /// side.
+    pub(crate) fn width(&self) -> u16 {
         text_run::advance_sixteenths(self.label.chars().count(), self.scale)
             .saturating_add(self.metrics.cols(2 * CHIP_PAD_PX))
     }
@@ -92,6 +97,12 @@ impl FixChip<'_> {
     /// the row's left.
     fn render(&self, end: u32, row: Rect, buf: &mut Buffer, scene: &mut ApcScene) {
         let x = end + u32::from(self.metrics.cols(CHIP_GAP_PX));
+        self.render_at(x, row, buf, scene);
+    }
+
+    /// Draw the chip on `row` with the left side of its box `x` sixteenths from the
+    /// row's left.
+    pub(crate) fn render_at(&self, x: u32, row: Rect, buf: &mut Buffer, scene: &mut ApcScene) {
         let label = x + u32::from(self.metrics.cols(CHIP_PAD_PX));
         let (Ok(x), Ok(label)) = (i16::try_from(x), i16::try_from(label)) else {
             return;
