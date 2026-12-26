@@ -690,6 +690,32 @@ fn a_sync_reuses_the_room_the_previous_sync_asked_for() {
     );
 }
 
+/// An edit after a reload draws, whether or not a snapshot was taken of the reloaded
+/// text before the edit.
+#[test]
+fn an_edit_after_a_reset_draws() {
+    let drawn = [false, true].map(|between| {
+        let shared = Arc::new(RwLock::new(TextBuffer::with_text(
+            BufferId::new(0),
+            "one\ntwo\n",
+        )));
+        let mut map = DisplayMap::new(
+            MultiBuffer::singleton(shared.clone()),
+            test_executor(),
+            crate::test_notify(),
+        );
+        map.snapshot();
+
+        shared.write().expect("poisoned").reset("three\nfour");
+        if between {
+            map.snapshot();
+        }
+        shared.write().expect("poisoned").edit(5..5, "\nmore");
+        chunk_text(&mut map)
+    });
+    assert_eq!(drawn, ["three\nmore\nfour", "three\nmore\nfour"]);
+}
+
 #[test]
 fn insert_blocks_after_snapshot_grows_line_count() {
     let mut display_map = create_display_map("line1\nline2\nline3");

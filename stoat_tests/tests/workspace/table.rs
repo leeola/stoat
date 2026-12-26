@@ -2078,7 +2078,15 @@ fn an_edit_of_the_result_is_taken_back() {
     h.type_keys("Tab");
     let shown = focused_text(&mut h);
 
-    for keys in ["d", "x x x d", "o a b Escape", "i { Enter Escape u", "% d"] {
+    let edits = [
+        "d",
+        "C i a Escape",
+        "x x x d",
+        "o a b Escape",
+        "i { Enter Escape u",
+        "% d",
+    ];
+    for keys in edits {
         h.type_keys(keys);
         h.settle();
         let (text, read_only, cursor) = focused_text(&mut h);

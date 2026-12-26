@@ -1363,6 +1363,19 @@ fn a_scratch_a_second_split_shows_survives_the_switch() {
     );
 }
 
+/// A command that prints nothing gives an empty scratch, which draws the first
+/// character typed into it.
+#[test]
+fn a_scratch_of_no_output_draws_the_first_character_typed() {
+    let mut h = TestHarness::default();
+    show_scratch_with_text(&mut h.stoat, "");
+    h.snapshot();
+    h.type_keys("i a");
+
+    let editor = focused_editor_mut(&mut h.stoat).expect("editor");
+    assert_eq!(editor.display_map.snapshot().display_line(0), "a");
+}
+
 /// A clean scratch behind a shell can open in that shell's place, so it stays
 /// while the pane goes from the one to the other.
 #[test]

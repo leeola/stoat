@@ -206,9 +206,9 @@ pub(crate) struct UndoGroup {
 /// Serializable buffer state for persistence. Holds the op log plus the
 /// last-clean edit frontier, replayed via [`TextBuffer::from_history`].
 ///
-/// The log is either the buffer's own or, past [`OPS_COMPACT_THRESHOLD`], a
-/// single seed edit standing in for it. A seed reproduces the text but not the
-/// fragment tree, so anchors taken against the live buffer do not survive it.
+/// The log is either the buffer's own or, where [`TextBuffer::history`] compacts
+/// it, a single seed edit standing in for it. A seed reproduces the text but not
+/// the fragment tree, so anchors taken against the live buffer do not survive it.
 /// [`Self::compacted`] is how a holder of such anchors learns it has to
 /// re-express them.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -353,6 +353,9 @@ pub struct TextBufferSnapshot {
     insertions: SumTree<InsertionFragment>,
     undo_map: UndoMap,
     pub version: u64,
+    /// The version that the last [`TextBuffer::reset`] over another text gave the
+    /// buffer, or 0 when there was none.
+    reset_at: u64,
     /// Which buffer's fragment tree this snapshot is, so a caller holding an
     /// [`Anchor`] can tell whether it names a position here at all. Resolving a
     /// foreign anchor yields an offset rather than an error.
@@ -386,6 +389,7 @@ impl TextBuffer {
                 insertions,
                 undo_map: UndoMap::new(),
                 version: 0,
+                reset_at: 0,
                 buffer_id,
             },
             dirty: false,
@@ -638,16 +642,27 @@ impl TextBuffer {
     /// one visible fragment, an empty deleted rope, and a log holding no file
     /// bytes, which is the shape a freshly opened buffer has.
     ///
-    /// The version steps forward rather than restarting, because an editor and
-    /// a display map hold this same buffer and compare versions: a rewind to
-    /// zero would read to them as history they had already seen.
+    /// The version steps forward rather than restarting, and each edit after the
+    /// reload steps it on from there. An editor and a display map hold this same
+    /// buffer and compare versions, so a version that came back with another text
+    /// would read to them as the text they had already seen.
     ///
     /// Every undo point goes, which is what a reload means. `diff_map` comes
     /// back `None` too, and a caller holding one has to rebuild it.
     pub fn reset(&mut self, text: &str) {
-        let version = self.snapshot.version;
+        let seen = self.snapshot.version;
         *self = Self::with_text(self.snapshot.buffer_id, text);
-        self.snapshot.version = version + 1;
+        // Version 0 is the empty text that no edit was made to, so this is the
+        // buffer's first load.
+        if seen == 0 {
+            return;
+        }
+
+        let version = seen + 1;
+        self.snapshot.version = version;
+        self.snapshot.reset_at = version;
+        self.saved_version = Some(version);
+        self.next_timestamp = version + 1;
     }
 
     /// Replace `range` with `text`, recording the edit in the op log.
@@ -1814,15 +1829,19 @@ impl TextBuffer {
     ///
     /// A log longer than [`OPS_COMPACT_THRESHOLD`] is replaced by a single seed
     /// edit carrying the current text, which bounds what a long session writes
-    /// to disk and replays on reopen. The reconstruction is then faithful in
-    /// text and dirty state but not in history. The seed is the oldest state
-    /// reachable, so undo stops there and redo has nothing to offer.
+    /// to disk and replays on reopen. The log of a buffer that [`Self::reset`]
+    /// loaded over another text is replaced too, since its edits go on from the
+    /// version of that text and a replay numbers them from the load.
+    ///
+    /// The reconstruction is then faithful in text and dirty state but not in
+    /// history. The seed is the oldest state reachable, so undo stops there and
+    /// redo has nothing to offer.
     ///
     /// A seed also rebuilds the fragment tree from scratch, which invalidates
     /// anchors taken against this buffer. Callers holding any must re-express
     /// them, and [`BufferHistory::compacted`] reports when that is needed.
     pub fn history(&self) -> BufferHistory {
-        if self.ops.len() > OPS_COMPACT_THRESHOLD {
+        if self.ops.len() > OPS_COMPACT_THRESHOLD || self.snapshot.reset_at > 0 {
             return self.compacted_history();
         }
 
@@ -2480,8 +2499,14 @@ impl TextBufferSnapshot {
         fragment.is_some_and(|f| f.visible)
     }
 
+    /// The edits that turn the text of `since_version` into this one.
+    ///
+    /// A text from before the last [`TextBuffer::reset`] shares nothing with this one,
+    /// so its version answers no edits. A reader that finds the version moved with no
+    /// edit to say how has to read the whole text again. The empty text of version 0
+    /// still answers, as one insertion of all the text.
     pub fn edits_since(&self, since_version: u64) -> Patch<usize> {
-        if since_version >= self.version {
+        if since_version >= self.version || (1..self.reset_at).contains(&since_version) {
             return Patch::empty();
         }
 
@@ -2620,6 +2645,90 @@ mod tests {
         assert!(
             b.snapshot.version > version,
             "and the version steps forward rather than restarting",
+        );
+    }
+
+    /// The text of a reload and the text of each edit after it have versions of their
+    /// own, so a reader that compares versions sees each one.
+    #[test]
+    fn each_text_after_a_reset_has_its_own_version() {
+        let mut b = buf("first\n");
+        let mut versions = vec![b.version()];
+        for _ in 0..2 {
+            b.reset("second\n");
+            versions.push(b.version());
+            for _ in 0..2 {
+                b.edit(0..0, "x");
+                versions.push(b.version());
+            }
+        }
+
+        assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    /// A text from before a reload shares nothing with the texts after it. The empty
+    /// text of version 0 is the exception, since every later text was put into it.
+    #[test]
+    fn a_version_from_before_a_reset_answers_no_edits() {
+        let mut b = buf("first\n");
+        let first = b.version();
+        b.reset("second\n");
+        let reloaded = b.version();
+        b.edit(0..0, "x");
+
+        let since =
+            [0, first, reloaded].map(|version| b.snapshot.edits_since(version).edits().to_vec());
+        let inserted = |len| {
+            vec![Edit {
+                old: 0..0,
+                new: 0..len,
+            }]
+        };
+        assert_eq!(since, [inserted(8), Vec::new(), inserted(1)]);
+    }
+
+    /// A reload is a clean point, so an edit that keeps the length of its text leaves
+    /// the buffer modified until the text is back.
+    #[test]
+    fn a_reset_text_is_the_saved_one() {
+        let mut b = buf("first\n");
+        b.reset("second\n");
+        b.edit(0..1, "S");
+        let edited = (b.dirty, b.changes_since_save());
+        b.edit(0..1, "s");
+
+        assert_eq!(
+            (edited, b.dirty),
+            ((true, vec![(0..1, "s".to_string())]), false),
+        );
+    }
+
+    /// A replay numbers the edits from the load on, and the edits after a reload go on
+    /// from the text before it. So the log of a buffer that held another text persists
+    /// as a seed, and the log of one that a reload filled first persists whole.
+    #[test]
+    fn a_history_that_a_replay_cannot_number_persists_as_a_seed() {
+        let replays =
+            [("", ""), ("", "second\n"), ("first\n", "second\n")].map(|(held, loaded)| {
+                let mut b = buf(held);
+                b.reset(loaded);
+                b.edit(0..0, "x");
+
+                let history = b.history();
+                let replayed = TextBuffer::from_history(BufferId::new(0), &history);
+                (
+                    (b.version(), replayed.version()),
+                    history.compacted,
+                    replayed.rope().to_string(),
+                )
+            });
+        assert_eq!(
+            replays,
+            [
+                ((1, 1), false, "x".to_string()),
+                ((2, 2), false, "xsecond\n".to_string()),
+                ((3, 1), true, "xsecond\n".to_string()),
+            ],
         );
     }
 
