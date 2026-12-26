@@ -1134,6 +1134,11 @@ pub struct QueryFacts {
     /// record whose values all read as the `set` gives them counts there, though
     /// no write changes it.
     pub written: Option<u64>,
+    /// Whether an apply of the query's `set` writes any of [`Self::edits`].
+    ///
+    /// It is false for a `set` that changes no value, and for one over the records of
+    /// another file, since an apply writes the table's own file alone.
+    pub applies: bool,
     /// The records an `into` a file would write, or `None` for a run with no
     /// such step.
     pub into: Option<usize>,
@@ -3910,6 +3915,10 @@ impl TableState {
                 .write
                 .as_ref()
                 .map(|write| hosted::holders(write, doc)),
+            applies: summary
+                .write
+                .as_ref()
+                .is_some_and(|write| !write.writes.is_empty() && *write.source == *doc.name()),
             into: summary.output.as_ref().map(|output| output.records.len()),
         })
     }
@@ -8454,6 +8463,7 @@ mod tests {
             edits: None,
             values: None,
             written: None,
+            applies: false,
             into: None,
         };
         table.query_facts = Some((0, facts));

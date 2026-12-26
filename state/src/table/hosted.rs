@@ -1643,6 +1643,7 @@ mod tests {
             edits: None,
             values: None,
             written: None,
+            applies: false,
             into: None,
         };
         let snapshot = TextBuffer::with_text(BufferId::new(0), doc.text()).snapshot;

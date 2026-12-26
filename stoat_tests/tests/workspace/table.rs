@@ -1270,13 +1270,15 @@ fn a_hosted_query_runs_while_parked() {
 /// A run that ends in `set` counts the records it writes and its writes, here
 /// two values of one record. After an `at` it counts the items it writes. The
 /// records that hold its writes count apart from those that hold the rows, here
-/// two of three. Two keys that an item gains are one write of two values. An
-/// `into` a file counts the records that the file would hold.
+/// two of three. Two keys that an item gains are one write of two values. A `set`
+/// that changes no value, and one of another file's records, have nothing to apply.
+/// An `into` a file counts the records that the file would hold.
 #[test]
 fn query_facts_count_rows_and_records() {
     let facts = |query: &str| {
         let (mut h, editor, _) = hosted_query(query);
         h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+        h.write_file("other.json", ORDERS_JSON);
         h.advance_clock(table::TABLE_RUN_DEBOUNCE);
         hosted_table(&h, editor).query_facts()
     };
@@ -1296,6 +1298,7 @@ fn query_facts_count_rows_and_records() {
             edits: None,
             values: None,
             written: None,
+            applies: false,
             into: None,
         })
     };
@@ -1334,6 +1337,13 @@ fn query_facts_count_rows_and_records() {
             edits: Some(edits),
             values: Some(values),
             written: Some(written),
+            applies: true,
+            ..facts
+        })
+    };
+    let idle = |facts: Option<QueryFacts>| {
+        facts.map(|facts| QueryFacts {
+            applies: false,
             ..facts
         })
     };
@@ -1363,6 +1373,8 @@ fn query_facts_count_rows_and_records() {
             "at items | sort {-qty} | set many:true {qty = 2}",
             "flatten items | set many:true {items.qty = 2}",
             "at items | set many:true {a = 1, b = 2}",
+            "filter status == \"paid\" | set many:true {status = \"paid\"}",
+            "from \"other.json\" | filter status == \"paid\" | set many:true {status = \"void\"}",
             "filter status == \"paid\" | into \"paid.json\"",
         ]
         .map(facts),
@@ -1410,6 +1422,8 @@ fn query_facts_count_rows_and_records() {
                 3,
                 within(3, Some(Scope::At), kept(false, false, 6, true))
             ),
+            idle(writes(0, 0, 0, kept(true, false, 0, true))),
+            idle(writes(2, 2, 2, kept(true, false, 2, false))),
             into(2, kept(true, false, 2, true)),
         ],
     );
@@ -1518,6 +1532,7 @@ fn a_run_in_flight_keeps_the_last_query_facts() {
             edits: None,
             values: None,
             written: None,
+            applies: false,
             into: None,
         })
     };

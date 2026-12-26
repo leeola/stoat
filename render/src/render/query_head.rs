@@ -103,22 +103,26 @@ const BACK: (&str, &str) = ("Backspace", scope::UI_DATA_STRIP_KEY);
 /// `set`'s preview, which says the text shows writes the file does not hold.
 const PREVIEW: &str = "preview";
 
-/// The runs that close a hosted head's chip row over a `set`'s preview, each
-/// in its scope's foreground, which name the keys that apply the preview's
-/// writes as one undo step and that discard them.
-const APPLY: [(&str, &str); 4] = [
+/// The runs that a hosted head's chip row sets before [`DISCARD`] over a `set`'s
+/// preview, each in its scope's foreground, which give the key that applies the
+/// preview's writes as one undo step.
+const APPLY: [(&str, &str); 2] = [
     ("Enter", scope::UI_DATA_STRIP_KEY),
     (" apply as one undo \u{b7} ", scope::UI_TEXT_MUTED),
-    ("Esc", scope::UI_DATA_STRIP_KEY),
-    (" discard", scope::UI_TEXT_MUTED),
 ];
 
-/// The runs that close a hosted head's chip row over the preview of an `into` a
-/// file, each in its scope's foreground, which give the key that writes the file
-/// and the key that drops the `into`.
-const WRITE: [(&str, &str); 4] = [
+/// The runs that a hosted head's chip row sets before [`DISCARD`] over the preview
+/// of an `into` a file, each in its scope's foreground, which give the key that
+/// writes the file.
+const WRITE: [(&str, &str); 2] = [
     ("Enter", scope::UI_DATA_STRIP_KEY),
     (" write \u{b7} ", scope::UI_TEXT_MUTED),
+];
+
+/// The runs that close a hosted head's chip row over the preview of a `set` or of
+/// an `into` a file, each in its scope's foreground, which give the key that takes
+/// that step out of the query.
+const DISCARD: [(&str, &str); 2] = [
     ("Esc", scope::UI_DATA_STRIP_KEY),
     (" discard", scope::UI_TEXT_MUTED),
 ];
@@ -420,11 +424,12 @@ fn ghost_lines(table: &TableState, buffers: &BufferRegistry) -> Vec<GhostLine> {
 ///
 /// The head reads the table's focus, name, chips, pending write, corner label,
 /// diagnostics, refusal with its fix, the block under its chip row, the target that
-/// its `into` cannot write, and the facts of its last run, with whether that run's
-/// records share lines and whether the file is [`writable`]. It reads the query
-/// editor's text, highlights, scroll, and selections, and whether the terminal draws
-/// the query's cursor. None of those moves the pane's own editor, so a caret move in
-/// the query or a run that lands would otherwise replay a stale head.
+/// its `into` cannot write, whether its last run ended in an error, and the facts of
+/// its last run, with whether that run's records share lines and whether the file is
+/// [`writable`]. It reads the query editor's text, highlights, scroll, and
+/// selections, and whether the terminal draws the query's cursor. None of those moves
+/// the pane's own editor, so a caret move in the query or a run that lands would
+/// otherwise replay a stale head.
 ///
 /// The corner label of a drilled table stands for the drill's keyword too, which
 /// words the way back to the result.
@@ -457,6 +462,8 @@ pub(crate) fn head_key(
             (refusal.code, refusal.message.as_str(), chip)
         })
         .hash(&mut hasher);
+    // An error of the file is no refusal, so it keys on its own too.
+    table.result.diagnostics.is_empty().hash(&mut hasher);
     table.head_message().hash(&mut hasher);
     table.unwritable_output().hash(&mut hasher);
     (frame.terminal_cursor_editor == Some(table.query_editor)).hash(&mut hasher);
@@ -535,14 +542,21 @@ pub(crate) fn writable(table: &TableState, buffers: &BufferRegistry) -> bool {
 /// A run that ends in `set` reads the [`PREVIEW`] chip in the set chip's
 /// colors in place of all of those, then the records its writes change in
 /// `ui.text`, with the count of the writes muted, such as `412 records · 412
-/// edits`, a rule, and the keys of [`APPLY`]. After an `at` or a `flatten` the
-/// counts stand under the query's lines, by [`preview_line`], and leave off
-/// here. The rule and the keys leave off once the file outran the preview, since
-/// `Enter` writes nothing then.
+/// edits`, a rule, and the keys of [`APPLY`] and [`DISCARD`]. After an `at` or a
+/// `flatten` the counts stand under the query's lines, by [`preview_line`], and
+/// leave off here. The rule and the keys leave off once the file outran the
+/// preview, since the block under the row gives the keys that go on from there.
 ///
 /// A run that ends in an `into` a file counts the records that the file would hold,
 /// in `ui.text` with their noun muted, in place of all of those too. A rule and the
-/// keys of [`WRITE`] follow, such as `412 records │ Enter write · Esc discard`.
+/// keys of [`WRITE`] and [`DISCARD`] follow, such as `412 records │ Enter write ·
+/// Esc discard`.
+///
+/// `Enter` leaves off where it writes nothing. A run that ended in an error keeps
+/// the facts of the run before, and nothing they count is written. Nor is a `set`
+/// whose [`table::QueryFacts::applies`] is false, or one over a file that is not
+/// `writable`. An `into` whose target needs a mode keeps the key, which says there
+/// what the target needs.
 fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
     let Some(facts) = table.query_facts() else {
         return Vec::new();
@@ -566,9 +580,16 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
         1 => "record",
         _ => "records",
     };
+    let clean = table.result.diagnostics.is_empty();
+    let keys = |enter: &[(&'static str, &'static str)], offered: bool| match offered {
+        true => runs(&[enter, &DISCARD].concat()),
+        false => runs(&DISCARD),
+    };
+
     if let Some(written) = facts.into {
         let noun = format!(" {}", records(written));
-        return vec![count(written, noun), rule, runs(&WRITE)];
+        let offered = clean || table.unwritable_output().is_some();
+        return vec![count(written, noun), rule, keys(&WRITE, offered)];
     }
     if let Some(edits) = facts.edits {
         let chip = Piece {
@@ -586,7 +607,8 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
             .refusal()
             .is_some_and(|refusal| refusal.code == Code::Stale);
         if !stale {
-            pieces.extend([rule, runs(&APPLY)]);
+            let offered = clean && writable && facts.applies;
+            pieces.extend([rule, keys(&APPLY, offered)]);
         }
         return pieces;
     }

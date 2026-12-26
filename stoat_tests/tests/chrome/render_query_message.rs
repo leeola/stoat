@@ -28,7 +28,7 @@ use stoat::{
         render_job_list::M1,
         table::{ITEMS_JSON, ORDERS_JSON},
     },
-    test_harness::TestHarness,
+    test_harness::{self, TestHarness},
     theme::{FULL_CELL_SCALE, PanelRole, TypeRole},
     theme_colors::dim_rgb,
 };
@@ -69,6 +69,11 @@ const BARE_NAME_WORDS: [(&str, [u8; 3]); 1] = [(
     DIAGNOSTIC_ERROR,
 )];
 const BARE_NAME_FIX: &str = "Space T a write this.count";
+
+/// A query that previews a write to the price of each item, and one that previews the paid
+/// orders as a file of their own.
+const REPRICED: &str = "at items | set many:true {price = 42.0}";
+const PAID_COPY: &str = "filter status == \"paid\" | into \"copy.json\"";
 
 /// The words of the block of [`stale`], a line each in the board's colors under ermine_night.
 const STALE_WORDS: [(&str, [u8; 3]); 2] = [
@@ -475,6 +480,141 @@ fn the_keys_of_a_stale_block_end_it() {
             "1 of 3 records\u{2502}view only",
         ]
         .map(|words| (words.to_string(), 58)),
+    );
+}
+
+/// A run that ends in an error keeps the counts of the run before, and `Enter` writes nothing of
+/// them, so the chip row offers `Esc` alone. That holds for an error of the query and for one of
+/// its file, over a `set`, over the items of an `at`, and over an `into`.
+#[test]
+fn a_refused_write_offers_no_enter() {
+    let refused = [
+        after(ORDERS_JSON, &[SHIPPED, MULTI]),
+        after(
+            ORDERS_JSON,
+            &[SHIPPED, "filter status = \"paid\" | set {status = 1}"],
+        ),
+        unreadable(after(ORDERS_JSON, &[SHIPPED])),
+        after(ITEMS_JSON, &[REPRICED, "at items | set {price = 42.0}"]),
+        after(
+            ORDERS_JSON,
+            &[PAID_COPY, "filter status = \"paid\" | into \"copy.json\""],
+        ),
+        unreadable(after(ORDERS_JSON, &[PAID_COPY])),
+    ];
+
+    assert_eq!(
+        refused.map(offered),
+        [(); 6].map(|()| (
+            "Esc discard".to_string(),
+            Some("nothing to apply".to_string())
+        )),
+    );
+}
+
+/// A `set` that changes no value has no write, also inside the items of an `at`. One over the
+/// records of another file has none for this one, and a read-only file takes none. The chip row
+/// over each of these previews offers `Esc` alone.
+#[test]
+fn a_set_that_writes_nothing_offers_no_enter() {
+    let packed = test_harness::gzip(ORDERS_JSON.as_bytes());
+    let idle = [
+        after(
+            ORDERS_JSON,
+            &["filter status == \"paid\" | set many:true {status = \"paid\"}"],
+        ),
+        after(
+            ORDERS_JSON,
+            &["filter status == \"void\" | set many:true {status = \"paid\"}"],
+        ),
+        after(
+            ITEMS_JSON,
+            &["at items | filter sku == \"lamp\" | set many:true {price = 40.0}"],
+        ),
+        beside(
+            ("other.json", ORDERS_JSON),
+            &format!("from \"other.json\" | {SHIPPED}"),
+        ),
+        after_over("orders.json.gz", &packed, &[SHIPPED]),
+    ];
+
+    assert_eq!(
+        idle.map(offered),
+        [
+            "nothing to apply",
+            "nothing to apply",
+            "nothing to apply",
+            "nothing to apply",
+            "read only"
+        ]
+        .map(|status| ("Esc discard".to_string(), Some(status.to_string()))),
+    );
+}
+
+/// The chip row offers `Enter` over every preview that it writes, also over a file to come that
+/// holds no record. It keeps the key over an `into` whose target needs a mode, as the
+/// JsonQueryInto board draws it, since `Enter` says there what the target needs.
+#[test]
+fn a_preview_that_enter_answers_keeps_its_key() {
+    let previews = [
+        after(ORDERS_JSON, &[SHIPPED]),
+        after(ITEMS_JSON, &[REPRICED]),
+        after(ORDERS_JSON, &[PAID_COPY]),
+        after(
+            ORDERS_JSON,
+            &["filter status == \"void\" | into \"copy.json\""],
+        ),
+        beside(("copy.json", "[]\n"), PAID_COPY),
+    ];
+
+    let set = "Enter apply as one undo \u{b7} Esc discard";
+    let into = "Enter write \u{b7} Esc discard";
+    assert_eq!(
+        previews.map(offered),
+        [
+            (set, "wrote 2 edits"),
+            (set, "wrote 5 edits"),
+            (into, "wrote copy.json \u{b7} 2 rows"),
+            (into, "wrote copy.json \u{b7} 0 rows"),
+            (
+                into,
+                "copy.json exists \u{2192} needs a mode: into mode:replace or append. Format \
+                 follows the extension (.json, .ndjson, .csv).",
+            ),
+        ]
+        .map(|(keys, status)| (keys.to_string(), Some(status.to_string()))),
+    );
+}
+
+/// The run that finds its file unreadable takes `Enter` off the chip row, also once the query's
+/// text moved past that run, which then marks nothing in the query. The preview of an `into`
+/// draws nothing in the text, so the row alone changes.
+#[test]
+fn an_unreadable_file_repaints_the_chip_row() {
+    let mut h = after(ORDERS_JSON, &[PAID_COPY]);
+    rewrite(&h, "\n]", "\n");
+    h.settle();
+
+    // The run waits for the parse of the text, so the pool holds again once that ends.
+    h.hold_blocking();
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.run_held_blocking();
+    h.hold_blocking();
+    h.type_keys("i");
+    h.type_text("x");
+    h.type_keys("Escape");
+    h.snapshot();
+    h.snapshot();
+    let running = keys(&h);
+
+    h.run_held_blocking();
+    h.settle();
+    h.snapshot();
+
+    assert_eq!(
+        [running, keys(&h)],
+        ["Enter write \u{b7} Esc discard", "Esc discard"],
+        "the row should lose `Enter` as the run ends",
     );
 }
 
@@ -968,19 +1108,84 @@ fn stale(h: TestHarness) -> TestHarness {
 /// once `Enter` over the preview is refused for it. The keys stay in the query.
 fn outrun(mut h: TestHarness, was: &str, now: &str) -> TestHarness {
     h.type_keys("space T q");
-    {
-        let ws = h.stoat.active_workspace();
-        let file = ws.buffers.get(focused_editor(&h).buffer_id);
-        let file = file.expect("the file");
-        let mut file = file.write().expect("poisoned");
-        let start = file.rope().to_string().find(was).expect("a value");
-        file.edit(start..start + was.len(), now);
-    }
+    rewrite(&h, was, now);
     h.type_keys("Enter");
     h.advance_clock(TABLE_RUN_DEBOUNCE);
     h.settle();
     h.snapshot();
     h
+}
+
+/// Writes `now` over the first `was` of the file that the query with the keys reads.
+fn rewrite(h: &TestHarness, was: &str, now: &str) {
+    let ws = h.stoat.active_workspace();
+    let table = &ws.tables[table::query_table_id(ws).expect("a hosted query")];
+    let file = table.source.buffer().and_then(|file| ws.buffers.get(file));
+    let file = file.expect("the file");
+    let mut file = file.write().expect("poisoned");
+    let start = file.rope().to_string().find(was).expect("a value");
+    file.edit(start..start + was.len(), now);
+}
+
+/// `h` once its file lost the bracket that closes it and the query with the keys ran over what is
+/// left, which does not read.
+fn unreadable(mut h: TestHarness) -> TestHarness {
+    rewrite(&h, "\n]", "\n");
+    h.snapshot();
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.settle();
+    h.snapshot();
+    h
+}
+
+/// The file `orders.json` that holds `text`, once each of `queries` ran over it in turn, as
+/// [`after_over`] shows it.
+fn after(text: &str, queries: &[&str]) -> TestHarness {
+    after_over("orders.json", text.as_bytes(), queries)
+}
+
+/// The file `name` that holds `bytes` as [`in_cells`] shows it, once each of `queries` ran over
+/// it in turn. The keys stay in the query.
+fn after_over(name: &str, bytes: &[u8], queries: &[&str]) -> TestHarness {
+    let mut h = in_cells(name, bytes);
+    for query in queries {
+        host_query(&mut h, query);
+    }
+    h
+}
+
+/// [`ORDERS_JSON`] as [`after`] shows it once `query` ran over it, in a folder that also holds
+/// the file `name` with `text`.
+fn beside((name, text): (&str, &str), query: &str) -> TestHarness {
+    let mut h = in_cells("orders.json", ORDERS_JSON.as_bytes());
+    h.write_file(name, text);
+    host_query(&mut h, query);
+    h
+}
+
+/// The file `name` that holds `bytes` in a cell terminal wide enough for a whole chip row, in a
+/// workspace rooted at the file's folder.
+fn in_cells(name: &str, bytes: &[u8]) -> TestHarness {
+    let mut h = in_pixels(240, name, bytes);
+    h.stoat.stoatty = false;
+    h.stoat.active_workspace_mut().git_root = "/test".into();
+    h
+}
+
+/// The keys that the chip row over `h`'s query gives after its rule.
+fn keys(h: &TestHarness) -> String {
+    let rows = pane_rows(h, focused_editor(h).head_rows);
+    let closing = rows.iter().find_map(|row| row.split_once("\u{2502} "));
+    closing.expect("keys after a rule").1.to_string()
+}
+
+/// The [`keys`] over `h`'s query, and the status that `Enter` then sets.
+fn offered(mut h: TestHarness) -> (String, Option<String>) {
+    let keys = keys(&h);
+    h.type_keys("Enter");
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.settle();
+    (keys, h.stoat.pending_message.clone())
 }
 
 /// The words of the chip row of `h`'s head under a query of `lines` lines, left to right.
