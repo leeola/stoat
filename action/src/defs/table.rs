@@ -1,4 +1,8 @@
-use crate::{ActionKind, ActionPriority, action::define_action};
+use crate::{
+    Action, ActionDef, ActionKind, ActionPriority, ParamDef, ParamKind, ValueSource,
+    action::{define_action, define_action_def},
+};
+use std::any::Any;
 
 define_action!(
     TableViewDef,
@@ -430,6 +434,46 @@ define_action!(
     ActionPriority::Normal,
     command_name = "format-query"
 );
+
+const QUERY_SAVE_PARAMS: &[ParamDef] = &[ParamDef {
+    name: "name",
+    kind: ParamKind::String,
+    value_source: ValueSource::None,
+    required: true,
+    description: "Name of the saved query, in lowercase letters, digits, and dashes.",
+}];
+
+define_action_def!(
+    QuerySaveDef,
+    "QuerySave",
+    ActionKind::QuerySave,
+    "save the query by name",
+    "Write the focused pane's query to .stoat/queries/<name>.kit under the \
+     workspace root, with a from line for its file when it has none. A name \
+     saved before is written over. :query-open finds it again.",
+    ActionPriority::Normal,
+    command_name = "query-save",
+    params = QUERY_SAVE_PARAMS
+);
+
+#[derive(Debug)]
+pub struct QuerySave {
+    pub name: String,
+}
+
+impl QuerySave {
+    pub const DEF: &QuerySaveDef = &QuerySaveDef;
+}
+
+impl Action for QuerySave {
+    fn def(&self) -> &'static dyn ActionDef {
+        Self::DEF
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
 
 define_action!(
     TableFocusCatalogDef,

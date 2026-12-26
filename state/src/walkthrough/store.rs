@@ -27,7 +27,7 @@ use std::{
 /// A slug becomes a filename, so the rule doubles as the guard against a name
 /// that escapes the walkthroughs directory. Neither `/` nor `.` passes, so
 /// `..` and an absolute path are both unrepresentable.
-const SLUG_MAX: usize = 64;
+pub(crate) const SLUG_MAX: usize = 64;
 
 /// One walkthrough as [`list`] reports it, without loading its stops.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -338,13 +338,13 @@ fn walkthrough_path(root: &Path, slug: &str) -> Result<PathBuf, StoreError> {
     Ok(walkthroughs_dir(root).join(format!("{slug}.json")))
 }
 
-/// Whether `slug` is a legal walkthrough name.
+/// Whether `slug` is a legal name for a walkthrough or a saved query.
 ///
 /// Lowercase letters, digits, and dashes, starting with a letter or digit, and
 /// at most [`SLUG_MAX`] characters. The leading-character rule keeps a name
 /// from reading as a flag when it reaches a command line, and excluding `.` and
 /// `/` is what makes the slug safe to join onto a directory.
-fn is_slug(slug: &str) -> bool {
+pub(crate) fn is_slug(slug: &str) -> bool {
     let leads = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
 
     !slug.is_empty()

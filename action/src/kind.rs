@@ -623,6 +623,7 @@ action_kinds! {
     TableApply,
     ApplyQueryWrites,
     DiscardQueryWrites,
+    QuerySave,
     ValueMenuOpen,
     ValueMenuFilter,
     ValueMenuFilterNot,

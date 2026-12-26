@@ -12,7 +12,10 @@ use crate::{
     shape,
     span::Span,
     syntax::{
-        ast::{ExprKind, Item, Lit, Query, Step, StepKind, Tuple, UnaryOp},
+        ast::{
+            Expr, ExprKind, FormatPart, Ident, Item, JoinOn, Lit, Query, Rows, Source, SourceKind,
+            Step, StepKind, Tuple, UnaryOp,
+        },
         parser,
     },
     temporal::Temporal,
@@ -47,12 +50,7 @@ pub fn add_step(text: &str, query: &Query, step: &str) -> TextEdit {
         };
         return insert(text.len(), format!("{lead}{step}"));
     };
-    let start = tail.span.start as usize;
-    let line = line_start(text, start);
-    match text[line..start].trim().is_empty() {
-        true => insert(line, format!("{step}\n")),
-        false => insert(start, format!("{step} | ")),
-    }
+    insert_before(text, tail, step)
 }
 
 /// The Kit source of `value`, which reads back as the value.
@@ -236,6 +234,32 @@ pub fn add_many(query: &Query, step: Span) -> TextEdit {
     set_option(step, keyword, None, "many:true")
 }
 
+/// The edit that puts a `from` of the file `file` before the first step of `query`,
+/// which was read from `text`, so a query typed over a file says which file it reads.
+///
+/// It lands under any `let`, on a line of its own, or joined by a ` | ` to a step
+/// that shares its line. A query that has a `from`, and one with no step, give the
+/// edit that changes nothing.
+pub fn add_source(text: &str, query: &Query, file: &str) -> TextEdit {
+    match (&query.from, query.steps.first()) {
+        (None, Some(first)) => {
+            let path = Lit::Str(file.to_string());
+            insert_before(text, first, &format!("from {path}"))
+        },
+        _ => TextEdit::default(),
+    }
+}
+
+/// The first source of `query` that is a bare name, or `None` when every source says
+/// where it reads from.
+///
+/// A bare name is a name of one part that no `let` in scope binds, such as `sales`.
+/// It reads whatever open buffer, attached table, or workspace file has that name
+/// when the query runs, so a query kept for later can come to read another source.
+pub fn bare_source(query: &Query) -> Option<&Ident> {
+    bare_in_query(query, &mut Vec::new())
+}
+
 /// The edit that sets an option of the step at `step`, where `text` spells the option
 /// with its value, such as `many:true`.
 ///
@@ -249,6 +273,118 @@ pub(crate) fn set_option(step: Span, keyword: &str, written: Option<Span>, text:
             text: text.to_string(),
         },
         None => insert(step.start as usize + keyword.len(), format!(" {text}")),
+    }
+}
+
+/// The edit that puts `clause` before `step` of `text`, on a line of its own, or
+/// joined by a ` | ` to a step that shares its line.
+fn insert_before(text: &str, step: &Step, clause: &str) -> TextEdit {
+    let start = step.span.start as usize;
+    let line = line_start(text, start);
+    match text[line..start].trim().is_empty() {
+        true => insert(line, format!("{clause}\n")),
+        false => insert(start, format!("{clause} | ")),
+    }
+}
+
+/// [`bare_source`] of a query that stands where the names in `lets` are bound.
+///
+/// A `let` body sees the lets before it alone, and the lets of `query` end with it,
+/// as they do for the plan of the query.
+fn bare_in_query<'q>(query: &'q Query, lets: &mut Vec<&'q str>) -> Option<&'q Ident> {
+    let around = lets.len();
+    for binding in &query.lets {
+        if let Some(name) = bare_in_query(&binding.query, lets) {
+            return Some(name);
+        }
+        lets.push(&binding.name.name);
+    }
+
+    let found = query
+        .from
+        .as_ref()
+        .and_then(|source| bare_in_source(source, lets))
+        .or_else(|| query.steps.iter().find_map(|step| bare_in_step(step, lets)));
+    lets.truncate(around);
+    found
+}
+
+/// The bare name `source` is, or the first in the query it holds.
+fn bare_in_source<'q>(source: &'q Source, lets: &mut Vec<&'q str>) -> Option<&'q Ident> {
+    match &source.kind {
+        SourceKind::Name(parts) => match parts.as_slice() {
+            [name] if !lets.contains(&name.name.as_str()) => Some(name),
+            _ => None,
+        },
+        SourceKind::File(_) => None,
+        SourceKind::Query(query) => bare_in_query(query, lets),
+    }
+}
+
+/// The first bare name that a source or an expression of `step` reads.
+fn bare_in_step<'q>(step: &'q Step, lets: &mut Vec<&'q str>) -> Option<&'q Ident> {
+    match &step.kind {
+        StepKind::Join { source, on } => bare_in_source(source, lets).or_else(|| match on {
+            JoinOn::Expr(expr) => bare_in_expr(expr, lets),
+            JoinOn::Same(_) => None,
+        }),
+        StepKind::Group { by, pipeline } => {
+            bare_in_items(&by.items, lets).or_else(|| bare_in_query(pipeline, lets))
+        },
+        StepKind::Insert(rows) | StepKind::Upsert(rows) => match rows {
+            Rows::Record(expr) | Rows::List(expr) => bare_in_expr(expr, lets),
+            Rows::Source(source) => bare_in_source(source, lets),
+        },
+        StepKind::Filter(expr) | StepKind::Take(expr) => bare_in_expr(expr, lets),
+        StepKind::Sort(tuple)
+        | StepKind::Select(tuple)
+        | StepKind::Exclude(tuple)
+        | StepKind::Derive(tuple)
+        | StepKind::Distinct(Some(tuple))
+        | StepKind::Aggregate(tuple)
+        | StepKind::Set(tuple)
+        | StepKind::Unset(tuple)
+        | StepKind::Rename(tuple) => bare_in_items(&tuple.items, lets),
+        StepKind::At(_)
+        | StepKind::Flatten(_)
+        | StepKind::Distinct(None)
+        | StepKind::Delete
+        | StepKind::Into(_)
+        | StepKind::Error => None,
+    }
+}
+
+/// The first bare name that the values of `items` read.
+fn bare_in_items<'q>(items: &'q [Item], lets: &mut Vec<&'q str>) -> Option<&'q Ident> {
+    items
+        .iter()
+        .find_map(|item| bare_in_expr(&item.value, lets))
+}
+
+/// The first bare name that `expr` reads, each in a query after an `in`.
+fn bare_in_expr<'q>(expr: &'q Expr, lets: &mut Vec<&'q str>) -> Option<&'q Ident> {
+    match &expr.kind {
+        ExprKind::Query(query) => bare_in_query(query, lets),
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Range {
+            low: left,
+            high: right,
+        } => bare_in_expr(left, lets).or_else(|| bare_in_expr(right, lets)),
+        ExprKind::Lambda { body: inner, .. }
+        | ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Paren(inner) => bare_in_expr(inner, lets),
+        ExprKind::Call { args: parts, .. } | ExprKind::List(parts) => {
+            parts.iter().find_map(|part| bare_in_expr(part, lets))
+        },
+        ExprKind::Record(items) => bare_in_items(items, lets),
+        ExprKind::Case(arms) => arms.iter().find_map(|arm| {
+            bare_in_expr(&arm.when, lets).or_else(|| bare_in_expr(&arm.then, lets))
+        }),
+        ExprKind::Format { parts, .. } => parts.iter().find_map(|part| match part {
+            FormatPart::Expr(expr) => bare_in_expr(expr, lets),
+            FormatPart::Text(_) => None,
+        }),
+        ExprKind::Lit(_) | ExprKind::Path(_) | ExprKind::Error => None,
     }
 }
 
@@ -463,8 +599,8 @@ fn tagged(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        TextEdit, add_many, add_step, derive_step, filter_step, literal, remove_chip, sort_by,
-        toggle_sort,
+        TextEdit, add_many, add_source, add_step, bare_source, derive_step, filter_step, literal,
+        remove_chip, sort_by, toggle_sort,
     };
     use crate::{
         chip::{Layout, chips},
@@ -684,6 +820,113 @@ mod tests {
         );
     }
 
+    /// A `from` lands under any `let` and before the first step, on a line of its own or
+    /// joined to a step that shares its line, and a quote in the file's name reads back.
+    /// A query that has a `from`, and one with no step, stay as they are.
+    #[test]
+    fn a_source_lands_before_the_first_step() {
+        let texts = [
+            "filter a",
+            "let b = (from c)\nfilter a",
+            "let b = (from c) | filter a",
+            "from x\nfilter a",
+            "",
+        ];
+
+        assert_eq!(
+            (
+                texts.map(|text| sourced(text, "d/o.json")),
+                sourced("filter a", "d\"o.json"),
+            ),
+            (
+                [
+                    "from \"d/o.json\"\nfilter a",
+                    "let b = (from c)\nfrom \"d/o.json\"\nfilter a",
+                    "let b = (from c) | from \"d/o.json\" | filter a",
+                    "from x\nfilter a",
+                    "",
+                ]
+                .map(str::to_string),
+                "from \"d\\\"o.json\"\nfilter a".to_string(),
+            ),
+        );
+    }
+
+    /// The first name of one part that no `let` in scope binds is bare. A file, a name
+    /// of two parts, and a name an earlier `let` binds are not, also inside a query in
+    /// parentheses. A `let` binds nothing in its own body, in a body before it, or past
+    /// the query it stands in.
+    #[test]
+    fn a_bare_source_is_a_name_no_let_binds() {
+        let texts = [
+            "from sales",
+            "let s = (from \"s.csv\")\nfrom s",
+            "from \"a.csv\"\njoin reps (==id)",
+            "from main.sales\njoin (from reps) (==id)",
+            "from \"a.csv\"\nfilter id in (from refunds | select id)",
+            "filter a",
+            "let s = (from \"s.csv\")\nfrom (from s | take 1)",
+            "let s = (from s)\nfrom s",
+            "let b = (from a)\nlet a = (from \"a.csv\")\nfrom b",
+            "let b = (let a = (from \"a.csv\")\nfrom a)\nfrom a",
+        ];
+
+        assert_eq!(
+            texts.map(bare),
+            [
+                Some("sales"),
+                None,
+                Some("reps"),
+                Some("reps"),
+                Some("refunds"),
+                None,
+                None,
+                Some("s"),
+                Some("a"),
+                Some("a"),
+            ]
+            .map(|name| name.map(str::to_string)),
+        );
+    }
+
+    /// Every place of a query that can read a source is searched for a bare one, the
+    /// parts of an f-string among them.
+    #[test]
+    fn a_bare_source_is_found_wherever_a_query_reads_one() {
+        let refunded = "id in (from refunds | select id)";
+        let expressions = [
+            "!(?)",
+            "a && ?",
+            "(?) && a",
+            "any items (i -> ?)",
+            "[?]",
+            "{b = ?}",
+            "case [? => 1, true => 2]",
+            "case [a => (?)]",
+            "f\"{?}\"",
+        ]
+        .map(|shape| format!("derive {{b = {}}}", shape.replace('?', refunded)));
+        let steps = [
+            "filter ?",
+            "sort {?}",
+            "set {b = ?}",
+            "group {b = (?)} (take 1)",
+            "group {a} (filter ?)",
+            "join \"r.csv\" (?)",
+            "insert {b = ?}",
+            "insert [{b = ?}]",
+            "upsert (from refunds)",
+        ]
+        .map(|shape| shape.replace('?', refunded));
+
+        let missed: Vec<&String> = expressions
+            .iter()
+            .chain(&steps)
+            .filter(|text| bare(text).as_deref() != Some("refunds"))
+            .collect();
+        assert_eq!(missed, Vec::<&String>::new());
+    }
+
     /// A filter step keeps the clicked value, or every other value when it is
     /// negated, and a missing cell filters on the path's absence or presence.
     #[test]
@@ -857,6 +1100,18 @@ mod tests {
     /// `text` with `step` added.
     fn added(text: &str, step: &str) -> String {
         apply(text, &add_step(text, &parser::parse(text).node, step))
+    }
+
+    /// `text` with the source `file` added.
+    fn sourced(text: &str, file: &str) -> String {
+        apply(text, &add_source(text, &parser::parse(text).node, file))
+    }
+
+    /// The first bare source of `text`, which parses clean.
+    fn bare(text: &str) -> Option<String> {
+        let parse = parser::parse(text);
+        assert_eq!(parse.diagnostics, [], "{text} should parse");
+        bare_source(&parse.node).map(|name| name.name.clone())
     }
 
     /// `text` with the sort on `column` turned one step.

@@ -25,7 +25,7 @@ use crate::{
     },
     lsp::sync,
     pane::{FocusTarget, View},
-    structured,
+    paths, saved_query, structured,
     table::{
         self, CellEdit, CellRefusal, CellTarget, GridSpot, MenuEntry, SourceFormat, TableFocus,
         TableLayout, TableSource, TableState, ValueEntry, ValueMenu,
@@ -59,6 +59,9 @@ const ONE_VIEW: &str = "one view for this file";
 /// The status of the query key on a focus with no table and no Structured Text
 /// in Data View to host a query.
 const NO_QUERY: &str = "no query for this file";
+
+/// The status of a format or a save of a query whose text does not parse.
+const UNPARSED: &str = "the query does not parse";
 
 /// The status of the apply key on a query whose last run previews no edits of
 /// its file.
@@ -812,8 +815,70 @@ pub(super) fn format_query(stoat: &mut Stoat) -> UpdateEffect {
             text: formatted,
         }),
         Ok(_) => Ok(TextEdit::default()),
-        Err(_) => Err("the query does not parse"),
+        Err(_) => Err(UNPARSED),
     })
+}
+
+/// Save the focused table's query in the workspace as the query `name`, and set a
+/// status that says so, or why nothing was saved.
+///
+/// The table is the one [`table::query_table_id`] answers. Its Query Editor keeps its
+/// text as it stands.
+pub(super) fn save_query(stoat: &mut Stoat, name: &str) -> UpdateEffect {
+    let ws = stoat.active_workspace();
+    let saved = text_to_save(ws).and_then(|text| {
+        saved_query::save(&*stoat.fs_host, &ws.git_root, name, &text)
+            .map_err(|error| error.to_string())
+    });
+    stoat.set_status(match saved {
+        Ok(()) => format!("saved {name} in .stoat/queries"),
+        Err(refusal) => refusal,
+    });
+    UpdateEffect::Redraw
+}
+
+/// The text the focused table's query saves as, or the status that says why it does
+/// not save.
+///
+/// A query with no `from` reads the file it stands over, so its text takes one with
+/// the file's path from the workspace root. Over a database it takes none, since two
+/// attached databases can hold a relation of one name.
+///
+/// A query that reads a bare name does not save. What the name reads depends on the
+/// buffers that are open and the files the workspace holds, so the saved query could
+/// read another source once it runs again.
+fn text_to_save(ws: &Workspace) -> Result<String, String> {
+    let table = table::query_table_id(ws)
+        .and_then(|id| ws.tables.get(id))
+        .ok_or(NO_QUERY)?;
+    let query = ws
+        .buffers
+        .get(table.query_buffer)
+        .filter(|_| !table.query_blank(&ws.buffers))
+        .ok_or("the query is blank")?;
+    let mut text = query.read().expect("buffer poisoned").rope().to_string();
+
+    let parse = parser::parse(&text);
+    if !parse.diagnostics.is_empty() {
+        return Err(UNPARSED.to_string());
+    }
+    if let Some(source) = edit::bare_source(&parse.node) {
+        return Err(format!(
+            "{} is a bare name: a saved query reads a file path or a schema.table",
+            source.name
+        ));
+    }
+
+    let file = table
+        .source
+        .buffer()
+        .and_then(|buffer| ws.buffers.path_for(buffer));
+    if let Some(file) = file {
+        let file = paths::display_relative_with_home(file, &ws.git_root, None);
+        let source = edit::add_source(&text, &parse.node, &file);
+        text.replace_range(source.range, &source.text);
+    }
+    Ok(text)
 }
 
 /// Start the write of the focused table's pending `into`, a table or a file, or

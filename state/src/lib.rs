@@ -93,6 +93,7 @@ pub mod review_approval;
 pub mod review_walk;
 pub mod run;
 pub mod sanitize;
+pub mod saved_query;
 pub mod search_state;
 pub mod session_log;
 pub mod session_report;

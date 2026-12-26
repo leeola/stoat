@@ -161,8 +161,8 @@ use crate::{
             TogglePaneFade, ToggleRelativeNumbers, ToggleTab, ToggleTabBar,
         },
         table::{
-            ApplyQueryWrites, DataDiffOpen, DiscardQueryWrites, TableAddColumn, TableApply,
-            TableCatalogDrop, TableCatalogImport, TableCatalogNew, TableCatalogNext,
+            ApplyQueryWrites, DataDiffOpen, DiscardQueryWrites, QuerySave, TableAddColumn,
+            TableApply, TableCatalogDrop, TableCatalogImport, TableCatalogNew, TableCatalogNext,
             TableCatalogOpen, TableCatalogPrev, TableCellCancel, TableCellCommit, TableCellEdit,
             TableCollapse, TableColumnMenu, TableDown, TableDropAccept, TableDropCancel,
             TableEditQuery, TableExpand, TableFilterOut, TableFilterValue, TableFirstColumn,
@@ -1217,6 +1217,19 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(ApplyQueryWrites::DEF, |_| Ok(Box::new(ApplyQueryWrites)));
     add(DiscardQueryWrites::DEF, |_| {
         Ok(Box::new(DiscardQueryWrites))
+    });
+    add(QuerySave::DEF, |params| {
+        let name = params
+            .first()
+            .context(MissingSnafu { name: "name" })?
+            .as_string()
+            .context(WrongKindSnafu {
+                name: "name",
+                expected: ParamKind::String,
+            })?;
+        Ok(Box::new(QuerySave {
+            name: name.to_owned(),
+        }))
     });
     add(ValueMenuOpen::DEF, |_| Ok(Box::new(ValueMenuOpen)));
     add(ValueMenuFilter::DEF, |_| Ok(Box::new(ValueMenuFilter)));
@@ -2938,6 +2951,7 @@ mod tests {
         // + 1 ToggleViewFormat.
         // + 2 SortKeys/SortData.
         // + 2 ApplyQueryWrites/DiscardQueryWrites.
+        // + 1 QuerySave.
         // + 6 ValueMenuOpen/ValueMenuFilter/ValueMenuFilterNot/ValueMenuSort/
         //   ValueMenuSelect/ValueMenuCopyPath.
         // + 1 DataDiffOpen.
@@ -2947,7 +2961,7 @@ mod tests {
         // + 1 SetWindowOrder.
         // + 2 SendPaneNextWindow, SendPanePrevWindow.
         // + 1 TogglePaneGlobal.
-        assert_eq!(all().count(), 627);
+        assert_eq!(all().count(), 628);
     }
 
     #[test]

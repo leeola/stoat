@@ -94,9 +94,9 @@ use std::sync::Arc;
 use stoat_action::{
     Action, ActionKind, AutoReload, AutoReloadConfig, DiffFiles, Dump, FocusPane, GitAdd,
     GitCheckout, GitLs, GitMerge, GitRebase, GitReset, GitReview, GitStashPush, GotoTab, Mosh,
-    NewWindow, Notify, OpenBuffer, OpenConfig, OpenFile, OpenLogs, OpenReviewAgentEdits, RenameTab,
-    RenameWindow, RenameWorkspace, Review, Run, SetCwd, SetTheme, SetWindowOrder, SortData, Ssh,
-    WalkthroughOpen,
+    NewWindow, Notify, OpenBuffer, OpenConfig, OpenFile, OpenLogs, OpenReviewAgentEdits, QuerySave,
+    RenameTab, RenameWindow, RenameWorkspace, Review, Run, SetCwd, SetTheme, SetWindowOrder,
+    SortData, Ssh, WalkthroughOpen,
 };
 use stoat_text::BufferId;
 pub use terminal::respawn_terminal_panes;
@@ -825,6 +825,13 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::TableMenuClose => table::close_menu(stoat),
         ActionKind::TableMenuAccept => table::accept_menu(stoat),
         ActionKind::TableFormatQuery => table::format_query(stoat),
+        ActionKind::QuerySave => {
+            let action = action
+                .as_any()
+                .downcast_ref::<QuerySave>()
+                .expect("QuerySave action downcast");
+            table::save_query(stoat, &action.name)
+        },
         ActionKind::TableFocusCatalog => table::focus_catalog(stoat),
         ActionKind::TableCatalogNext => table::catalog_step(stoat, true),
         ActionKind::TableCatalogPrev => table::catalog_step(stoat, false),

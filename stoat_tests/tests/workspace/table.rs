@@ -8658,6 +8658,95 @@ fn the_format_command_rewrites_the_query_as_one_undo_step() {
     );
 }
 
+/// [`hosted_query`] in a workspace rooted at its file's folder.
+fn rooted_query(text: &str) -> (TestHarness, EditorId, BufferId) {
+    let (mut h, editor, buffer) = hosted_query(text);
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+    (h, editor, buffer)
+}
+
+/// A save writes the query with a `from` for its file, and the Query Editor keeps the
+/// text it held.
+#[test]
+fn query_save_writes_the_query_under_its_source() {
+    let (mut h, editor, _) = rooted_query(PAID);
+    run_command(&mut h, "query-save paid");
+
+    assert_eq!(
+        (
+            disk(&h, ".stoat/queries/paid.kit").as_deref(),
+            h.stoat.pending_message.as_deref(),
+            buffer_text(&h, hosted_table(&h, editor).query_buffer).as_str(),
+        ),
+        (
+            Some("from \"orders.json\"\nfilter status == \"paid\"\n"),
+            Some("saved paid in .stoat/queries"),
+            PAID,
+        ),
+    );
+}
+
+/// The `from` of a saved query holds the path from the workspace root for a file
+/// inside it and the whole path for a file outside it. A query over a database's
+/// relation saves with none.
+#[test]
+fn a_saved_query_takes_the_path_of_its_file() {
+    let inside = rooted_sales_table();
+    set_query(&inside, "take 1");
+    let mut outside = rooted_query("take 1").0;
+    outside.stoat.active_workspace_mut().git_root = PathBuf::from("/w");
+    let database = duck_table("stoat.duckdb", SALES_SQL);
+    set_query(&database, "take 1");
+
+    let saved = [(inside, "/test"), (outside, "/w"), (database, "/test")].map(|(mut h, root)| {
+        run_command(&mut h, "query-save one");
+        disk(&h, &format!("{root}/.stoat/queries/one.kit"))
+    });
+    assert_eq!(
+        saved,
+        [
+            "from \"sales.csv\"\ntake 1\n",
+            "from \"/test/orders.json\"\ntake 1\n",
+            "take 1\n",
+        ]
+        .map(|text| Some(text.to_string())),
+    );
+}
+
+/// A save that writes nothing says why, for a query that is blank, does not parse, or
+/// reads a bare name, for a name that is no file name, and for a pane with no query.
+#[test]
+fn query_save_says_why_it_saves_nothing() {
+    let mut code = TestHarness::default();
+    code.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+    open(&mut code, "a.rs", "fn a() {}\n");
+
+    let refused = [
+        (rooted_query("").0, "x"),
+        (rooted_query("filter (").0, "x"),
+        (rooted_query("join reps (==order_id)").0, "x"),
+        (rooted_query(PAID).0, "X"),
+        (code, "x"),
+    ]
+    .map(|(mut h, name)| {
+        run_command(&mut h, &format!("query-save {name}"));
+        let written = h.fake_fs.exists(Path::new("/test/.stoat"));
+        (h.stoat.pending_message.clone(), written)
+    });
+    assert_eq!(
+        refused,
+        [
+            "the query is blank",
+            "the query does not parse",
+            "reps is a bare name: a saved query reads a file path or a schema.table",
+            "'X' is not a query name: lowercase letters, digits, and dashes only, starting \
+             with a letter or digit, at most 64 characters",
+            "no query for this file",
+        ]
+        .map(|status| (Some(status.to_string()), false)),
+    );
+}
+
 /// Puts the focused editor's one cursor on byte `offset` of its text.
 pub(crate) fn put_cursor(h: &mut TestHarness, offset: usize) {
     let editor = app::focused_editor_mut(&mut h.stoat).expect("a focused editor");
