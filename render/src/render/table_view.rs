@@ -1948,10 +1948,9 @@ fn reads_gzip(state: &TableState, buffers: &BufferRegistry) -> bool {
 /// The frame goes out after the regions, its ring at the board's margins
 /// inside the Island, whose sides reach `reach` px past `look`'s area. Its label
 /// then stays over the regions, as the boards stack it. The rings of the
-/// Capability Strip's unlit words follow the frame, since stoatty hides a
-/// panel inside the box of any later panel, and the frame's ring is one. So
-/// does the join box's ring, by [`paint_join_px`]. The Import Notice goes out
-/// last, over the rest, by [`paint_notice_px`].
+/// Capability Strip's unlit words follow the frame, and so does the join box's
+/// ring, by [`paint_join_px`]. The Import Notice goes out last, over the rest,
+/// by [`paint_notice_px`].
 fn paint_surface(
     (look, reach): &(TableBox, [i32; 4]),
     focused: bool,

@@ -129,14 +129,22 @@ const PASSES_POOLS: u32 = 1 << 6;
 /// reads the same bit.
 const BACKDROP: u32 = 1 << 7;
 
+/// The bit of an instance's shape word that marks a ring, a backdrop that
+/// strokes its border and fills nothing, whose box hides nothing at all.
+///
+/// A pane declares its content's ring after its island, and both reach past the
+/// pane's cells, where the island's fill alone draws. A ring that hid that fill
+/// would show the window's ground there. The shader's `RING` reads the same bit.
+const RING: u32 = 1 << 8;
+
 /// The per-panel instance data. Carries the anchor cell, the size in cells, the
 /// fill and stroke colors, the shadow displacement and blur radius, the corner
 /// radius, a flag selecting how the fill paints, the border style code, the
 /// shadow mode (0 drop or stated, 1 tucked, 2 overhang, 3 halo, 4 cast), the
 /// shape bits (the rounded corners in bits 0-3, the fillets in bits 4-5,
-/// [`PASSES_POOLS`] in bit 6, and [`BACKDROP`] in bit 7), the hatch color with
-/// a flag selecting whether it draws, each edge's pixels with the packed edge
-/// modes, the fillet radius, and the shadow's peak alpha.
+/// [`PASSES_POOLS`] in bit 6, [`BACKDROP`] in bit 7, and [`RING`] in bit 8), the
+/// hatch color with a flag selecting whether it draws, each edge's pixels with
+/// the packed edge modes, the fillet radius, and the shadow's peak alpha.
 ///
 /// The fill flag is 0 for no fill and 1 for a fill. A backdrop's fill takes 2,
 /// which paints the fill only outside the panel's own cells.
@@ -899,10 +907,12 @@ fn build_panel_instances_into(panels: &[Panel], scale_factor: f32, out: &mut Vec
             shadow_mode,
             shape: u32::from(corner_mask(panel.corners))
                 | u32::from(panel.fillets & 0b11) << 4
-                | if panel.backdrop {
-                    PASSES_POOLS | BACKDROP
-                } else {
-                    0
+                | match (panel.backdrop, panel.fill, panel.style) {
+                    (false, ..) => 0,
+                    (true, None, style) if style != BorderStyle::None_ => {
+                        PASSES_POOLS | BACKDROP | RING
+                    },
+                    (true, ..) => PASSES_POOLS | BACKDROP,
                 },
             hatch: panel.hatch.map(rgb_f32).unwrap_or([0.0, 0.0, 0.0]),
             hatch_flag: if panel.hatch.is_some() { 1.0 } else { 0.0 },

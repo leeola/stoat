@@ -57,6 +57,9 @@ const PASSES_POOLS: u32 = 64u;
 // The bit of a backdrop, whose box the stroke stage passes in its occlusion
 // walk.
 const BACKDROP: u32 = 128u;
+// The bit of a ring, a backdrop that strokes its border and fills nothing,
+// whose box the under and shadow stages pass too.
+const RING: u32 = 256u;
 
 // The hatch's line pitch in logical pixels, measured along x plus y.
 const HATCH_PITCH: f32 = 7.0;
@@ -423,12 +426,15 @@ fn line_coverage(style: u32, d: f32) -> f32 {
 /// outside its box rect, so shadows past a box edge keep blending.
 ///
 /// The stroke stage passes later backdrops, and the under and shadow stages
-/// pass no panel. A backdrop's own cells draw its body beneath the stroke
-/// pass, so a ring declared before a backdrop over the same box strokes its
-/// whole width over that body. A backdrop's box still hides an earlier
+/// pass later rings alone. A backdrop's own cells draw its body beneath the
+/// stroke pass, so a ring declared before a backdrop over the same box strokes
+/// its whole width over that body. A backdrop's box still hides an earlier
 /// panel's shadow and fill, which keeps a neighbor island's halo out of a
 /// pane's cells. An emitter that needs a backdrop to hide an earlier stroke
 /// lays a plain panel over the same box, as a modal's plate does.
+///
+/// A ring paints nothing within its stroke, so an island's fill shows there
+/// though the ring comes later.
 fn occluded(frag: vec2<f32>, instance: u32, passes: u32) -> bool {
     for (var j = instance + 1u; j < globals.count; j = j + 1u) {
         let base = j * INSTANCE_STRIDE;
@@ -767,7 +773,7 @@ fn unpremultiply(acc: vec4<f32>) -> vec4<f32> {
 /// in fs_float_shadow instead, so this stage leaves it out.
 @fragment
 fn fs_under(in: VsOut) -> @location(0) vec4<f32> {
-    if occluded(in.clip.xy, in.instance, 0u) {
+    if occluded(in.clip.xy, in.instance, RING) {
         discard;
     }
 
@@ -804,7 +810,7 @@ fn fs_under(in: VsOut) -> @location(0) vec4<f32> {
 /// that draws over the scrim takes no draw here.
 @fragment
 fn fs_shadow(in: VsOut) -> @location(0) vec4<f32> {
-    if shadow_over_scrim(in) || occluded(in.clip.xy, in.instance, 0u) || boxed(in.clip.xy) {
+    if shadow_over_scrim(in) || occluded(in.clip.xy, in.instance, RING) || boxed(in.clip.xy) {
         discard;
     }
     let shadow = exterior_shadow(in);

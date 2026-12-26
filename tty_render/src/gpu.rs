@@ -4015,9 +4015,11 @@ mod tests {
         );
     }
 
-    /// A ring declared before a backdrop over the same box strokes its whole
-    /// width over the backdrop's body, and the backdrop's fill keeps the strip
-    /// its side reaches across, as a Global Pane's ring and island draw.
+    /// A ring and a backdrop over the same box both draw whole, whichever comes
+    /// first. The ring strokes its whole width over the backdrop's body, and
+    /// the backdrop's fill keeps the strip its side reaches across.
+    ///
+    /// A Global Pane's ring goes before its island, and a Table Frame's after.
     ///
     /// The island covers columns 1 to 5 of all three rows. Its sides reach to
     /// 4 px short of the far side of the columns beside it, so its box runs
@@ -4026,7 +4028,7 @@ mod tests {
     /// the middle row lie in the left strip, inside the box and outside the
     /// island's cells.
     #[test]
-    fn a_ring_before_a_backdrop_over_its_box_strokes_its_whole_width() {
+    fn a_ring_and_a_backdrop_over_one_box_both_draw_whole() {
         let (device, queue) = require_headless_device();
         let (target, mut renderer) = readback_renderer(&device, GROUND);
         let (rows, cols) = renderer.grid_size();
@@ -4060,24 +4062,29 @@ mod tests {
             fill: None,
             ..island
         };
-        live.set_panels(vec![ring, island]);
-
-        let shot = draw_covered(&device, &queue, &mut renderer, &target, &live, &[]);
-        let at = |x, y| pixel(&shot, TARGET_WIDTH, x, y);
-        let [ring_rgb, surface_rgb] = [ring.border, surface].map(|c| [c.r, c.g, c.b]);
-        assert_eq!(
+        let mut top_and_strip = |panels: [Panel; 2]| {
+            live.set_panels(panels.to_vec());
+            let shot = draw_covered(&device, &queue, &mut renderer, &target, &live, &[]);
+            let at = |x, y| pixel(&shot, TARGET_WIDTH, x, y);
             (
                 [0, 1, 2].map(|y| at(60, y)),
                 (8..18).map(|x| at(x, 54)).collect::<Vec<_>>(),
-            ),
-            ([ring_rgb, ring_rgb, surface_rgb], vec![surface_rgb; 10]),
+            )
+        };
+
+        let [ring_rgb, surface_rgb] = [ring.border, surface].map(|c| [c.r, c.g, c.b]);
+        let whole = ([ring_rgb, ring_rgb, surface_rgb], vec![surface_rgb; 10]);
+        assert_eq!(
+            [[ring, island], [island, ring]].map(&mut top_and_strip),
+            [whole.clone(), whole],
             "the ring should stroke 2 px over the island, and the strip should keep the island's surface",
         );
     }
 
     /// A later panel's box hides an earlier panel's fill, and hides its stroke
     /// unless the later panel is a backdrop. A box riding a pool hides the
-    /// stroke too, though it passes the pools as a backdrop does.
+    /// stroke too, though it passes the pools as a backdrop does. A ring, the
+    /// backdrop with a border and no fill, hides neither.
     ///
     /// The earlier box covers columns 1 to 4, filled and stroked Heavy, so its
     /// right stroke takes pixels 88 and 89 across. The later box covers
@@ -4104,10 +4111,27 @@ mod tests {
             fill: None,
             ..earlier
         };
+        let ring = Panel {
+            style: BorderStyle::Light,
+            backdrop: true,
+            ..later
+        };
+        let filled_backdrop = Panel {
+            fill: Some(BOX_FILL),
+            ..ring
+        };
+        let bare_backdrop = Panel {
+            style: BorderStyle::None_,
+            ..ring
+        };
         let ride = HostRide {
             host: 7,
             top_rows: 0.0,
             scissor: WHOLE,
+        };
+        let riding = Panel {
+            anchor: Some((ride.host, 0.0)),
+            ..later
         };
 
         let (full, none) = (Damage::Full, Damage::Partial(Vec::new()));
@@ -4123,28 +4147,20 @@ mod tests {
         let [fill, ground, stroke] = [BOX_FILL, GROUND, stroke].map(|c| [c.r, c.g, c.b]);
         assert_eq!(
             [
-                row_across(
-                    Panel {
-                        backdrop: true,
-                        ..later
-                    },
-                    &[],
-                ),
+                row_across(ring, &[]),
+                row_across(filled_backdrop, &[]),
+                row_across(bare_backdrop, &[]),
                 row_across(later, &[]),
-                row_across(
-                    Panel {
-                        anchor: Some((ride.host, 0.0)),
-                        ..later
-                    },
-                    &[ride],
-                ),
+                row_across(riding, &[ride]),
             ],
             [
+                [fill, fill, stroke, stroke],
+                [fill, ground, stroke, stroke],
                 [fill, ground, stroke, stroke],
                 [fill, ground, ground, ground],
                 [fill, ground, ground, ground],
             ],
-            "a later box should hide an earlier fill, and an earlier stroke unless it is a backdrop",
+            "a later box should hide an earlier fill unless it is a ring, and an earlier stroke unless it is a backdrop",
         );
     }
 

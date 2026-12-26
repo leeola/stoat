@@ -278,7 +278,10 @@ pub struct PanelCommand {
     ///
     /// A backdrop's box hides no earlier panel's stroke, so a ring declared
     /// before a backdrop over the same box draws whole. It still hides an
-    /// earlier panel's fill and shadow.
+    /// earlier panel's fill and shadow, unless it is a ring itself.
+    ///
+    /// A ring is a backdrop with no fill whose `style` strokes a border. It
+    /// paints nothing within that border, so its box hides nothing.
     pub backdrop: bool,
     /// The host pool this panel rides and the document top row its layout
     /// assumed, or `None` for a panel fixed to the screen.

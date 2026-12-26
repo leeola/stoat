@@ -242,8 +242,9 @@ fn a_cast_shadow_falls_under_the_box_alone() {
 /// pool there, one shadow and not two. A pool paints over the box of a
 /// backdrop and of a panel that rides it, so the shadow falls inside an
 /// earlier one of each, and a later backdrop hides it as it does on the live
-/// grid. A terminal pool leaves its cells of the clear color to the live grid,
-/// so its frame takes no second shadow.
+/// grid. A later ring covers nothing within its stroke, so the shadow falls
+/// inside it. A terminal pool leaves its cells of the clear color to the live
+/// grid, so its frame takes no second shadow.
 #[test]
 fn a_panel_shadow_falls_on_a_pane_pool_composite() {
     let pool = Rgb::new(60, 140, 200);
@@ -268,6 +269,10 @@ fn a_panel_shadow_falls_on_a_pane_pool_composite() {
         },
         unframed(3, PanelShadow::Drop),
         backdrop(3),
+        Panel {
+            style: BorderStyle::Light,
+            ..backdrop(2)
+        },
     ];
     let build = |grid: &mut Grid, _: usize, _: usize| grid.set_panels(panels.to_vec());
     let [plain, pooled, terminal] = [None, Some((pool, false)), Some((surface, true))]
@@ -285,7 +290,7 @@ fn a_panel_shadow_falls_on_a_pane_pool_composite() {
 
     assert!(
         darker(at(&pooled, under), pool_rgb),
-        "the shadow darkens the composite under the box, got {:?}",
+        "the shadow darkens the composite under the box, inside the later ring, got {:?}",
         at(&pooled, under)
     );
     assert!(

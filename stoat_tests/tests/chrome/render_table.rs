@@ -7689,8 +7689,8 @@ fn an_unlit_capability_is_ringed_and_struck() {
     );
 }
 
-/// An unlit Capability Strip word's ring goes out after the frame's ring, since
-/// stoatty hides a panel inside the box of any later panel.
+/// An unlit Capability Strip word's ring goes out after the frame's ring, which
+/// stands around the strip.
 #[test]
 fn an_unlit_capability_ring_follows_the_frame() {
     let h = gzip_sales_in_pixels();

@@ -958,10 +958,7 @@ pub(crate) fn render_island(content_area: Rect, frame: FrameCtx<'_>, scene: &mut
         return;
     };
 
-    // The ring goes before the island. A later panel's box hides the fill of
-    // an earlier panel inside it, so a ring declared after the island would
-    // take the island's surface out of the strips its sides reach across. A
-    // backdrop's box hides no earlier stroke, so the ring keeps its whole
+    // A backdrop's box hides no earlier stroke, so the ring keeps its whole
     // 2 px inside the island's box.
     if let Some(ring) = global_ring(edges, frame) {
         ring.draw_components(content_area, scene);

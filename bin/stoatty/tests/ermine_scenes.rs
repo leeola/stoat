@@ -5169,6 +5169,11 @@ fn the_data_chord_returns_to_the_grid() {
 /// The frame's top side draws 3 px dashes 2 px apart, a gap at x 32 and 33
 /// and a dash from x 34. Left of the Frame Label its longest run of the frame
 /// color is one dash.
+///
+/// The last body row ends at y 851 and the pane's cells at y 863, so the
+/// frame's bottom side stands past the cells. Left of the Import Notice the
+/// island's surface fills the frame's inside down to that side and shows in
+/// the gaps of its dashes.
 #[test]
 fn the_raw_table_draws_its_regions_at_the_board_heights() {
     let mut home = support::scratch_home();
@@ -5206,6 +5211,15 @@ fn the_raw_table_draws_its_regions_at_the_board_heights() {
         (
             "a gap at x 33 and a dash at x 34",
             [pixel(&shot, 33, 40), pixel(&shot, 34, 40)] == [BASE, READONLY_FRAME],
+        ),
+        (
+            "the island's surface from the last row to the bottom side",
+            pixels_of(&shot, (20, 852, 1000, 17), BASE) == 1000 * 17,
+        ),
+        (
+            "the island's surface in the gaps of the bottom side",
+            [READONLY_FRAME, BASE].map(|color| pixels_of(&shot, (20, 869, 1000, 1), color))
+                == [600, 400],
         ),
     ];
     expect_checks(&shot, &mut home, &checks, "raw_table_regions");
