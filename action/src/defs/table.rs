@@ -710,6 +710,18 @@ define_action!(
 );
 
 define_action!(
+    RunQueryAgainDef,
+    RunQueryAgain,
+    "RunQueryAgain",
+    ActionKind::RunQueryAgain,
+    "run the focused query again",
+    "Run the query over the focused file's text, or the focused table view's \
+     query, again at once. The run reads again the other files and buffers its \
+     sources read, and its preview replaces one the file has outrun.",
+    ActionPriority::Rare
+);
+
+define_action!(
     QueryHistoryPrevDef,
     QueryHistoryPrev,
     "QueryHistoryPrev",

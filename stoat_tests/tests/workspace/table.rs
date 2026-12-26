@@ -4447,10 +4447,7 @@ fn enter_writes_the_preview_as_one_undo() {
 /// in the query.
 #[test]
 fn enter_refuses_a_stale_preview() {
-    let (mut h, editor, buffer) = reshaped(SHIPPED);
-    edit_file(&h, buffer, first(ORDERS_JSON, "\"paid\""), "\"held\"");
-    h.type_keys("Enter");
-    rerun(&mut h);
+    let (h, editor, buffer, held) = stale();
     let refusal = hosted_table(&h, editor).refusal().map(|refusal| {
         let step = &SHIPPED[refusal.span.range()];
         (refusal.code.as_str(), step, refusal.message.as_str())
@@ -4459,18 +4456,74 @@ fn enter_refuses_a_stale_preview() {
     assert_eq!(
         (left(&h, editor, buffer), refusal),
         (
-            left_as(
-                &ORDERS_JSON.replacen("\"paid\"", "\"held\"", 1),
-                SHIPPED,
-                TableFocus::Query,
-                None,
-            ),
+            left_as(&held, SHIPPED, TableFocus::Query, None),
             Some((
                 "E-stale",
                 "set many:true {status = \"shipped\"}",
                 "orders.json changed since the preview (line 2 edited) \u{b7} nothing written"
             )),
         ),
+    );
+}
+
+/// The rerun key over a stale preview that was refused previews the file as it stands. The
+/// one order that is still paid takes a write, and the keys stay in the query.
+#[test]
+fn the_rerun_key_previews_a_stale_query_again() {
+    let (mut h, editor, buffer, held) = stale();
+    h.type_keys("space T r");
+    h.settle();
+    let table = hosted_table(&h, editor);
+    let edits = table.query_facts().and_then(|facts| facts.edits);
+
+    assert_eq!(
+        (left(&h, editor, buffer), table.refusal(), edits),
+        (
+            left_as(&held, SHIPPED, TableFocus::Query, None),
+            None,
+            Some(1),
+        ),
+    );
+}
+
+/// Escape over a stale preview that was refused takes the `set` out of the query, as it
+/// does over one that stands.
+#[test]
+fn escape_drops_a_stale_preview() {
+    let (mut h, editor, buffer, held) = stale();
+
+    assert_eq!(
+        after_keys(&mut h, editor, buffer, "Escape"),
+        left_as(&held, PAID, TableFocus::Query, None),
+    );
+}
+
+/// [`SHIPPED`] over [`ORDERS_JSON`] whose first paid order turned `held` after the preview,
+/// so that Enter over it was refused with `E-stale`.
+///
+/// Answers the harness, the file's editor, the file's buffer, and the text of the file with
+/// that edit alone.
+fn stale() -> (TestHarness, EditorId, BufferId, String) {
+    let (mut h, editor, buffer) = reshaped(SHIPPED);
+    edit_file(&h, buffer, first(ORDERS_JSON, "\"paid\""), "\"held\"");
+    h.type_keys("Enter");
+    rerun(&mut h);
+
+    let held = ORDERS_JSON.replacen("\"paid\"", "\"held\"", 1);
+    (h, editor, buffer, held)
+}
+
+/// The rerun key in a pane with no query says so and ends the chord, though the pane
+/// beside it has a query over the same file.
+#[test]
+fn the_rerun_key_without_a_query_says_so() {
+    let (mut h, ..) = hosted_over("orders.json", ORDERS_JSON, PAID);
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    h.type_keys("space T r");
+
+    assert_eq!(
+        (h.stoat.pending_message.as_deref(), h.stoat.focused_mode()),
+        (Some("no query here"), "normal"),
     );
 }
 
@@ -8616,28 +8669,30 @@ fn the_status_row_shows_the_duckdb_relation_a_name_resolved_to() {
 }
 
 /// A run keys on the table's own file and its query, so a change to another
-/// file the query reads waits for `r` to run the query again.
+/// file the query reads waits for `r` to run the query again, over the grid or
+/// in the data chord.
 #[test]
 fn r_runs_the_query_again_after_the_other_file_changed() {
-    let mut h = rooted_sales_table();
-    h.write_file("reps.csv", REPS_CSV);
-    sales_query(
-        &mut h,
-        "join r = \"reps.csv\" (rep == r.id)\nselect {order_id, team = r.team}",
-    );
-    h.write_file(
-        "reps.csv",
-        &REPS_CSV.replace("ada,Ada,north", "ada,Ada,polar"),
-    );
-    h.settle();
-    let waiting = texts(&h, "team");
-    h.type_keys("r");
-    h.settle();
+    let teams = ["r", "space T r"].map(|keys| {
+        let mut h = rooted_sales_table();
+        h.write_file("reps.csv", REPS_CSV);
+        sales_query(
+            &mut h,
+            "join r = \"reps.csv\" (rep == r.id)\nselect {order_id, team = r.team}",
+        );
+        h.write_file(
+            "reps.csv",
+            &REPS_CSV.replace("ada,Ada,north", "ada,Ada,polar"),
+        );
+        h.settle();
+        let waiting = texts(&h, "team");
+        h.type_keys(keys);
+        h.settle();
+        [waiting, texts(&h, "team")]
+    });
 
-    assert_eq!(
-        [waiting, texts(&h, "team")],
-        [TEAMS.map(String::from), ADA_POLAR.map(String::from)],
-    );
+    let reread = || [TEAMS.map(String::from), ADA_POLAR.map(String::from)];
+    assert_eq!(teams, [reread(), reread()]);
 }
 
 /// The order ids of [`SALES_CSV`] and of [`SALES_SQL`]'s table, in file order.

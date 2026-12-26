@@ -809,6 +809,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::TableFocusQuery => table::focus_query(stoat),
         ActionKind::TableFocusGrid => table::focus_grid(stoat),
         ActionKind::TableRun => table::run_again(stoat),
+        ActionKind::RunQueryAgain => table::run_query_again(stoat),
         ActionKind::TableToggleLayout => table::toggle_layout(stoat),
         ActionKind::TableExpand => table::expand(stoat),
         ActionKind::TableCollapse => table::collapse(stoat),

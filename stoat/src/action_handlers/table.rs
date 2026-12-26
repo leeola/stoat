@@ -64,6 +64,10 @@ const ONE_VIEW: &str = "one view for this file";
 /// in Data View to host a query.
 const NO_QUERY: &str = "no query for this file";
 
+/// The status of a rerun on a focus with no table view and no query hosted over
+/// its text.
+const NO_QUERY_HERE: &str = "no query here";
+
 /// The status of a format or a save of a query whose text does not parse.
 const UNPARSED: &str = "the query does not parse";
 
@@ -532,6 +536,24 @@ pub(super) fn table_name_cancel(stoat: &mut Stoat) -> bool {
 /// other files and buffers its sources read.
 pub(super) fn run_again(stoat: &mut Stoat) -> UpdateEffect {
     on_focused_table(stoat, TableState::run_again)
+}
+
+/// Run the query of the focused table view, or the one hosted over the focused
+/// text, again on the next pump, or set a status that says there is none.
+///
+/// The run reads the file as it stands, so its preview takes the place of one
+/// that was refused because the file had changed under it.
+///
+/// See also:
+/// - [`run_again`] for the key of a table view's grid.
+pub(super) fn run_query_again(stoat: &mut Stoat) -> UpdateEffect {
+    let ws = stoat.active_workspace_mut();
+    let id = table::query_table_id(ws);
+    match id.and_then(|id| ws.tables.get_mut(id)) {
+        Some(table) => table.run_again(),
+        None => stoat.set_status(NO_QUERY_HERE),
+    }
+    UpdateEffect::Redraw
 }
 
 /// Flip the focused table between its tree and its grid, or set a status
