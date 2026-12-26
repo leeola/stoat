@@ -46,6 +46,7 @@ pub(crate) mod pane_finder;
 pub mod picker;
 pub mod pixel_rows;
 pub(crate) mod popout;
+pub(crate) mod px_box;
 pub(crate) mod query_finder;
 pub(crate) mod query_head;
 pub(crate) mod quit_all_confirm;

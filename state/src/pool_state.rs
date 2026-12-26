@@ -153,4 +153,7 @@ pub mod non_pane_pool {
     /// It keys the thumb's change gate, so a strip that a data diff places a
     /// thumb on and an editor feeds after it gets the editor's thumb back.
     pub(crate) const DATA_DIFF_THUMB: u32 = BASE + 18;
+    /// The Query Finder's rows at the board's pixels, a region with no page
+    /// where a press on a row reports the pointer's pixel.
+    pub const QUERY_FINDER: u32 = BASE + 19;
 }

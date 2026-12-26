@@ -1172,8 +1172,9 @@ impl ActiveModal {
     ///
     /// Each modal that paints its own box does, but the Glance of the Jobs
     /// parent and the Query Finder. The boards draw the bar and the panes at full
-    /// strength around both. The box of each casts the Popout role's shadow, so a
-    /// terminal's scrim would dim the box with the window.
+    /// strength around both. The Glance and a Query Finder on its cells cast the
+    /// Popout role's shadow, so a terminal's scrim would dim the box with the
+    /// window.
     pub fn dims_window(self) -> bool {
         self.paints_own_box() && !matches!(self, Self::JobGlance | Self::QueryFinder)
     }

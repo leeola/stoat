@@ -5257,7 +5257,7 @@ fn put_cursor(h: &mut TestHarness, offset: usize) {
 ///
 /// Each box resolves its edges under the nudge it draws by, as the terminal
 /// resolves them.
-fn menu_boxes(h: &TestHarness) -> Vec<(i32, i32, i32, i32, u8)> {
+pub(crate) fn menu_boxes(h: &TestHarness) -> Vec<(i32, i32, i32, i32, u8)> {
     let area = focused_area(h);
     placed(h)
         .into_iter()
@@ -5286,15 +5286,15 @@ fn inset_px(edge: Edge) -> i32 {
     }
 }
 
-/// The text runs that follow the panel of `h`'s one Value Menu box and stand
-/// inside its rows, as [`runs_in`] reads each, after its top px down from the
-/// focused pane's top.
+/// The text runs that follow the panel of `h`'s one box in [`RAISED`], the
+/// Value Menu's or the Query Finder's, and stand inside its rows, as
+/// [`runs_in`] reads each, after its top px down from the focused pane's top.
 ///
 /// The runs of the text under the box come before its panel, which hides
 /// them.
-fn menu_runs(h: &TestHarness) -> Vec<(i32, i16, u16, String, [u8; 3])> {
+pub(crate) fn menu_runs(h: &TestHarness) -> Vec<(i32, i16, u16, String, [u8; 3])> {
     let [(_, top, _, height, _)] = menu_boxes(h)[..] else {
-        panic!("one Value Menu box");
+        panic!("one raised box");
     };
     let area = focused_area(h);
     placed(h)
@@ -5343,7 +5343,7 @@ fn cursor_left(h: &TestHarness) -> i32 {
 
 /// The symbols of each row of `rect` in the grid of a frame that `h` paints,
 /// before the harness composites the scene's runs into the cells under them.
-fn grid_rows(h: &mut TestHarness, rect: Rect) -> Vec<String> {
+pub(crate) fn grid_rows(h: &mut TestHarness, rect: Rect) -> Vec<String> {
     let grid = h.stoat.render();
     (rect.top()..rect.bottom())
         .map(|y| {

@@ -22,6 +22,7 @@ mod render_float;
 mod render_help;
 mod render_hints;
 mod render_pane;
+mod render_query_finder;
 mod render_screen;
 mod render_table;
 mod render_term_pane;

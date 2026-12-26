@@ -2,7 +2,7 @@
 
 use crate::{
     input_view::InputView,
-    picker::{Preview, TargetPicker},
+    picker::{Preview, RowMetrics, TargetPicker},
     saved_query::SavedQuery,
     workspace::Workspace,
 };
@@ -20,6 +20,21 @@ pub struct QueryFinder {
     ///
     /// The preview stays empty, since a row shows the query's steps itself.
     pub picker: TargetPicker<SavedQuery>,
+    /// Where the last paint set the rows at the board's pixels, or `None` where it drew
+    /// them in cells or drew no finder.
+    ///
+    /// A press reads the row under the pointer's pixel by it.
+    pub row_layout: Option<QueryRows>,
+}
+
+/// Where the rows of the Query Finder stand at the board's pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QueryRows {
+    pub metrics: RowMetrics,
+    /// The physical px from the top of the list's first cell row to the first row.
+    ///
+    /// The rows stand off the cell grid, so the header can end partway down that cell row.
+    pub top: u32,
 }
 
 impl QueryFinder {
@@ -41,6 +56,7 @@ impl QueryFinder {
             .collect();
         Self {
             picker: TargetPicker::new(queries, haystacks, input, preview, executor, redraw),
+            row_layout: None,
         }
     }
 

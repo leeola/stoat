@@ -524,6 +524,12 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         (!overlay && stoat.window_ipc_connected && stoat.stoatty_protocol >= POOL_POINTER_PROTOCOL)
             .then(|| job_list_pointer_region(stoat))
             .flatten();
+    // The Query Finder's popout draws its rows off the cell grid too, so its
+    // pool takes a region with no page over them.
+    let query_finder_pointer =
+        (!overlay && stoat.window_ipc_connected && stoat.stoatty_protocol >= POOL_POINTER_PROTOCOL)
+            .then(|| query_finder_pointer_region(stoat))
+            .flatten();
     let palette_list = pools_palette
         .then_some(stoat.command_palette.as_ref())
         .flatten()
@@ -703,6 +709,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     let symbol_finder_list = symbol_finder_list.filter(|_| focus);
     let palette_pointer = palette_pointer.filter(|_| focus);
     let job_list_pointer = job_list_pointer.filter(|_| focus);
+    let query_finder_pointer = query_finder_pointer.filter(|_| focus);
     let palette_list = palette_list.filter(|_| focus);
     let palette_arg_list = palette_arg_list.filter(|_| focus);
     let commit_picker_body = commit_picker_body.filter(|_| focus);
@@ -759,6 +766,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             .iter()
             .chain(&tray_pointer)
             .chain(&job_list_pointer)
+            .chain(&query_finder_pointer)
             .map(|region| region.pool),
     );
     if finder_list.is_some() {
@@ -813,7 +821,8 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     let pointers = pane_pointers
         .into_iter()
         .chain(tray_pointer)
-        .chain(job_list_pointer);
+        .chain(job_list_pointer)
+        .chain(query_finder_pointer);
     for region in pointers {
         stoat
             .surface
@@ -3091,6 +3100,28 @@ fn job_list_pointer_region(stoat: &Stoat) -> Option<PoolRegionCommand> {
     .rows;
     (!rows.is_empty()).then_some(PoolRegionCommand {
         pool: crate::smooth_scroll::non_pane_pool::JOB_LIST,
+        top: rows.y,
+        left: rows.x,
+        width: rows.width,
+        height: rows.height,
+        kind: PoolKind::Grid,
+        dim: 0,
+        resident: false,
+        inset: [0, 0],
+    })
+}
+
+/// The pointer region of the open Query Finder where its last paint drew the
+/// popout at the board's pixels, over the cell rows that the rows draw in.
+///
+/// The finder fills no page, so its pool gives a press the pixel from the
+/// corner of those rows, as
+/// [`pixel_row_at`](crate::render::query_finder::pixel_row_at) reads it.
+fn query_finder_pointer_region(stoat: &Stoat) -> Option<PoolRegionCommand> {
+    stoat.query_finder.as_ref()?.row_layout?;
+    let rows = crate::render::modal_surfaces::boxed_modal_surfaces(stoat)?.list;
+    (!rows.is_empty()).then_some(PoolRegionCommand {
+        pool: crate::smooth_scroll::non_pane_pool::QUERY_FINDER,
         top: rows.y,
         left: rows.x,
         width: rows.width,

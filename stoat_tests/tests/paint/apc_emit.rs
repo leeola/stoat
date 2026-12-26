@@ -133,7 +133,7 @@ use stoat::{
     },
     ui::FrameBatches,
 };
-use stoat_action::{Conflict, OpenFile};
+use stoat_action::{Conflict, OpenFile, OpenQueryFinder};
 use stoat_config::MinimapMode;
 use stoatty_protocol::command;
 
@@ -8112,6 +8112,118 @@ fn the_job_list_declares_its_pointer_region() {
             [Vec::new(), Vec::new()],
             [Vec::new(), Vec::new()],
         ],
+    );
+}
+
+/// The Query Finder over a workspace that saves one query, painted with the text
+/// `typed` on a terminal of `protocol` whose cell is `cell` px.
+fn query_finder(
+    protocol: u32,
+    cell: Option<(u16, u16)>,
+    typed: &str,
+) -> stoat::test_harness::TestHarness {
+    let mut h = stoat::test_harness::TestHarness::default();
+    h.stoat.stoatty_protocol = protocol;
+    h.stoat.surface.cell_pixels = cell;
+    h.stoat.surface.display_scale = Some(1.0);
+    h.stoat.window_ipc_connected = true;
+
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+    h.write_file(".stoat/queries/paid.kit", "take 1\n");
+    action_handlers::dispatch(&mut h.stoat, &OpenQueryFinder);
+    h.type_text(typed);
+    h.settle();
+    h.snapshot();
+    h
+}
+
+/// The commands of `commands` that declare the Query Finder's pool or ask for its
+/// pointer.
+fn query_finder_commands(commands: Vec<command::Command>) -> Vec<command::Command> {
+    use stoatty_protocol::command::Command;
+
+    let pool = stoat::pool_state::non_pane_pool::QUERY_FINDER;
+    commands
+        .into_iter()
+        .filter(|command| match command {
+            Command::PoolRegion(region) => region.pool == pool,
+            Command::PoolPointer(pointer) => pointer.pool == pool,
+            _ => false,
+        })
+        .collect()
+}
+
+/// A Query Finder at the board's pixels declares a region with no page in its
+/// pool over the cells that its rows draw in, then asks for the pixel pointer,
+/// and the next frame sends nothing for the pool. Its one row stands 38 px to
+/// 62 px down the pane, on two rows of cells, and the popout covers the pane's
+/// cells but the first and the last across. A finder that shows no row
+/// declares none, and neither does one on its cells, over the commits list,
+/// under a terminal before the pool pointer, or in a session with no window
+/// socket.
+#[test]
+fn the_query_finder_declares_its_pointer_region() {
+    let emits = |protocol, cell, typed, set_up: fn(&mut stoat::test_harness::TestHarness)| {
+        let mut h = query_finder(protocol, cell, typed);
+        set_up(&mut h);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        h.stoat.set_apc_tx(tx);
+        let mut frame =
+            || query_finder_commands(command::decode_stream(&emit_raw(&mut h, &mut rx)));
+        [frame(), frame()]
+    };
+
+    let version = stoatty_protocol::PROTOCOL_VERSION;
+    let cell = Some((9, 18));
+    let pool = stoat::pool_state::non_pane_pool::QUERY_FINDER;
+    let none = [Vec::new(), Vec::new()];
+    assert_eq!(
+        [
+            emits(version, cell, "paid", |_| ()),
+            emits(version, cell, "zz", |_| ()),
+            emits(version, None, "paid", |_| ()),
+            emits(version, cell, "paid", open_commits_list),
+            emits(POOL_POINTER_PROTOCOL - 1, cell, "paid", |_| ()),
+            emits(version, cell, "paid", |h| {
+                h.stoat.window_ipc_connected = false;
+            }),
+        ],
+        [
+            declared_pointer(pool, Rect::new(2, 2, 76, 2)),
+            none.clone(),
+            none.clone(),
+            none.clone(),
+            none.clone(),
+            none,
+        ],
+    );
+}
+
+/// The finder shows in the window that holds the focus, so another window
+/// declares no region for it.
+#[test]
+fn a_window_without_the_focus_declares_no_query_finder_region() {
+    let mut h = query_finder(stoatty_protocol::PROTOCOL_VERSION, Some((9, 18)), "");
+    let (main_tx, mut main_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (window_tx, mut window_rx) = tokio::sync::mpsc::unbounded_channel::<ApcBatch>();
+    h.stoat.set_apc_tx(main_tx);
+    h.stoat.set_window_apc_tx(window_tx);
+    let size = h.stoat.size();
+    let w = h.stoat.windows.open("w2".to_owned());
+    h.stoat.windows.get_mut(w).expect("w2 is open").surface.size = size;
+
+    emit_smooth_scroll(&mut h.stoat);
+    h.stoat.in_window(w, |stoat| {
+        let _ = stoat.render();
+        emit_smooth_scroll(stoat);
+    });
+
+    assert_eq!(
+        [
+            query_finder_commands(drain_apc(&mut main_rx)).len(),
+            query_finder_commands(drain_apc_window(&mut window_rx, w)).len(),
+        ],
+        [2, 0],
     );
 }
 

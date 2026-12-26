@@ -12,6 +12,7 @@ use stoat_state::{
     editor_state::EditorId,
     keymap_state::{ActiveModal, active_modal},
     picker::{Preview, RowMetrics},
+    query_finder::QueryRows,
 };
 
 /// Where an open boxed modal's list and preview sit, and how far the list runs.
@@ -60,6 +61,9 @@ enum ListRows {
     /// row pitch apart under the rule of its column header, in the window
     /// that `window_start` derives from the rows on show.
     JobRows,
+    /// The Query Finder's rows in its popout at the board's pixels, one per
+    /// result, in the window that `window_start` derives from the rows on show.
+    QueryRows,
     /// The session finder's entries, whose roots wrap onto more rows in the
     /// window that `session_window` derives.
     Sessions,
@@ -127,6 +131,16 @@ impl ModalSurfaces {
                 let start = crate::render::picker::window_start(self.selected, fit);
                 let pixel = pointer_pixel_row(stoat, self.pool, row, metrics);
                 let shown = crate::render::job_list::pixel_row_at(metrics, pixel)?;
+                let index = start + shown;
+                return (shown < fit && index < self.len).then_some(index);
+            },
+            ListRows::QueryRows => {
+                let finder = stoat.query_finder.as_ref()?;
+                let layout = finder.row_layout?;
+                let fit = finder.picker.viewport_rows.unwrap_or(1);
+                let start = crate::render::picker::window_start(self.selected, fit);
+                let pixel = pointer_pixel_row(stoat, self.pool, row, layout.metrics);
+                let shown = crate::render::query_finder::pixel_row_at(layout, pixel)?;
                 let index = start + shown;
                 return (shown < fit && index < self.len).then_some(index);
             },
@@ -456,14 +470,28 @@ pub fn boxed_modal_surfaces(stoat: &Stoat) -> Option<ModalSurfaces> {
             let ws = stoat.active_workspace();
             let len = finder.picker.filtered().len();
             let pane = ws.panes.pane(ws.panes.focus()).area;
-            let rect = crate::render::query_finder::finder_rect(pane, len)?;
+            let (list, rows, pool) = match finder.row_layout {
+                Some(QueryRows { metrics, .. }) => {
+                    let (layout, shown) =
+                        crate::render::query_finder::finder_box(pane, len, metrics)?;
+                    let (list, _) =
+                        crate::render::query_finder::pixel_list(&layout, shown, metrics);
+                    let pool = crate::smooth_scroll::non_pane_pool::QUERY_FINDER;
+                    (list, ListRows::QueryRows, Some(pool))
+                },
+                None => {
+                    let rect = crate::render::query_finder::finder_rect(pane, len)?;
+                    let list = crate::render::query_finder::list_rect(rect);
+                    (list, ListRows::OnePerResult, None)
+                },
+            };
             Some(ModalSurfaces {
-                list: crate::render::query_finder::list_rect(rect),
+                list,
                 preview: None,
                 len,
                 selected: finder.picker.selected(),
-                rows: ListRows::OnePerResult,
-                pool: None,
+                rows,
+                pool,
             })
         },
         ActiveModal::PaneFinder => {

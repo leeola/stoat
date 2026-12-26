@@ -12,6 +12,7 @@ use crate::render::{
     paint::{self, style_rgb},
     pane::{self, OverlayRise},
     pixel_rows::{self, PixelBar, Placer, RowMetrics},
+    px_box::{self, PxBox},
     screen, table_view,
 };
 use ratatui::{
@@ -28,7 +29,7 @@ use stoat_state::{
 };
 use stoat_widgets::{ApcScene, panel::Panel, text_run::TextRun};
 use stoatty_protocol::command::{
-    BorderStyle, Edge,
+    BorderStyle,
     panel::{CORNER_BOTTOM_LEFT, CORNER_BOTTOM_RIGHT, CORNER_TOP_LEFT, CORNER_TOP_RIGHT},
 };
 
@@ -117,7 +118,7 @@ pub(crate) fn paint(
     let surface = table_view::menu_surface(theme);
     let pixels = table_view::pixel_metrics(frame, scene)
         .zip(style_rgb(Some(surface)))
-        .map(|(m, fill)| (PxBox::of(menu.entries.len(), at, text, m), m, fill));
+        .map(|(m, fill)| (placed(menu.entries.len(), at, text, m), m, fill));
     let rect = match &pixels {
         Some((layout, ..)) => layout.rect,
         None => {
@@ -145,97 +146,48 @@ pub(crate) fn paint(
     }
 }
 
-/// Where the pixel form's popout stands, in physical px from the screen's
-/// top left corner.
-struct PxBox {
-    /// The cells the box covers.
-    rect: Rect,
-    left: u32,
-    top: u32,
-    width: u32,
-    height: u32,
-    /// The corners that round, as [`Panel::corners`] takes them.
-    corners: u8,
-}
+/// The popout of `rows` rows hung from the cell `at` inside the text rows
+/// `text`, laid out by `m`.
+///
+/// The popout stands under the row of `at`, over it where it does not fit
+/// under, and from the top of `text` where it fits neither. It moves left
+/// as far as it must to end inside `text`, and it is no wider or taller
+/// than `text`. Only a popout whose corner meets the cell `at` keeps that
+/// corner square.
+fn placed(rows: usize, at: (u16, u16), text: Rect, m: RowMetrics) -> PxBox {
+    let [cell_w, cell_h] = m.cell.map(u32::from);
+    let (x, y) = (u32::from(at.0) * cell_w, u32::from(at.1) * cell_h);
+    let (text_left, text_right) = (
+        u32::from(text.left()) * cell_w,
+        u32::from(text.right()) * cell_w,
+    );
+    let (text_top, text_bottom) = (
+        u32::from(text.top()) * cell_h,
+        u32::from(text.bottom()) * cell_h,
+    );
 
-impl PxBox {
-    /// The popout of `rows` rows hung from the cell `at` inside the text rows
-    /// `text`, laid out by `m`.
-    ///
-    /// The popout stands under the row of `at`, over it where it does not fit
-    /// under, and from the top of `text` where it fits neither. It moves left
-    /// as far as it must to end inside `text`, and it is no wider or taller
-    /// than `text`. Only a popout whose corner meets the cell `at` keeps that
-    /// corner square.
-    fn of(rows: usize, at: (u16, u16), text: Rect, m: RowMetrics) -> PxBox {
-        let [cell_w, cell_h] = m.cell.map(u32::from);
-        let (x, y) = (u32::from(at.0) * cell_w, u32::from(at.1) * cell_h);
-        let (text_left, text_right) = (
-            u32::from(text.left()) * cell_w,
-            u32::from(text.right()) * cell_w,
-        );
-        let (text_top, text_bottom) = (
-            u32::from(text.top()) * cell_h,
-            u32::from(text.bottom()) * cell_h,
-        );
+    let rows = u16::try_from(rows).unwrap_or(u16::MAX);
+    let width = m.px(WIDTH_PX).min(text_right - text_left);
+    let height = m
+        .px(PAD_PX
+            .saturating_mul(2)
+            .saturating_add(ROW_PX.saturating_mul(rows)))
+        .min(text_bottom - text_top);
+    let left = x.min(text_right - width).max(text_left);
 
-        let rows = u16::try_from(rows).unwrap_or(u16::MAX);
-        let width = m.px(WIDTH_PX).min(text_right - text_left);
-        let height = m
-            .px(PAD_PX
-                .saturating_mul(2)
-                .saturating_add(ROW_PX.saturating_mul(rows)))
-            .min(text_bottom - text_top);
-        let left = x.min(text_right - width).max(text_left);
+    let below = y + cell_h;
+    let above = y.checked_sub(height).filter(|&top| top >= text_top);
+    let (top, meets) = match (below + height <= text_bottom, above) {
+        (true, _) => (below, CORNER_TOP_LEFT),
+        (false, Some(above)) => (above, CORNER_BOTTOM_LEFT),
+        (false, None) => (text_top, 0),
+    };
+    let square = match left == x {
+        true => meets,
+        false => 0,
+    };
 
-        let below = y + cell_h;
-        let above = y.checked_sub(height).filter(|&top| top >= text_top);
-        let (top, meets) = match (below + height <= text_bottom, above) {
-            (true, _) => (below, CORNER_TOP_LEFT),
-            (false, Some(above)) => (above, CORNER_BOTTOM_LEFT),
-            (false, None) => (text_top, 0),
-        };
-        let square = match left == x {
-            true => meets,
-            false => 0,
-        };
-
-        let cells = |px: u32| u16::try_from(px).unwrap_or(u16::MAX);
-        let (first_x, first_y) = (left / cell_w, top / cell_h);
-        let (end_x, end_y) = (
-            (left + width).div_ceil(cell_w),
-            (top + height).div_ceil(cell_h),
-        );
-        PxBox {
-            rect: Rect::new(
-                cells(first_x),
-                cells(first_y),
-                cells(end_x - first_x),
-                cells(end_y - first_y),
-            ),
-            left,
-            top,
-            width,
-            height,
-            corners: ALL_CORNERS & !square,
-        }
-    }
-
-    /// The insets in logical px that stand the box's sides inside its cells,
-    /// in [`Panel::edges`] order.
-    fn edges(&self, m: RowMetrics) -> [Edge; 4] {
-        let [cell_w, cell_h] = m.cell.map(u32::from);
-        let rect = self.rect;
-        let inset = |px: u32| {
-            Edge::Inset(u8::try_from((px as f32 / m.scale).round() as u32).unwrap_or(u8::MAX))
-        };
-        [
-            inset(self.top - u32::from(rect.top()) * cell_h),
-            inset(u32::from(rect.right()) * cell_w - self.left - self.width),
-            inset(u32::from(rect.bottom()) * cell_h - self.top - self.height),
-            inset(self.left - u32::from(rect.left()) * cell_w),
-        ]
-    }
+    PxBox::new([left, top], [width, height], ALL_CORNERS & !square, m)
 }
 
 /// Draw the pixel form of `menu` as `layout` places it, filled in `fill`,
@@ -256,7 +208,7 @@ fn paint_px(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
-    clear_px_cells(layout, m, Color::Rgb(fill[0], fill[1], fill[2]), buf);
+    px_box::clear_px_cells(layout, m, Color::Rgb(fill[0], fill[1], fill[2]), buf);
     Panel {
         style: BorderStyle::None_,
         border: fill,
@@ -324,27 +276,6 @@ fn paint_px(
         }
     }
     placer.end(scene);
-}
-
-/// Clear the glyphs of the cells under `layout`'s box, and set the cells
-/// wholly inside the box on `surface`.
-///
-/// A cell the box covers in part keeps its background, which shows past the
-/// box's edge.
-fn clear_px_cells(layout: &PxBox, m: RowMetrics, surface: Color, buf: &mut Buffer) {
-    let [cell_w, cell_h] = m.cell.map(u32::from);
-    let inside_x = layout.left.div_ceil(cell_w)..(layout.left + layout.width) / cell_w;
-    let inside_y = layout.top.div_ceil(cell_h)..(layout.top + layout.height) / cell_h;
-    let rect = layout.rect;
-    for y in rect.top()..rect.bottom() {
-        for x in rect.left()..rect.right() {
-            let cell = &mut buf[(x, y)];
-            cell.set_char(' ');
-            if inside_x.contains(&u32::from(x)) && inside_y.contains(&u32::from(y)) {
-                cell.set_bg(surface);
-            }
-        }
-    }
 }
 
 /// Draw the cell form of `menu` in `rect`, a box as
