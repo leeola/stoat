@@ -2932,11 +2932,11 @@ fn the_pane_picker_badge_draws_the_accent_box() {
 #[test]
 fn a_run_pane_line_runs_in_its_own_bash() {
     let mut home = support::scratch_home();
-    let shot = settled_frame(
+    let shot = run_pane_frame(
         home.path(),
-        "basic-diff",
-        "unstaged.txt",
-        "<Space>t<Settle>echo ok<Enter><Settle:500>",
+        "<Space>t<Settle>echo ok<Enter>",
+        "the line's output",
+        |shot| pixels_of(shot, (30, 819, 200, 17), TEXT_DIM) > 0,
     );
 
     let output = pixels_of(&shot, (30, 819, 200, 17), TEXT_DIM);
@@ -2968,14 +2968,6 @@ fn a_run_pane_line_runs_in_its_own_bash() {
 /// its exact color.
 #[test]
 fn the_run_block_header_ends_in_its_status() {
-    let mut home = support::scratch_home();
-    let shot = settled_frame(
-        home.path(),
-        "basic-diff",
-        "unstaged.txt",
-        "<Space>t<Settle>echo ok<Enter><Settle:500>false<Enter><Settle:500>",
-    );
-
     fn gap(a: u8, b: u8) -> i32 {
         i32::from(a) - i32::from(b)
     }
@@ -2986,6 +2978,15 @@ fn the_run_block_header_ends_in_its_status() {
         high > 70 && high - low < 24
     };
     let [ok, failed] = [769, 817].map(|y| (1150, y, 270, 18));
+
+    let mut home = support::scratch_home();
+    let shot = run_pane_frame(
+        home.path(),
+        "<Space>t<Settle>echo ok<Enter><Settle>false<Enter>",
+        "the marks of both headers",
+        |shot| pixels_where(shot, ok, green) > 0 && pixels_where(shot, failed, red) > 0,
+    );
+
     let marks = [
         pixels_where(&shot, ok, green),
         pixels_where(&shot, failed, red),
@@ -3019,11 +3020,11 @@ fn the_run_block_header_ends_in_its_status() {
 #[test]
 fn the_run_stack_sits_on_the_prompt_between_two_rules() {
     let mut home = support::scratch_home();
-    let shot = settled_frame(
+    let shot = run_pane_frame(
         home.path(),
-        "basic-diff",
-        "unstaged.txt",
-        "<Space>t<Settle>echo ok<Enter><Settle:500>",
+        "<Space>t<Settle>echo ok<Enter>",
+        "the line's output",
+        |shot| pixels_of(shot, (30, 819, 18, 17), TEXT_DIM) > 0,
     );
 
     expect_region(
@@ -3117,11 +3118,11 @@ fn the_run_prompt_shows_its_kind_chip() {
 #[test]
 fn a_failed_body_carries_the_danger_bar_in_pixels() {
     let mut home = support::scratch_home();
-    let shot = settled_frame(
+    let shot = run_pane_frame(
         home.path(),
-        "basic-diff",
-        "unstaged.txt",
-        "<Space>t<Settle>echo boom; false<Enter><Settle:500>",
+        "<Space>t<Settle>echo boom; false<Enter>",
+        "the failure bar",
+        |shot| dominant_color(shot, (20, 819, 2, 17)) == DANGER,
     );
 
     expect_region(
@@ -3155,11 +3156,11 @@ fn a_failed_body_carries_the_danger_bar_in_pixels() {
 #[test]
 fn a_handed_off_cmd_leaves_a_stub_with_its_bar() {
     let mut home = support::scratch_home();
-    let shot = settled_frame(
+    let shot = run_pane_frame(
         home.path(),
-        "basic-diff",
-        "unstaged.txt",
-        "<Space>t<Settle>printf '\\033\\133?1049h'<Enter><Settle:800>",
+        "<Space>t<Settle>printf '\\033\\133?1049h'<Enter>",
+        "the Stub's bar",
+        |shot| dominant_color(shot, (20, 796, 2, 40)) == SPECIAL,
     );
 
     expect_region(&shot, &mut home, (20, 796, 2, 40), SPECIAL, "stub_bar");
@@ -3201,7 +3202,8 @@ fn a_listed_program_leaves_a_stub_at_submit() {
         home.path(),
     ));
     wait_for_diff(&mut session);
-    play(&mut session, "<Space>t<Settle>htop<Enter><Settle:800>");
+    play(&mut session, "<Space>t<Settle>htop<Enter>");
+    wait_for_color(&mut session, (20, 796, 2, 40), SPECIAL, "the Stub's bar");
     let shot = session.snapshot().expect("a snapshot");
 
     expect_region(
@@ -3440,7 +3442,10 @@ fn a_locations_block_groups_its_matches() {
         home.path(),
     ));
     wait_for_diff(&mut session);
-    play(&mut session, "<Space>t<Settle>rg zoomed<Enter><Settle:500>");
+    play(&mut session, "<Space>t<Settle>rg zoomed<Enter>");
+    wait_for(&mut session, "the first file's path", |shot| {
+        pixels_of(shot, (30, 729, 234, 17), TEXT) > 0
+    });
     let shot = session.snapshot().expect("a snapshot");
 
     let status = (1150, 708, 270, 18);
@@ -3536,9 +3541,12 @@ fn a_running_cargo_test_draws_its_progress_bar() {
         home.path(),
     ));
     wait_for_diff(&mut session);
-    play(
+    play(&mut session, "<Space>t<Settle>cargo test<Enter>");
+    wait_for_color(
         &mut session,
-        "<Space>t<Settle>cargo test<Enter><Settle:400>",
+        (40, 785, 600, 2),
+        SPECIAL,
+        "the progress bar's fill",
     );
     let shot = session.snapshot().expect("a snapshot");
 
@@ -7547,6 +7555,24 @@ fn settled_frame(home: &Path, fixture: &str, file: &str, keys: &str) -> Snapshot
     session.snapshot().expect("a snapshot")
 }
 
+/// The frame the basic-diff scene settles on after `keys` run a line in its Run
+/// pane, once `landed` holds of it, where `what` shows.
+///
+/// The line prints and ends on its shell's own time, so the scene waits for
+/// `what` as [`wait_for`] does. The session ends before this returns, as in
+/// [`settled_frame`].
+fn run_pane_frame(
+    home: &Path,
+    keys: &str,
+    what: &str,
+    landed: impl Fn(&Snapshot) -> bool,
+) -> Snapshot {
+    let mut session = spawn_settled(home, "basic-diff", "unstaged.txt");
+    play(&mut session, keys);
+    wait_for(&mut session, what, landed);
+    session.snapshot().expect("a snapshot")
+}
+
 /// The frame the `data-view` scene settles on with `data/sales.csv.gz` open as
 /// its table grid, once the grid's rows land and `keys` play, as
 /// [`table_frame`] gives it.
@@ -7881,6 +7907,11 @@ fn wait_for_color(session: &mut HeadlessSession, rect: PixelRect, color: [u8; 3]
 
 /// Wait until `landed` holds of the frame, where `what` shows, and then until
 /// the frame settles.
+///
+/// A command prints and ends when its shell gets to it, and the frame can be
+/// quiet for long before that. A `<Settle>` alone can end before a slow shell
+/// has started, so a scene that checks what a command shows waits for it with
+/// this or with [`wait_for_color`].
 fn wait_for(session: &mut HeadlessSession, what: &str, landed: impl Fn(&Snapshot) -> bool) {
     let deadline = Instant::now() + support::STARTUP_TIMEOUT;
     while !landed(&session.snapshot().expect("a snapshot")) {
