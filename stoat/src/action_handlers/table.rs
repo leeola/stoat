@@ -30,7 +30,7 @@ use crate::{
         self, CellEdit, CellRefusal, CellTarget, GridSpot, MenuEntry, SourceFormat, TableFocus,
         TableLayout, TableSource, TableState, ValueEntry, ValueMenu,
         catalog::{self, JoinSide},
-        export, relation, write,
+        derived, export, relation, write,
     },
     workspace::Workspace,
 };
@@ -86,7 +86,11 @@ const NEEDS_TEXT: &str = "value menu reads the file's text";
 /// parks the table behind the editor, and the next open over the editor shows
 /// it again with its query, its sort, and its layout. A focus that is neither
 /// a table nor an editor of a file a table reads sets a status that says so.
+///
+/// The result of a query hosted in the pane gives way to the file first, so the
+/// table covers the file's editor.
 pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
+    leave_result(stoat);
     if stoat
         .focused_presentation()
         .is_some_and(|(format, _)| format.kind() == DataKind::Table)
@@ -156,7 +160,9 @@ pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
 /// follows the file's presentation.
 ///
 /// A query hosted behind the focused text gives the keys back to the text
-/// first, so the switch reads the file rather than the query.
+/// first, so the switch reads the file rather than the query. A switch that
+/// changes the presentation takes the query's result out of the pane too, and
+/// the result shows again once the file is back in Data View.
 ///
 /// The text that takes the place of a table has its cursor on the value under
 /// the grid's cursor, whether the table was a view of its own or the rows of a
@@ -169,10 +175,7 @@ pub(super) fn set_presentation(stoat: &mut Stoat, to: Option<Presentation>) -> U
         return UpdateEffect::Redraw;
     }
     leave_query(stoat);
-    let focused = stoat
-        .focused_presentation()
-        .zip(stoat.active_workspace().focused_buffer());
-    let Some(((format, shown), buffer)) = focused else {
+    let Some((format, shown)) = stoat.focused_presentation() else {
         stoat.set_status(NO_DATA_VIEW);
         return UpdateEffect::Redraw;
     };
@@ -184,11 +187,12 @@ pub(super) fn set_presentation(stoat: &mut Stoat, to: Option<Presentation>) -> U
         return UpdateEffect::Redraw;
     }
 
+    leave_result(stoat);
     move_covered_cursor(stoat);
-    stoat
-        .active_workspace_mut()
-        .buffers
-        .set_presentation(buffer, Some(target));
+    let ws = stoat.active_workspace_mut();
+    if let Some(buffer) = ws.focused_buffer() {
+        ws.buffers.set_presentation(buffer, Some(target));
+    }
     if format.kind() == DataKind::StructuredText && target == Presentation::Text {
         close_focused_table(stoat);
     }
@@ -320,6 +324,19 @@ pub(crate) fn leave_query(stoat: &mut Stoat) -> bool {
     };
     let pane = ws.panes.focus();
     table::leave_query(ws, pane)
+}
+
+/// Put the file's text in the focused split pane in place of its query's result,
+/// as [`derived::show_source`] does.
+///
+/// A result has no file and goes with the query's table, so a view switch calls
+/// this before it takes the pane's editor. The next [`table::pump_tables`] shows
+/// the result again when the pane still shows the file's Structured Text.
+fn leave_result(stoat: &mut Stoat) {
+    let ws = stoat.active_workspace_mut();
+    if let Some(id) = table::query_table_id(ws) {
+        derived::show_source(ws, id);
+    }
 }
 
 /// Leave the focused table's query in normal mode and give its catalog panel
@@ -536,9 +553,11 @@ pub(crate) fn set_layout(stoat: &mut Stoat, layout: TableLayout) -> UpdateEffect
 /// A query hosted behind the focused text gives the keys back to the text
 /// first, and the tree that opens shows that query. The rows of its `flatten`
 /// that show in place of the text count as the text here, and their cell cursor
-/// as the text cursor.
+/// as the text cursor. A result of the query gives way to the file's text, and
+/// shows again after the step back to it.
 pub(super) fn cycle_view(stoat: &mut Stoat) -> UpdateEffect {
     leave_query(stoat);
+    leave_result(stoat);
     let table = stoat
         .active_workspace()
         .focused_table()

@@ -11,6 +11,10 @@
 //! shows it again once the query is cleared, or once a run of the query keeps
 //! the records of the file. A jump into the file shows it as well, until the
 //! query takes the keys or changes.
+//!
+//! A result goes with its table, and nothing may hold it longer. So a view
+//! switch, a split of the pane, and a saved session each take the file's editor
+//! in place of the result's.
 
 use crate::{
     buffer::{BufferId, SharedBuffer},
@@ -208,8 +212,9 @@ pub fn file_editor(ws: &Workspace, editor: EditorId) -> EditorId {
     result_of(ws, editor).map_or(editor, |(_, source)| source)
 }
 
-/// The table whose result `editor` shows, with the editor of the table's file.
-fn result_of(ws: &Workspace, editor: EditorId) -> Option<(TableId, EditorId)> {
+/// The table whose result `editor` shows, with the editor of the table's file, or
+/// `None` for an editor that shows no result.
+pub fn result_of(ws: &Workspace, editor: EditorId) -> Option<(TableId, EditorId)> {
     ws.tables.iter().find_map(|(id, table)| {
         table
             .derived

@@ -747,6 +747,17 @@ pub fn split_pane(stoat: &mut Stoat, axis: Axis) -> UpdateEffect {
             .view = view;
         return UpdateEffect::Redraw;
     }
+    // The result of a query belongs to one pane too. Its split gets an editor
+    // over the file that the query reads, as a file's table splits.
+    if let View::Editor(result) = ws.panes.pane(new_pane_id).view
+        && let Some((query, _)) = derived::result_of(ws, result)
+        && let Some(file) = ws.tables[query].source.buffer()
+    {
+        let view = buffer_editor_view(ws, executor, file);
+        ws.panes.pane_mut(new_pane_id).view = view;
+        clear_split_source_mode(ws, result);
+        return UpdateEffect::Redraw;
+    }
     if let View::Editor(source_editor_id) = ws.panes.pane(new_pane_id).view {
         if let Some(buffer_id) = ws.editors.get(source_editor_id).map(|e| e.buffer_id)
             && let Some(buffer) = ws.buffers.get(buffer_id)

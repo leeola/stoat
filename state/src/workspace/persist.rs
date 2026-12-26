@@ -19,7 +19,7 @@
 use crate::{
     badge::{Anchor as BadgeAnchor, Badge, BadgeSource, BadgeState},
     buffer::{BufferId, BufferOp, TextBuffer},
-    buffer_registry::{BufferRegistry, BufferRegistrySnapshot},
+    buffer_registry::{BufferRegistry, BufferRegistrySnapshot, ReadOnly},
     command_palette,
     commit_list::{CommitListId, CommitListSnap},
     dump::snapshot::ActiveRebaseSnap,
@@ -31,7 +31,7 @@ use crate::{
     review_walk::BlameCheckoutSnap,
     search_state::{LastSearch, SearchDirection},
     ssh::RemoteTarget,
-    table::{TABLE_CLOSED, TableSource},
+    table::{TABLE_CLOSED, TableSource, derived},
     workspace::{LayoutSlot, Tab, Workspace, WorkspaceUid, diff::DiffBase},
 };
 use serde::{Deserialize, Serialize};
@@ -398,6 +398,9 @@ impl Workspace {
     /// database and relation, which says whether the table holds the
     /// database's catalog. A data diff saves as the view it covers saves, so a
     /// restore shows the file's table again.
+    ///
+    /// The result of a query hosted over a file saves as the file's editor, since
+    /// it belongs to a table that the session does not hold.
     fn saved_view(&self, view: &View) -> Option<View> {
         match view {
             View::Table(id) => {
@@ -427,6 +430,9 @@ impl Workspace {
                     None => View::Label(TABLE_CLOSED.into()),
                 },
             ),
+            View::Editor(id) => {
+                derived::result_of(self, *id).map(|(_, source)| View::Editor(source))
+            },
             _ => None,
         }
     }
@@ -448,6 +454,14 @@ impl Workspace {
             }
         }
 
+        // The editor and buffer of a query's result are left out too, since each
+        // view of it saves as the file's editor.
+        let results = self
+            .tables
+            .values()
+            .filter_map(|table| table.derived.as_ref());
+        unwritten.extend(results.map(|result| result.editor));
+
         let editors: Vec<(EditorId, EditorStateSnapshot)> = self
             .editors
             .iter()
@@ -458,8 +472,13 @@ impl Workspace {
         let buffers = {
             let held: HashSet<BufferId> =
                 editors.iter().map(|(_, editor)| editor.buffer_id).collect();
+            // An edit typed into a result leaves its buffer dirty until the next
+            // pump takes the edit back.
+            let unsaved = |id, buffer: &TextBuffer| {
+                buffer.dirty && self.buffers.read_only(id) != Some(ReadOnly::Derived)
+            };
             self.buffers
-                .snapshot_retaining(|id, buffer| held.contains(&id) || buffer.dirty)
+                .snapshot_retaining(|id, buffer| held.contains(&id) || unsaved(id, buffer))
         };
 
         let main = self
@@ -522,7 +541,12 @@ impl Workspace {
             commit_lists: self
                 .commit_lists
                 .iter()
-                .map(|(id, list)| (id, list.snapshot()))
+                .map(|(id, list)| {
+                    let mut snap = list.snapshot();
+                    let covered = snap.covered.as_ref().and_then(|view| self.saved_view(view));
+                    snap.covered = covered.or(snap.covered);
+                    (id, snap)
+                })
                 .collect(),
             blame_checkout: self.review_walk.as_ref().and_then(BlameCheckoutSnap::of),
             import_noticed: self.import_noticed.iter().cloned().collect(),

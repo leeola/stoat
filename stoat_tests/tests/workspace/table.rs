@@ -2489,6 +2489,79 @@ fn a_result_waits_until_its_table_parks() {
     );
 }
 
+/// A view switch over a result starts from the file that the query reads, so the
+/// table it opens covers the file's editor and holds no result. The result shows
+/// again once the switch is back at the text.
+#[test]
+fn a_view_switch_leaves_the_result_for_the_file() {
+    let switches: [(&dyn Action, usize); 2] = [(&CycleDataView, 2), (&TableView, 1)];
+    let shown = switches.map(|(switch, steps_back)| {
+        let (mut h, editor, _) = reshaped(BY_TIER);
+        action_handlers::dispatch(&mut h.stoat, switch);
+        h.settle();
+        let table = focused_table(&h);
+        let covers_file = table.covered == Some(View::Editor(editor));
+        let opened = (covers_file, table.derived.is_none());
+
+        for _ in 0..steps_back {
+            action_handlers::dispatch(&mut h.stoat, switch);
+            h.settle();
+        }
+        (opened, focused_text(&mut h))
+    });
+
+    let tiers = (TIERS.to_string(), Some(ReadOnly::Derived), Point::new(1, 2));
+    assert_eq!(shown, [(); 2].map(|()| ((true, true), tiers.clone())));
+}
+
+/// A switch of a result to text turns its file to text, and the result shows again
+/// once the file is back in Data View.
+#[test]
+fn a_switch_to_text_over_a_result_shows_the_file() {
+    let shown = [&ShowText as &dyn Action, &ToggleDataView].map(|to_text| {
+        let (mut h, editor, buffer) = reshaped(BY_TIER);
+        [to_text, &ShowDataView].map(|switch| {
+            action_handlers::dispatch(&mut h.stoat, switch);
+            h.settle();
+            let shows_file = focused_view(&h) == View::Editor(editor);
+            let buffers = &h.stoat.active_workspace().buffers;
+            (shows_file, buffers.presentation(buffer), results_held(&h))
+        })
+    });
+
+    let text = (true, Some(Presentation::Text), 0);
+    let data = (false, Some(Presentation::DataView), 1);
+    assert_eq!(shown, [[text, data]; 2]);
+}
+
+/// The file under a result shows in Data View, so the command that turns it to
+/// Data View leaves the result and the place in it alone.
+#[test]
+fn the_data_command_over_a_result_changes_nothing() {
+    let (mut h, ..) = reshaped(BY_TIER);
+    h.type_keys("Tab j");
+    let left = (focused_view(&h), focused_text(&mut h));
+    action_handlers::dispatch(&mut h.stoat, &ShowDataView);
+    h.settle();
+
+    assert_eq!((focused_view(&h), focused_text(&mut h)), left);
+}
+
+/// One key can turn the file to text in another pane and cycle the view here, with
+/// no pump between the two. The cycle then finds a file that shows as text.
+#[test]
+fn a_view_cycle_over_a_result_reads_how_the_file_shows() {
+    let (mut h, editor, buffer) = reshaped(BY_TIER);
+    let buffers = &mut h.stoat.active_workspace_mut().buffers;
+    buffers.set_presentation(buffer, Some(Presentation::Text));
+    action_handlers::dispatch(&mut h.stoat, &CycleDataView);
+
+    assert_eq!(
+        (focused_view(&h), h.stoat.pending_message.as_deref()),
+        (View::Editor(editor), Some("no data view for this file")),
+    );
+}
+
 /// A result that lands while another view covers the file takes the pane once that
 /// view closes, and its text is read as a file's is. The changes view closes onto
 /// the place of its cursor in the file, so the file's text shows after it.
@@ -2680,18 +2753,45 @@ fn a_close_of_the_other_buffers_in_a_result_pane_keeps_its_file() {
     assert_eq!(kept, [(); 2].map(|()| (true, true, true, status.clone())));
 }
 
-/// One key can close the file and split its pane. A result that the split took
-/// along would stay there for good, with no query left to drop it.
+/// One key can close the file and split its pane, with no pump between the two.
+/// The close takes the result out of the pane itself, so the split finds none.
 #[test]
 fn a_split_in_the_key_of_a_close_finds_no_result() {
     let (mut h, ..) = reshaped(BY_TIER);
     h.type_keys("Tab");
-    for action in [&CloseBuffer as &dyn Action, &SplitRight] {
+    let held = [&CloseBuffer as &dyn Action, &SplitRight].map(|action| {
         action_handlers::dispatch(&mut h.stoat, action);
-    }
+        results_held(&h)
+    });
     h.settle();
 
-    assert_eq!(results_held(&h), 0);
+    assert_eq!((held, results_held(&h)), ([0, 0], 0));
+}
+
+/// A split of a pane that shows a result shows the file beside it, and the result
+/// keeps its pane. The chord that asked for the split ends there.
+#[test]
+fn a_split_of_a_result_pane_shows_the_file() {
+    let (mut h, editor, file) = reshaped(BY_TIER);
+    h.type_keys("Tab space");
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    h.settle();
+
+    let ws = h.stoat.active_workspace();
+    let shown: Vec<(BufferId, &str)> = ws
+        .panes
+        .split_pane_ids()
+        .into_iter()
+        .map(|pane| match ws.panes.pane(pane).view {
+            View::Editor(editor) => &ws.editors[editor],
+            ref view => panic!("the pane shows {view:?}"),
+        })
+        .map(|editor| (editor.buffer_id, editor.mode.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [(result_buffer(&h, editor), "normal"), (file, "normal")]
+    );
 }
 
 /// A result whose buffer closes comes back from its query, and nothing of the
@@ -2740,6 +2840,53 @@ fn a_closed_tab_leaves_the_result_to_another_tab() {
     h.settle();
 
     assert_eq!((focused_view(&h), results_held(&h)), (result, 1));
+}
+
+/// A session saves the file in the pane of its query's result, since a restore has
+/// no table that the result could belong to. Nothing of the result is saved, also
+/// while an edit of its text waits for the pump that takes it back.
+#[test]
+fn a_session_saves_the_file_under_a_result() {
+    let (h, editor, file) = reshaped(BY_TIER);
+    let saved = || {
+        let state = h.stoat.active_workspace().to_state();
+        let editors = state.editors.iter().map(|(id, _)| *id);
+        let buffers = state.buffers.entries.iter().map(|entry| entry.id);
+        (
+            saved_view(&state.panes),
+            editors.collect::<BTreeSet<_>>(),
+            buffers.collect::<BTreeSet<_>>(),
+        )
+    };
+    let rests = saved();
+    edit_file(&h, result_buffer(&h, editor), 0..1, "");
+
+    let query = hosted_table(&h, editor);
+    let expected = (
+        View::Editor(editor),
+        BTreeSet::from([editor, query.query_editor]),
+        BTreeSet::from([file, query.query_buffer]),
+    );
+    assert_eq!([rests, saved()], [expected.clone(), expected]);
+}
+
+/// A commits list that opened over a result saves the file as the view that its
+/// close goes back to.
+#[test]
+fn a_saved_commits_list_over_a_result_covers_the_file() {
+    let mut h = json_in_a_conflicted_repo();
+    let editor = focused_editor(&h);
+    type_hosted(&mut h, "group {n} (take 1)");
+    rerun(&mut h);
+    action_handlers::dispatch(&mut h.stoat, &OpenCommits);
+    h.settle();
+
+    let lists = h.stoat.active_workspace().to_state().commit_lists;
+    let covered: Vec<Option<View>> = lists.into_iter().map(|(_, list)| list.covered).collect();
+    assert_eq!(
+        (results_held(&h), covered),
+        (1, vec![Some(View::Editor(editor))])
+    );
 }
 
 /// The Value Menu over a result marks the value it acts on in the result, and
