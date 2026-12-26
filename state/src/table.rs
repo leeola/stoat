@@ -6451,7 +6451,9 @@ pub fn enter_text(ws: &mut Workspace, pane: PaneId) {
 /// keys and the mode.
 ///
 /// The table's cursor stays where it is when no row holds that value, and when
-/// the open that lent the keys moved no cursor.
+/// the open that lent the keys moved no cursor. It stays under a cell editor that
+/// [`keep_query`] leaves open too. The rows scroll with the cursor, and could take
+/// the cell that the reader types into out of view.
 ///
 /// The event loop runs this before each event and after the pumps. Keys that
 /// arrive together are handled before any paint, so the key after a jump would
@@ -6479,7 +6481,7 @@ pub fn follow_jumps(ws: &mut Workspace) {
         text.pinned = false;
 
         let landed = newest_offset(text);
-        if landed == began {
+        if landed == began || table.focus == TableFocus::Cell {
             continue;
         }
         table.seek = Some(landed);

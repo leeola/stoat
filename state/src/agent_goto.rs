@@ -33,9 +33,10 @@ use stoat_text::{Bias, Rope, SelectionGoal};
 /// is, and the goto sets no mode. So a conflict view that fills the tab covers
 /// the file until the user leaves the view, and the status row says so.
 ///
-/// A query hosted behind the file's text keeps the keys the user types into it.
-/// A table that shows in place of the text moves its cursor to the cell of the
-/// range's last byte, as [`table::follow_jumps`] has it.
+/// A query hosted behind the file's text keeps the keys the user types into it,
+/// and so does the editor over a cell of its rows. A table that shows in place of
+/// the text moves its cursor to the cell of the range's last byte, unless that
+/// editor is open, as [`table::follow_jumps`] has it.
 ///
 /// A pane that showed an editor records where it was on its jumplist, so a
 /// backward jump there returns to it.

@@ -595,8 +595,8 @@ fn an_agents_goto_and_open_leave_the_query_its_keys() {
     );
 }
 
-/// The reader can be typing into a cell too. The table's cursor goes to the place, and
-/// the text still goes into the cell that the editor stands over.
+/// The reader can be typing into a cell too. The table's cursor stays on that cell, so
+/// the rows do not scroll away from the editor.
 #[test]
 fn an_agents_goto_and_open_leave_the_cell_editor_its_keys() {
     let (mut h, editor, buffer) = on_the_table(ITEMS_JSON, "flatten items");
@@ -608,7 +608,7 @@ fn an_agents_goto_and_open_leave_the_cell_editor_its_keys() {
     h.type_keys("Enter");
 
     let written = ITEMS_JSON.replacen("\"qty\": 2", "\"qty\": 24", 1);
-    assert_eq!((cursor, buffer_text(&h, buffer)), ((3, 1), written));
+    assert_eq!((cursor, buffer_text(&h, buffer)), ((0, 3), written));
 }
 
 /// The tree that a cycle of the views opens over the table holds the rows of the
