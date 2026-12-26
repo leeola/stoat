@@ -6480,6 +6480,37 @@ mod tests {
         );
     }
 
+    /// A row of a CSV file and the lines of an NDJSON file stand in no brackets,
+    /// so their text spells no value. A set that copies the record of a row, one
+    /// that a `join` found, or the whole file writes one value all the same.
+    #[test]
+    fn a_set_writes_a_copied_row_as_one_value() {
+        let written = |query: &str, doc: Arc<Doc>| {
+            let text = doc.text().to_string();
+            let (_, summary) = ran(query, doc);
+            applied(&text, &summary.write.expect("the set writes"))
+        };
+
+        let csv = |query| written(query, csv_doc("a,b\n1,\"x,y\"\n"));
+        let lines = Arc::from("{\"a\": 1.50}\n{\"a\": 2}\n");
+        let ndjson = json::read("orders.ndjson", lines, Dialect::Ndjson);
+
+        assert_eq!(
+            [
+                csv("set {b = this}"),
+                csv("join one:true c = other (==a)\nset {left.b = c}"),
+                csv("set {b = $}"),
+                written("filter a == 2\nset {b = $}", ndjson),
+            ],
+            [
+                "a,b\n1,\"{a = 1, b = x,y}\"\n",
+                "a,b\n1,\"{a = 1, b = x,y}\"\n",
+                "a,b\n1,\"[{a = 1, b = x,y}]\"\n",
+                "{\"a\": 1.50}\n{\"a\": 2, \"b\": [{\"a\": 1.50}, {\"a\": 2}]}\n",
+            ]
+        );
+    }
+
     /// One record needs no option, and a value already spelled as the
     /// record spells it writes nothing.
     #[test]

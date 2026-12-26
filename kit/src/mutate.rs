@@ -367,6 +367,10 @@ impl Gain {
 /// spelling at the anchor. In JSON, a number read from any file keeps its text
 /// when that text is a JSON number.
 ///
+/// A list or a record keeps its spelling only where it stands in brackets of its
+/// own. A row and the root of a table, the root of an NDJSON file, and a YAML block
+/// have none, so their text is no value by itself.
+///
 /// The place decides what a YAML text means, so a value keeps its spelling
 /// only where that reads as the value. A plain `x, y` is one value after a key
 /// and two inside brackets, which `bracketed` says the text goes in. A text of
@@ -908,11 +912,17 @@ pub(crate) fn own_entries(record: &Value) -> Vec<(Arc<str>, Value)> {
 /// JSON, so does a number whose text is a JSON number, which every dialect
 /// reads. A value that a YAML alias or merge key brought in has its text at the
 /// anchor.
+///
+/// A list or a record needs its own brackets for that. The text of a table's row
+/// is several cells, and that of the root of an NDJSON file several lines, so
+/// neither is one value.
 fn kept_text(value: &Value, format: Format, bracketed: bool) -> Option<&str> {
     let origin = value.origin()?;
     let node = iter::successors(Some(origin.clone()), NodeRef::original).last()?;
+    let container = matches!(node.kind(), Kind::List | Kind::Record);
     let same = node.doc().format() == format
         && !node.faulty()
+        && (!container || node.open_bracket().is_some())
         && (format != Format::Yaml || reads_alike(&node, bracketed));
     let number = matches!(format, Format::Json(_))
         && node.kind().is_number()
@@ -923,18 +933,20 @@ fn kept_text(value: &Value, format: Format, bracketed: bool) -> Option<&str> {
 /// Whether the text of `node`, a value of a YAML file, reads as the same value
 /// wherever a write puts it, inside brackets when `bracketed`.
 ///
+/// A `node` that is a list or a record stands in brackets of its own, as
+/// [`kept_text`] asks first.
+///
 /// Only a text of one line does, since the lines of a longer one read by their
-/// indent, and a list or a record needs its own brackets for that. An alias
-/// reads the anchor above its place, and the copy of an anchor takes over the
-/// aliases below it, so a text with either does not. Nor does a plain string that
-/// is one by its tag, since the text leaves the tag behind.
+/// indent. An alias reads the anchor above its place, and the copy of an anchor
+/// takes over the aliases below it, so a text with either does not. Nor does a
+/// plain string that is one by its tag, since the text leaves the tag behind.
 fn reads_alike(node: &NodeRef, bracketed: bool) -> bool {
     let text = node.text();
     if text.is_empty() || text.contains(['\n', '\r']) || reads_alias(node) || has_anchor(node) {
         return false;
     }
     if matches!(node.kind(), Kind::List | Kind::Record) {
-        return node.open_bracket().is_some();
+        return true;
     }
 
     let plain = node.kind() == Kind::String && !text.starts_with(['"', '\'']);
