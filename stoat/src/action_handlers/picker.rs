@@ -37,6 +37,9 @@ pub fn picker_step(stoat: &mut Stoat, delta: i32) -> UpdateEffect {
         Some(ActiveModal::WalkthroughPicker) => {
             shift!(stoat.walkthrough_picker.as_mut().map(|p| &mut p.picker))
         },
+        Some(ActiveModal::QueryFinder) => {
+            shift!(stoat.query_finder.as_mut().map(|f| &mut f.picker))
+        },
         Some(ActiveModal::PaneFinder) => shift!(stoat.pane_finder.as_mut().map(|f| &mut f.picker)),
         Some(ActiveModal::Diagnostics) => {
             shift!(stoat.diagnostics_picker.as_mut().map(|p| &mut p.picker))
@@ -64,6 +67,7 @@ pub(super) fn picker_page(stoat: &mut Stoat, dir: i32) -> UpdateEffect {
     match active_modal(stoat) {
         Some(ActiveModal::Jumplist) => jumplist_picker_page(stoat, dir),
         Some(ActiveModal::WalkthroughPicker) => walkthrough_picker_page(stoat, dir),
+        Some(ActiveModal::QueryFinder) => super::query_finder::page(stoat, dir),
         Some(ActiveModal::PaneFinder) => pane_finder_page(stoat, dir),
         Some(ActiveModal::Diagnostics) => diagnostics_picker_page(stoat, dir),
         Some(ActiveModal::Location) => location_picker_page(stoat, dir),

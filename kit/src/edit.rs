@@ -9,14 +9,15 @@
 use crate::{
     chip::{self, Chip, ChipKind},
     doc::csv,
-    shape,
+    plan, shape,
     span::Span,
     syntax::{
         ast::{
             Expr, ExprKind, FormatPart, Ident, Item, JoinOn, Lit, Query, Rows, Source, SourceKind,
             Step, StepKind, Tuple, UnaryOp,
         },
-        parser,
+        lexer, parser,
+        token::TokenKind,
     },
     temporal::Temporal,
     value::{Kind, Scalar, Value},
@@ -225,7 +226,7 @@ pub fn remove_chip(text: &str, query: &Query, chip: &Chip) -> TextEdit {
             .map(|operand| operand.span)
             .collect(),
         (StepKind::Sort(tuple), ChipKind::Sort) => item_spans(tuple),
-        _ => return remove_step(text, step),
+        _ => return remove_clause(text, step.span),
     };
     match spans.iter().position(|span| *span == chip.span) {
         Some(at) => remove_listed(text, step, &spans, at),
@@ -272,6 +273,31 @@ pub fn add_source(text: &str, query: &Query, file: &str) -> TextEdit {
     }
 }
 
+/// The edit that removes the `from` of `query` from `text`, the text it was read from,
+/// so the query reads the file it stands over.
+///
+/// The `from` leaves with its line, or with the ` | ` that joins it to a step on that
+/// line. A query that has no `from` gives the edit that changes nothing.
+///
+/// So does a query that reads otherwise without its `from`. An option says how to read
+/// the file. An alias is a name the steps read, and so is the stem of the file once a
+/// `join` puts the records under it.
+pub fn remove_source(text: &str, query: &Query) -> TextEdit {
+    let Some(source) = &query.from else {
+        return TextEdit::default();
+    };
+    if source.alias.is_some() || !source.options.is_empty() || reads_left_side(text, query, source)
+    {
+        return TextEdit::default();
+    }
+
+    // The tree keeps no node for the word, and only blanks stand between it and the source.
+    match text[..source.span.start as usize].rfind("from") {
+        Some(start) => remove_clause(text, Span::new(start, source.span.end as usize)),
+        None => TextEdit::default(),
+    }
+}
+
 /// The first source of `query` that its text leaves open, or `None` when it settles
 /// them all.
 ///
@@ -315,6 +341,27 @@ fn insert_before(text: &str, step: &Step, clause: &str) -> TextEdit {
         true => insert(line, format!("{clause}\n")),
         false => insert(start, format!("{clause} | ")),
     }
+}
+
+/// Whether a path after `source`, the `from` of `query`, starts with the name that a
+/// `join` gives the left records.
+fn reads_left_side(text: &str, query: &Query, source: &Source) -> bool {
+    let joins = query
+        .steps
+        .iter()
+        .any(|step| matches!(step.kind, StepKind::Join { .. }));
+    if !joins {
+        return false;
+    }
+
+    let name = plan::left_side(query);
+    let steps = &text[source.span.end as usize..];
+    lexer::lex(steps).windows(2).any(|pair| {
+        let [before, word] = pair else { return false };
+        before.kind != TokenKind::Dot
+            && matches!(word.kind, TokenKind::Ident | TokenKind::Quoted)
+            && steps[word.span.range()].trim_matches('`') == &*name
+    })
 }
 
 /// [`unpinned`] of a query that stands where `scope` holds.
@@ -522,7 +569,7 @@ fn item_spans(tuple: &Tuple) -> Vec<Span> {
 /// it when it is the first. A step's only element takes the step with it.
 fn remove_listed(text: &str, step: &Step, spans: &[Span], at: usize) -> TextEdit {
     let range = match at {
-        _ if spans.len() < 2 => return remove_step(text, step),
+        _ if spans.len() < 2 => return remove_clause(text, step.span),
         0 => spans[0].start as usize..spans[1].start as usize,
         _ => spans[at - 1].end as usize..spans[at].end as usize,
     };
@@ -532,14 +579,14 @@ fn remove_listed(text: &str, step: &Step, spans: &[Span], at: usize) -> TextEdit
     }
 }
 
-/// The edit that removes `step` from `text`.
+/// The edit that removes the clause at `span` from `text`, which is a step or a `from`.
 ///
-/// A step alone on its line, with nothing after it there but blanks or a
+/// A clause alone on its line, with nothing after it there but blanks or a
 /// comment, takes its line through the line break, or the line break before
-/// it on the text's last line. A step that shares its line takes the ` | `
+/// it on the text's last line. A clause that shares its line takes the ` | `
 /// after it, or the one before it when it ends the line.
-fn remove_step(text: &str, step: &Step) -> TextEdit {
-    let (start, end) = (step.span.start as usize, step.span.end as usize);
+fn remove_clause(text: &str, span: Span) -> TextEdit {
+    let (start, end) = (span.start as usize, span.end as usize);
     let line = line_start(text, start);
     let line_end = text[end..].find('\n').map_or(text.len(), |at| end + at);
     let rest = text[end..line_end].trim_start();
@@ -645,7 +692,7 @@ fn tagged(value: &Value) -> String {
 mod tests {
     use super::{
         TextEdit, Unpinned, add_many, add_source, add_step, derive_step, filter_step, literal,
-        remove_chip, sort_by, toggle_sort, unpinned,
+        remove_chip, remove_source, sort_by, toggle_sort, unpinned,
     };
     use crate::{
         chip::{Layout, chips},
@@ -894,6 +941,44 @@ mod tests {
                 .map(str::to_string),
                 "from \"d\\\"o.json\"\nfilter a".to_string(),
             ),
+        );
+    }
+
+    #[test]
+    fn a_source_leaves_with_its_line() {
+        let texts = [
+            "from \"o.json\"\nfilter a",
+            "from \"o.json\" | filter a",
+            "from \"o.json\"",
+            "filter a",
+        ];
+
+        assert_eq!(
+            texts.map(unsourced),
+            ["filter a", "filter a", "", "filter a"],
+        );
+    }
+
+    /// An alias, an option, and the stem that a `join` puts the records under each keep
+    /// their `from`. The same word below another field, or in a query that joins nothing,
+    /// is no name of the records.
+    #[test]
+    fn a_source_that_the_query_leans_on_stays() {
+        let kept = [
+            "from o = \"o.json\"\nfilter o.a",
+            "from \"o.csv\" header:false\nfilter a",
+            "from \"d/o.json\"\njoin r = \"r.csv\" (o.id == r.id)",
+            "from \"d/o.json\"\njoin r = \"r.csv\" (==id)\nselect {`o`.a}",
+        ];
+
+        assert_eq!(kept.map(unsourced), kept);
+        assert_eq!(
+            [
+                "from \"o.json\"\njoin r = \"r.csv\" (left.o == r.id)",
+                "from \"o.json\"\nfilter o > 1",
+            ]
+            .map(unsourced),
+            ["join r = \"r.csv\" (left.o == r.id)", "filter o > 1"],
         );
     }
 
@@ -1180,6 +1265,11 @@ mod tests {
     /// `text` with the source `file` added.
     fn sourced(text: &str, file: &str) -> String {
         apply(text, &add_source(text, &parser::parse(text).node, file))
+    }
+
+    /// `text` with its own source removed.
+    fn unsourced(text: &str) -> String {
+        apply(text, &remove_source(text, &parser::parse(text).node))
     }
 
     /// What `text`, which parses clean, leaves open over the file `o.json`, a bare name

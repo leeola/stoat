@@ -624,6 +624,7 @@ action_kinds! {
     ApplyQueryWrites,
     DiscardQueryWrites,
     QuerySave,
+    OpenQueryFinder,
     ValueMenuOpen,
     ValueMenuFilter,
     ValueMenuFilterNot,

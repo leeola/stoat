@@ -9,6 +9,7 @@ mod help;
 mod jumplist_picker;
 mod pane_finder;
 mod picker;
+mod query_finder;
 mod render_command_palette;
 mod render_file_finder;
 mod render_picker;

@@ -10290,6 +10290,24 @@ fn a_glance_dims_nothing() {
     assert_eq!(dims, [(Some(ActiveModal::JobGlance), None, 0.0); 2]);
 }
 
+/// The Query Finder dims as little as a Glance, since the file it writes a query over
+/// stays in view around it.
+#[test]
+fn the_query_finder_dims_nothing() {
+    let dims = [stoatty_protocol::PROTOCOL_VERSION, POOL_INSET_PROTOCOL].map(|protocol| {
+        let mut h = dimming_harness(protocol);
+        h.stoat.active_workspace_mut().git_root = "/test".into();
+        h.write_file(".stoat/queries/first.kit", "take 1\n");
+        action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenQueryFinder);
+        (
+            active_modal(&h.stoat),
+            h.stoat.modal_scrim(),
+            h.stoat.modal_dim(),
+        )
+    });
+    assert_eq!(dims, [(Some(ActiveModal::QueryFinder), None, 0.0); 2]);
+}
+
 /// A frame lists each pane capture it shows whole for the UI thread, by its
 /// hold's rect and capture tick. A frame under a modal lists none, since the
 /// modal's box covers the pane rects.

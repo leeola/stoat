@@ -85,6 +85,7 @@ pub mod perf;
 pub mod picker;
 pub mod pool_state;
 pub mod project_env;
+pub mod query_finder;
 pub mod quit_all_confirm;
 pub mod rebase;
 pub mod register;

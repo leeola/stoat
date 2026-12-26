@@ -46,6 +46,7 @@ pub(crate) mod pane_finder;
 pub mod picker;
 pub mod pixel_rows;
 pub(crate) mod popout;
+pub(crate) mod query_finder;
 pub(crate) mod query_head;
 pub(crate) mod quit_all_confirm;
 pub mod rebase;
@@ -2561,6 +2562,29 @@ pub fn frame(
                         &stoat.keymap,
                         mode,
                         "walkthrough_picker",
+                        None,
+                        None,
+                        on_request,
+                        toggles,
+                        &stoat.theme,
+                        full,
+                        status_rows,
+                        chrome_bands,
+                        buf,
+                        &mut *scene,
+                    );
+                }
+            }
+        },
+        Some(ActiveModal::QueryFinder) => {
+            if let Some(finder) = &mut stoat.query_finder {
+                query_finder::render(finder, ws, &stoat.theme, chrome, buf, &mut *scene);
+                if modal_hints {
+                    cached_modal_hints(
+                        &mut stoat.hints_cache,
+                        &stoat.keymap,
+                        mode,
+                        "query_finder",
                         None,
                         None,
                         on_request,

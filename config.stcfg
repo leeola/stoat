@@ -1239,6 +1239,16 @@ on key {
         Ctrl-d -> PickerDetailDown();
         Ctrl-u -> PickerDetailUp();
     }
+    modal == query_finder && mode == insert {
+        Up -> PickerPrev();
+        Down -> PickerNext();
+        Ctrl-p -> PickerPrev();
+        Ctrl-n -> PickerNext();
+        Ctrl-f -> PickerPageDown();
+        Ctrl-b -> PickerPageUp();
+        PageDown -> PickerPageDown();
+        PageUp -> PickerPageUp();
+    }
     modal == pane_finder && mode == insert {
         Up -> PickerPrev();
         Down -> PickerNext();

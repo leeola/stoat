@@ -161,18 +161,18 @@ use crate::{
             TogglePaneFade, ToggleRelativeNumbers, ToggleTab, ToggleTabBar,
         },
         table::{
-            ApplyQueryWrites, DataDiffOpen, DiscardQueryWrites, QuerySave, TableAddColumn,
-            TableApply, TableCatalogDrop, TableCatalogImport, TableCatalogNew, TableCatalogNext,
-            TableCatalogOpen, TableCatalogPrev, TableCellCancel, TableCellCommit, TableCellEdit,
-            TableCollapse, TableColumnMenu, TableDown, TableDropAccept, TableDropCancel,
-            TableEditQuery, TableExpand, TableFilterOut, TableFilterValue, TableFirstColumn,
-            TableFirstRow, TableFocusCatalog, TableFocusGrid, TableFocusQuery, TableFormatQuery,
-            TableImport, TableJoinDrop, TableJoinPick, TableLastColumn, TableLastRow, TableLeft,
-            TableMenuAccept, TableMenuClose, TableMenuNext, TableMenuPrev, TableNoticeClose,
-            TablePageDown, TablePageUp, TableRedoQuery, TableRemoveChip, TableRight, TableRowClose,
-            TableRowOpen, TableRun, TableSort, TableToggleLayout, TableUndoQuery, TableUp,
-            TableView, ValueMenuCopyPath, ValueMenuFilter, ValueMenuFilterNot, ValueMenuOpen,
-            ValueMenuSelect, ValueMenuSort,
+            ApplyQueryWrites, DataDiffOpen, DiscardQueryWrites, OpenQueryFinder, QuerySave,
+            TableAddColumn, TableApply, TableCatalogDrop, TableCatalogImport, TableCatalogNew,
+            TableCatalogNext, TableCatalogOpen, TableCatalogPrev, TableCellCancel, TableCellCommit,
+            TableCellEdit, TableCollapse, TableColumnMenu, TableDown, TableDropAccept,
+            TableDropCancel, TableEditQuery, TableExpand, TableFilterOut, TableFilterValue,
+            TableFirstColumn, TableFirstRow, TableFocusCatalog, TableFocusGrid, TableFocusQuery,
+            TableFormatQuery, TableImport, TableJoinDrop, TableJoinPick, TableLastColumn,
+            TableLastRow, TableLeft, TableMenuAccept, TableMenuClose, TableMenuNext, TableMenuPrev,
+            TableNoticeClose, TablePageDown, TablePageUp, TableRedoQuery, TableRemoveChip,
+            TableRight, TableRowClose, TableRowOpen, TableRun, TableSort, TableToggleLayout,
+            TableUndoQuery, TableUp, TableView, ValueMenuCopyPath, ValueMenuFilter,
+            ValueMenuFilterNot, ValueMenuOpen, ValueMenuSelect, ValueMenuSort,
         },
         terminal::Terminal,
         walkthrough::{
@@ -1231,6 +1231,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
             name: name.to_owned(),
         }))
     });
+    add(OpenQueryFinder::DEF, |_| Ok(Box::new(OpenQueryFinder)));
     add(ValueMenuOpen::DEF, |_| Ok(Box::new(ValueMenuOpen)));
     add(ValueMenuFilter::DEF, |_| Ok(Box::new(ValueMenuFilter)));
     add(ValueMenuFilterNot::DEF, |_| {
@@ -2039,6 +2040,7 @@ mod tests {
         "TableApply",
         "ApplyQueryWrites",
         "DiscardQueryWrites",
+        "OpenQueryFinder",
         "ValueMenuOpen",
         "ValueMenuFilter",
         "ValueMenuFilterNot",
@@ -2952,6 +2954,7 @@ mod tests {
         // + 2 SortKeys/SortData.
         // + 2 ApplyQueryWrites/DiscardQueryWrites.
         // + 1 QuerySave.
+        // + 1 OpenQueryFinder.
         // + 6 ValueMenuOpen/ValueMenuFilter/ValueMenuFilterNot/ValueMenuSort/
         //   ValueMenuSelect/ValueMenuCopyPath.
         // + 1 DataDiffOpen.
@@ -2961,7 +2964,7 @@ mod tests {
         // + 1 SetWindowOrder.
         // + 2 SendPaneNextWindow, SendPanePrevWindow.
         // + 1 TogglePaneGlobal.
-        assert_eq!(all().count(), 628);
+        assert_eq!(all().count(), 629);
     }
 
     #[test]

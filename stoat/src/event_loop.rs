@@ -2326,6 +2326,7 @@ impl EventLoop for Stoat {
         action_handlers::picker::sync_diagnostics_picker(self);
         action_handlers::picker::sync_jumplist_picker(self);
         action_handlers::picker::sync_walkthrough_picker(self);
+        action_handlers::query_finder::sync(self);
         action_handlers::picker::sync_pane_finder(self);
 
         let followed_change = action_handlers::file::drain_followed_change(self);

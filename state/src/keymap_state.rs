@@ -988,6 +988,7 @@ pub enum ActiveModal {
     JobList,
     Jumplist,
     WalkthroughPicker,
+    QueryFinder,
     PaneFinder,
     Diagnostics,
     CommitPicker,
@@ -1023,6 +1024,7 @@ impl ActiveModal {
             Self::JobList => "job_list",
             Self::Jumplist => "jumplist",
             Self::WalkthroughPicker => "walkthrough_picker",
+            Self::QueryFinder => "query_finder",
             Self::PaneFinder => "pane_finder",
             Self::Diagnostics => "diagnostics",
             Self::CommitPicker => "commit_picker",
@@ -1063,6 +1065,7 @@ impl ActiveModal {
             Self::Location => Some("locations"),
             Self::Jumplist => Some("jumps"),
             Self::WalkthroughPicker => Some("walkthroughs"),
+            Self::QueryFinder => Some("queries"),
             Self::QuitConfirm
             | Self::CheckoutConfirm
             | Self::TableDrop
@@ -1131,11 +1134,11 @@ impl ActiveModal {
     /// Whether this modal dims the window behind its box.
     ///
     /// Each modal that paints its own box does, but the Glance of the Jobs
-    /// parent. The boards draw the bar and the panes at full strength around a
-    /// Glance. Its box casts the Popout role's shadow, so a terminal's scrim
-    /// would dim the box with the window.
+    /// parent and the Query Finder. The boards draw the bar and the panes at full
+    /// strength around both. The box of each casts the Popout role's shadow, so a
+    /// terminal's scrim would dim the box with the window.
     pub fn dims_window(self) -> bool {
-        self.paints_own_box() && self != Self::JobGlance
+        self.paints_own_box() && !matches!(self, Self::JobGlance | Self::QueryFinder)
     }
 
     /// Whether this modal's docked key hints box waits for the hints toggle,
@@ -1157,6 +1160,7 @@ impl ActiveModal {
                 | Self::Diagnostics
                 | Self::PaneFinder
                 | Self::WalkthroughPicker
+                | Self::QueryFinder
                 | Self::Palette
                 | Self::RunBlock
                 | Self::Help
@@ -1221,6 +1225,8 @@ pub fn active_modal(stoat: &Stoat) -> Option<ActiveModal> {
         Some(ActiveModal::Jumplist)
     } else if stoat.walkthrough_picker.is_some() {
         Some(ActiveModal::WalkthroughPicker)
+    } else if stoat.query_finder.is_some() {
+        Some(ActiveModal::QueryFinder)
     } else if stoat.pane_finder.is_some() {
         Some(ActiveModal::PaneFinder)
     } else if stoat.diagnostics_picker.is_some() {
@@ -1289,6 +1295,7 @@ fn open_modal_count(stoat: &Stoat) -> usize {
         stoat.job_list.is_some(),
         stoat.jumplist_picker.is_some(),
         stoat.walkthrough_picker.is_some(),
+        stoat.query_finder.is_some(),
         stoat.pane_finder.is_some(),
         stoat.diagnostics_picker.is_some(),
         stoat.commit_picker.is_some(),
@@ -1550,7 +1557,7 @@ mod tests {
     use stoat_config::Value;
 
     /// Every variant, in the canonical order [`active_modal`] resolves them.
-    const ALL_MODALS: [ActiveModal; 26] = [
+    const ALL_MODALS: [ActiveModal; 27] = [
         ActiveModal::QuitConfirm,
         ActiveModal::CheckoutConfirm,
         ActiveModal::TableDrop,
@@ -1561,6 +1568,7 @@ mod tests {
         ActiveModal::JobList,
         ActiveModal::Jumplist,
         ActiveModal::WalkthroughPicker,
+        ActiveModal::QueryFinder,
         ActiveModal::PaneFinder,
         ActiveModal::Diagnostics,
         ActiveModal::CommitPicker,
@@ -1600,6 +1608,7 @@ mod tests {
                 "job_list",
                 "jumplist",
                 "walkthrough_picker",
+                "query_finder",
                 "pane_finder",
                 "diagnostics",
                 "commit_picker",
@@ -1633,6 +1642,7 @@ mod tests {
             "job_list",
             "jumplist",
             "walkthrough_picker",
+            "query_finder",
             "pane_finder",
             "diagnostics",
             "commit_picker",

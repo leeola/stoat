@@ -52,6 +52,7 @@ pub enum SubmitTarget {
     LocationPicker,
     JumplistPicker,
     WalkthroughPicker,
+    QueryFinder,
     PaneFinder,
     DiagnosticsPicker,
     RenameSymbol,

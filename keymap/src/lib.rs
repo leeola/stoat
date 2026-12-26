@@ -3613,6 +3613,7 @@ mod tests {
             "diagnostics",
             "jumplist",
             "walkthrough_picker",
+            "query_finder",
             "pane_finder",
         ];
 
@@ -3667,7 +3668,7 @@ mod tests {
         );
 
         // Ctrl-d and Ctrl-u belong to the preview, so only the modals that
-        // show one bind them. The workspace picker has none.
+        // show one bind them. The workspace picker and the Query Finder have none.
         let with_preview = [
             ("finder", "insert"),
             ("symbols", "insert"),

@@ -32,6 +32,7 @@ pub mod palette;
 pub mod pane;
 pub mod picker;
 pub(crate) mod prompt;
+pub(crate) mod query_finder;
 pub(crate) mod rebase;
 pub mod review;
 pub mod review_walk;
@@ -926,6 +927,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::JumpForward => jump::jump_forward(stoat),
         ActionKind::OpenJumplistPicker => picker::open_jumplist_picker(stoat),
         ActionKind::OpenWalkthroughPicker => picker::open_walkthrough_picker(stoat),
+        ActionKind::OpenQueryFinder => query_finder::open(stoat),
         ActionKind::OpenPaneFinder => picker::open_pane_finder(stoat),
         ActionKind::OpenDiagnosticsPicker => picker::open_diagnostics_picker(stoat),
         ActionKind::OpenWorkspaceDiagnosticsPicker => {
@@ -1606,6 +1608,9 @@ pub fn close_topmost_modal(stoat: &mut Stoat) -> bool {
                 picker.dispose(stoat.active_workspace_mut());
             }
         },
+        ActiveModal::QueryFinder => {
+            query_finder::close(stoat);
+        },
         ActiveModal::PaneFinder => {
             if let Some(finder) = stoat.pane_finder.take() {
                 finder.dispose(stoat.active_workspace_mut());
@@ -1791,6 +1796,7 @@ fn is_picker_open_kind(kind: ActionKind) -> bool {
             | ActionKind::OpenCommandPalette
             | ActionKind::OpenJumplistPicker
             | ActionKind::OpenWalkthroughPicker
+            | ActionKind::OpenQueryFinder
             | ActionKind::OpenPaneFinder
             | ActionKind::OpenCodeSearch
             | ActionKind::OpenDiagnosticsPicker

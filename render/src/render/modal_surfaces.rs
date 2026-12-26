@@ -451,6 +451,21 @@ pub fn boxed_modal_surfaces(stoat: &Stoat) -> Option<ModalSurfaces> {
                 pool: None,
             })
         },
+        ActiveModal::QueryFinder => {
+            let finder = stoat.query_finder.as_ref()?;
+            let ws = stoat.active_workspace();
+            let len = finder.picker.filtered().len();
+            let pane = ws.panes.pane(ws.panes.focus()).area;
+            let rect = crate::render::query_finder::finder_rect(pane, len)?;
+            Some(ModalSurfaces {
+                list: crate::render::query_finder::list_rect(rect),
+                preview: None,
+                len,
+                selected: finder.picker.selected(),
+                rows: ListRows::OnePerResult,
+                pool: None,
+            })
+        },
         ActiveModal::PaneFinder => {
             let finder = stoat.pane_finder.as_ref()?;
             let layout = crate::render::picker::target_picker_layout(

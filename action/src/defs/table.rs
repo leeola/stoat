@@ -476,6 +476,20 @@ impl Action for QuerySave {
 }
 
 define_action!(
+    OpenQueryFinderDef,
+    OpenQueryFinder,
+    "OpenQueryFinder",
+    ActionKind::OpenQueryFinder,
+    "open the query finder",
+    "Open a list of the queries saved in .stoat/queries by name, source file \
+     and steps. Typing narrows it. Enter writes the selected query into the \
+     Query Editor over its source file, opening the file first, and Esc \
+     closes the list.",
+    ActionPriority::Normal,
+    command_name = "query-open"
+);
+
+define_action!(
     TableFocusCatalogDef,
     TableFocusCatalog,
     "TableFocusCatalog",

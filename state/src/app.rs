@@ -52,6 +52,7 @@ use crate::{
     pending_chord::{FindKind, LastMotion, MarkRequest, SurroundReplaceStage, TextobjectMode},
     picker::{DisplayCache, RowMetrics},
     pool_state::{GLOBAL_PANE_INDEX_BASE, non_pane_pool},
+    query_finder::QueryFinder,
     quit_all_confirm::QuitAllConfirm,
     rebase::RebasePause,
     register,
@@ -1222,6 +1223,9 @@ pub struct Stoat {
     /// [`stoat_action::OpenWalkthroughPicker`] and dismissed when a tour plays or
     /// on cancel.
     pub walkthrough_picker: Option<crate::walkthrough_picker::WalkthroughPicker>,
+    /// The list of the workspace's saved queries. [`stoat_action::OpenQueryFinder`]
+    /// opens it, and a pick or a cancel closes it.
+    pub query_finder: Option<QueryFinder>,
     /// The modal that lists every view the workspace holds.
     /// [`stoat_action::OpenPaneFinder`] opens it, and a pick or a cancel
     /// closes it.
@@ -2897,6 +2901,7 @@ impl Stoat {
             quit_all_confirm: None,
             jumplist_picker: None,
             walkthrough_picker: None,
+            query_finder: None,
             pane_finder: None,
             diagnostics_picker: None,
             commit_picker: None,
@@ -6098,6 +6103,7 @@ impl Stoat {
             ActiveModal::Diagnostics => &self.diagnostics_picker.as_ref()?.picker.input,
             ActiveModal::Jumplist => &self.jumplist_picker.as_ref()?.picker.input,
             ActiveModal::WalkthroughPicker => &self.walkthrough_picker.as_ref()?.picker.input,
+            ActiveModal::QueryFinder => &self.query_finder.as_ref()?.picker.input,
             ActiveModal::PaneFinder => &self.pane_finder.as_ref()?.picker.input,
             ActiveModal::QuitConfirm
             | ActiveModal::CheckoutConfirm

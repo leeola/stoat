@@ -2779,7 +2779,7 @@ fn side_name(source: &Source) -> Option<Arc<str>> {
 
 /// The name of `query`'s records as the left side of a `join`, `left` for a
 /// source that has none.
-fn left_side(query: &Query) -> Arc<str> {
+pub(crate) fn left_side(query: &Query) -> Arc<str> {
     query
         .from
         .as_ref()
