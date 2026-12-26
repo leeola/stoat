@@ -1844,6 +1844,12 @@ pub struct TableState {
     /// It keeps a later pump from putting the same text in again, which would
     /// give it a later time.
     remembered: Option<u64>,
+    /// The newest queries that ran over the file, newest first, each on one line
+    /// with its age, while the query is empty and has the keys.
+    ///
+    /// [`history::sync`] sets them on each pump. They are empty for every other
+    /// table.
+    recent: Vec<String>,
     /// When the pump started the run that has not yet ended, which
     /// [`Self::took`] counts from.
     started: Option<Instant>,
@@ -1953,6 +1959,7 @@ impl TableState {
             streamed: None,
             blanked: None,
             remembered: None,
+            recent: Vec::new(),
             started: None,
             wanted: None,
             debounce: Pending::default(),
@@ -2759,14 +2766,34 @@ impl TableState {
             && (result.diagnostics.is_empty() || self.unwritable.is_some())
     }
 
-    /// The clause that the selected row of the open Value Menu writes into the
-    /// query, which the head of the query hosted over the file's text previews
-    /// as its Ghost Line.
+    /// The Ghost Lines of the query hosted over the file's text, which its head
+    /// shows after the query's own lines, and which are no part of its text.
     ///
-    /// Answers `None` while no Value Menu is open and on a row that writes no
-    /// clause, such as [`ValueEntry::CopyPath`]. The clause stays out of the
-    /// query's text until Enter carries the row out.
-    pub fn ghost(&self) -> Option<String> {
+    /// They are the queries that ran over the file before while
+    /// [`Self::shows_history`] holds. Else they are the clause that the selected
+    /// row of the open Value Menu writes into the query, or none.
+    pub fn ghosts(&self) -> Vec<String> {
+        match self.shows_history() {
+            true => self.recent.clone(),
+            false => self.ghost().into_iter().collect(),
+        }
+    }
+
+    /// Whether the query is empty, has the keys, and lists the newest queries
+    /// that ran over the file.
+    ///
+    /// The query keeps its own line and the caret on it, which the first of the
+    /// [`Self::ghosts`] then shares.
+    pub fn shows_history(&self) -> bool {
+        !self.recent.is_empty() && self.value_menu.is_none()
+    }
+
+    /// The clause that the selected row of the open Value Menu writes into the
+    /// query, or `None` while no Value Menu is open and on a row that writes no
+    /// clause, such as [`ValueEntry::CopyPath`].
+    ///
+    /// The clause stays out of the query's text until Enter carries the row out.
+    fn ghost(&self) -> Option<String> {
         let menu = self.value_menu.as_ref()?;
         menu.clause(*menu.entries.get(menu.selected)?)
     }
@@ -2775,11 +2802,15 @@ impl TableState {
     ///
     /// They give the query's language and the kind of the table's frame. The
     /// query of a [`Self::drilled`] table says there which record of a result it
-    /// reads the source records of, such as `drilled from group 1`.
+    /// reads the source records of, such as `drilled from group 1`. A query that
+    /// lists the file's history, by [`Self::shows_history`], says that first.
     ///
     /// A table view sets them in its query's bottom right corner, and a query
     /// hosted over a file's text in its top right corner.
     pub fn corner_label(&self) -> Cow<'static, str> {
+        if self.shows_history() {
+            return Cow::Borrowed("query history \u{b7} this file");
+        }
         let Some(drilled) = &self.drilled else {
             return Cow::Borrowed(query_label(self.frame));
         };
@@ -5447,13 +5478,14 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
 /// such a table closes here without a write.
 ///
 /// A query hosted over a file's text joins the history of the file once it has
-/// given the keys back and its run has ended, as [`history`] describes.
+/// given the keys back and its run has ended, and an empty one that has the keys
+/// lists the newest of that history, as [`history`] describes.
 ///
 /// Answers whether a write or a walk landed, a pane changed its view, a table
 /// closed, a cell editor closed, a query was read, a run started, a message
-/// came in, a seek moved a cursor, or a hosted query's text changed shape or
-/// gave its place to a result or an output, so a caller that drives the pumps to
-/// rest stops once nothing moves.
+/// came in, a seek moved a cursor, a hosted query's text changed shape or
+/// gave its place to a result or an output, or the list of an empty query
+/// changed, so a caller that drives the pumps to rest stops once nothing moves.
 ///
 /// See also:
 /// - [`write::apply`] and [`export::apply`], whose writes land here before any run starts.
@@ -5576,7 +5608,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         moved |= table.read_query(query.as_ref(), &mut ws.editors, syntax_styles);
     }
 
-    history::sync(ws, commit_picker::now_epoch(executor));
+    moved |= history::sync(ws, commit_picker::now_epoch(executor));
     moved
 }
 

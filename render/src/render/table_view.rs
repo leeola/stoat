@@ -888,8 +888,10 @@ pub(crate) struct QueryText {
     /// Each row of the grid that a chip's clause takes by [`clause_rows`], with
     /// the chip's style. A paint in pixels leaves the rows untinted in the grid.
     clauses: Vec<(u16, Style)>,
-    /// The words of the query's corner label, by [`TableState::corner_label`].
-    corner: Cow<'static, str>,
+    /// The words of the query's corner label, by [`TableState::corner_label`],
+    /// or `None` for a query that lists its file's history, whose first
+    /// [`GhostLine`] carries them past its own text.
+    corner: Option<Cow<'static, str>>,
     /// The row of the grid that the corner label stands on, the query's last
     /// in a table view and its first in a hosted head, where the
     /// StructQueryFilter board sets the label in the box's top corner.
@@ -897,20 +899,38 @@ pub(crate) struct QueryText {
     /// The column past the last char the editor painted on `corner_row`, the
     /// char under the cursor's block among them.
     corner_end: u16,
-    /// The cell of the primary cursor whose block [`paint_query`] lifted off
-    /// the grid, and the char the block covered.
+    /// The cell of the primary cursor in the grid and the char under it, while
+    /// the query holds the focus. A paint in pixels lifts the cursor's block off
+    /// the grid.
     caret: Option<((u16, u16), String)>,
 }
 
-/// The clause that the selected row of an open Value Menu writes, which the
-/// head of the query hosted over a file's text shows as one more line after
-/// the query's own, as the StructQueryMenu board draws its Ghost Line.
+impl QueryText {
+    /// Give the line of an empty query to `ghost`, which shares it.
+    ///
+    /// The ghost draws the line's number, and the caret's block covers the char
+    /// of the ghost that it stands on.
+    fn share_line(&mut self, ghost: &GhostLine) {
+        self.numbered.clear();
+        if let Some(((x, _), covered)) = &mut self.caret {
+            let under = ghost.text.chars().nth(usize::from(*x - self.rect.x));
+            *covered = under.map_or_else(String::new, String::from);
+        }
+    }
+}
+
+/// A line that the head of the query hosted over a file's text shows after the
+/// query's own, one of [`TableState::ghosts`].
 ///
-/// The line stands outside the query's buffer until Enter carries the row
-/// out, so the head draws it apart from the query's editor.
+/// It is the clause that the selected row of an open Value Menu writes, as the
+/// StructQueryMenu board draws its Ghost Line, or a query that ran over the
+/// file before, as the JsonQueryInto board lists them over an empty query.
+///
+/// The line stands outside the query's buffer, so the head draws it apart from
+/// the query's editor.
 pub(crate) struct GhostLine {
-    /// The line's number, one past the query's last line, or 1 over a blank
-    /// query, whose own empty line gives way to it.
+    /// The line's number, counted on from the query's last line, or from 1 over
+    /// a blank query.
     pub(crate) number: u32,
     pub(crate) text: String,
 }
@@ -2169,8 +2189,10 @@ fn paint_surface(
 /// The caller fills the head, draws its rules across the Island, and draws the
 /// chip row's right side.
 ///
-/// A `ghost` takes the last of the query lines that `look` lays out, by
-/// [`paint_ghost_px`], and the query's editor shows the lines before it.
+/// The `ghosts` take the last of the query lines that `look` lays out, by
+/// [`paint_ghost_px`], and the query's editor shows the lines before them. A
+/// query that [`TableState::shows_history`] has none before them and shares the
+/// first, where its caret stands over the ghost.
 ///
 /// Answers the close marks the chip row drew, in the units of
 /// [`TableState::strip_hits`] under the box.
@@ -2180,7 +2202,7 @@ pub(crate) fn paint_hosted_px(
     focused: bool,
     state: &TableState,
     edge: u32,
-    ghost: Option<&GhostLine>,
+    ghosts: &[GhostLine],
     ctx: TableCtx<'_>,
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
@@ -2206,14 +2228,12 @@ pub(crate) fn paint_hosted_px(
     let mut cells_only = ApcScene::new();
     cells_only.set_live(false);
 
+    let before = regions.query.height.saturating_sub(ghosts.len() as u16);
     let lines = Rect {
-        height: regions
-            .query
-            .height
-            .saturating_sub(u16::from(ghost.is_some())),
+        height: before.max(u16::from(state.shows_history())),
         ..regions.query
     };
-    let query = paint_query(
+    let mut query = paint_query(
         state,
         focused,
         lines,
@@ -2225,6 +2245,11 @@ pub(crate) fn paint_hosted_px(
     );
     resolve_reversed(&mut grid);
     pane::dim_pane(grid.area, focused, frame, &mut grid);
+    if state.shows_history()
+        && let Some((query, ghost)) = query.as_mut().zip(ghosts.first())
+    {
+        query.share_line(ghost);
+    }
 
     let scratch = Scratch {
         grid: &grid,
@@ -2234,8 +2259,22 @@ pub(crate) fn paint_hosted_px(
         fade: frame.pane_dim(focused),
     };
     let mut placer = Placer::default();
-    let mut rows = look.placed_rows(regions);
-    let query_rows = rows.by_ref().take(usize::from(lines.height));
+    let rows: Vec<PlacedRow> = look.placed_rows(regions).collect();
+    let label = state.corner_label();
+    for (ghost, &placed) in ghosts.iter().zip(rows.iter().skip(usize::from(before))) {
+        let corner = (placed.row == regions.query.y).then_some(&*label);
+        paint_ghost_px(
+            &scratch,
+            ghost,
+            placed,
+            corner,
+            theme,
+            &mut placer,
+            buf,
+            scene,
+        );
+    }
+    let query_rows = rows.iter().copied().take(usize::from(lines.height));
     paint_query_px(
         &scratch,
         query.as_ref(),
@@ -2245,23 +2284,8 @@ pub(crate) fn paint_hosted_px(
         buf,
         scene,
     );
-    if let Some(ghost) = ghost
-        && let Some(placed) = rows.next()
-    {
-        let corner = (lines.height == 0).then(|| state.corner_label());
-        paint_ghost_px(
-            &scratch,
-            ghost,
-            placed,
-            corner.as_deref(),
-            theme,
-            &mut placer,
-            buf,
-            scene,
-        );
-    }
     let mut hits = Vec::new();
-    if let Some(placed) = rows.find(|placed| placed.row == regions.chips.y) {
+    if let Some(&placed) = rows.iter().find(|placed| placed.row == regions.chips.y) {
         paint_strip_px(
             &scratch,
             state,
@@ -2364,19 +2388,10 @@ fn paint_query_px(
         }
     }
 
-    if let Some(placed) = corner_line {
+    if let Some((placed, words)) = corner_line.zip(query.corner.as_deref()) {
         let chars = usize::from(query.corner_end.saturating_sub(text.x));
         let after = col.saturating_add(text_run::advance_sixteenths(chars + 1, scale));
-        paint_query_corner(
-            scratch,
-            &query.corner,
-            placed,
-            after,
-            theme,
-            placer,
-            buf,
-            scene,
-        );
+        paint_query_corner(scratch, words, placed, after, theme, placer, buf, scene);
     }
 
     let Some((((x, _), covered), line)) = query.caret.as_ref().zip(caret_line) else {
@@ -2406,8 +2421,9 @@ fn paint_query_px(
     );
 }
 
-/// Draw `ghost` on `scratch`'s query line `placed`, the line after the
-/// query's own, as the StructQueryMenu board draws its Ghost Line.
+/// Draw `ghost` on `scratch`'s query line `placed`, a line after the query's
+/// own or the one that an empty query shares, as the StructQueryMenu and
+/// JsonQueryInto boards draw their Ghost Lines.
 ///
 /// A 2 px bar in `ui.text.disabled`'s foreground marks the line's left edge,
 /// where a clause's tint draws its accent, and the line's number draws in the
@@ -2416,7 +2432,7 @@ fn paint_query_px(
 /// that fit the frame. Each color fades as the pane's colors do.
 ///
 /// A `corner`, the query's corner label, ends the line past its text, which
-/// the ghost of a blank query carries as the head's first line.
+/// the first ghost of a blank query carries as the head's first line.
 #[allow(clippy::too_many_arguments)]
 fn paint_ghost_px(
     scratch: &Scratch<'_>,
@@ -4837,7 +4853,9 @@ fn tree_fill<T>(
 ///
 /// The corner label stands on the last row of a table view's query, and on the
 /// first row of a parked table's, the query hosted over a file's text, as the
-/// StructQueryFilter board sets it in the box's top corner.
+/// StructQueryFilter board sets it in the box's top corner. A query that
+/// [`TableState::shows_history`] has a Ghost Line on that row, which carries the
+/// label in its place.
 ///
 /// The answer says where the editor's text landed, which of its rows start a
 /// line, where the lifted block stood, which rows the clauses take, and the
@@ -4927,11 +4945,16 @@ pub(crate) fn paint_query(
         false => area.bottom() - 1,
     };
     let corner_end = painted_end(buf, corner_row, area.left()..area.right());
-    let caret = rect
-        .filter(|_| pixels && editor_focused)
-        .and_then(|rect| lift_caret_block(editor, rect, body, buf));
+    let caret = rect.filter(|_| editor_focused).and_then(|rect| {
+        let at = caret_cell(editor, rect)?;
+        let covered = buf[at].symbol().to_owned();
+        if pixels {
+            lift_caret_block(at, &covered, rect.right(), body, buf);
+        }
+        Some((at, covered))
+    });
     let clauses = clause_rows(state, editor, area, theme);
-    let corner = state.corner_label();
+    let corner = (!state.shows_history()).then(|| state.corner_label());
     if !pixels {
         tint_clauses(&clauses, area, body, buf, scene);
         let row = Rect {
@@ -4939,7 +4962,9 @@ pub(crate) fn paint_query(
             height: 1,
             ..area
         };
-        write_query_corner(&corner, corner_end, row, theme, buf);
+        if let Some(words) = &corner {
+            write_query_corner(words, corner_end, row, theme, buf);
+        }
     }
 
     let rect = rect?;
@@ -4967,34 +4992,29 @@ fn painted_end(buf: &Buffer, y: u16, xs: Range<u16>) -> u16 {
         .map_or(start, |x| x + 1)
 }
 
-/// Take the block of `editor`'s primary cursor off `buf`, where the editor
-/// painted its text into `text`, and answer the block's cell and the char it
-/// covered.
-///
-/// Each cell of the block takes a blank on `body`, the query's plain ground.
-/// The selection wash never covers the cursor's own char, so the blank is what
-/// the paint drew there under the block, a search mark aside. A cursor off the
-/// text's rows leaves `buf` as it is.
-fn lift_caret_block(
-    editor: &mut EditorState,
-    text: Rect,
-    body: Color,
-    buf: &mut Buffer,
-) -> Option<((u16, u16), String)> {
+/// The cell of `editor`'s primary cursor, where the editor painted its text
+/// into `text`, or `None` for a cursor off the text's rows.
+fn caret_cell(editor: &mut EditorState, text: Rect) -> Option<(u16, u16)> {
     let (line, column) = editor::editor_cursor_position(editor)?;
     let snapshot = editor.display_map.snapshot();
     let display = snapshot.buffer_to_display(Point::new(line - 1, column - 1));
     let end_row = (editor.scroll_row + u32::from(text.height)).min(snapshot.line_count());
-    let (x, y) = editor::screen_cell(display, editor.scroll_row, end_row, text)?;
+    editor::screen_cell(display, editor.scroll_row, end_row, text)
+}
 
-    let covered = buf[(x, y)].symbol().to_owned();
+/// Take a cursor's block off `buf`, which stands at `x`, `y` over the char
+/// `covered` of a text that ends before the column `right`.
+///
+/// Each cell of the block takes a blank on `body`, the query's plain ground.
+/// The selection wash never covers the cursor's own char, so the blank is what
+/// the paint drew there under the block, a search mark aside.
+fn lift_caret_block((x, y): (u16, u16), covered: &str, right: u16, body: Color, buf: &mut Buffer) {
     let mut blank = Cell::EMPTY;
     blank.set_bg(body);
     let width = u16::try_from(covered.width().max(1)).unwrap_or(1);
-    for x in x..x.saturating_add(width).min(text.right()) {
+    for x in x..x.saturating_add(width).min(right) {
         buf[(x, y)] = blank.clone();
     }
-    Some(((x, y), covered))
 }
 
 /// Tint `rows`, the rows of the query in `area` that the clauses of chips take
@@ -5094,8 +5114,9 @@ fn clause_rows(
     rows
 }
 
-/// Write `ghost` into the cells of `row`, the row under the query's own rows
-/// in the head of a terminal that draws no pixel rows.
+/// Write `ghost` into the cells of `row`, a row under the query's own rows or
+/// the one that an empty query shares, in the head of a terminal that draws no
+/// pixel rows.
 ///
 /// The row fills in `ui.table.query`'s background. The text stands where the
 /// query's text does, italic in `ui.text.disabled`'s foreground, each wide
@@ -5106,9 +5127,11 @@ fn clause_rows(
 ///
 /// `query` is where the query's editor painted its lines. Where it painted
 /// none, the text stands past the gutter the editor keeps for a line of the
-/// ghost's number. A `corner`, the query's corner label, ends the row past
-/// the text, which the ghost of a blank query carries as the head's first
-/// row.
+/// ghost's number. On a row that the query shares, the caret's cell takes the
+/// ghost's char alone and keeps the block that the editor painted there.
+///
+/// A `corner`, the query's corner label, ends the row past the text, which the
+/// first ghost of a blank query carries as the head's first row.
 pub(crate) fn write_ghost(
     ghost: &GhostLine,
     query: Option<&QueryText>,
@@ -5117,8 +5140,6 @@ pub(crate) fn write_ghost(
     theme: &Theme,
     buf: &mut Buffer,
 ) {
-    let surface = theme.get(scope::UI_TABLE_QUERY).bg;
-    fill(buf, row.left()..row.right(), row.y, surface);
     let start = match query {
         Some(query) => query.rect.x,
         None => {
@@ -5127,6 +5148,11 @@ pub(crate) fn write_ghost(
             row.x.saturating_add(gutter)
         },
     };
+    let caret = query
+        .and_then(|query| query.caret.as_ref())
+        .map(|&(at, _)| (at, buf[at].clone()));
+    let surface = theme.get(scope::UI_TABLE_QUERY).bg;
+    fill(buf, row.left()..row.right(), row.y, surface);
 
     let number = ghost.number.to_string();
     let width = u16::try_from(number.len()).unwrap_or(u16::MAX);
@@ -5146,6 +5172,10 @@ pub(crate) fn write_ghost(
         ..Style::default()
     };
     paint::write_cells(&ghost.text, start..row.right(), row.y, ink, buf);
+    if let Some((at, mut cell)) = caret {
+        cell.set_symbol(buf[at].symbol());
+        buf[at] = cell;
+    }
 
     if let Some(words) = corner {
         let painted = painted_end(buf, row.y, row.left()..row.right());

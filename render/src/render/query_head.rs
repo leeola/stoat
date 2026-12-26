@@ -236,10 +236,11 @@ struct Piece {
 /// the pane under [`TEXT_ROWS_MIN`] rows of text, and where a hosted `flatten`
 /// draws its rows in place of the text.
 ///
-/// While the table's Value Menu selects a row that writes a clause, the head
-/// shows the clause as its last query line, the [`ghost_line`], and is a line
-/// taller for it, under eight lines in all. The query's editor shows the lines
-/// above the ghost, and none of a blank query's.
+/// The head shows each of the [`ghost_lines`] as a query line after the query's
+/// own, and is as much taller, under eight lines in all. The query's editor
+/// shows the lines above them. A blank query has none above the clause of a
+/// Value Menu, and shares the first line of its file's history, where its caret
+/// stands. A pane too short for the whole history lists fewer queries.
 ///
 /// Answers `None` and paints nothing where the head's rows would leave the
 /// pane no row of text.
@@ -252,13 +253,18 @@ pub(crate) fn paint(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) -> Option<((u16, u16), HeadRows, Option<TextNote>)> {
-    let ghost = ghost_line(table, ctx.buffers);
-    let lines = match &ghost {
+    let metrics = table_view::pixel_metrics(frame, scene);
+    let mut ghosts = ghost_lines(table, ctx.buffers);
+    while let [_, .., last] = ghosts.as_slice()
+        && reserve(last.number, false, metrics).1 >= content.height
+    {
+        ghosts.pop();
+    }
+    let lines = match ghosts.last() {
         Some(ghost) => ghost.number,
         None => table_view::query_lines(table, ctx.buffers),
     };
     let pieces = end_pieces(table, writable(table, ctx.buffers));
-    let metrics = table_view::pixel_metrics(frame, scene);
     let boxed = boxed_note(table).filter(|note| {
         let head = reserve(lines, false, metrics).1;
         let (note_area, _) = editor::split_minimap_strip(content, frame.minimap_enabled);
@@ -282,8 +288,9 @@ pub(crate) fn paint(
             height: rows,
             ..content
         };
+        let before = rows.saturating_sub(ghosts.len() as u16);
         let own = Rect {
-            height: rows.saturating_sub(u16::from(ghost.is_some())),
+            height: before.max(u16::from(table.shows_history())),
             ..content
         };
         let chips = Rect {
@@ -293,14 +300,14 @@ pub(crate) fn paint(
         };
         let painted =
             table_view::paint_query(table, focused, own, false, &mut ctx, frame, buf, scene);
-        if let Some(ghost) = &ghost {
+        let label = table.corner_label();
+        for (ghost, y) in ghosts.iter().zip(content.y + before..) {
             let row = Rect {
-                y: own.bottom(),
+                y,
                 height: 1,
                 ..content
             };
-            let corner = (own.height == 0).then(|| table.corner_label());
-            let corner = corner.as_deref();
+            let corner = (y == content.y).then_some(&*label);
             table_view::write_ghost(ghost, painted.as_ref(), row, corner, frame.theme, buf);
         }
         if let Some(runs) = note {
@@ -338,17 +345,8 @@ pub(crate) fn paint(
         paint_note_px(runs, &look, focused, frame, buf, scene);
     }
     let edge = paint_head_end(&pieces, &look, focused, frame, buf, scene);
-    table.strip_hits = table_view::paint_hosted_px(
-        &look,
-        focused,
-        table,
-        edge,
-        ghost.as_ref(),
-        ctx,
-        frame,
-        buf,
-        scene,
-    );
+    table.strip_hits =
+        table_view::paint_hosted_px(&look, focused, table, edge, &ghosts, ctx, frame, buf, scene);
     table.pixel_box = Some(look);
     Some((reserve, look.head_rows(), boxed))
 }
@@ -367,20 +365,21 @@ fn reserve(lines: u32, noted: bool, metrics: Option<RowMetrics>) -> (u16, u16) {
     (0, rows + u16::from(noted) + 1)
 }
 
-/// The Ghost Line that the head of `table`'s query shows while the selected
-/// row of its Value Menu writes a clause, by [`TableState::ghost`], or `None`
-/// while no such row is selected.
+/// The Ghost Lines that the head of `table`'s query shows, by
+/// [`TableState::ghosts`], or none.
 ///
-/// The line takes the number after the query's last line, as one more line of
-/// the query would. A blank query's empty line gives way to it, so over a
-/// blank query it is line 1.
-fn ghost_line(table: &TableState, buffers: &BufferRegistry) -> Option<GhostLine> {
-    let text = table.ghost()?;
-    let number = match table.query_blank(buffers) {
-        true => 1,
-        false => table_view::query_lines(table, buffers) + 1,
+/// They take the numbers after the query's last line, as more lines of the query
+/// would. A blank query's empty line gives way to them, so over a blank query
+/// they count from 1.
+fn ghost_lines(table: &TableState, buffers: &BufferRegistry) -> Vec<GhostLine> {
+    let own = match table.query_blank(buffers) {
+        true => 0,
+        false => table_view::query_lines(table, buffers),
     };
-    Some(GhostLine { number, text })
+    let ghosts = (own + 1..).zip(table.ghosts());
+    ghosts
+        .map(|(number, text)| GhostLine { number, text })
+        .collect()
 }
 
 /// A hash of what the head of `table`'s query paints from, which an editor
@@ -398,7 +397,8 @@ fn ghost_line(table: &TableState, buffers: &BufferRegistry) -> Option<GhostLine>
 /// words the way back to the result.
 ///
 /// The hash also holds the value and the selected row of the table's Value
-/// Menu, which the pane paints over its text.
+/// Menu, which the pane paints over its text, and the [`TableState::ghosts`],
+/// whose ages move with the clock.
 pub(crate) fn head_key(
     table: &TableState,
     writable: bool,
@@ -411,6 +411,7 @@ pub(crate) fn head_key(
     writable.hash(&mut hasher);
     table.sink_pending().hash(&mut hasher);
     table.corner_label().hash(&mut hasher);
+    table.ghosts().hash(&mut hasher);
     table.query_facts().hash(&mut hasher);
     table.flat.hash(&mut hasher);
     table.diagnostics.version().hash(&mut hasher);

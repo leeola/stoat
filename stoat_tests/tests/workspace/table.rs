@@ -70,9 +70,9 @@ use stoat_action::{
     CycleDataView, DiffChanges, DrillBack, DrillIntoRecords, FloatToggle, FocusLeft,
     GotoLastAccessed, NewTab, OpenCommits, QueryHistoryPrev, ReloadBuffer, SaveBuffer,
     SendPaneNextWindow, ShowDataView, ShowText, SplitRight, TableCatalogDrop, TableDown,
-    TableDropAccept, TableEditQuery, TableFocusCatalog, TableFocusQuery, TableFormatQuery,
-    TableRedoQuery, TableToggleLayout, TableUndoQuery, TableView, Terminal, ToggleDataView,
-    ToggleFold, WriteQuit,
+    TableDropAccept, TableEditQuery, TableFocusCatalog, TableFocusGrid, TableFocusQuery,
+    TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery, TableView, Terminal,
+    ToggleDataView, ToggleFold, ValueMenuOpen, WriteQuit,
 };
 use stoat_config::{DataOpen, LineNumbers, WrapMode};
 use stoat_kit::{
@@ -11399,6 +11399,37 @@ fn query_save_says_why_it_saves_nothing() {
             "no query for this file",
         ]
         .map(|status| (Some(status.to_string()), false)),
+    );
+}
+
+/// An empty query lists the history of its file while it has the keys. The Value Menu
+/// shows its own clause in place of the list, and the text shows none. A pump says that
+/// the list changed, and rests once it holds still, so a caller that drives the pumps to
+/// rest stops.
+#[test]
+fn an_empty_query_lists_its_history_while_it_has_the_keys() {
+    let (mut h, editor, _) = rooted_query("");
+    let histories = &mut h.stoat.active_workspace_mut().query_history;
+    let history = histories.entry(PathBuf::from("orders.json")).or_default();
+    history.push(PAID.to_string());
+    let ghosts = |h: &TestHarness| hosted_table(h, editor).ghosts();
+
+    let moved = [(); 2].map(|()| table::pump_tables(&mut h.stoat));
+    let listed = ghosts(&h);
+    action_handlers::dispatch(&mut h.stoat, &TableFocusGrid);
+    put_cursor(&mut h, ORDERS_JSON.find("\"gold\"").expect("a tier"));
+    action_handlers::dispatch(&mut h.stoat, &ValueMenuOpen);
+    let menu = ghosts(&h);
+    h.type_keys("Escape");
+
+    assert_eq!(moved, [true, false]);
+    assert_eq!(
+        [listed, menu, ghosts(&h)],
+        [
+            vec![format!("\u{2191} {PAID}")],
+            vec!["filter customer.tier == \"gold\"".to_string()],
+            vec![],
+        ],
     );
 }
 

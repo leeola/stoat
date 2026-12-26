@@ -4,11 +4,16 @@ use lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range as LspRange};
 use ratatui::{
     buffer::Cell,
     layout::Rect,
-    style::{Color, Modifier},
+    style::{Color, Modifier, Style},
 };
-use std::{ops::Range, path::Path, sync::Arc};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use stoat::{
-    EventLoop, action_handlers, apc_emit, app, buffer_lifecycle,
+    EventLoop, action_handlers, apc_emit, app, buffer_lifecycle, commit_picker,
     display_map::{GutterNumbering, InlayKind, PreviewPart, PreviewText},
     editor_state::EditorState,
     line_marks::MarkLayer,
@@ -305,6 +310,24 @@ const MODE_NOTE: [(&str, [u8; 3]); 9] = [
 /// The corner label of a query over a file.
 const RAW_CORNER: &str = "query \u{b7} Kit \u{b7} raw";
 
+/// The corner label of an empty query that lists its file's history.
+const HISTORY_CORNER: &str = "query history \u{b7} this file";
+
+/// The queries that [`list_history`] keeps of a file, oldest first, each with
+/// how many seconds ago it ran.
+const RAN: [(&str, i64); 3] = [
+    ("take 2", 90_000),
+    ("at items\nfilter sku == \"lamp\"", 3_600),
+    (PAID, 120),
+];
+
+/// The Ghost Lines that list [`RAN`].
+const LISTED: [&str; 3] = [
+    "\u{2191} filter status == \"paid\"  \u{b7} 2 min ago",
+    "\u{2191} at items | filter sku == \"lamp\"  \u{b7} 1 h ago",
+    "\u{2191} take 2  \u{b7} yesterday",
+];
+
 /// The words a hosted head reads under the query `filter (`, whose run the
 /// syntax refuses.
 const REFUSAL: &str = "\u{25cf} E-syntax \u{b7} expected an expression";
@@ -316,6 +339,10 @@ const CELL_CHIPS: &str = " filter  status == \"paid\" \u{d7}  sort  \u{2193} tot
 /// The words that end the chip row a cell terminal draws under a hosted query
 /// that keeps two of [`ORDERS_JSON`]'s three records.
 const CELL_END: &str = "2 of 3 records \u{2502} view only";
+
+/// The words that end the chip row a cell terminal draws under an empty query
+/// hosted over [`ORDERS_JSON`].
+const WHOLE_END: &str = "3 of 3 records \u{2502} view only";
 
 /// The words that end a hosted chip row over a run that kept records of the
 /// file.
@@ -4838,6 +4865,235 @@ fn a_cell_ghost_line_gives_a_wide_char_two_cells() {
     );
 }
 
+/// An empty query that takes the keys lists the newest queries that ran over its
+/// file, as the JsonQueryInto board draws them. Each is a Ghost Line of its own,
+/// numbered from 1, and the first ends in the label that says what they are. The
+/// caret's block stands on the first one's arrow, which draws over it in the
+/// block's own ink. The head takes the 94 px of three lines.
+#[test]
+fn an_empty_query_lists_the_files_history() {
+    let h = history_in_pixels();
+    let small = h.stoat.theme.type_scale(TypeRole::Small);
+    let editor = focused_editor(&h);
+    let line = |nth: usize| {
+        let number = (nth + 1).to_string();
+        vec![
+            (36 - advance(1, small), small, number, MUTED, false),
+            (53, FULL_CELL_SCALE, LISTED[nth].to_string(), GHOST, true),
+        ]
+    };
+    let ends = vec![
+        (
+            1872 - advance(25, small),
+            small,
+            HISTORY_CORNER.to_string(),
+            CORNER_INK,
+            false,
+        ),
+        (53, FULL_CELL_SCALE, "\u{2191}".to_string(), SURFACE, false),
+    ];
+    let accent = |top| (top, 18, 0, M1.cols(2), GHOST, 0, 0);
+    let caret = advance(1, FULL_CELL_SCALE) as u16;
+
+    assert_eq!(
+        (
+            [4, 22, 40].map(|top| styled_runs_at(&h, top)),
+            bars_in(&h, 4..41),
+            (editor.head_px, editor.head_rows),
+        ),
+        (
+            [[line(0), ends].concat(), line(1), line(2)],
+            vec![
+                accent(4),
+                accent(22),
+                accent(40),
+                (5, 15, 53, caret, LIT_WORD, 0, 0),
+            ],
+            (94, 6),
+        ),
+    );
+}
+
+/// The history gives way to the first char typed, so the query numbers its own
+/// line and the head falls back to the 58 px of one. It is back once the query is
+/// empty again.
+#[test]
+fn typing_takes_the_history_down() {
+    let mut h = history_in_pixels();
+    h.type_keys("i");
+    let heads = ["f", "Backspace"].map(|key| {
+        h.type_keys(key);
+        h.snapshot();
+        let line = runs_at(&h, 4).into_iter().map(|(_, _, text, _)| text);
+        (line.collect(), focused_editor(&h).head_px)
+    });
+
+    let line = |words: &[&str]| words.iter().map(|word| word.to_string()).collect();
+    let typed: Vec<String> = line(&["1", "f", RAW_CORNER]);
+    assert_eq!(
+        heads,
+        [
+            (typed, 58),
+            (line(&["1", LISTED[0], HISTORY_CORNER, "\u{2191}"]), 94),
+        ],
+    );
+}
+
+/// The ages count on with the clock, and the pane repaints its head for them, so
+/// the frame shows what a fresh paint of the pane would.
+#[test]
+fn an_age_that_moves_repaints_the_history() {
+    let mut h = history_in_pixels();
+    h.advance_clock(Duration::from_secs(60));
+    let frame = |h: &mut TestHarness| (h.stoat.render(), h.stoat.surface.apc_scene.all_bytes());
+    let moved = frame(&mut h);
+    let ages: Vec<String> = [4, 22, 40]
+        .into_iter()
+        .map(|top| runs_at(&h, top).swap_remove(1).2)
+        .collect();
+    h.stoat.surface.pane_cache.clear();
+
+    let later = LISTED[0].replace("2 min", "3 min");
+    assert_eq!(ages, [&later, LISTED[1], LISTED[2]]);
+    assert_eq!(
+        moved,
+        frame(&mut h),
+        "the moved frame matches a fresh paint"
+    );
+}
+
+/// A terminal that draws no pixel rows writes the history on a row for each
+/// query, the first on the query's own row, which ends in the label.
+#[test]
+fn a_cell_head_lists_the_history() {
+    let h = history_in_cells(12);
+    let width = focused_area(&h).width;
+
+    assert_eq!(
+        pane_rows(&h, 4),
+        [
+            ends_row(width, &format!("  1  {}", LISTED[0]), HISTORY_CORNER),
+            format!("  2  {}", LISTED[1]),
+            format!("  3  {}", LISTED[2]),
+            ends_row(width, "", WHOLE_END),
+        ],
+    );
+}
+
+/// The caret's block covers the char of the first ghost that it stands on, also
+/// after blanks, which leave the list standing, and on the second line of a blank
+/// query, which the shared row then shows. Every other cell draws in the ghosts'
+/// ink, as all of them do in a pane that loses the focus.
+#[test]
+fn the_caret_keeps_its_block_over_the_history() {
+    let looks = |h: &TestHarness, top: u16| {
+        [(5, 0), (7, 0), (5, 1)].map(|(x, y)| {
+            let cell = &h.rendered_buffer()[(x, top + y)];
+            (cell.symbol().to_owned(), cell.style())
+        })
+    };
+    let typed = |mut h: TestHarness, keys: &str| {
+        h.type_keys(keys);
+        h.snapshot();
+        looks(&h, focused_area(&h).y)
+    };
+    let bare = || {
+        let mut h = shown("orders.json", ORDERS_JSON);
+        h.resize(120, 24);
+        h.type_keys("space T q");
+        h
+    };
+    let ghost = {
+        let ink = Style::default()
+            .fg(Color::from(GHOST))
+            .bg(Color::from(QUERY_SURFACE))
+            .add_modifier(Modifier::ITALIC);
+        let mut cell = Cell::EMPTY;
+        cell.set_style(ink);
+        cell.style()
+    };
+
+    for (keys, bare_at, at) in [("", 0, 0), ("i space space", 1, 1), ("i Enter", 2, 0)] {
+        let block = typed(bare(), keys)[bare_at].1;
+        let mut expected = ["\u{2191}", "f", "\u{2191}"].map(|text| (text.to_owned(), ghost));
+        expected[at].1 = block;
+        assert_eq!(typed(history_in_cells(24), keys), expected, "{keys}");
+    }
+
+    let mut h = history_in_cells(24);
+    let top = focused_area(&h).y;
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let [arrow, text, under] = looks(&h, top).map(|(_, style)| style);
+    assert_eq!([arrow, text], [under; 2]);
+}
+
+/// Blanks leave the history standing, and the caret's block draws the char of the
+/// first ghost that it stands on.
+#[test]
+fn a_caret_after_blanks_covers_the_ghosts_char() {
+    let mut h = history_in_pixels();
+    h.type_keys("i space space");
+    h.snapshot();
+
+    assert_eq!(
+        runs_at(&h, 4).pop(),
+        Some((
+            53 + advance(2, FULL_CELL_SCALE),
+            FULL_CELL_SCALE,
+            "f".to_string(),
+            SURFACE,
+        )),
+    );
+}
+
+/// A pane too short for the whole history lists fewer queries, so the head that
+/// says where the keys go still shows.
+#[test]
+fn a_short_pane_lists_fewer_queries() {
+    let listed = [7, 6, 5, 4].map(|rows| {
+        let h = history_in_cells(rows);
+        let rows = pane_rows(&h, focused_editor(&h).head_rows);
+        rows.iter().filter(|row| row.contains('\u{2191}')).count()
+    });
+    let heads = [9, 8, 7].map(|rows| {
+        let mut h = in_pixels(120, "orders.json", ORDERS_JSON.as_bytes());
+        h.resize(120, rows);
+        list_history(&mut h, "/test/orders.json");
+        focused_editor(&h).head_px
+    });
+
+    assert_eq!((listed, heads), ([3, 3, 2, 1], [94, 76, 58]));
+}
+
+/// The clause of the Value Menu's selected row is the only Ghost Line while the
+/// menu is open, also over an empty query whose file has a history.
+#[test]
+fn the_value_menu_previews_its_clause_over_a_history() {
+    let mut h = history_in_cells(24);
+    h.type_keys("Tab");
+    open_value_menu(&mut h, orders_offset("\"gold\""));
+    let width = focused_area(&h).width;
+
+    assert_eq!(
+        pane_rows(&h, focused_editor(&h).head_rows),
+        [
+            ends_row(width, &format!("  1  {GOLD_FILTER}"), RAW_CORNER),
+            ends_row(width, "", WHOLE_END),
+        ],
+    );
+}
+
+/// A file lists the queries that ran over it alone.
+#[test]
+fn a_file_without_a_history_lists_none() {
+    let mut h = shown("items.json", ITEMS_JSON);
+    list_history(&mut h, "/test/orders.json");
+    let width = focused_area(&h).width;
+
+    assert_eq!(pane_rows(&h, 1), [ends_row(width, "  1", RAW_CORNER)]);
+}
+
 /// A value a `set` previews draws as the value it will become, in its token
 /// colors on the written ground. A string's quotes take a color apart from its
 /// text, and a number and a literal take their own. The rest of each line
@@ -5222,6 +5478,36 @@ fn ghost_in_pixels(query: &str) -> TestHarness {
     let mut h = hosted_in_pixels(query);
     open_value_menu(&mut h, orders_offset("\"gold\""));
     h
+}
+
+/// [`ORDERS_JSON`] shown as [`in_pixels`] shows a file, with the empty query
+/// hosted over its text listing [`RAN`].
+fn history_in_pixels() -> TestHarness {
+    let mut h = in_pixels(120, "orders.json", ORDERS_JSON.as_bytes());
+    list_history(&mut h, "/test/orders.json");
+    h
+}
+
+/// [`ORDERS_JSON`] shown as [`shown`] shows a file in a window 120 by `rows`
+/// cells, with the empty query hosted over its text listing [`RAN`].
+fn history_in_cells(rows: u16) -> TestHarness {
+    let mut h = shown("orders.json", ORDERS_JSON);
+    h.resize(120, rows);
+    list_history(&mut h, "/test/orders.json");
+    h
+}
+
+/// Keeps [`RAN`] as the history of the file at `path`, gives the empty query
+/// hosted over `h`'s focused text the keys, and paints a frame.
+fn list_history(h: &mut TestHarness, path: &str) {
+    let now = commit_picker::now_epoch(&h.stoat.executor);
+    let histories = &mut h.stoat.active_workspace_mut().query_history;
+    let history = histories.entry(PathBuf::from(path)).or_default();
+    for (query, seconds) in RAN {
+        history.push_at(query.to_string(), Some(now - seconds));
+    }
+    h.type_keys("space T q");
+    h.snapshot();
 }
 
 /// The offset of the first `needle` of [`ORDERS_JSON`].
