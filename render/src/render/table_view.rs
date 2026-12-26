@@ -32,8 +32,8 @@ use stoat_state::{
     },
     pane::Pane,
     table::{
-        self, DetailSpan, FrameKind, GridSpot, MenuEntry, PlacedRow, ROW_PX, StripHit, TableBox,
-        TableFocus, TableLayout, TableRegions, TableResult, TableState,
+        self, CellEdit, DetailSpan, FrameKind, GridSpot, MenuEntry, PlacedRow, ROW_PX, StripHit,
+        TableBox, TableFocus, TableLayout, TableRegions, TableResult, TableState,
         catalog::{self, Catalog, CatalogKind, PanelPlace},
         detail::DetailRow,
         relation,
@@ -1802,9 +1802,6 @@ fn add_offer(state: &TableState, grid_focused: bool) -> Option<usize> {
 /// Paint table `state`'s cell editor in cells over its cell, across the slot of
 /// the cell's column of `columns` on the cell's row of `body`, where the grid
 /// shows both.
-///
-/// The editor paints as a hosted input does, in [`query_style`], with its own
-/// block cursor while the pane has the focus.
 fn paint_cell_edit(
     state: &TableState,
     columns: &[Placed],
@@ -1819,14 +1816,31 @@ fn paint_cell_edit(
     };
     let placed = columns.iter().find(|placed| placed.index == edit.column);
     let shown = shown_row(state, edit.row, body.height);
-    let (Some(placed), Some(shown), Some(editor)) =
-        (placed, shown, editors.get_mut(edit.input.editor_id))
-    else {
+    let (Some(placed), Some(shown)) = (placed, shown) else {
         return;
     };
 
     let slot = placed.slot();
     let area = Rect::new(slot.start, body.y + shown, slot.end - slot.start, 1);
+    draw_cell_edit(edit, area, focused, editors, frame, buf);
+}
+
+/// Paint the cell editor `edit` across the cells of `area`, the slot of its column
+/// on its row.
+///
+/// The editor paints as a hosted input does, in [`query_style`], with its own
+/// block cursor while the pane has the focus.
+pub(crate) fn draw_cell_edit(
+    edit: &CellEdit,
+    area: Rect,
+    focused: bool,
+    editors: &mut SlotMap<EditorId, EditorState>,
+    frame: FrameCtx<'_>,
+    buf: &mut Buffer,
+) {
+    let Some(editor) = editors.get_mut(edit.input.editor_id) else {
+        return;
+    };
     let theme = frame.theme;
     editor::render_editor(
         editor,
@@ -3449,13 +3463,8 @@ fn paint_cursor_px(
 /// Draw table `state`'s cell editor over its cell of `scratch`'s pixel grid,
 /// where the grid's body lines show the cell's row and `columns` its column.
 ///
-/// A bar in `ui.table.query`'s background fills the cell's box, its pads
-/// included, as the Query Editor's box fills. The first line of the text typed
-/// into the editor of `editors` draws over it as one Ui run in `ui.text`, 6 px
-/// in, cut to the chars the column was sized for, as [`PxColumn::fit`] cuts a
-/// cell's text. While the pane has the focus, the caret draws as the Query
-/// Editor's does, in `ui.table.query.cursor`'s colors over the char it stands
-/// on. Each color fades as the pane's colors do.
+/// [`EditBox::draw`] draws it over the cell's box, with its text 6 px in as a
+/// cell's text stands.
 #[allow(clippy::too_many_arguments)]
 fn paint_cell_edit_px(
     scratch: &Scratch<'_>,
@@ -3479,58 +3488,113 @@ fn paint_cell_edit_px(
         return;
     };
 
-    let (m, area) = (&look.metrics, look.area);
-    let ground =
-        paint::style_rgb(theme.get(scope::UI_TABLE_QUERY).bg).map(|rgb| scratch.faded(rgb));
-    if let Some(color) = ground {
-        let x = m.px_cols(px.left);
-        let fill = PixelBar {
-            x: i16::try_from(x).unwrap_or(i16::MAX),
-            y: top,
-            width: m.px_cols(px.left + px.width).saturating_sub(x),
-            height: m.px_rows16(m.px(ROW_PX)),
-            color,
-            radius: 0,
-            corners: 0,
-        };
-        pixel_rows::bar(placer, m, area, &fill, buf, scene);
-    }
-
-    let (text, caret) = edit.input.caret_in(editors);
-    let line = text.split('\n').next().unwrap_or_default();
-    let scale = theme.type_scale(TypeRole::Ui);
-    let span = px.text_span(m);
-    let shown = line
-        .char_indices()
-        .nth(usize::from(px.chars))
-        .map_or(line, |(end, _)| &line[..end]);
-    let style = theme.get(scope::UI_TEXT);
-    let color = scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
-    let anchor = placer.line(m, area, top, scene);
-    grid_run(span.start, shown, color, style, scale).render(anchor, buf, scene);
-
-    if !focused || caret > shown.chars().count() {
-        return;
-    }
-    let cursor = theme.get(scope::UI_TABLE_QUERY_CURSOR);
-    let over = paint::style_rgb(cursor.fg).or(ground.or(scratch.surface));
-    let (Some(block), Some(over)) = (paint::style_rgb(cursor.bg), over) else {
-        return;
+    let slot = EditBox {
+        span: px.left..px.left + px.width,
+        top,
+        height: ROW_PX,
+        line: top,
+        text: px.text_span(&look.metrics).start,
+        chars: px.chars,
     };
-    let covered = shown
-        .char_indices()
-        .nth(caret)
-        .map_or("", |(at, ch)| &shown[at..at + ch.len_utf8()]);
-    let advance = text_run::advance_sixteenths(caret, scale);
-    picker::plate_caret(
-        span.start.saturating_add(advance),
-        covered,
-        scale,
-        (scratch.faded(block), scratch.faded(over)),
-        anchor,
-        buf,
-        scene,
+    let faded = |rgb| scratch.faded(rgb);
+    slot.draw(
+        edit, editors, look, focused, faded, theme, placer, buf, scene,
     );
+}
+
+/// Where a pixel table draws its cell editor.
+pub(crate) struct EditBox {
+    /// The px from the pane's left that the cell takes, its pads included.
+    pub(crate) span: Range<u32>,
+    /// The px down to the cell's top.
+    pub(crate) top: u32,
+    /// The board px that the cell is tall.
+    pub(crate) height: u16,
+    /// The px down to the line that the cell's text stands on.
+    pub(crate) line: u32,
+    /// The sixteenths from the pane's left to the text.
+    pub(crate) text: u16,
+    /// The chars that the column was sized for, which the text is cut to.
+    pub(crate) chars: u16,
+}
+
+impl EditBox {
+    /// Draw `edit` over its cell, in the pane that `look` laid out.
+    ///
+    /// A bar in `ui.table.query`'s background fills the box, as the Query Editor's
+    /// box fills. The first line of the text typed into the editor of `editors`
+    /// draws over it as one Ui run in `ui.text`. While the pane has the focus, the
+    /// caret draws as the Query Editor's does, in `ui.table.query.cursor`'s colors
+    /// over the char it stands on. `faded` fades each color as the pane's colors
+    /// do.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw(
+        &self,
+        edit: &CellEdit,
+        editors: &SlotMap<EditorId, EditorState>,
+        look: &TableBox,
+        focused: bool,
+        faded: impl Fn([u8; 3]) -> [u8; 3],
+        theme: &Theme,
+        placer: &mut Placer,
+        buf: &mut Buffer,
+        scene: &mut ApcScene,
+    ) {
+        let (m, area) = (&look.metrics, look.area);
+        let ground = paint::style_rgb(theme.get(scope::UI_TABLE_QUERY).bg);
+        if let Some(rgb) = ground {
+            let x = m.px_cols(self.span.start);
+            let fill = PixelBar {
+                x: i16::try_from(x).unwrap_or(i16::MAX),
+                y: self.top,
+                width: m.px_cols(self.span.end).saturating_sub(x),
+                height: m.rows16(self.height),
+                color: faded(rgb),
+                radius: 0,
+                corners: 0,
+            };
+            pixel_rows::bar(placer, m, area, &fill, buf, scene);
+        }
+
+        let (text, caret) = edit.input.caret_in(editors);
+        let line = text.split('\n').next().unwrap_or_default();
+        let shown = line
+            .char_indices()
+            .nth(usize::from(self.chars))
+            .map_or(line, |(end, _)| &line[..end]);
+
+        let scale = theme.type_scale(TypeRole::Ui);
+        let style = theme.get(scope::UI_TEXT);
+        let fallback = paint::style_rgb(Some(render::themed_fg(theme))).unwrap_or([0xff; 3]);
+        let color = faded(paint::style_rgb(style.fg).unwrap_or(fallback));
+        let anchor = placer.line(m, area, self.line, scene);
+        grid_run(self.text, shown, color, style, scale).render(anchor, buf, scene);
+
+        if !focused || caret > shown.chars().count() {
+            return;
+        }
+        let cursor = theme.get(scope::UI_TABLE_QUERY_CURSOR);
+        let surface = paint::style_rgb(theme.get(scope::UI_BACKGROUND).bg);
+        let over = paint::style_rgb(cursor.fg).or(ground).or(surface);
+        let (Some(block), Some(over)) = (paint::style_rgb(cursor.bg), over) else {
+            return;
+        };
+
+        let covered = shown
+            .char_indices()
+            .nth(caret)
+            .map_or("", |(at, ch)| &shown[at..at + ch.len_utf8()]);
+        let advance = text_run::advance_sixteenths(caret, scale);
+        picker::plate_caret(
+            self.text.saturating_add(advance),
+            covered,
+            scale,
+            (faded(block), faded(over)),
+            anchor,
+            buf,
+            scene,
+        );
+    }
 }
 
 /// Draw why `result` holds no rows on the pixel grid's first body row `first`,

@@ -473,7 +473,9 @@ pub(super) fn quit_or_exit(stoat: &mut Stoat, id: PaneId, force: bool) -> Update
 /// when the pane shows a clean buffer.
 ///
 /// A pane that shows unsaved edits already, or shows no editor, stays as it
-/// is. The switch reverses with a backward jump.
+/// is. So does one where the query over its text, or the editor over a cell of
+/// the query's rows, holds typed text and has the keys, since no other pane can
+/// show that text. The switch reverses with a backward jump.
 ///
 /// Picks in a file of the conflict session bring the conflict view forward on
 /// that file, in its own pane, which takes the focus. They go ahead of any other
@@ -486,11 +488,16 @@ fn show_first_unsaved(stoat: &mut Stoat, id: PaneId) {
         let View::Editor(editor) = ws.panes.pane(id).view else {
             return;
         };
-        let Some(shown) = ws.editors.get(editor).map(|editor| editor.buffer_id) else {
+        let buffer_of = |editor| ws.editors.get(editor).map(|editor| editor.buffer_id);
+        let Some(text) = buffer_of(editor) else {
             return;
         };
+        let typed = ws.pane_editor(editor).and_then(buffer_of);
         let unsaved = ws.buffers.dirty_buffers();
-        if unsaved.iter().any(|buffer| buffer.id == shown) {
+        if unsaved
+            .iter()
+            .any(|buffer| buffer.id == text || Some(buffer.id) == typed)
+        {
             return;
         }
 

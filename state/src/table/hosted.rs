@@ -446,12 +446,23 @@ fn clear(table: &mut TableState, editor: &mut EditorState) -> bool {
         return false;
     }
     table.flat = false;
-    table.flattened = false;
+    uncover(table);
     table.more = 0;
     editor.query_marks = None;
     editor.set_value_previews(Vec::new());
     editor.clear_shown_ranges();
     true
+}
+
+/// Show the text that `table`'s query is hosted over in place of its rows.
+///
+/// An editor open over a cell of the rows gives the keys back, and the next
+/// [`table::pump_tables`] closes an editor without them.
+fn uncover(table: &mut TableState) {
+    table.flattened = false;
+    if table.focus == TableFocus::Cell {
+        table.focus = TableFocus::Grid;
+    }
 }
 
 /// Give `editor` the shape of `table`'s last run, with the run's marks, once
@@ -534,7 +545,7 @@ fn reshape(
     if let Some(preview) = previewed(table, present, cap, scoped) {
         table.shaped = Some(shaped);
         table.flat = matches!(preview.shape, Err(Whole::SharedLine));
-        table.flattened = false;
+        uncover(table);
         table.more = preview.shape.as_ref().map_or(0, |shape| shape.more);
         let layer = {
             let buffer = buffer.read().expect("buffer poisoned");
@@ -588,16 +599,19 @@ fn reshape(
     }
     editor.set_value_previews(Vec::new());
 
-    table.flattened = flattened;
-    if flattened {
-        // A table that parks keeps the open row and the spot of the grid it last
-        // showed, and the rows in place of the text draw neither detail rows nor
-        // row numbers.
-        table.open_row = None;
-        table.details.clear();
-        table.spot = GridSpot::Cell;
-        table.clamp_cursor();
+    if !flattened {
+        uncover(table);
+        return true;
     }
+
+    table.flattened = true;
+    // A table that parks keeps the open row and the spot of the grid it last
+    // showed, and the rows in place of the text draw neither detail rows nor
+    // row numbers.
+    table.open_row = None;
+    table.details.clear();
+    table.spot = GridSpot::Cell;
+    table.clamp_cursor();
     true
 }
 

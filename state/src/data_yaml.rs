@@ -3235,6 +3235,21 @@ x: 1
         );
     }
 
+    /// A plain string with a comma in it takes quotes in a list in brackets, where the
+    /// comma would end the element, and keeps its text beside a key.
+    #[test]
+    fn a_plain_string_goes_over_a_value_by_its_place() {
+        let root = doc("a: x, y\nb: 1\nc: [1]\n").root();
+        let plain = Value::Node(child(&root, "a"));
+        let over = |node: &NodeRef| mutate::spell_over(&plain, node);
+
+        let element = child(&root, "c").children().remove(0);
+        assert_eq!(
+            [over(&child(&root, "b")), over(&element)],
+            ["x, y", r#""x, y""#],
+        );
+    }
+
     /// A merge key takes nothing but a record. So a `set` that puts another value in
     /// place of a record that a merge key reads is refused, also where that record
     /// overrides an entry of another one. A plain alias reads any value.

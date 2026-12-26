@@ -447,9 +447,11 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   a date in `ui.table.cell.date`. The line under the rows reads in
   `ui.text.muted`. The cursor fills its row in the background of
   `ui.table.row.cursor` and its cell in that of `ui.table.column.cursor`, and
-  leaves the header as it is. A theme that leaves the parent, the item, or the
-  string scope unset draws that text in `ui.text`. default_dark draws the four
-  in its subtle, muted, accent, and success colors.
+  leaves the header as it is. The editor over a cell fills the cell in the
+  background of `ui.table.query` and draws what is typed in `ui.text`. A theme
+  that leaves the parent, the item, or the string scope unset draws that text in
+  `ui.text`. default_dark draws the four in its subtle, muted, accent, and
+  success colors.
 - `ui.table.catalog.database`, `ui.table.catalog.view` -- the foregrounds of
   the database's name and of each view's name in the catalog panel a table
   view of a `.duckdb` file shows at its left. A theme that leaves either unset

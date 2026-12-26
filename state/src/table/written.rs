@@ -9,8 +9,8 @@
 
 use super::hosted;
 use crate::{
-    data_yaml,
     display_map::{PreviewPart, PreviewText},
+    table,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -18,12 +18,7 @@ use std::{
     sync::Arc,
 };
 use stoat_kit::{
-    doc::{
-        Doc, Format,
-        json::{self, Dialect},
-        ron,
-        token::TokenKind,
-    },
+    doc::{Doc, Format, token::TokenKind},
     mutate::WriteSet,
 };
 use stoat_language::Language;
@@ -77,13 +72,8 @@ pub(crate) fn parts(
     }
     list.push_str(close);
 
-    let (name, list) = (doc.name(), list.into());
-    let list = match (doc.format(), yaml) {
-        (Format::Json(Dialect::Ndjson), _) => json::read(name, list, Dialect::Json),
-        (Format::Json(dialect), _) => json::read(name, list, dialect),
-        (Format::Ron, _) => ron::read(name, list),
-        (Format::Yaml, Some(yaml)) => data_yaml::read(name, list, yaml),
-        (Format::Yaml, None) | (Format::Delimited(_), _) => return HashMap::new(),
+    let Some(list) = table::read_values(doc.name(), list.into(), doc.format(), yaml) else {
+        return HashMap::new();
     };
 
     let mut elements = list.root().children().into_iter().peekable();

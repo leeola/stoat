@@ -11,22 +11,25 @@
 use crate::render::{
     self, FrameCtx, TypeScale, paint,
     pixel_rows::{self, PixelBar, Placer, RowMetrics},
-    query_head, table_view,
+    query_head,
+    table_view::{self, EditBox},
 };
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Color, Style},
 };
+use slotmap::SlotMap;
 use std::{borrow::Cow, iter, ops::Range};
 use stoat_state::{
     cell_text,
+    editor_state::{EditorId, EditorState},
     kit::{
         shape::{self, Column},
         source::Row,
         value::Kind,
     },
-    table::{self, MAX_WIDTH, TableBox, TableFocus, TableState, WIDTH_SAMPLE},
+    table::{self, CellEdit, MAX_WIDTH, TableBox, TableFocus, TableState, WIDTH_SAMPLE},
     theme::{Theme, TypeRole, scope},
 };
 use stoat_widgets::ApcScene;
@@ -87,20 +90,25 @@ const FOOTER_CELLS: u16 = 2;
 /// fills its row in `ui.table.row.cursor`'s background and its cell in
 /// `ui.table.column.cursor`'s.
 ///
+/// An open cell editor of `editors` draws over its cell in place of the cell's
+/// text, as it draws in a table view.
+///
 /// The paint writes the rows and the whole columns that show back as
 /// [`TableState::viewport`], and scrolls both to keep the cursor's cell in view.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn paint(
     table: &mut TableState,
     focused: bool,
     editable: bool,
     under: Rect,
+    editors: &mut SlotMap<EditorId, EditorState>,
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
     match table.pixel_box {
-        Some(look) => paint_px(table, focused, editable, &look, frame, buf, scene),
-        None => paint_cells(table, focused, editable, under, frame.theme, buf),
+        Some(look) => paint_px(table, focused, editable, &look, editors, frame, buf, scene),
+        None => paint_cells(table, focused, editable, under, editors, frame, buf),
     }
 }
 
@@ -161,11 +169,13 @@ struct Text<'a> {
 ///
 /// Each color fades toward the editor surface as the colors of a pane that is
 /// `focused` or not do.
+#[allow(clippy::too_many_arguments)]
 fn paint_px(
     table: &mut TableState,
     focused: bool,
     editable: bool,
     look: &TableBox,
+    editors: &SlotMap<EditorId, EditorState>,
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
@@ -231,6 +241,29 @@ fn paint_px(
         }
     }
 
+    if let Some((edit, row, col)) = edited(table, &cols) {
+        let top = body + u32::from(row) * m.px(ROW_PX);
+        let slot = EditBox {
+            span: col.span(&ruler),
+            top,
+            height: ROW_PX,
+            line: top + m.px((ROW_PX - LINE_PX) / 2),
+            text: m.px_cols(col.left + ruler.pad),
+            chars: col.chars,
+        };
+        slot.draw(
+            edit,
+            editors,
+            look,
+            focused,
+            &faded,
+            theme,
+            &mut placer,
+            buf,
+            scene,
+        );
+    }
+
     if let Some((rows, text)) = footer {
         let scale = theme.type_scale(TypeRole::Caption);
         let start = m.px_cols(left + m.px(FOOTER_SIDE_PX));
@@ -280,9 +313,11 @@ fn paint_cells(
     focused: bool,
     editable: bool,
     under: Rect,
-    theme: &Theme,
+    editors: &mut SlotMap<EditorId, EditorState>,
+    frame: FrameCtx<'_>,
     buf: &mut Buffer,
 ) {
+    let theme = frame.theme;
     let ruler = Ruler {
         span: u32::from(under.left())..u32::from(under.right()),
         pad: 1,
@@ -293,11 +328,13 @@ fn paint_cells(
     let room = u32::from(under.height.saturating_sub(1));
     let footer = fit(table, editable, room, 1, 1);
 
-    for fill in cursor_fills(table, focused, &cols, &ruler) {
+    let xs = |span: Range<u32>| {
         let x = |at: u32| u16::try_from(at).unwrap_or(u16::MAX);
-        let xs = x(fill.span.start)..x(fill.span.end);
+        x(span.start)..x(span.end)
+    };
+    for fill in cursor_fills(table, focused, &cols, &ruler) {
         let y = under.top() + 1 + fill.row;
-        table_view::fill(buf, xs, y, theme.get(fill.scope).bg);
+        table_view::fill(buf, xs(fill.span), y, theme.get(fill.scope).bg);
     }
 
     for (y, texts) in (under.top()..under.bottom()).zip(lines(table, &cols)) {
@@ -307,6 +344,13 @@ fn paint_cells(
             let style = text_style(theme, scope);
             paint::write_cells(&text, start..under.right(), y, style, buf);
         }
+    }
+
+    if let Some((edit, row, col)) = edited(table, &cols) {
+        let (xs, y) = (xs(col.span(&ruler)), under.top() + 1 + row);
+        let slot = Rect::new(xs.start, y, xs.len() as u16, 1);
+        table_view::fill(buf, xs, y, theme.get(scope::UI_TABLE_QUERY).bg);
+        table_view::draw_cell_edit(edit, slot, focused, editors, frame, buf);
     }
 
     if let Some((rows, text)) = footer {
@@ -373,8 +417,9 @@ struct Fill {
 /// The fills of `table`'s cursor in the order they draw, its row across `cols`
 /// and then its cell with the pads.
 ///
-/// Only a `focused` pane whose query does not have the keys has any, and a
-/// cursor on a row or a column that does not show fills none of it.
+/// Only a `focused` pane whose query does not have the keys has any, so the row
+/// of an open cell editor stays filled. A cursor on a row or a column that does
+/// not show fills none of it.
 fn cursor_fills(
     table: &TableState,
     focused: bool,
@@ -382,7 +427,7 @@ fn cursor_fills(
     ruler: &Ruler,
 ) -> impl Iterator<Item = Fill> {
     let row = table_view::shown_row(table, table.cursor.0, table.viewport.0)
-        .filter(|_| focused && table.focus == TableFocus::Grid);
+        .filter(|_| focused && matches!(table.focus, TableFocus::Grid | TableFocus::Cell));
     let cell = cols
         .iter()
         .find(|col| col.index == table.cursor.1)
@@ -399,6 +444,17 @@ fn cursor_fills(
             scope,
         })
     })
+}
+
+/// The open cell editor of `table`, with the row its cell is on, counted from the
+/// first one that shows, and its column of `cols`.
+///
+/// It answers `None` with no editor open, and for a cell that does not show.
+fn edited<'a>(table: &'a TableState, cols: &'a [Col]) -> Option<(&'a CellEdit, u16, &'a Col)> {
+    let edit = table.cell_edit.as_ref()?;
+    let row = table_view::shown_row(table, edit.row, table.viewport.0)?;
+    let col = cols.iter().find(|col| col.index == edit.column)?;
+    Some((edit, row, col))
 }
 
 /// What `cols` draw across, from the left of the first to the right of the
@@ -481,6 +537,9 @@ fn widest(column: &Column, rows: &[Row], measure: fn(&str) -> usize) -> u16 {
 
 /// The texts of each line that `table` shows in `cols`, the header's and then
 /// each shown row's.
+///
+/// The cell under an open editor has none, since the editor draws what is typed
+/// there.
 fn lines<'a>(table: &'a TableState, cols: &'a [Col]) -> impl Iterator<Item = Vec<Text<'a>>> {
     let columns = &table.result.columns;
     let header = cols
@@ -495,9 +554,12 @@ fn lines<'a>(table: &'a TableState, cols: &'a [Col]) -> impl Iterator<Item = Vec
         })
         .collect();
 
-    let shown = table.result.rows.iter().skip(table.scroll.0);
-    let rows = shown.take(usize::from(table.viewport.0)).map(|row| {
+    let editing = table.cell_edit.as_ref().map(|edit| (edit.row, edit.column));
+    let shown = table.result.rows.iter().enumerate().skip(table.scroll.0);
+    let shown = shown.take(usize::from(table.viewport.0));
+    let rows = shown.map(move |(index, row)| {
         cols.iter()
+            .filter(|col| editing != Some((index, col.index)))
             .filter_map(|col| {
                 let value = shape::cell(row, &columns[col.index])?;
                 Some(Text {

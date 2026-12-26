@@ -8658,8 +8658,9 @@ fn a_jump_into_a_csv_lands_on_the_byte_cell() {
     assert_eq!(focused_table(&h).cursor, (1, 5));
 }
 
-/// A query is typed in a scratch buffer that no pane shows on its own, so the
-/// jump that a motion in it records leaves no place there to return to.
+/// A query is typed in a scratch buffer that no pane shows on its own, and so is a
+/// cell's value. The jump that a motion in it records leaves no place there to
+/// return to.
 #[test]
 fn a_jump_back_from_a_query_keeps_its_table() {
     let mut grid = sales_table(24);
@@ -8668,18 +8669,26 @@ fn a_jump_back_from_a_query_keeps_its_table() {
     grid.type_keys("Escape");
     let (text, ..) = hosted_query("take 2");
     let (rows, ..) = reshaped_over(ITEMS_JSON, "flatten items");
+    let (mut cell, ..) = reshaped_over(ITEMS_JSON, "flatten items");
+    cell.snapshot();
+    cell.type_keys("Tab Enter ctrl-a Escape");
 
-    let kept = [grid, text, rows].map(|mut h| {
+    let kept = [grid, text, rows, cell].map(|mut h| {
         h.type_keys("g g ctrl-o");
         let ws = h.stoat.active_workspace();
         let table = &ws.tables[table::query_table_id(ws)?];
         Some((table.focus, buffer_text(&h, table.query_buffer)))
     });
 
-    let query = |text: &str| Some((TableFocus::Query, text.to_string()));
+    let keeps = |focus, text: &str| Some((focus, text.to_string()));
     assert_eq!(
         kept,
-        [query("take 2"), query("take 2"), query("flatten items")],
+        [
+            keeps(TableFocus::Query, "take 2"),
+            keeps(TableFocus::Query, "take 2"),
+            keeps(TableFocus::Query, "flatten items"),
+            keeps(TableFocus::Cell, "flatten items"),
+        ],
     );
 }
 
@@ -8911,11 +8920,11 @@ fn rows_of_another_file_leave_both_cursors() {
     assert_eq!((text, focused_table(&h).cursor), (Some(0), (1, 5)));
 }
 
-/// The focused table's open cell editor.
-fn cell_edit(h: &TestHarness) -> &CellEdit {
-    focused_table(h)
-        .cell_edit
-        .as_ref()
+/// The open cell editor of the focused table view, or of the rows that a hosted
+/// `flatten` shows in place of the focused text.
+pub(crate) fn cell_edit(h: &TestHarness) -> &CellEdit {
+    let grid = h.stoat.active_workspace().focused_grid();
+    grid.and_then(|table| table.cell_edit.as_ref())
         .expect("an open cell editor")
 }
 
@@ -8952,7 +8961,7 @@ fn enter_opens_an_editor_seeded_with_the_cell() {
     assert_eq!(
         (
             (table.focus, edit.row, edit.column),
-            (edit.input.text(ws), edit.span.clone(), edit.version),
+            (edit.input.text(ws), edit.node.span(), edit.version),
             h.stoat.focused_mode(),
         ),
         (
@@ -9149,7 +9158,7 @@ fn enter_reports_why_a_cell_takes_no_edit() {
 /// Types `value` into the cell editor over the cell that `keys` take the grid
 /// cursor of `h` to, in place of the cell's value, and writes it with Enter,
 /// answering the editor it typed into.
-fn retype_cell(h: &mut TestHarness, keys: &str, value: &str) -> InputView {
+pub(crate) fn retype_cell(h: &mut TestHarness, keys: &str, value: &str) -> InputView {
     h.type_keys(&format!("{keys} Enter"));
     let input = cell_edit(h).input.clone();
     let seed = input.text(h.stoat.active_workspace());
@@ -9177,7 +9186,7 @@ fn sales_with_region(field: &str) -> String {
 }
 
 /// The version of buffer `buffer` of `h`'s active workspace.
-fn buffer_version(h: &TestHarness, buffer: BufferId) -> u64 {
+pub(crate) fn buffer_version(h: &TestHarness, buffer: BufferId) -> u64 {
     let ws = h.stoat.active_workspace();
     let buffer = ws.buffers.get(buffer).expect("the buffer");
     buffer.read().expect("poisoned").version()

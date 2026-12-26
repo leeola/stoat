@@ -824,11 +824,11 @@ pub fn focus_flags(
     }
 }
 
-/// Whether the focused split pane shows a Structured Text whose hosted query
-/// has the keys.
+/// Whether the focused split pane shows a Structured Text whose hosted query, or
+/// the editor over a cell of the query's rows, has the keys.
 ///
-/// The query's scratch buffer has no path, so the data file's flag reads
-/// through the pane's own editor and the data chord still opens from the query.
+/// The scratch buffer of either has no path, so the data file's flag reads
+/// through the pane's own editor and the data chord still opens from both.
 fn hosted_query_has_keys(ws: &Workspace) -> bool {
     let View::Editor(editor) = ws.panes.pane(ws.panes.focus()).view else {
         return false;

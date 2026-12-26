@@ -9,16 +9,17 @@ use crate::{
     },
     app::{Stoat, UpdateEffect},
     data_view::{DataKind, Presentation},
+    data_yaml,
     editor_state::EditorId,
     input_view::{InputView, SubmitTarget},
     kit::{
         check,
         chip::{self, ChipKind, Layout},
         diag::Severity,
-        doc::csv,
+        doc::{Format, NodeRef, csv},
         edit::{self, TextEdit},
         mutate::WriteSet,
-        shape,
+        shape, style,
         syntax::{ast::Query, format, parser},
         value::Value,
     },
@@ -26,8 +27,8 @@ use crate::{
     pane::{FocusTarget, View},
     structured,
     table::{
-        self, CellEdit, CellRefusal, GridSpot, MenuEntry, SourceFormat, TableFocus, TableLayout,
-        TableSource, TableState, ValueEntry, ValueMenu,
+        self, CellEdit, CellRefusal, CellTarget, GridSpot, MenuEntry, SourceFormat, TableFocus,
+        TableLayout, TableSource, TableState, ValueEntry, ValueMenu,
         catalog::{self, JoinSide},
         export, relation, write,
     },
@@ -1223,17 +1224,20 @@ fn drop_set(stoat: &mut Stoat) -> UpdateEffect {
 }
 
 /// Open a one-line editor in insert mode over the cell under the focused
-/// table's cursor, holding the cell's value, or set a status that says why the
+/// grid's cursor, holding the cell's value, or set a status that says why the
 /// cell takes no edit.
+///
+/// The grid is the one [`Workspace::focused_grid`] answers, a table view's or
+/// the rows that a hosted `flatten` shows in place of its text.
 ///
 /// The editor records the source buffer's version it opened on. A table whose
 /// cell editor is open keeps it.
 pub(super) fn edit_cell(stoat: &mut Stoat) -> UpdateEffect {
     let ws = stoat.active_workspace();
-    let Some(table) = ws.focused_table().filter(|table| table.cell_edit.is_none()) else {
+    let Some(table) = ws.focused_grid().filter(|table| table.cell_edit.is_none()) else {
         return UpdateEffect::None;
     };
-    let (span, seed) = match table.editable_cell(&ws.buffers) {
+    let CellTarget { node, seed } = match table.editable_cell(&ws.buffers) {
         Ok(cell) => cell,
         Err(refusal) => {
             stoat.set_status(refusal.message());
@@ -1253,12 +1257,16 @@ pub(super) fn edit_cell(stoat: &mut Stoat) -> UpdateEffect {
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
     let input = InputView::create(ws, executor, SubmitTarget::TableCell, &seed, "insert");
-    if let Some(table) = ws.focused_table_mut() {
+    // The editor's buffer keeps one kind of line break, so the text it holds is
+    // the one that a commit with no change gives back.
+    let seed = input.text(ws);
+    if let Some(table) = ws.focused_grid_mut() {
         table.cell_edit = Some(CellEdit {
             input,
             row,
             column,
-            span,
+            node,
+            seed,
             version,
         });
         table.focus = TableFocus::Cell;
@@ -1266,11 +1274,11 @@ pub(super) fn edit_cell(stoat: &mut Stoat) -> UpdateEffect {
     UpdateEffect::Redraw
 }
 
-/// Close the focused table's cell editor without writing its value, and give
+/// Close the focused grid's cell editor without writing its value, and give
 /// the grid the keys in normal mode.
 pub(super) fn cancel_cell(stoat: &mut Stoat) -> UpdateEffect {
     let ws = stoat.active_workspace_mut();
-    let Some(table) = ws.focused_table_mut() else {
+    let Some(table) = ws.focused_grid_mut() else {
         return UpdateEffect::None;
     };
     let Some(edit) = table.cell_edit.take() else {
@@ -1282,20 +1290,22 @@ pub(super) fn cancel_cell(stoat: &mut Stoat) -> UpdateEffect {
     UpdateEffect::Redraw
 }
 
-/// Write the focused table's cell editor's value over its cell's bytes of the
+/// Write the focused grid's cell editor's value over its cell's bytes of the
 /// source as one undo step, and give the grid the keys in normal mode.
 ///
-/// The value writes as one field, quoted only when it needs quotes under the
-/// delimiter the table's document was read by. A value equal to the cell's
-/// content writes nothing, so a field quoted where it need not be keeps its
-/// quotes. A source that changed since the editor
-/// opened takes no write, and the status says so.
+/// A CSV or TSV cell takes the value as one field, quoted only when it needs
+/// quotes under the delimiter the table's document was read by. A value of a
+/// JSON, NDJSON, RON, or YAML file is written as [`table::spelled`] spells it.
+///
+/// A value equal to the one the editor opened on writes nothing, so a field
+/// quoted where it need not be keeps its quotes. A source that changed since the
+/// editor opened takes no write, and the status says so.
 ///
 /// After a write the grid cursor follows the written cell once the rows of
 /// the run over the new text are in, wherever the query puts its row.
 pub(super) fn commit_cell(stoat: &mut Stoat) -> UpdateEffect {
     let ws = stoat.active_workspace_mut();
-    let Some(table) = ws.focused_table_mut() else {
+    let Some(table) = ws.focused_grid_mut() else {
         return UpdateEffect::None;
     };
     let Some(edit) = table.cell_edit.take() else {
@@ -1303,79 +1313,86 @@ pub(super) fn commit_cell(stoat: &mut Stoat) -> UpdateEffect {
     };
     table.focus = TableFocus::Grid;
     table.mode = "normal".to_string();
-    let (source, delimiter) = (
-        table.source.buffer(),
-        table
-            .delimiter()
-            .map(char::from)
-            .or_else(|| table.source.format().and_then(delimiter_of)),
-    );
+    let source = table.source.buffer();
 
     let value = edit.input.text(ws);
     edit.input.dispose(ws);
 
-    let written = match (source.and_then(|source| ws.buffers.get(source)), delimiter) {
-        (Some(buffer), Some(delimiter)) => write_cell(
-            &mut buffer.write().expect("buffer poisoned"),
-            &edit,
-            &value,
-            delimiter,
-        ),
-        _ => Ok(false),
+    let written = match source {
+        Some(source) => write_cell(stoat, source, &edit, &value),
+        None => Ok(None),
     };
-
     match written {
-        Ok(true) => {
-            if let Some(table) = ws.focused_table_mut() {
-                table.seek = Some(edit.span.start);
+        Ok(Some(start)) => {
+            if let Some(table) = stoat.active_workspace_mut().focused_grid_mut() {
+                table.seek = Some(start);
             }
         },
-        Ok(false) => {},
+        Ok(None) => {},
         Err(refusal) => stoat.set_status(refusal.message()),
     }
     UpdateEffect::Redraw
 }
 
-/// Write `value` over `edit`'s span of `source` as one field of a text whose
-/// cells `delimiter` splits, answering whether it wrote.
+/// Write `value` over the bytes that `edit`'s cell takes of buffer `source`,
+/// answering the byte the written text starts at, or `None` when it wrote
+/// nothing.
 ///
-/// A value equal to the span's content writes nothing. The span holds the
-/// cell's bytes only in the version the editor opened on, so a later version
-/// refuses before the span is read.
+/// A value equal to the text the editor opened on writes nothing. The cell's
+/// bytes hold only in the version the editor opened on, so a later version
+/// refuses.
 fn write_cell(
-    source: &mut TextBuffer,
+    stoat: &mut Stoat,
+    source: BufferId,
     edit: &CellEdit,
     value: &str,
-    delimiter: char,
-) -> Result<bool, CellRefusal> {
-    if source.version() != edit.version {
+) -> Result<Option<usize>, CellRefusal> {
+    let Some(buffer) = stoat.active_workspace().buffers.get(source) else {
+        return Ok(None);
+    };
+    if buffer.read().expect("buffer poisoned").version() != edit.version {
         return Err(CellRefusal::Stale);
     }
-    let present = source.rope().slice(edit.span.clone()).to_string();
-    if csv::content(&present) == value {
-        return Ok(false);
+    if value == edit.seed {
+        return Ok(None);
     }
-    source.edit(edit.span.clone(), &csv::field(value, delimiter));
-    Ok(true)
+
+    let Format::Delimited(delimiter) = edit.node.doc().format() else {
+        return Ok(write_value(stoat, source, &edit.node, value));
+    };
+    let span = edit.node.span();
+    let field = csv::field(value, char::from(delimiter));
+    let mut buffer = buffer.write().expect("buffer poisoned");
+    buffer.edit(span.clone(), &field);
+    Ok(Some(span.start))
 }
 
-/// The char between the cells of a table of `format` where the table holds no
-/// document to say, or `None` for a format of nested records, whose cells
-/// take no edit.
+/// Write `typed` in place of `node`, a value of the JSON, NDJSON, RON, or YAML
+/// text in buffer `source`, answering the byte the value starts at after the
+/// write, or `None` when the text spells the value so already.
 ///
-/// See also:
-/// - [`TableState::delimiter`] for the byte a read document gives.
-fn delimiter_of(format: SourceFormat) -> Option<char> {
-    match format {
-        SourceFormat::Csv => Some(','),
-        SourceFormat::Tsv => Some('\t'),
-        SourceFormat::Json
-        | SourceFormat::Jsonc
-        | SourceFormat::Json5
-        | SourceFormat::Ndjson
-        | SourceFormat::Ron
-        | SourceFormat::Yaml => None,
+/// The edits that [`style::replace_value`] gives make one undo step. A YAML value
+/// on a line below its key takes two, since it goes up beside the key.
+fn write_value(stoat: &mut Stoat, source: BufferId, node: &NodeRef, typed: &str) -> Option<usize> {
+    let yaml = data_yaml::grammar(&stoat.language_registry);
+    let text = table::spelled(typed, node, yaml.as_deref());
+    if text == node.text() {
+        return None;
     }
+
+    let mut edits = style::replace_value(node, &text)?;
+    // The last edit ends with `text`, which can stand behind a blank, a colon, or an
+    // anchor there.
+    let start = {
+        let end = edits.last()?.range.end;
+        let added: usize = edits.iter().map(|edit| edit.text.len()).sum();
+        let removed: usize = edits.iter().map(|edit| edit.range.len()).sum();
+        end + added - removed - text.len()
+    };
+
+    edits.reverse();
+    data::apply(stoat, source, &edits);
+    Some(start)
 }
 
 /// Close the focused table back to the view it covers in its pane, answering

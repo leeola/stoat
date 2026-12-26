@@ -52,6 +52,11 @@ const HEADER_RULE: [u8; 3] = [0x2a, 0x2e, 0x36];
 const CURSOR_ROW: [u8; 3] = [0x1c, 0x1f, 0x25];
 const CURSOR_CELL: [u8; 3] = [0x23, 0x32, 0x4a];
 
+/// ermine_night's colors for the editor over a cell. In order they color the box
+/// it fills, and the typed text and the caret alike.
+const EDITOR_SURFACE: [u8; 3] = [0x14, 0x16, 0x19];
+const TYPED: [u8; 3] = [0xdf, 0xe2, 0xe8];
+
 /// A query that previews a price for each lamp of [`ITEMS_JSON`], one in each of
 /// the three orders.
 const LAMPS_REPRICED: &str = "at items\nfilter sku == \"lamp\"\nset many:true {price = 42.0}";
@@ -303,6 +308,105 @@ fn the_cursor_cell_lies_over_its_row() {
     );
 }
 
+/// The editor over a cell fills the cell in the Query Editor's surface, with what is
+/// typed where the cell's text stood and the caret behind it. The text is cut to the
+/// width of its column, with no caret past the cut. The row stays filled as under the
+/// cursor.
+#[test]
+fn the_cell_editor_stands_in_its_cell() {
+    let mut h = items_in_pixels(FLAT);
+    h.type_keys("l l l Enter");
+    let start = M1.px_cols(321) as i16;
+    let drawn = ["", "3456"].map(|typed| {
+        h.type_text(typed);
+        h.snapshot();
+        let mut texts = row_words(&h, 104);
+        texts.retain(|word| word.0 == start);
+        (texts, bars_in(&h, 103..123))
+    });
+
+    let glyph = advance(1, h.stoat.theme.type_scale(TypeRole::Ui));
+    let caret = (105, 15, start + glyph, glyph as u16, TYPED, 0, 0);
+    let typed = |text: &str, caret: Option<HeadBar>| {
+        let cursor = cursor_bars(103, 311..358).into_iter();
+        let editor = bar_across(103, 20, 311..358, EDITOR_SURFACE);
+        (
+            vec![(start, text.to_string(), TYPED)],
+            cursor.chain([editor]).chain(caret).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(drawn, [typed("2", Some(caret)), typed("234", None)]);
+}
+
+/// The editor over a cell stays open in a pane that loses the focus. There it fades
+/// with the pane and has no caret, in pixels and in cells.
+#[test]
+fn the_cell_editor_of_an_unfocused_pane_has_no_caret() {
+    let mut h = items_in_pixels(FLAT);
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    h.type_keys("l l l Enter");
+    let area = focused_area(&h);
+    h.type_action("SplitDown()");
+    h.snapshot();
+
+    let above = i32::from(focused_area(&h).y - area.y) * 18;
+    let start = M1.px_cols(321) as i16;
+    let mut texts = row_words(&h, 104 - above);
+    texts.retain(|word| word.0 == start);
+    let dim = |color| dim_rgb(color, SURFACE, 0.5);
+    assert_eq!(
+        (texts, bars_in(&h, 103 - above..123 - above)),
+        (
+            vec![(start, "2".to_string(), dim(TYPED))],
+            vec![bar_across(103 - above, 20, 311..358, dim(EDITOR_SURFACE))],
+        ),
+    );
+
+    h.stoat.stoatty = false;
+    h.stoat.settings.ui_inactive_dim = Some(0.0);
+    h.snapshot();
+    let block = h.stoat.theme.cursor_style().bg.expect("a cursor color");
+    let buf = h.rendered_buffer();
+    let row: Vec<_> = (0..120).map(|x| &buf[(x, area.y + 4)]).collect();
+    let text: String = row.iter().map(|cell| cell.symbol()).collect();
+    assert_eq!(
+        (text.trim_end(), row.iter().any(|cell| cell.bg == block)),
+        (" 10241     \"gold\"         \"mug\"  2     14.0", false),
+    );
+}
+
+/// A cell terminal draws the editor across the cells of its column, from the cell
+/// before the text it stands over, with a block for its cursor. It stands on the row
+/// that shows its cell, however far the rows are scrolled.
+#[test]
+fn a_cell_terminal_draws_the_cell_editor_in_its_cell() {
+    let mut h = items_in_pixels(FLAT);
+    h.stoat.stoatty = false;
+    h.resize(120, 8);
+    h.snapshot();
+    h.type_keys("G l l l Enter");
+    h.type_text("4");
+    h.snapshot();
+
+    let rgb = |[r, g, b]: [u8; 3]| Color::Rgb(r, g, b);
+    let block = h.stoat.theme.cursor_style().bg.expect("a cursor color");
+    let filled = [
+        (rgb(CURSOR_ROW), 33),
+        (rgb(EDITOR_SURFACE), 2),
+        (block, 1),
+        (rgb(EDITOR_SURFACE), 2),
+        (rgb(CURSOR_ROW), 7),
+        (rgb(SURFACE), usize::from(focused_area(&h).width) - 45),
+    ];
+    assert_eq!(
+        (pane_rows(&h, 6).swap_remove(5), grounds(&h, 5..6)),
+        (
+            " 10243     \"silver\"       \"lamp\" 14    40.0".to_string(),
+            filled.to_vec(),
+        ),
+    );
+}
+
 /// The status row counts none of the selections that the text behind the table
 /// keeps, and reads no place under a query whose rows are all filtered out.
 #[test]
@@ -406,17 +510,7 @@ fn a_cell_terminal_draws_the_flatten_table() {
         ],
     );
 
-    let (area, buf) = (focused_area(&h), h.rendered_buffer());
-    let mut grounds: Vec<(Color, usize)> = Vec::new();
-    for bg in (area.y + 3..area.bottom()).flat_map(|y| {
-        let row = area.x..area.right();
-        row.map(move |x| buf[(x, y)].bg)
-    }) {
-        match grounds.last_mut() {
-            Some((last, cells)) if *last == bg => *cells += 1,
-            _ => grounds.push((bg, 1)),
-        }
-    }
+    let area = focused_area(&h);
     let mut footer: Vec<Color> = inks(&h, FOOTER)
         .into_iter()
         .map(|(_, color)| color)
@@ -433,7 +527,10 @@ fn a_cell_terminal_draws_the_flatten_table() {
         (SURFACE, (rows - 1) * width - 45),
     ]
     .map(|(ground, cells)| (rgb(ground), cells));
-    assert_eq!((grounds, footer), (filled.to_vec(), vec![rgb(MUTED)]));
+    assert_eq!(
+        (grounds(&h, 3..area.height), footer),
+        (filled.to_vec(), vec![rgb(MUTED)]),
+    );
 }
 
 /// A cell terminal keeps one row of the pane for the line, and none where the
@@ -1035,6 +1132,23 @@ fn footers(h: &TestHarness) -> Vec<String> {
         .map(|(_, text, _)| text)
         .filter(|text| text.contains("parent fields"))
         .collect()
+}
+
+/// Each run of cells with one ground in the rows `rows` of `h`'s focused pane, row by
+/// row, with the count of its cells.
+fn grounds(h: &TestHarness, rows: Range<u16>) -> Vec<(Color, usize)> {
+    let (area, buf) = (focused_area(h), h.rendered_buffer());
+    let mut runs: Vec<(Color, usize)> = Vec::new();
+    for y in rows {
+        for x in area.x..area.right() {
+            let ground = buf[(x, area.y + y)].bg;
+            match runs.last_mut() {
+                Some((last, cells)) if *last == ground => *cells += 1,
+                _ => runs.push((ground, 1)),
+            }
+        }
+    }
+    runs
 }
 
 /// Repaints `h` on a display of `scale` physical px to a board px, whose cell

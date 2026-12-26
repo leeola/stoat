@@ -965,8 +965,8 @@ on init {
 #   table_focus    the part of the focused table view that takes the keys,
 #                  grid, query, menu, cell, or catalog, absent with no table
 #                  focused. Over a structured text pane that hosts a query it
-#                  reads grid, query, or menu, grid while the text or the
-#                  rows of a flatten have the keys
+#                  reads grid, query, menu, or cell, grid while the text or
+#                  the rows of a flatten have the keys
 #   table_flatten  the rows of a hosted query's flatten show as a table in
 #                  place of the focused pane's text, so the text takes no key
 #   table_layout   the focused table view's layout, grid or tree, absent with
@@ -2015,6 +2015,12 @@ on key {
         End -> TableLastColumn();
         u -> Undo() "undo";
         U -> Redo() "redo";
+        Enter -> TableCellEdit() "edit cell";
+    }
+    # The editor over a cell of those rows ends as the one in a table view does.
+    view == file && table_flatten && table_focus == cell && (mode == insert || mode == normal) && !modal {
+        Escape -> TableCellCancel() "cancel";
+        Enter -> TableCellCommit() "write";
     }
     # The Value Menu that space v opens on a structured text pane's value. Each
     # row's letter carries it out, and since k is one of them, the arrow keys

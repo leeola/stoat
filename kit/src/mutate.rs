@@ -398,6 +398,27 @@ pub fn spell(value: &Value, format: Format, bracketed: bool) -> String {
     spell_like(value, &Like::default(), format, bracketed)
 }
 
+/// `value` spelled as the text that a write puts in place of `node`.
+///
+/// It is the text that [`spell`] gives for the format and the place of `node`, except
+/// in a RON file. There it takes the form of `node` where it can, so a string of one
+/// character over a char is a char, and a list over a tuple is a tuple.
+///
+/// See also:
+/// - [`style::replace_value`] for the edits that put the text there.
+pub fn spell_over(value: &Value, node: &NodeRef) -> String {
+    let like = Like {
+        there: Some(node.clone()),
+        ..Like::default()
+    };
+    spell_like(
+        value,
+        &like,
+        node.doc().format(),
+        in_brackets(node.parent()),
+    )
+}
+
 /// `value` as [`spell`] spells it, with each record, each list, and each string of a
 /// RON file in the form that `like` tells.
 fn spell_like(value: &Value, like: &Like<'_>, format: Format, bracketed: bool) -> String {
@@ -1391,7 +1412,7 @@ fn through_alias(step: Span, node: &NodeRef) -> Diagnostic {
 
 #[cfg(test)]
 mod tests {
-    use super::{Write, WriteSet, spell};
+    use super::{Write, WriteSet, spell, spell_over};
     use crate::{
         doc::{
             Doc, Format,
@@ -1562,6 +1583,40 @@ mod tests {
         assert_eq!(
             spelled(&values, Format::Ron),
             ["r#drop-shadow(1)", "1", "\"drop shadow\""]
+        );
+    }
+
+    /// A text that fits no char and no range goes in as a string there, and a value of
+    /// another kind keeps the form it has on its own.
+    #[test]
+    fn a_value_takes_the_form_of_the_ron_value_it_goes_over() {
+        let doc = ron::read("t.ron", Arc::from(r#"['b', b"x", 1..2, "s", 3, (1, 2)]"#));
+        let over = |value: Value| -> Vec<String> {
+            let places = root_elements(&doc);
+            places
+                .iter()
+                .filter_map(Value::origin)
+                .map(|node| spell_over(&value, node))
+                .collect()
+        };
+        let pair = Value::List(Arc::from([Value::Int(8), Value::Int(24)]));
+
+        assert_eq!(
+            [over(text("c")), over(text("5..6")), over(pair)],
+            [
+                [r#"'c'"#, r#"b"c""#, r#""c""#, r#""c""#, r#""c""#, r#""c""#],
+                [
+                    r#""5..6""#,
+                    r#"b"5..6""#,
+                    "5..6",
+                    r#""5..6""#,
+                    r#""5..6""#,
+                    r#""5..6""#
+                ],
+                [
+                    "[8, 24]", "[8, 24]", "[8, 24]", "[8, 24]", "[8, 24]", "(8, 24)"
+                ],
+            ]
         );
     }
 

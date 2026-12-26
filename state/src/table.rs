@@ -66,14 +66,14 @@ use stoat_kit::{
     chip::{self, Chip, ChipKind, Layout, TestedPath},
     diag::{Code, Diagnostic, Severity},
     doc::{
-        Doc, DocError, Format, NodeId, NodeRef,
+        Doc, DocError, Form, Format, NodeId, NodeRef,
         csv::{self, CsvOptions},
         json::{self, Dialect},
         ron,
     },
     edit::{self, TextEdit},
     export::FileOutput,
-    mutate::WriteSet,
+    mutate::{self, WriteSet},
     plan::{self, IntoMode, Op, Plan},
     run::{self, Event, NoteKind as RunNoteKind, PendingInto, RunOptions, Summary},
     shape::{self, Column, TreeRoot, TreeRow},
@@ -83,8 +83,9 @@ use stoat_kit::{
         stream::{StreamFormat, StreamRelation},
     },
     span::Span,
+    style,
     syntax::{ast::StepKind, parser},
-    value::{Kind, Value},
+    value::{Kind, Scalar, Value},
 };
 use stoat_language::Language;
 use stoat_scheduler::{Executor, Task};
@@ -1124,8 +1125,18 @@ pub enum TableFocus {
     Catalog,
 }
 
-/// A one-line editor open over a grid cell of an editable CSV or TSV table,
-/// which holds the cell's value while the reader types a new one.
+/// What a cell editor over a grid cell opens on, as
+/// [`TableState::editable_cell`] answers it.
+#[derive(Clone, Debug)]
+pub struct CellTarget {
+    /// The cell's value in the source's document.
+    pub node: NodeRef,
+    /// The text the editor starts from.
+    pub seed: String,
+}
+
+/// A one-line editor open over a grid cell of an editable table, which holds
+/// the cell's value while the reader types a new one.
 #[derive(Clone, Debug)]
 pub struct CellEdit {
     /// The editor and the scratch buffer the value is typed into, which the
@@ -1135,12 +1146,15 @@ pub struct CellEdit {
     pub row: usize,
     /// The cell's column in [`TableState::result`].
     pub column: usize,
-    /// The bytes of the source's text that the cell's field takes, its quotes
-    /// included, which a write replaces.
-    pub span: Range<usize>,
+    /// The cell's value in the source's document, whose bytes a write replaces,
+    /// its quotes included.
+    pub node: NodeRef,
+    /// The text the editor opened on, which a commit of the same text leaves in
+    /// the file as it is spelled.
+    pub seed: String,
     /// The source buffer's version the editor opened on.
     ///
-    /// A write needs the text the span was read from, so a buffer that moved
+    /// A write needs the text the node was read from, so a buffer that moved
     /// past this version refuses it.
     pub version: u64,
 }
@@ -1151,8 +1165,11 @@ pub struct CellEdit {
 pub enum CellRefusal {
     /// The source's buffer must not write back to its file.
     ReadOnly(ReadOnly),
-    /// The source is JSON, NDJSON, RON, or YAML, in this format, whose values
-    /// a cell edit does not write.
+    /// The source is JSON, NDJSON, RON, or YAML, in this format, and shows in a
+    /// table view, which takes no edit of such a file.
+    ///
+    /// The rows that a hosted `flatten` shows in place of the file's text do
+    /// take one.
     Structured(SourceFormat),
     /// The rows came from a `distinct`, a `group`, an `aggregate`, or a `join`,
     /// so a cell maps to no one field of the source.
@@ -1160,8 +1177,8 @@ pub enum CellRefusal {
     /// The rows were read from an older version of the source than its buffer
     /// holds, so a cell's bytes may have moved.
     Stale,
-    /// The cursor stands on no cell that a field of the source holds, as a
-    /// value a query computed, or a grid with no rows.
+    /// The cursor stands on no cell that a line of text can write, as a value a
+    /// query computed, a list of a JSON file, or a grid with no rows.
     NoCell,
     /// The source is a relation of a DuckDB database, which a cell edit does
     /// not write.
@@ -2636,8 +2653,11 @@ impl TableState {
     /// Whether the table's cells can take an edit, as far as the table as a
     /// whole decides it.
     ///
-    /// It holds for a raw CSV or TSV whose buffer writes back to its file, and
-    /// never for a database's relation.
+    /// It holds for a file whose buffer writes back to it and whose rows each
+    /// stand for a record of it. A CSV or TSV file takes edits in its table
+    /// view, and a JSON, NDJSON, RON, or YAML file in the rows that a hosted
+    /// `flatten` shows in place of its text. A database's relation takes none.
+    ///
     /// Whether the rows are current and the cursor stands on a field is left
     /// to [`Self::editable_cell`], which a paint that reads this would
     /// otherwise see flip on every run.
@@ -2645,18 +2665,22 @@ impl TableState {
         self.standing_refusal(buffers).is_none()
     }
 
-    /// The bytes of the source's text that the field under the cursor takes,
-    /// and the value a cell editor over it starts from, or why the cell takes
-    /// no edit.
+    /// The value of the source under the cursor and the text a cell editor over
+    /// it starts from, or why the cell takes no edit.
     ///
     /// The cell takes one only when [`Self::editable`] holds, the rows were
     /// read from the text the buffer holds now, and the cursor's row and its
-    /// cell each come from a record and a field of that text. The value reads
-    /// a quoted field as its content, with no quotes.
-    pub fn editable_cell(
-        &self,
-        buffers: &BufferRegistry,
-    ) -> Result<(Range<usize>, String), CellRefusal> {
+    /// cell each come from a record and a field of that text.
+    ///
+    /// The text reads a quoted field or string as its content, with no quotes.
+    /// Any other value of a JSON, NDJSON, RON, or YAML file reads as the file
+    /// spells it, and a YAML null with no text of its own as nothing.
+    ///
+    /// Of the values of such a file, a list, a record, and a tagged value take no
+    /// edit. Neither does a value that a YAML alias or merge key brought in, whose
+    /// text stands at its anchor, nor one that [`style::replace_value`] finds no
+    /// place for.
+    pub fn editable_cell(&self, buffers: &BufferRegistry) -> Result<CellTarget, CellRefusal> {
         if let Some(refusal) = self.standing_refusal(buffers) {
             return Err(refusal);
         }
@@ -2690,20 +2714,16 @@ impl TableState {
             .origin()
             .filter(|&node| read_here(node))
             .ok_or(CellRefusal::NoCell)?;
-        Ok((node.span(), csv::content(node.text()).into_owned()))
-    }
-
-    /// The byte between the cells of the document the table last read, or
-    /// `None` before the first read and for a document of nested records.
-    ///
-    /// A CSV file's is the one its lines agree on, so a cell's write quotes
-    /// for the byte the file splits its cells by.
-    pub fn delimiter(&self) -> Option<u8> {
-        let (_, doc) = self.doc.as_ref()?;
-        match doc.format() {
-            Format::Delimited(delimiter) => Some(delimiter),
-            Format::Json(_) | Format::Ron | Format::Yaml => None,
-        }
+        let seed = match doc.format() {
+            Format::Delimited(_) => csv::content(node.text()).into_owned(),
+            Format::Json(_) | Format::Ron | Format::Yaml => {
+                value_seed(node).ok_or(CellRefusal::NoCell)?
+            },
+        };
+        Ok(CellTarget {
+            node: node.clone(),
+            seed,
+        })
     }
 
     /// Why the table as a whole takes no cell edit, or `None` when it takes
@@ -2715,7 +2735,7 @@ impl TableState {
         if self.frame != FrameKind::Raw {
             return Some(CellRefusal::QueryResult);
         }
-        if format.structured() {
+        if format.structured() && !self.covers_text() {
             return Some(CellRefusal::Structured(format));
         }
         buffers.read_only(buffer).map(CellRefusal::ReadOnly)
@@ -3098,15 +3118,21 @@ impl TableState {
     /// A hosted table opens on the tree, which the file's text stands for, so the
     /// rows that show in place of that text are a grid whatever [`Self::layout`]
     /// holds.
+    fn shown_layout(&self) -> TableLayout {
+        match self.covers_text() {
+            true => TableLayout::Grid,
+            false => self.layout,
+        }
+    }
+
+    /// Whether the rows show in place of the text that the table's query is
+    /// hosted over.
     ///
     /// A table that takes its pane back stays [`Self::flattened`] until the next
     /// [`hosted::sync`]. Its seek lands before that, in the layout the pane
     /// shows, so only a parked table reads the flag.
-    fn shown_layout(&self) -> TableLayout {
-        match self.parked && self.flattened {
-            true => TableLayout::Grid,
-            false => self.layout,
-        }
+    fn covers_text(&self) -> bool {
+        self.parked && self.flattened
     }
 
     /// How the table shows its result, which its select chips count by.
@@ -3725,8 +3751,10 @@ impl TableState {
     ///
     /// The grid's cursor goes to the cell of the byte's record and field, and
     /// over a structured source to the cell of the deepest value at the byte,
-    /// as [`Self::land_cell`] finds it. The tree's goes to the row of that
-    /// value, which [`Self::reveal`] opens the way to.
+    /// as [`Self::land_cell`] finds it. The rows of a `flatten` in place of the
+    /// file's text can share a record, so there [`Self::land_origin`] finds the
+    /// cell. The tree's cursor goes to the row of that value, which
+    /// [`Self::reveal`] opens the way to.
     ///
     /// The rows that show in place of the file's text follow a jump into it. A step
     /// to a change stops at the start of a line there, so the byte counts to the
@@ -3758,10 +3786,10 @@ impl TableState {
         else {
             return false;
         };
-        if self.parked && self.flattened {
-            return self.land_cell(&doc, value_ahead(&doc, offset));
+        if self.covers_text() {
+            return self.land_origin(&doc, value_ahead(&doc, offset));
         }
-        if self.shown_layout() == TableLayout::Tree {
+        if self.layout == TableLayout::Tree {
             return self.reveal_byte(&doc, offset);
         }
         if !matches!(doc.format(), Format::Delimited(_)) {
@@ -3898,15 +3926,74 @@ impl TableState {
         true
     }
 
+    /// Put the grid's cursor on the cell that holds the deepest value at byte
+    /// `offset` of `doc`, a structured source's document, answering whether a row
+    /// took it.
+    ///
+    /// A `flatten` repeats a record for each of its items, so a value of the record
+    /// stands in a cell of several rows. The cursor stays where it is when its own
+    /// cell holds the value as closely as any other, and else goes to the first such
+    /// cell, row by row.
+    ///
+    /// No cell holds a value that the query leaves out, nor the line that only opens
+    /// or closes a record. The cursor then keeps its column and goes to the first row
+    /// of the item that the byte stands in, or of the record outside the items. An
+    /// item that the query drops has no row, so the cursor stays where it is, as after
+    /// a write over a value that the query filters by.
+    fn land_origin(&mut self, doc: &Arc<Doc>, offset: usize) -> bool {
+        let Some((record, _)) = doc.cell_at(offset) else {
+            return false;
+        };
+        let chain: Vec<NodeId> = iter::successors(Some(doc.node_at(offset)), NodeRef::parent)
+            .map(|node| node.id())
+            .collect();
+        let depth = |node: &NodeRef| {
+            let here = Arc::ptr_eq(node.doc(), doc);
+            chain.iter().position(|&id| here && id == node.id())
+        };
+        let of_another_item = |row: &Row| {
+            row.elements.iter().any(|item| {
+                let list = item.node.parent().and_then(|list| depth(&list));
+                list.is_some_and(|at| at > 0) && depth(&item.node).is_none()
+            })
+        };
+
+        let (rows, columns) = (&self.result.rows, &self.result.columns);
+        let shows = |&row: &usize| {
+            rows.get(row)
+                .is_some_and(|row| came_from(row, doc, record) && !of_another_item(row))
+        };
+        let held = |(row, column): (usize, usize)| {
+            let value = shape::cell(rows.get(row)?, columns.get(column)?)?;
+            Some((depth(value.origin()?)?, (row, column)))
+        };
+
+        let cells = (0..rows.len())
+            .filter(shows)
+            .flat_map(|row| (0..columns.len()).map(move |column| (row, column)));
+        let nearest = iter::once(self.cursor)
+            .filter(|(row, _)| shows(row))
+            .chain(cells)
+            .filter_map(held)
+            .min_by_key(|&(depth, _)| depth);
+
+        let landed = match nearest {
+            Some((_, (row, column))) => Some((row, Some(column))),
+            None => (0..rows.len()).find(shows).map(|row| (row, None)),
+        };
+        let Some((row, column)) = landed else {
+            return false;
+        };
+        self.cursor_to(Some(row), column);
+        true
+    }
+
     /// The result row read from record `record` of `doc`, the source's
     /// document, or `None` when no row holds it, as when a query filters it
     /// out.
     fn record_row(&self, doc: &Arc<Doc>, record: usize) -> Option<usize> {
-        self.result.rows.iter().position(|row| {
-            row.origin.as_ref().is_some_and(|origin| {
-                Arc::ptr_eq(origin.doc(), doc) && origin.position() as usize == record
-            })
-        })
+        let rows = &self.result.rows;
+        rows.iter().position(|row| came_from(row, doc, record))
     }
 
     /// The offset in the source's text of the cell under the grid's cursor, or
@@ -5328,6 +5415,13 @@ pub(crate) fn fit_axis(cursor: usize, first: usize, count: usize, shown: u16) ->
     first.max((cursor + 1).saturating_sub(usize::from(shown).max(1)))
 }
 
+/// Whether `row` came from record `record` of `doc`.
+fn came_from(row: &Row, doc: &Arc<Doc>, record: usize) -> bool {
+    row.origin.as_ref().is_some_and(|origin| {
+        Arc::ptr_eq(origin.doc(), doc) && origin.position() as usize == record
+    })
+}
+
 /// The ends of the steps of tree path `path`, in order, the last at the end
 /// of the path.
 ///
@@ -5928,6 +6022,72 @@ pub fn capabilities(editable: bool) -> [(&'static str, bool); 5] {
     ]
 }
 
+/// The text that a commit of `typed` in a cell editor over `node`, a value of a
+/// JSON, NDJSON, RON, or YAML file, writes in the value's place.
+///
+/// Over a string the text spells a string whatever `typed` reads as, so `9` in
+/// place of `lamp` is `"9"`. Over any other value `typed` goes in as it stands,
+/// blanks at its ends aside, where the file's format reads all of it as one value
+/// that is no list, no record, and no tagged value. So a changed digit leaves
+/// `0x1F` in its base and a RON `2u8` with its type.
+///
+/// Text that the format reads as no such value goes in as a string, such as a
+/// word over a number or a number with a comment behind it. A YAML date is such a
+/// word, since the core schema reads it as a string. A null and a quoted string can
+/// be typed as JSON spells them in each format, so `null` over a number of a RON
+/// file is `None`.
+///
+/// `yaml` is the editor's YAML grammar. Without it a YAML file takes only what
+/// JSON reads as a value, and any other text as a string.
+pub fn spelled(typed: &str, node: &NodeRef, yaml: Option<&Language>) -> String {
+    let string = || mutate::spell_over(&Value::Str(typed.into()), node);
+    let text: Arc<str> = typed.trim().into();
+    if node.kind() == Kind::String || text.is_empty() {
+        return string();
+    }
+
+    let whole = |doc: &Arc<Doc>| {
+        let root = doc.root();
+        doc.problems().is_empty() && root.scalar().is_some() && root.span() == (0..text.len())
+    };
+    // YAML reads a plain word as a string, which `set` writes in quotes, and an alias,
+    // an anchor, or a tag with no value behind it as a null.
+    let word = |doc: &Arc<Doc>| {
+        let plain = doc.root().kind() == Kind::String && !text.starts_with(['"', '\'']);
+        doc.format() == Format::Yaml && (plain || text.starts_with(['*', '&', '!']))
+    };
+    let format = node.doc().format();
+    let read = read_values("cell", Arc::clone(&text), format, yaml);
+    if read.is_some_and(|doc| whole(&doc) && !word(&doc)) {
+        return text.to_string();
+    }
+
+    let read = json::read("cell", Arc::clone(&text), Dialect::Json);
+    match whole(&read) {
+        true => mutate::spell_over(&Value::Node(read.root()), node),
+        false => string(),
+    }
+}
+
+/// The text that a cell editor over `node`, a value of a JSON, NDJSON, RON, or
+/// YAML file, starts from, or `None` for a value that takes no edit, as
+/// [`TableState::editable_cell`] tells them.
+fn value_seed(node: &NodeRef) -> Option<String> {
+    let scalar = node.scalar()?;
+    // The `<<` of a merge key reads as a null whose text is its alias.
+    if node.aliased() || node.form() == Form::Merge {
+        return None;
+    }
+    style::replace_value(node, "")?;
+
+    Some(match scalar {
+        Scalar::Str(content) => content.to_string(),
+        // The text of a YAML null can be an anchor or a tag alone.
+        Scalar::Null if node.text().starts_with(['&', '!']) => String::new(),
+        _ => node.text().to_string(),
+    })
+}
+
 /// Put a table over `source` into `ws`, with its query in an editor over a
 /// scratch buffer of its own, and answer its id.
 ///
@@ -6119,10 +6279,11 @@ pub fn unpick(ws: &mut Workspace, id: TableId) {
 }
 
 /// Run `open`, an open of a file in pane `pane` that another program asked for,
-/// and leave the keys with the query hosted there while it has them.
+/// and leave the keys with the query hosted there, or with the editor over a cell
+/// of its rows, while one of them has them.
 ///
-/// The reader can be typing into that query. An open gives the keys to the text
-/// of the file, where the letters typed next would run as commands.
+/// The reader can be typing there. An open gives the keys to the text of the file,
+/// where the letters typed next would run as commands.
 pub fn keep_query<T>(stoat: &mut Stoat, pane: PaneId, open: impl FnOnce(&mut Stoat) -> T) -> T {
     let ws = stoat.active_workspace_mut();
     let table = match ws.panes.pane(pane).view {
@@ -6131,7 +6292,12 @@ pub fn keep_query<T>(stoat: &mut Stoat, pane: PaneId, open: impl FnOnce(&mut Sto
     };
     let held = table
         .map(|id| (id, ws.tables[id].focus))
-        .filter(|(_, focus)| matches!(focus, TableFocus::Query | TableFocus::Menu));
+        .filter(|(_, focus)| {
+            matches!(
+                focus,
+                TableFocus::Query | TableFocus::Menu | TableFocus::Cell
+            )
+        });
     if let Some((id, _)) = held {
         ws.tables[id].focus = TableFocus::Grid;
     }
@@ -6154,14 +6320,16 @@ pub fn keep_query<T>(stoat: &mut Stoat, pane: PaneId, open: impl FnOnce(&mut Sto
 ///
 /// A table that a `flatten` shows in place of the text lends them with its mode,
 /// until [`follow_jumps`] takes both back. The text's cursor starts on the cell
-/// of that table's cursor.
+/// of that table's cursor. An editor open over a cell of the table closes with
+/// nothing written.
 pub fn enter_text(ws: &mut Workspace, pane: PaneId) {
     let View::Editor(editor) = ws.panes.pane(pane).view else {
         return;
     };
     let typed = ws.pane_editor(editor);
+    let lent = flattened_over(ws, editor);
 
-    if let Some(id) = flattened_over(ws, editor)
+    if let Some(id) = lent
         && let Some(text) = ws.editors.get_mut(editor)
     {
         let table = &mut ws.tables[id];
@@ -6173,6 +6341,15 @@ pub fn enter_text(ws: &mut Workspace, pane: PaneId) {
         typed.and_then(|typed| ws.editors.get_disjoint_mut([typed, editor]))
     {
         text.carry_pinned_chord(typed);
+    }
+
+    if let Some(table) = lent.map(|id| &mut ws.tables[id])
+        && table.focus == TableFocus::Cell
+    {
+        table.focus = TableFocus::Grid;
+        if let Some(edit) = table.cell_edit.take() {
+            edit.input.dispose(ws);
+        }
     }
     leave_query(ws, pane);
 }
@@ -6426,6 +6603,27 @@ pub fn read_doc(
     }
 }
 
+/// Reads `text`, a value or a list of values that a file of `format` can hold, as a
+/// document named `name`.
+///
+/// A line of an NDJSON file is JSON, so its values read as that. A cell of a
+/// delimited file reads as no document, and neither does a YAML text while `yaml`,
+/// the editor's YAML grammar, is `None`.
+fn read_values(
+    name: &str,
+    text: Arc<str>,
+    format: Format,
+    yaml: Option<&Language>,
+) -> Option<Arc<Doc>> {
+    Some(match format {
+        Format::Json(Dialect::Ndjson) => json::read(name, text, Dialect::Json),
+        Format::Json(dialect) => json::read(name, text, dialect),
+        Format::Ron => ron::read(name, text),
+        Format::Yaml => data_yaml::read(name, text, yaml?),
+        Format::Delimited(_) => return None,
+    })
+}
+
 /// The grammar that a stream over `text`, a file of `format`, reads by, or
 /// `None` for RON and YAML, which read only whole.
 ///
@@ -6641,9 +6839,9 @@ mod tests {
         TableLayout, TableMsg, TablePoint, TableSource, TableState, TableStatus, capabilities,
         catalog::{self, Catalog, JoinCount},
         column_widths, count_text, frame_label, head_height, header_marks, may_need_whole, publish,
-        query_label, read_doc, regions,
+        query_label, read_doc, read_values, regions,
         relation::RelationRef,
-        sink_hint, span_in, splits, status, type_tag,
+        sink_hint, span_in, spelled, splits, status, type_tag, value_seed,
     };
     use crate::{
         alloc_trim,
@@ -6676,7 +6874,7 @@ mod tests {
         chip::{self, Layout},
         diag::{Code, Diagnostic},
         doc::{
-            Doc,
+            Doc, Format, NodeRef,
             json::{self, Dialect},
         },
         edit::TextEdit,
@@ -6690,7 +6888,7 @@ mod tests {
         syntax::parser,
         value::{Record, Value},
     };
-    use stoat_language::LanguageRegistry;
+    use stoat_language::{Language, LanguageRegistry};
     use stoat_scheduler::{Task, TestScheduler};
     use stoat_text::Rope;
     use tokio::sync::{
@@ -8962,6 +9160,145 @@ mod tests {
         assert_eq!(
             [capabilities(false), capabilities(true)],
             [strip(false), strip(true)],
+        );
+    }
+
+    /// The YAML grammar and the values of `list`, a list in `format`.
+    fn listed(format: Format, list: &str) -> (Option<Arc<Language>>, Vec<NodeRef>) {
+        let yaml = data_yaml::grammar(&LanguageRegistry::deferred());
+        let doc = read_values("cell", list.into(), format, yaml.as_deref()).expect("a list");
+        (yaml, doc.root().children())
+    }
+
+    /// Checks what [`spelled`] gives over the values of `list`, a list in `format`. Each
+    /// of `cases` holds the place of a value there, a typed text, and what goes into the
+    /// file for it.
+    fn assert_spelled<const N: usize>(format: Format, list: &str, cases: [(usize, &str, &str); N]) {
+        let (yaml, values) = listed(format, list);
+        let spell = |at: usize, typed: &str| spelled(typed, &values[at], yaml.as_deref());
+        assert_eq!(
+            cases.map(|(at, typed, _)| (typed, spell(at, typed))),
+            cases.map(|(_, typed, text)| (typed, text.to_string())),
+        );
+    }
+
+    /// Over a string a text is one whatever it reads as. Over a number a scalar of
+    /// JSON goes in as typed, and any other text as a string.
+    #[test]
+    fn a_typed_cell_is_spelled_by_its_kind() {
+        let (string, number) = (0, 1);
+        assert_spelled(
+            Format::Json(Dialect::Json),
+            "[\"mug\", 2]",
+            [
+                (string, "lamp", "\"lamp\""),
+                (string, "9", "\"9\""),
+                (string, " 9 ", "\" 9 \""),
+                (number, "9", "9"),
+                (number, "null", "null"),
+                (number, "lamp", "\"lamp\""),
+                (string, "say \"hi\"", "\"say \\\"hi\\\"\""),
+                (number, "+5", "\"+5\""),
+                (number, "9 // x", "\"9 // x\""),
+                (number, "'lamp'", "\"'lamp'\""),
+                (number, " \"lamp\" ", "\"lamp\""),
+                (number, "[9]", "\"[9]\""),
+                (number, "", "\"\""),
+            ],
+        );
+    }
+
+    /// A text that the file's format reads as a value goes in as typed, and one that
+    /// JSON alone does as the format spells it. A plain word is a string in YAML too,
+    /// so it goes in quotes there as in the other formats.
+    #[test]
+    fn a_typed_value_is_read_in_the_format_of_its_file() {
+        assert_spelled(
+            Format::Json(Dialect::Json5),
+            "['mug', 2]",
+            [
+                (1, "+6", "+6"),
+                (1, "0x1F", "0x1F"),
+                (1, "'lamp'", "'lamp'"),
+                (1, "lamp", "\"lamp\""),
+            ],
+        );
+        assert_spelled(
+            Format::Ron,
+            "['b', 2u8]",
+            [
+                (0, "c", "'c'"),
+                (0, "cc", "\"cc\""),
+                (1, "3u8", "3u8"),
+                (1, "null", "None"),
+                (1, "Up", "\"Up\""),
+                (1, "Some(3)", "\"Some(3)\""),
+            ],
+        );
+        assert_spelled(
+            Format::Yaml,
+            "[mug, 7]",
+            [
+                (0, "yes", "\"yes\""),
+                (1, "0x2F", "0x2F"),
+                (1, "~", "~"),
+                (1, "'lamp'", "'lamp'"),
+                (1, "lamp, mug", "\"lamp, mug\""),
+                (1, "2026-11-01", "\"2026-11-01\""),
+                (1, "9 # x", "\"9 # x\""),
+                (1, "*a", "\"*a\""),
+                (1, "&a", "\"&a\""),
+                (1, "!t", "\"!t\""),
+                (1, "", "\"\""),
+            ],
+        );
+    }
+
+    /// Checks the text that a cell editor starts from over each value of a list in
+    /// `format`, which `cases` holds beside the value's text.
+    fn assert_seeds<const N: usize>(format: Format, cases: [(&str, Option<&str>); N]) {
+        let list = format!("[{}]", cases.map(|(text, _)| text).join(", "));
+        let (_, values) = listed(format, &list);
+        let seeds: Vec<Option<String>> = values.iter().map(value_seed).collect();
+        assert_eq!(seeds, cases.map(|(_, seed)| seed.map(str::to_string)));
+    }
+
+    /// The editor over a string starts from its content, and over any other scalar from
+    /// its text, which leaves out a YAML anchor or tag. A list, a record, a tagged value
+    /// of a RON file, and what a YAML alias stands for take no edit.
+    #[test]
+    fn a_cell_editor_starts_from_the_values_text() {
+        assert_seeds(
+            Format::Json(Dialect::Json5),
+            [
+                ("'it\\'s'", Some("it's")),
+                ("0x1F", Some("0x1F")),
+                ("[1]", None),
+                ("{a: 1}", None),
+            ],
+        );
+        assert_seeds(
+            Format::Ron,
+            [
+                ("'b'", Some("b")),
+                ("2u8", Some("2u8")),
+                ("None", Some("None")),
+                ("Some(3)", None),
+                ("Up", None),
+                ("(1, 2)", None),
+            ],
+        );
+        assert_seeds(
+            Format::Yaml,
+            [
+                ("&a 'x y'", Some("x y")),
+                ("&b 0x1F", Some("0x1F")),
+                ("!t 3", Some("3")),
+                ("~", Some("~")),
+                ("&c", Some("")),
+                ("*a", None),
+                ("{a: 1}", None),
+            ],
         );
     }
 

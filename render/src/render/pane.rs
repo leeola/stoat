@@ -250,7 +250,9 @@ pub(crate) fn render_pane(
                 };
                 let table = &mut tables[id];
                 let editable = query_head::writable(table, buffers);
-                flatten_table::paint(table, is_focused, editable, under, frame, buf, scene);
+                flatten_table::paint(
+                    table, is_focused, editable, under, editors, frame, buf, scene,
+                );
             } else if let Some(editor) = editors.get_mut(*editor_id) {
                 let diagnostic_info = buffers
                     .path_for(editor.buffer_id)

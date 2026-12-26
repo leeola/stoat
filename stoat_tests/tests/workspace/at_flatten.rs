@@ -5,9 +5,9 @@ use crate::{
     agent_goto::goto,
     agent_ipc::open_with_no_terminal,
     table::{
-        after_keys, buffer_text, click, drawn_at, focused_table, hold_a_run, hosted_over,
-        hosted_table, left_as, on_disk, predicate, rerun, reshaped_over, shows_ranges, text_rows,
-        turn_and_rest, write_query,
+        after_keys, buffer_text, buffer_version, cell_edit, click, drawn_at, focused_table,
+        hold_a_run, hosted_over, hosted_table, left_as, on_disk, predicate, rerun, reshaped_over,
+        retype_cell, shows_ranges, text_rows, turn_and_rest, write_query,
     },
 };
 use crossterm::event::MouseEventKind;
@@ -31,9 +31,9 @@ use stoat::{
     test_harness::TestHarness,
     window::MAIN_WINDOW,
 };
-use stoat_action::{SaveBuffer, SplitRight, ValueMenuOpen};
+use stoat_action::{Quit, SaveBuffer, SplitRight, ValueMenuOpen};
 use stoat_config::MinimapMode;
-use stoat_kit::chip::ChipKind;
+use stoat_kit::{chip::ChipKind, shape};
 use stoat_scheduler::Task;
 use stoatty_protocol::window_ipc::WindowIpcEvent;
 use tokio::sync::{mpsc, oneshot};
@@ -279,15 +279,47 @@ fn the_cursor_of_a_flatten_table_steps_by_cells() {
 }
 
 /// A seek lands on the cell of its value, in the first row of the value's record,
-/// although a hosted table opens on the tree.
+/// although a hosted table opens on the tree. A cell that holds the value alone goes
+/// before one that holds the list around it.
 #[test]
 fn a_seek_lands_on_a_cell_of_the_flatten_table() {
-    let (mut h, editor, _) = reshaped_over(ITEMS_JSON, "flatten items");
-    let id = table::hosted(h.stoat.active_workspace(), editor).expect("a hosted table");
-    h.stoat.active_workspace_mut().tables[id].seek = ITEMS_JSON.find("silver");
-    h.settle();
+    let around = "flatten items\nselect {order_id, all = @parent.items, sku = items.sku}";
+    let landed = [("flatten items", "silver"), (around, "mat")]
+        .map(|(query, value)| sought(ITEMS_JSON, query, (0, 0), value));
 
-    assert_eq!(hosted_table(&h, editor).cursor, (3, 1));
+    assert_eq!(landed, [(3, 1), (3, 2)]);
+}
+
+/// Where the cursor of the table that `query` shows over `file` goes from `start`
+/// when it seeks the first `needle` of the file.
+fn sought(file: &str, query: &str, start: (usize, usize), needle: &str) -> (usize, usize) {
+    let (mut h, editor, _) = reshaped_over(file, query);
+    let id = table::hosted(h.stoat.active_workspace(), editor).expect("a hosted table");
+    let table = &mut h.stoat.active_workspace_mut().tables[id];
+    table.cursor_to(Some(start.0), Some(start.1));
+    table.seek = file.find(needle);
+    h.settle();
+    hosted_table(&h, editor).cursor
+}
+
+/// A value that no cell holds takes the cursor to the row of its item, and one outside
+/// the items to the first row of its order. A list around the value counts only in the
+/// row of the value's own item.
+#[test]
+fn a_seek_to_a_hidden_value_lands_on_the_row_of_its_item() {
+    let file = "[{\"id\": 1, \"items\": [{\"sku\": \"mug\", \"qty\": 2}]},\n{\"id\": 5, \"tags\": \
+                [\"new\"], \"items\": [{\"sku\": \"mat\", \"qty\": 3}, {\"sku\": \"lamp\", \"qty\": 4}]}]";
+    let twice = "flatten items\nselect {sku = items.sku, twice = items.qty * 2}";
+    let around = "flatten items\nselect {all = @parent.items, sku = items.sku}";
+
+    assert_eq!(
+        [
+            sought(file, twice, (0, 1), "4"),
+            sought(file, twice, (0, 1), "new"),
+            sought(file, around, (1, 0), "4"),
+        ],
+        [(2, 1), (1, 1), (2, 0)],
+    );
 }
 
 /// Opens the file that the pane shows again and jumps to the third order's tier
@@ -491,6 +523,29 @@ fn a_pinned_chord_ends_on_the_flatten_table() {
     );
 }
 
+/// The editor over a cell closes with nothing written as a jump takes the keys, so a
+/// key right behind the jump meets the table.
+#[test]
+fn a_jump_into_the_file_closes_the_cell_editor() {
+    let (mut h, _, buffer) = on_the_table(ITEMS_JSON, "flatten items");
+    h.type_keys("l l l Enter");
+    h.type_text("4");
+    let closed = cell_edit(&h).input.clone();
+    jump_to_tier(&mut h);
+    h.type_keys("Enter");
+
+    let ws = h.stoat.active_workspace();
+    let edit = cell_edit(&h);
+    assert_eq!(
+        (
+            (edit.row, edit.column, edit.input.text(ws)),
+            ws.editors.contains_key(closed.editor_id),
+            buffer_text(&h, buffer),
+        ),
+        ((3, 1, "silver".to_string()), false, ITEMS_JSON.to_string()),
+    );
+}
+
 /// An agent can send a goto and an action within one turn of the event loop.
 #[test]
 fn an_act_right_behind_a_goto_starts_on_its_cell() {
@@ -538,6 +593,22 @@ fn an_agents_goto_and_open_leave_the_query_its_keys() {
             keeps(start, (3, 1), "flatten items0"),
         ],
     );
+}
+
+/// The reader can be typing into a cell too. The table's cursor goes to the place, and
+/// the text still goes into the cell that the editor stands over.
+#[test]
+fn an_agents_goto_and_open_leave_the_cell_editor_its_keys() {
+    let (mut h, editor, buffer) = on_the_table(ITEMS_JSON, "flatten items");
+    h.type_keys("l l l Enter");
+    goto(&mut h, Path::new(ORDERS), "11:46-11:53");
+    open_with_no_terminal(&mut h, vec![ORDERS.into()], false);
+    h.type_text("4");
+    let cursor = hosted_table(&h, editor).cursor;
+    h.type_keys("Enter");
+
+    let written = ITEMS_JSON.replacen("\"qty\": 2", "\"qty\": 24", 1);
+    assert_eq!((cursor, buffer_text(&h, buffer)), ((3, 1), written));
 }
 
 /// The tree that a cycle of the views opens over the table holds the rows of the
@@ -962,5 +1033,301 @@ fn the_value_menu_refuses_the_flatten_table() {
             h.stoat.pending_message.as_deref()
         ),
         (TableFocus::Grid, Some("value menu reads the file's text")),
+    );
+}
+
+/// The texts of the column `column` of the table hosted behind `editor`'s text.
+fn column_texts(h: &TestHarness, editor: EditorId, column: usize) -> Vec<String> {
+    let result = &hosted_table(h, editor).result;
+    let text = |row| shape::cell(row, &result.columns[column]).map(|cell| cell.to_string());
+    result.rows.iter().filter_map(text).collect()
+}
+
+/// The editor over a cell writes into the item of the cell's row, and one `u` takes
+/// the write back.
+#[test]
+fn a_cell_writes_its_items_value() {
+    let (mut h, editor, buffer) = on_the_table(ITEMS_JSON, FLAT);
+    retype_cell(&mut h, "j l l l", "7");
+    let written = buffer_text(&h, buffer);
+    rerun(&mut h);
+    let cursor = hosted_table(&h, editor).cursor;
+    h.type_keys("u");
+
+    let seven = ITEMS_JSON.replacen("\"lamp\", \"qty\": 1", "\"lamp\", \"qty\": 7", 1);
+    assert_eq!(
+        (written, cursor, buffer_text(&h, buffer)),
+        (seven, (1, 3), ITEMS_JSON.to_string()),
+    );
+}
+
+/// The rows of an order's items share the order's own values, so a write in one of
+/// them shows in each. The cursor stays on the row that it wrote in.
+#[test]
+fn a_parent_cell_writes_the_shared_value() {
+    let written = [("l", (0, 1)), ("j l", (1, 1))].map(|(keys, cell)| {
+        let (mut h, editor, buffer) = on_the_table(ITEMS_JSON, FLAT);
+        retype_cell(&mut h, keys, "silver");
+        rerun(&mut h);
+        let cursor = hosted_table(&h, editor).cursor;
+        let tiers = column_texts(&h, editor, 1);
+        (buffer_text(&h, buffer), tiers, cursor == cell)
+    });
+
+    let tiers = ["silver", "silver", "gold", "silver", "silver"].map(str::to_string);
+    let silver = ITEMS_JSON.replacen("\"gold\"", "\"silver\"", 1);
+    assert_eq!(
+        written,
+        [(); 2].map(|_| (silver.clone(), tiers.to_vec(), true))
+    );
+}
+
+/// The run over the written text puts the row where the query sorts it, and the
+/// cursor goes there with it. In YAML a value on a line below its key goes up beside
+/// the key, and one that a list element lacks goes in behind a space.
+#[test]
+fn the_cursor_follows_the_written_cell() {
+    let json = "[{\"items\": [{\"qty\": 3}, {\"qty\": 1}, {\"qty\": 2}]}]";
+    let below = "items:\n  - qty: 3\n  - qty:\n      1\n  - qty: 2\n";
+    let followed = [
+        ("orders.json", json, "items.qty"),
+        ("orders.yaml", below, "items.qty"),
+        ("orders.yaml", "items:\n  - 3\n  -\n  - 2\n", "items"),
+    ]
+    .map(|(name, file, sorted_by)| {
+        let query = format!("flatten items\nsort {{-{sorted_by}}}");
+        let (mut h, editor, _) = hosted_over(name, file, &query);
+        rerun(&mut h);
+        h.snapshot();
+        retype_cell(&mut h, "Tab G", "9");
+        rerun(&mut h);
+        (column_texts(&h, editor, 0), hosted_table(&h, editor).cursor)
+    });
+
+    let sorted = ["9", "3", "2"].map(str::to_string).to_vec();
+    assert_eq!(followed, [(); 3].map(|()| (sorted.clone(), (0, 0))));
+}
+
+/// The query can drop the row that a write went into. The cursor then stays in its
+/// place, on the row that follows.
+#[test]
+fn a_write_that_drops_its_row_leaves_the_cursor_in_place() {
+    let (mut h, editor, _) = on_the_table(ITEMS_JSON, "flatten items\nfilter items.qty < 5");
+    retype_cell(&mut h, "j l l l", "9");
+    rerun(&mut h);
+
+    let left = ["mug", "lamp", "mat", "lamp"].map(str::to_string).to_vec();
+    assert_eq!(
+        (column_texts(&h, editor, 2), hosted_table(&h, editor).cursor),
+        (left, (1, 3)),
+    );
+}
+
+/// A commit of the text that the editor opened on leaves the value as the file spells
+/// it, the escapes of a string too. So does a blank typed behind a number.
+#[test]
+fn an_unchanged_cell_writes_nothing() {
+    let file = r#"[{"items": [{"sku": "caf\u00e9\r\nx", "price": 14.0}]}]"#;
+    let left = [("", ""), ("l", ""), ("l", " ")].map(|(keys, typed)| {
+        let (mut h, editor, buffer) = on_the_table(file, "flatten items");
+        let version = buffer_version(&h, buffer);
+        h.type_keys(&format!("{keys} Enter"));
+        let opened = cell_edit(&h).input.text(h.stoat.active_workspace());
+        h.type_text(typed);
+        h.type_keys("Enter");
+        let wrote = buffer_version(&h, buffer) != version;
+        (opened, wrote, hosted_table(&h, editor).focus)
+    });
+
+    let kept = |opened: &str| (opened.to_string(), false, TableFocus::Grid);
+    assert_eq!(left, [kept("caf\u{e9}\nx"), kept("14.0"), kept("14.0")]);
+}
+
+/// What Enter over the cell `cell` of the rows of `query` over the file `name`
+/// leaves, the status and the table's focus.
+fn enter_on(
+    (name, file): (&str, &str),
+    query: &str,
+    cell: (usize, usize),
+) -> (Option<String>, TableFocus) {
+    let (mut h, editor, _) = hosted_over(name, file, query);
+    rerun(&mut h);
+    h.snapshot();
+    h.type_keys("Tab");
+    let id = table::hosted(h.stoat.active_workspace(), editor).expect("a hosted table");
+    h.stoat.active_workspace_mut().tables[id].cursor_to(Some(cell.0), Some(cell.1));
+    h.type_keys("Enter");
+    (
+        h.stoat.pending_message.clone(),
+        hosted_table(&h, editor).focus,
+    )
+}
+
+/// A list has no one text to edit, and neither has a value that a YAML alias or
+/// merge key stands for, whose text stands at its anchor. The alias of a merge key is
+/// no value, and a YAML key that a `?` opens on its line has no place for one.
+#[test]
+fn a_cell_with_no_text_of_its_own_takes_no_edit() {
+    let parts = "flatten items\nselect {order_id, parts = @parent.items}";
+    let yaml = "id: 1\nitems:\n  - &mug {sku: mug, qty: 2}\n  - <<: *mug\n    qty: &one 1\n  - \
+                {sku: cup, qty: *one}\n  - ? sku\n";
+    let in_yaml = |cell| enter_on(("orders.yaml", yaml), "flatten items", cell);
+    let refused = [
+        enter_on(("orders.json", ITEMS_JSON), parts, (0, 1)),
+        in_yaml((1, 1)),
+        in_yaml((1, 3)),
+        in_yaml((2, 2)),
+        in_yaml((3, 1)),
+    ];
+
+    let no_cell = (Some("no cell here".to_string()), TableFocus::Grid);
+    assert_eq!(
+        (refused, in_yaml((0, 1))),
+        ([(); 5].map(|_| no_cell.clone()), (None, TableFocus::Cell)),
+    );
+}
+
+/// A query that shows the text again leaves no cell to edit, so the editor over
+/// one closes.
+#[test]
+fn a_cell_editor_closes_when_the_query_stops_flattening() {
+    let set = "flatten items\nset many:true {items.qty = 9}";
+    let left = ["", "filter order_id > 0", set].map(|query| {
+        let (mut h, editor, buffer) = on_the_table(ITEMS_JSON, "flatten items");
+        h.type_keys("Enter");
+        let input = cell_edit(&h).input.clone();
+        write_query(&h, editor, query);
+        rerun(&mut h);
+        h.settle();
+
+        let table = hosted_table(&h, editor);
+        let ws = h.stoat.active_workspace();
+        (
+            (table.cell_edit.is_none(), table.focus),
+            ws.editors.contains_key(input.editor_id),
+            buffer_text(&h, buffer) == ITEMS_JSON,
+        )
+    });
+
+    assert_eq!(left, [((true, TableFocus::Grid), false, true); 3]);
+}
+
+/// Escape closes the editor and Enter writes it, in insert mode and in the normal
+/// mode that a chord leaves it in.
+#[test]
+fn the_cell_editor_over_a_flatten_ends_on_its_keys() {
+    let ended_by = |keys: &str| {
+        let (mut h, editor, buffer) = on_the_table(ITEMS_JSON, FLAT);
+        h.type_keys("l l l Enter");
+        h.type_text("4");
+        h.type_keys(keys);
+        let table = hosted_table(&h, editor);
+        (
+            buffer_text(&h, buffer),
+            table.focus,
+            table.cell_edit.is_none(),
+            h.stoat.focused_mode().to_string(),
+        )
+    };
+    let ended = |text: String| (text, TableFocus::Grid, true, "normal".to_string());
+
+    let written = ITEMS_JSON.replacen("\"qty\": 2", "\"qty\": 24", 1);
+    assert_eq!(
+        [
+            "Escape",
+            "Enter",
+            "ctrl-a Escape Escape",
+            "ctrl-a Escape Enter"
+        ]
+        .map(ended_by),
+        [
+            ended(ITEMS_JSON.to_string()),
+            ended(written.clone()),
+            ended(ITEMS_JSON.to_string()),
+            ended(written),
+        ],
+    );
+}
+
+/// The cell's place in the file holds only in the text that the editor opened over.
+#[test]
+fn a_changed_file_takes_no_write_from_an_open_cell() {
+    let (mut h, editor, buffer) = on_the_table(ITEMS_JSON, FLAT);
+    h.type_keys("l l l Enter");
+    h.type_text("4");
+    {
+        let ws = h.stoat.active_workspace();
+        let file = ws.buffers.get(buffer).expect("the file");
+        file.write().expect("poisoned").edit(0..0, "\n");
+    }
+    h.type_keys("Enter");
+
+    assert_eq!(
+        (
+            buffer_text(&h, buffer),
+            h.stoat.pending_message.as_deref(),
+            hosted_table(&h, editor).focus,
+        ),
+        (
+            format!("\n{ITEMS_JSON}"),
+            Some("the file changed; run again"),
+            TableFocus::Grid,
+        ),
+    );
+}
+
+/// Each format takes the write in its own spelling, as one undo step. A YAML value
+/// on a line below its key goes up beside the key.
+#[test]
+fn a_cell_of_each_format_writes_its_own_spelling() {
+    let written = |name: &str, file: &str, keys: &str, value: &str| {
+        let (mut h, editor, buffer) = hosted_over(name, file, "flatten items");
+        rerun(&mut h);
+        h.snapshot();
+        retype_cell(&mut h, &format!("Tab {keys}"), value);
+        let written = buffer_text(&h, buffer);
+        rerun(&mut h);
+        let cursor = hosted_table(&h, editor).cursor;
+        h.type_keys("u");
+        (written, cursor, buffer_text(&h, buffer) == file)
+    };
+    let lines = "{\"id\": 1, \"items\": [{\"qty\": 2}]}\n{\"id\": 2, \"items\": [{\"qty\": 3}]}\n";
+    let ron = "(id: 1, items: [(sku: 'm', qty: 2u8)])";
+    let yaml = "id: 1\nitems:\n  - sku: mug\n    qty:\n      2\n";
+
+    assert_eq!(
+        [
+            written("orders.ndjson", lines, "j l", "true"),
+            written("orders.ron", ron, "l", "c"),
+            written("orders.ron", ron, "l l", "null"),
+            written("orders.yaml", yaml, "l", "42"),
+            written("orders.yaml", yaml, "l l", "0x1F"),
+        ],
+        [
+            (lines.replace("3", "true"), (1, 1), true),
+            (ron.replace("'m'", "'c'"), (0, 1), true),
+            (ron.replace("2u8", "None"), (0, 2), true),
+            (yaml.replace("mug", "\"42\""), (0, 1), true),
+            (yaml.replace("\n      2", " 0x1F"), (0, 2), true),
+        ],
+    );
+}
+
+/// A refused quit brings the text it waits for into view. What is typed into a cell
+/// or into the query shows in its own pane already.
+#[test]
+fn a_refused_quit_leaves_the_flatten_table_in_its_pane() {
+    let left = ["Enter", "Tab i"].map(|keys| {
+        let (mut h, editor, buffer) = on_the_table(ITEMS_JSON, "flatten items");
+        h.type_keys(keys);
+        h.type_text("4");
+        let effect = action_handlers::dispatch(&mut h.stoat, &Quit);
+        let shown = h.stoat.focused_file_buffer() == Some(buffer);
+        (effect, shown, hosted_table(&h, editor).focus)
+    });
+
+    assert_eq!(
+        left,
+        [TableFocus::Cell, TableFocus::Query].map(|focus| (UpdateEffect::Redraw, true, focus)),
     );
 }

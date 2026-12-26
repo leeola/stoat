@@ -383,10 +383,11 @@ define_action!(
     ActionKind::TableCellEdit,
     "edit the cell",
     "Open a one-line editor in insert mode over the cell under the focused \
-     table view's cursor, holding the cell's value. A cell of a query result, \
-     of a compressed or read-only file, of a JSON source, or of rows read \
-     before the file's last change takes no edit, and the status line says \
-     why.",
+     table's cursor, holding the cell's value. The rows that a flatten shows \
+     in place of a JSON, NDJSON, RON, or YAML file's text take an edit, and a \
+     table view of such a file takes none. Neither does a cell of a query \
+     result, of a compressed or read-only file, or of rows read before the \
+     file's last change, and the status line says why.",
     ActionPriority::Rare
 );
 
@@ -396,8 +397,8 @@ define_action!(
     "TableCellCancel",
     ActionKind::TableCellCancel,
     "cancel the cell edit",
-    "Close the focused table view's cell editor without writing its value, \
-     and give the grid the keys.",
+    "Close the focused table's cell editor without writing its value, and \
+     give the grid the keys.",
     ActionPriority::Rare
 );
 
@@ -407,10 +408,12 @@ define_action!(
     "TableCellCommit",
     ActionKind::TableCellCommit,
     "write the cell",
-    "Write the focused table view's cell editor's value over the cell's bytes \
-     of the file as one undo step, quoted only when the value needs it, and \
-     give the grid the keys. A file that changed since the editor opened takes \
-     no write, and the status line says so.",
+    "Write the value of the focused table's cell editor over the cell's bytes \
+     of the file as one undo step, and give the grid the keys. A CSV or TSV \
+     field takes quotes only when it needs them. In the other formats a string \
+     stays a string, and any other cell takes a value as the file spells one. \
+     A file that changed since the editor opened takes no write, and the \
+     status line says so.",
     ActionPriority::Rare
 );
 
