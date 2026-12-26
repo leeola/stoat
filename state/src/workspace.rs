@@ -281,6 +281,15 @@ pub struct Workspace {
     /// languages: a buffer search takes a cursor regex, code search takes a
     /// regex or an AST pattern, and neither is worth recalling into the other.
     pub code_search_history: InputHistory,
+    /// The queries that ran over each structured file, for an empty Query
+    /// Editor over the file to recall. Persisted per workspace.
+    ///
+    /// A file goes by its path under [`Self::git_root`], or by its whole path
+    /// outside of it.
+    ///
+    /// See also:
+    /// - [`table::history`] for which queries join.
+    pub query_history: BTreeMap<PathBuf, InputHistory>,
     /// The pattern `n` and `N` repeat, with the direction it was opened in.
     /// Each session keeps its own, so a repeat never searches for a pattern
     /// typed in another session. The state file carries it, so a repeat after a
@@ -684,6 +693,7 @@ impl Workspace {
             palette_history: InputHistory::default(),
             search_history: InputHistory::default(),
             code_search_history: InputHistory::default(),
+            query_history: BTreeMap::new(),
             last_search: None,
             panes,
             tabs: vec![Tab {

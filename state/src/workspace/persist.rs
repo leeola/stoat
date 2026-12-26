@@ -49,6 +49,10 @@ use std::{
 use stoat_scheduler::Executor;
 use stoat_text::{Anchor, Bias, LineEnding, Point};
 
+/// On-disk shape of an [`InputHistory`], its lines oldest first, each with the
+/// time it last ran at in unix seconds.
+type TimedLines = Vec<(String, Option<i64>)>;
+
 /// On-disk shape of [`FocusTarget`], preserving the pre-unit-variant wire format
 /// so older and newer state.ron files stay mutually readable.
 ///
@@ -127,6 +131,11 @@ pub struct WorkspaceStateV1 {
     /// files that predate the field.
     #[serde(default)]
     pub code_search_history: Vec<String>,
+    /// The queries that ran over each structured file, by the key that the file
+    /// has in [`Workspace::query_history`]. Empty on a session file that
+    /// predates the field.
+    #[serde(default)]
+    pub query_history: Vec<(PathBuf, TimedLines)>,
     /// The pattern `n` and `N` repeat, so a repeat after a restart searches for
     /// the same pattern. `None` on legacy files that predate the field.
     #[serde(default)]
@@ -520,6 +529,15 @@ impl Workspace {
             palette_history_times: self.palette_history.times().to_vec(),
             search_history: self.search_history.entries().to_vec(),
             code_search_history: self.code_search_history.entries().to_vec(),
+            query_history: self
+                .query_history
+                .iter()
+                .map(|(file, queries)| {
+                    let entries = queries.entries().iter().cloned();
+                    let times = queries.times().iter().copied();
+                    (file.clone(), entries.zip(times).collect())
+                })
+                .collect(),
             last_search: self.last_search.as_ref().map(|last| LastSearchSnap {
                 query: last.query.clone(),
                 direction: last.direction,
@@ -765,6 +783,14 @@ impl Workspace {
         );
         self.search_history = InputHistory::from_entries(state.search_history);
         self.code_search_history = InputHistory::from_entries(state.code_search_history);
+        self.query_history = state
+            .query_history
+            .into_iter()
+            .map(|(file, queries)| {
+                let (entries, times) = queries.into_iter().unzip();
+                (file, InputHistory::from_timed(entries, times))
+            })
+            .collect();
         self.last_search = state
             .last_search
             .map(|snap| LastSearch::uncompiled(snap.query, snap.direction));
@@ -4165,6 +4191,56 @@ mod tests {
         fresh.restore_state(&state_path, &fake, &exec).unwrap();
         assert_eq!(fresh.code_search_history.entries().to_vec(), ["impl Foo"]);
     }
+
+    /// Each file keeps its own queries across a restart, oldest first, with the time each
+    /// last ran at.
+    #[test]
+    fn query_history_round_trips_through_save_and_restore() {
+        let fake = FakeFs::new();
+        let ws_dir = PathBuf::from("/test");
+        let exec = executor();
+
+        let mut ws = new_laid_out_workspace(ws_dir.clone(), &exec);
+        ws.query_history = BTreeMap::from([
+            (
+                PathBuf::from("a.json"),
+                InputHistory::from_timed(
+                    vec!["take 1".into(), "at items\ntake 2".into()],
+                    vec![Some(100), Some(200)],
+                ),
+            ),
+            (
+                PathBuf::from("/other/b.yaml"),
+                InputHistory::from_entries(vec!["sort {-n}".into()]),
+            ),
+        ]);
+        let state_path = ws_dir.join("state.ron");
+        ws.save_state(&state_path, &fake).unwrap();
+
+        let mut fresh = Workspace::new(ws_dir.clone(), &exec, crate::test_notify());
+        fresh.restore_state(&state_path, &fake, &exec).unwrap();
+        let histories: Vec<_> = fresh
+            .query_history
+            .iter()
+            .map(|(file, queries)| (file.to_str(), queries.entries(), queries.times()))
+            .collect();
+        assert_eq!(
+            histories,
+            [
+                (
+                    Some("/other/b.yaml"),
+                    &["sort {-n}".to_string()][..],
+                    &[None][..],
+                ),
+                (
+                    Some("a.json"),
+                    &["take 1".to_string(), "at items\ntake 2".to_string()][..],
+                    &[Some(100), Some(200)][..],
+                ),
+            ],
+        );
+    }
+
     #[test]
     fn legacy_state_without_search_history_loads_empty() {
         let exec = executor();

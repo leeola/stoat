@@ -19,14 +19,14 @@ use std::{
 };
 use stoat::{
     EventLoop,
-    action_handlers::{self, pane},
+    action_handlers::{self, pane, workspace::set_cwd},
     agent_ipc::BridgeOutcome,
     app::{self, Stoat, UpdateEffect},
     auto_reload,
     buffer::BufferId,
     buffer_lifecycle,
     buffer_registry::{AutoReloadMode, ReadOnly},
-    cursor_motion,
+    commit_picker, cursor_motion,
     data_view::{DataFormat, DataKind, Presentation},
     debounce::FS_WATCH_DEBOUNCE,
     display_map::{PreviewPart, PreviewText},
@@ -48,6 +48,7 @@ use stoat::{
             self, Catalog, CatalogKind, CatalogRow, JoinCount, JoinSide, PANEL_CELLS, PanelPlace,
             TableDrop,
         },
+        history,
         relation::{self, RelationRef},
         write,
     },
@@ -11396,6 +11397,213 @@ fn query_save_says_why_it_saves_nothing() {
             "no query for this file",
         ]
         .map(|status| (Some(status.to_string()), false)),
+    );
+}
+
+/// The queries that the workspace remembers of each file, oldest first, by the key of
+/// the file.
+fn remembered(h: &TestHarness) -> Vec<(PathBuf, Vec<String>)> {
+    let history = &h.stoat.active_workspace().query_history;
+    history
+        .iter()
+        .map(|(file, queries)| (file.clone(), queries.entries().to_vec()))
+        .collect()
+}
+
+/// What [`remembered`] reads of a workspace that remembers `queries` of the one file
+/// `file`.
+fn kept(file: &str, queries: &[&str]) -> Vec<(PathBuf, Vec<String>)> {
+    let queries = queries.iter().map(|query| query.to_string()).collect();
+    vec![(PathBuf::from(file), queries)]
+}
+
+/// A query that has run is remembered as it gives the keys back, with the blanks around
+/// it left out. It keeps the time of that moment while more pumps run.
+#[test]
+fn a_query_is_remembered_once_its_editor_gives_the_keys_back() {
+    let (mut h, ..) = rooted_query(&format!("{PAID}  "));
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let history = |h: &TestHarness| h.stoat.active_workspace().to_state().query_history;
+
+    let typed = history(&h);
+    h.type_keys("Tab");
+    let now = commit_picker::now_epoch(&h.stoat.executor);
+    let left = history(&h);
+    h.advance_clock(Duration::from_secs(60));
+
+    let paid = vec![(
+        PathBuf::from("orders.json"),
+        vec![(PAID.to_string(), Some(now))],
+    )];
+    assert_eq!([typed, left, history(&h)], [vec![], paid.clone(), paid]);
+}
+
+/// A query that its run refuses is not remembered, also where only its `into` is refused
+/// and the rows still show. Neither is a blank query.
+#[test]
+fn a_refused_query_is_not_remembered() {
+    let found = [MULTI, "filter (", "into \"orders.json\"", " "].map(|query| {
+        let (mut h, editor, _) = rooted_query(query);
+        h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+        h.type_keys("Tab");
+        rerun(&mut h);
+        (hosted_table(&h, editor).refusal().is_some(), remembered(&h))
+    });
+
+    assert_eq!(
+        found,
+        [
+            (true, vec![]),
+            (true, vec![]),
+            (true, vec![]),
+            (false, vec![])
+        ],
+    );
+}
+
+/// A query edited since its run is not remembered, since no run has read the edit.
+#[test]
+fn a_query_edited_since_its_run_is_not_remembered() {
+    let (mut h, editor, _) = rooted_query(PAID);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    write_query(&h, editor, REFUNDED);
+    let ws = h.stoat.active_workspace_mut();
+    let id = table::hosted(ws, editor).expect("a hosted table");
+    history::remember(ws, id, 0);
+
+    assert_eq!(remembered(&h), []);
+}
+
+/// An apply takes the `set` out of the query, so the query is remembered before the write
+/// and once more as the write leaves it. An apply that waits for the run over an edited
+/// file remembers as one that writes at once.
+#[test]
+fn an_applied_set_is_remembered_whole() {
+    let applied = [false, true].map(|edited| {
+        let (mut h, _, buffer) = reshaped_at_root(SHIPPED);
+        if edited {
+            edit_file(&h, buffer, 0..0, " ");
+        }
+        h.type_keys("Enter");
+        rerun(&mut h);
+        rerun(&mut h);
+        remembered(&h)
+    });
+
+    let both = kept("orders.json", &[SHIPPED, PAID]);
+    assert_eq!(applied, [both.clone(), both]);
+}
+
+/// A query is remembered with its `into` as the write of the file starts, also where
+/// `:apply` starts it and the keys stay in the query.
+#[test]
+fn a_query_that_writes_a_file_is_remembered_whole() {
+    let written = ["Enter", ":apply"].map(|by| {
+        let (mut h, ..) = reshaped_at_root(PAID_OUT);
+        match by.strip_prefix(':') {
+            Some(command) => run_command(&mut h, command),
+            None => h.type_keys(by),
+        }
+        rerun(&mut h);
+        remembered(&h)
+    });
+
+    assert_eq!(
+        written,
+        [
+            kept("orders.json", &[PAID_OUT, PAID_FIELDS]),
+            kept("orders.json", &[PAID_OUT]),
+        ],
+    );
+}
+
+/// The rows of a streamed run arrive ahead of the file's document, so its query is
+/// remembered once that document is in, and never where the document refuses the run.
+#[test]
+fn a_streamed_query_is_remembered_once_its_document_is_in() {
+    let found = ["450}\n]", "450}\n"].map(|end| {
+        let (mut h, editor, buffer) = hosted_over("many.json", &numbered_records(450), "take 1");
+        h.stoat.table_stream_bytes = 0;
+        h.type_keys("Tab");
+        h.hold_blocking();
+        replace_first(&h, buffer, "449}\n]", end);
+        h.settle();
+        h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+        h.run_held_blocking();
+        h.run_until_parked();
+        table::pump_tables(&mut h.stoat);
+
+        let rows = hosted_table(&h, editor).result.rows.len();
+        let streamed = remembered(&h);
+        h.settle();
+        (rows, streamed, remembered(&h))
+    });
+
+    assert_eq!(
+        found,
+        [
+            (1, vec![], kept("/test/many.json", &["take 1"])),
+            (1, vec![], vec![]),
+        ],
+    );
+}
+
+/// A table view's query is not remembered, also where it writes a file. Once the text of a
+/// JSON file shows again, the query works over that text and is remembered. A CSV file's
+/// query works over its table view alone.
+#[test]
+fn a_table_views_query_is_not_remembered() {
+    let viewed = |name, text, query| {
+        let mut h = shown_table(name, text, 24);
+        h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+        sales_query(&mut h, query);
+        h
+    };
+    let mut writes = viewed("orders.json", ORDERS_JSON, PAID_OUT);
+    run_command(&mut writes, "apply");
+    rerun(&mut writes);
+    let written = (disk(&writes, "paid.json").is_some(), remembered(&writes));
+
+    let shown = [("sales.csv", SALES_CSV), ("orders.json", ORDERS_JSON)].map(|(name, text)| {
+        let mut h = viewed(name, text, "take 1");
+        let table = (focused_table(&h).result.rows.len(), remembered(&h));
+        action_handlers::dispatch(&mut h.stoat, &ShowText);
+        rerun(&mut h);
+        (table, remembered(&h))
+    });
+
+    assert_eq!(
+        (written, shown),
+        (
+            (true, vec![]),
+            [
+                ((1, vec![]), vec![]),
+                ((1, vec![]), kept("orders.json", &["take 1"])),
+            ],
+        ),
+    );
+}
+
+/// A `:cd` keeps the history of a file with the file, so a query that runs after it joins
+/// the ones from before. A file outside the root goes by its whole path.
+#[test]
+fn a_changed_root_keeps_each_files_history() {
+    let (mut h, editor, _) = rooted_query(PAID);
+    h.write_file("sub/a.txt", "");
+    h.type_keys("Tab");
+    rerun(&mut h);
+
+    let after = [("/test/sub", REFUNDED), ("/test", PAID)].map(|(root, query)| {
+        set_cwd(&mut h.stoat, root);
+        run_query(&mut h, editor, query);
+        remembered(&h)
+    });
+    assert_eq!(
+        after,
+        [
+            kept("/test/orders.json", &[PAID, REFUNDED]),
+            kept("orders.json", &[PAID, REFUNDED, PAID]),
+        ],
     );
 }
 

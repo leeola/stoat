@@ -3,9 +3,9 @@
 
 use crate::{
     app::Stoat,
-    auto_reload, file_content,
+    auto_reload, commit_picker, file_content,
     host::FsHost,
-    table::{self, TableId, catalog, write},
+    table::{self, TableId, catalog, history, write},
     workspace::Workspace,
 };
 use futures::FutureExt;
@@ -45,8 +45,12 @@ pub(super) struct PendingExport {
 /// loses its `into`, so the text it stands over shows again. A table view keeps its
 /// query and its rows, so another apply writes them again.
 ///
+/// A hosted query joins the history of its file as the write starts, while it still
+/// holds the `into`.
+///
 /// See also:
 /// - [`write::apply`] for an `into` a table.
+/// - [`history::remember`] for which queries join.
 pub fn apply(stoat: &mut Stoat) {
     if let Err(refusal) = start(stoat) {
         stoat.set_status(refusal);
@@ -167,6 +171,8 @@ fn start(stoat: &mut Stoat) -> Result<(), &'static str> {
         query,
         task: executor.spawn_with_redraw(redraw, written),
     });
+
+    history::remember(ws, id, commit_picker::now_epoch(&executor));
     Ok(())
 }
 

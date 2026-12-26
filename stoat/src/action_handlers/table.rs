@@ -8,6 +8,7 @@ use crate::{
         data_diff, pane,
     },
     app::{Stoat, UpdateEffect},
+    commit_picker,
     data_view::{self, DataFormat, DataKind, Presentation},
     data_yaml,
     editor_state::EditorId,
@@ -30,7 +31,7 @@ use crate::{
         self, CellEdit, CellRefusal, CellTarget, GridSpot, MenuEntry, QueryFacts, SourceFormat,
         TableFocus, TableLayout, TableSource, TableState, ValueEntry, ValueMenu,
         catalog::{self, JoinSide},
-        derived, export, relation, write,
+        derived, export, history, relation, write,
     },
     workspace::Workspace,
 };
@@ -1266,9 +1267,17 @@ pub(super) fn apply_writes(stoat: &mut Stoat) -> UpdateEffect {
 
 /// Write `write`, a preview of the focused query over the present text of
 /// `buffer`, as [`apply_writes`] describes.
+///
+/// The query joins the history of its file first, while it still holds the `set`.
 fn write_preview(stoat: &mut Stoat, buffer: BufferId, write: &WriteSet) -> UpdateEffect {
     let edits: Vec<TextEdit> = write.text_edits().into_iter().rev().collect();
     let written = table::counted(write.writes.len(), "edit");
+
+    let now = commit_picker::now_epoch(&stoat.executor);
+    let ws = stoat.active_workspace_mut();
+    if let Some(id) = table::query_table_id(ws) {
+        history::remember(ws, id, now);
+    }
 
     // The undo step records the selections of the editor that holds the keys,
     // so the text takes the keys before the write.

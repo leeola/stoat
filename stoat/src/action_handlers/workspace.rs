@@ -4,6 +4,7 @@ use crate::{
     input_view::{InputView, SubmitTarget},
     jobs,
     pane::View,
+    table::history,
     view_lifecycle::EditorDisposal,
     window::WindowId,
     workspace::{
@@ -887,6 +888,7 @@ pub fn set_cwd(stoat: &mut Stoat, path: &str) {
             let carried = session_to_carry(stoat);
             {
                 let ws = stoat.active_workspace_mut();
+                history::rekey(ws, &abs);
                 ws.git_root = abs;
                 // A new root has its own diff to warm, so re-arm the warm pass.
                 ws.diff_warmed = false;

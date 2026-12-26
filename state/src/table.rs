@@ -12,7 +12,7 @@ use crate::{
     app::Stoat,
     buffer::{BufferId, SharedBuffer, TextBufferSnapshot},
     buffer_registry::{BufferRegistry, ReadOnly},
-    cell_text,
+    cell_text, commit_picker,
     data_view::{self, DataKind, Presentation},
     data_yaml,
     diagnostics::{DiagnosticSet, PublishedSpan},
@@ -101,6 +101,7 @@ pub mod catalog;
 pub mod derived;
 pub mod detail;
 pub mod export;
+pub mod history;
 mod hosted;
 pub mod relation;
 mod scoped;
@@ -1837,6 +1838,12 @@ pub struct TableState {
     /// typed since ends. A run of an earlier version counted a query the clear
     /// removed, so [`Self::query_facts()`] holds its facts back.
     blanked: Option<u64>,
+    /// The version of the query that [`history::remember`] put into the history
+    /// of its file last, or `None` before the first.
+    ///
+    /// It keeps a later pump from putting the same text in again, which would
+    /// give it a later time.
+    remembered: Option<u64>,
     /// When the pump started the run that has not yet ended, which
     /// [`Self::took`] counts from.
     started: Option<Instant>,
@@ -1945,6 +1952,7 @@ impl TableState {
             shaped: None,
             streamed: None,
             blanked: None,
+            remembered: None,
             started: None,
             wanted: None,
             debounce: Pending::default(),
@@ -5438,6 +5446,9 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
 /// table or a palette action can give them to another part, and the editor of
 /// such a table closes here without a write.
 ///
+/// A query hosted over a file's text joins the history of the file once it has
+/// given the keys back and its run has ended, as [`history`] describes.
+///
 /// Answers whether a write or a walk landed, a pane changed its view, a table
 /// closed, a cell editor closed, a query was read, a run started, a message
 /// came in, a seek moved a cursor, or a hosted query's text changed shape or
@@ -5564,6 +5575,8 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         let query = ws.buffers.get(table.query_buffer);
         moved |= table.read_query(query.as_ref(), &mut ws.editors, syntax_styles);
     }
+
+    history::sync(ws, commit_picker::now_epoch(executor));
     moved
 }
 
