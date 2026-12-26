@@ -36,10 +36,10 @@ const PARSING: &str = "parsing";
 /// the cursor down with that line. While the parse of an edit is out it sets
 /// the status `parsing` there instead.
 ///
-/// On the last row of a text that a hosted query reshaped, it shows a page
-/// more of the query's result while records follow the ones that show. A fold
-/// on that row opens instead. The next pump reshapes the text, and the cursor
-/// keeps its row on the screen.
+/// On the last row of a text that a hosted query reshaped, and of one that its
+/// `into` would write, it shows a page more of the query's records while some
+/// follow the ones that show. A fold on that row opens instead. The next pump
+/// brings the page in, and the cursor keeps its row on the screen.
 ///
 /// Under `line:column` numbering a layout draws one line over many rows, so
 /// the fold goes by the cursor's byte rather than its line. The creases whose

@@ -470,6 +470,9 @@ pub(super) fn text_busy(table: &TableState, editor: &EditorState) -> bool {
 
 /// Show `editor`'s whole text again, without the query's marks or the values
 /// its `set` previews, once `table` has shaped it, answering whether it had.
+///
+/// A table that has shaped nothing keeps its [`TableState::more`], which counts
+/// the records past the pages of an output while one shows.
 fn clear(table: &mut TableState, editor: &mut EditorState) -> bool {
     if table.shaped.take().is_none() {
         return false;
@@ -1149,12 +1152,17 @@ fn bracket_lines(doc: &Arc<Doc>) -> Option<[Part; 2]> {
 /// the lines' numbers, then `reason`.
 fn run_label(first: u32, last: u32, reason: &str, count: Option<usize>) -> Option<Arc<str>> {
     let hidden = last.checked_sub(first)? as usize + 1;
-    let lines = match hidden {
-        1 => format!("line {first}"),
-        _ => format!("lines {first}\u{2013}{last}"),
-    };
+    let lines = line_numbers(first, last);
     let count = count.unwrap_or(hidden);
     Some(format!("\u{22ef} {count} hidden \u{b7} {lines} \u{b7} {reason}").into())
+}
+
+/// The numbers of the lines `first..=last` in the words of a hidden run's label.
+pub(super) fn line_numbers(first: u32, last: u32) -> String {
+    match first == last {
+        true => format!("line {first}"),
+        false => format!("lines {first}\u{2013}{last}"),
+    }
 }
 
 /// The words of the label under the last record that shows, which count the

@@ -11,6 +11,10 @@
 //! shows that text as the file would hold it, with each line marked in the gutter
 //! as one to write, so the reader sees the file before it exists.
 //!
+//! A long output shows 200 records first. The hatched row under the last of them
+//! counts the records that follow, and the fold key on the last row of the text
+//! shows 200 more.
+//!
 //! The file's editor waits out of view as [`TableState::covered`]. Its pane
 //! shows it again once the query is cleared, or once a run of the query keeps
 //! the records of the file and writes them into no other. A jump into the file
@@ -33,7 +37,9 @@ use crate::{
     display_map::GutterNumbering,
     editor_state::{EditorId, EditorState},
     line_marks::{LineNote, MarkLayer, NoteKind, SignKind},
+    multi_buffer::ShownRange,
     pane::View,
+    structured::{self, LIST_PAGE},
     table::{self, TableFocus, TableId, TableState, hosted},
     view_lifecycle,
     workspace::Workspace,
@@ -46,12 +52,12 @@ use std::{
 };
 use stoat_config::DataOpen;
 use stoat_kit::{
-    export::{self, FileFormat},
+    export::{self, FileFormat, FileOutput},
     plan::Regrouped,
     source::Behind,
 };
 use stoat_scheduler::Executor;
-use stoat_text::{Bias, Point};
+use stoat_text::{Bias, Point, Rope};
 
 /// The result or the output of a table's query, as the pane of the query shows
 /// it.
@@ -81,6 +87,11 @@ pub struct ResultPane {
     /// The text of the result or the output, which the buffer holds until an
     /// edit.
     text: Arc<str>,
+    /// Where the pages of an output start, of which a result has none.
+    paging: Paging,
+    /// The pages that the editors of an output show, or `None` for a text whose
+    /// pages are yet to be laid out.
+    pages: Option<u32>,
     /// The versions of the file's buffer and of the query's that the run read.
     ran: (u64, u64),
     /// The version of the buffer that holds [`Self::text`].
@@ -109,6 +120,7 @@ struct EndedRun {
     regrouped: Option<Regrouped>,
     behind: Vec<Option<Arc<Behind>>>,
     text: Arc<str>,
+    paging: Paging,
     ran: (u64, u64),
 }
 
@@ -132,14 +144,78 @@ impl EndedRun {
                 (Some(regrouped?), behind, export::json_output(rows).text())
             },
         };
+        let text: Arc<str> = Arc::from(text.strip_suffix('\n').unwrap_or(&text));
+        let paging = output.map(|output| Paging::of(output, &text));
         Some(EndedRun {
             output: output.map(|output| data_format(output.format)),
             query,
             regrouped,
             behind,
-            text: Arc::from(text.strip_suffix('\n').unwrap_or(&text)),
+            text,
+            paging: paging.unwrap_or_default(),
             ran,
         })
+    }
+}
+
+/// Where the pages of an output start in its text.
+///
+/// A later run of the query takes the [`FileOutput`] of the one before, whose text
+/// the pane goes on to show and to page through. So the pages outlive it here.
+#[derive(Default)]
+struct Paging {
+    /// How many records the output has.
+    records: usize,
+    /// The line that each page of [`LIST_PAGE`] records starts on, counted from 0.
+    starts: Vec<u32>,
+}
+
+impl Paging {
+    /// The pages of `output` in `text`, which is its text up to the last line break.
+    fn of(output: &FileOutput, text: &str) -> Paging {
+        // A quoted cell of a CSV file can hold line breaks, and so can a quoted column
+        // name. So the lines count back from the last one, record by record.
+        let lines = |text: &str| text.matches('\n').count() + 1;
+        let closing = usize::from(output.format == FileFormat::Json);
+        let mut next = lines(text) - closing;
+
+        let mut starts: Vec<u32> = output
+            .records
+            .chunks(LIST_PAGE)
+            .rev()
+            .map(|page| {
+                next -= page.iter().map(|record| lines(record)).sum::<usize>();
+                next as u32
+            })
+            .collect();
+        starts.reverse();
+        Paging {
+            records: output.records.len(),
+            starts,
+        }
+    }
+
+    /// How many records follow the first `pages` pages.
+    fn past(&self, pages: u32) -> usize {
+        self.records.saturating_sub(LIST_PAGE * pages as usize)
+    }
+
+    /// The part of `text` that shows the first `pages` pages, with the label of the
+    /// lines hidden under it, or `None` when no page follows them.
+    ///
+    /// The label counts the records that follow, and gives the numbers of the lines
+    /// through the last one of `text`.
+    fn page(&self, text: &Rope, pages: u32) -> Option<(ShownRange, Arc<str>)> {
+        let &next = self.starts.get(pages as usize)?;
+        let shown = ShownRange {
+            range: 0..text.point_to_offset(Point::new(next, 0)),
+            label_above: None,
+        };
+
+        let hidden = cell_text::grouped(self.past(pages));
+        let lines = hosted::line_numbers(next + 1, text.max_point().row + 1);
+        let label = format!("\u{22ef} {hidden} hidden \u{b7} {lines} \u{b7} more records");
+        Some((shown, label.into()))
     }
 }
 
@@ -193,6 +269,10 @@ pub fn show_source(ws: &mut Workspace, id: TableId) -> bool {
     let Some(result) = table.derived.take() else {
         return false;
     };
+    // The shape of the file's text counts its own records there.
+    if table.shaped.is_none() {
+        table.more = 0;
+    }
 
     unseat(ws, result.editor, source);
     // The drop below keeps a buffer with unsaved edits, and one typed since the
@@ -318,6 +398,8 @@ fn replaces_text(
 ///
 /// One that opens waits while the keys of the text in front of it do not rest, so
 /// nothing typed for that text lands on it.
+///
+/// An output that opens shows one page, and so does that of an edited query.
 fn show_result(ws: &mut Workspace, executor: &Executor, id: TableId, source: EditorId) -> bool {
     let table = &ws.tables[id];
     let shown = table.derived.as_ref();
@@ -329,6 +411,14 @@ fn show_result(ws: &mut Workspace, executor: &Executor, id: TableId, source: Edi
     };
     if opens && run.is_some() {
         show_source(ws, id);
+    }
+
+    if let Some(run) = &run {
+        let table = &mut ws.tables[id];
+        let query = table.derived.as_ref().map(|result| result.ran.1);
+        if query != Some(run.ran.1) {
+            table.pages = 1;
+        }
     }
 
     let mut moved = run.is_some();
@@ -348,6 +438,7 @@ fn show_result(ws: &mut Workspace, executor: &Executor, id: TableId, source: Edi
             None => sign_lines(ws, &result),
         }
     }
+    moved |= show_pages(ws, id, &mut result);
     moved |= seat(ws, source, result.editor);
     ws.tables[id].derived = Some(result);
     moved
@@ -420,6 +511,8 @@ fn open_result(ws: &mut Workspace, executor: &Executor, run: EndedRun) -> Result
         regrouped: run.regrouped,
         behind: run.behind,
         text: run.text,
+        paging: run.paging,
+        pages: None,
         ran: run.ran,
         version,
     }
@@ -439,12 +532,14 @@ fn write_run(ws: &mut Workspace, executor: &Executor, result: &mut ResultPane, r
         regrouped,
         behind,
         text,
+        paging,
         ran,
     } = run;
     let held = mem::replace(&mut result.text, text);
     result.query = query;
     result.regrouped = regrouped;
     result.behind = behind;
+    result.paging = paging;
     result.ran = ran;
     if held == result.text {
         return;
@@ -460,6 +555,7 @@ fn write_run(ws: &mut Workspace, executor: &Executor, result: &mut ResultPane, r
         .map(|(id, editor)| (id, cursor_point(editor), editor.cursor_screen_row()))
         .collect();
     result.version = replace_text(&shared, &result.text);
+    result.pages = None;
     ws.structured.forget(result.buffer);
 
     let first = first_record(&result.text);
@@ -503,7 +599,8 @@ fn result_editor(
 /// Take back each edit of `result`'s text, answering whether there was one.
 ///
 /// Every place in the text stands where it did before the edit, so the folds
-/// and the colors of the editors stay, and each cursor keeps its line.
+/// and the colors of the editors stay, and each cursor keeps its line. One that
+/// the edit left past the pages which show goes to the end of the last line shown.
 fn take_back(ws: &mut Workspace, result: &mut ResultPane) -> bool {
     let Some(shared) = ws.buffers.get(result.buffer) else {
         return false;
@@ -525,6 +622,59 @@ fn take_back(ws: &mut Workspace, result: &mut ResultPane) -> bool {
         let editor = &mut ws.editors[id];
         let offset = kept_offset(editor, point, result);
         put_cursor(editor, offset);
+        editor.confine_selections(None);
+    }
+    true
+}
+
+/// Show the pages of `output` that table `id` asks for in each editor of its text,
+/// answering whether the editors showed others.
+///
+/// A row under them counts the records that follow, as [`TableState::more`] does.
+/// The cursor keeps its row of the screen, and goes to the end of the last line
+/// shown when its own line hides. A result has no pages, so it shows whole.
+///
+/// The table counts the pages of the file's text while a run has shaped that. The
+/// output of the run before then stands only until the keys rest, so its pages stay.
+fn show_pages(ws: &mut Workspace, id: TableId, output: &mut ResultPane) -> bool {
+    let table = &mut ws.tables[id];
+    if table.shaped.is_some() {
+        return false;
+    }
+
+    let pages = table.pages;
+    table.more = output.paging.past(pages);
+    if output.pages == Some(pages) {
+        return false;
+    }
+    let Some(shared) = ws.buffers.get(output.buffer) else {
+        return false;
+    };
+    output.pages = Some(pages);
+
+    let page = {
+        let buffer = shared.read().expect("buffer poisoned");
+        output.paging.page(&buffer.snapshot.visible_text, pages)
+    };
+    let editors: Vec<EditorId> = ws
+        .editors
+        .iter()
+        .filter(|(_, editor)| editor.buffer_id == output.buffer)
+        .map(|(id, _)| id)
+        .collect();
+    for id in editors {
+        let editor = &mut ws.editors[id];
+        let held = editor.held_screen_row;
+        match &page {
+            Some((shown, label)) => {
+                editor.set_shown_ranges(vec![shown.clone()], Some(Arc::clone(label)));
+            },
+            None => editor.clear_shown_ranges(),
+        }
+
+        // The editor of a rewritten text already holds the row its cursor had.
+        editor.held_screen_row = held.or(editor.held_screen_row);
+        structured::lay_out_shown(ws, id);
     }
     true
 }
@@ -692,4 +842,96 @@ fn put_cursor(editor: &mut EditorState, offset: usize) {
     editor
         .selections
         .set_block_cursor(offset, snapshot.buffer_snapshot());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Paging;
+    use std::sync::Arc;
+    use stoat_kit::{
+        export::{FileFormat, FileOutput},
+        plan::IntoMode,
+        span::Span,
+    };
+    use stoat_text::Rope;
+
+    /// The last line that one page of `records` shows, and the label under it, in a
+    /// file of `format`, whose one column is `column` where the format has columns.
+    fn first_page(
+        format: FileFormat,
+        column: &str,
+        records: Vec<String>,
+    ) -> Option<(String, String)> {
+        let output = FileOutput {
+            path: Arc::from("o"),
+            format,
+            mode: IntoMode::Create,
+            mode_at: None,
+            step: Span::new(0, 0),
+            columns: match format {
+                FileFormat::Csv => vec![Arc::from(column)],
+                _ => Vec::new(),
+            },
+            records,
+        };
+        let text = output.text();
+        let text = text.trim_end();
+
+        let (shown, label) = Paging::of(&output, text).page(&Rope::from(text), 1)?;
+        let last = text[shown.range].lines().last()?;
+        Some((last.to_string(), label.to_string()))
+    }
+
+    /// The last line `line` of a page over the label that reads `hidden`.
+    fn page(line: &str, hidden: &str) -> Option<(String, String)> {
+        let label = format!("\u{22ef} {hidden} \u{b7} more records");
+        Some((line.to_string(), label))
+    }
+
+    /// The label under a page counts the records past it, and gives the numbers of
+    /// their lines with the bracket that closes a JSON file. A page that holds every
+    /// record has none.
+    #[test]
+    fn a_page_labels_the_records_past_it() {
+        let pages = [
+            (FileFormat::Json, 411),
+            (FileFormat::Csv, 411),
+            (FileFormat::Ndjson, 411),
+            (FileFormat::Ndjson, 201),
+            (FileFormat::Ndjson, 1411),
+            (FileFormat::Json, 200),
+        ]
+        .map(|(format, count)| {
+            let records = (1..=count).map(|n| n.to_string()).collect();
+            first_page(format, "a", records)
+        });
+
+        assert_eq!(
+            pages,
+            [
+                page("  200,", "211 hidden \u{b7} lines 202\u{2013}413"),
+                page("200", "211 hidden \u{b7} lines 202\u{2013}412"),
+                page("200", "211 hidden \u{b7} lines 201\u{2013}411"),
+                page("200", "1 hidden \u{b7} line 201"),
+                page("200", "1,211 hidden \u{b7} lines 201\u{2013}1411"),
+                None,
+            ],
+        );
+    }
+
+    /// A line break in a quoted cell or in a quoted column name ends no record, so a
+    /// page takes as many lines as its records do.
+    #[test]
+    fn a_page_holds_whole_records_of_several_lines() {
+        let records = (1..=411)
+            .map(|n| match n {
+                7 | 411 => format!("\"{n}\n\""),
+                _ => n.to_string(),
+            })
+            .collect();
+        assert_eq!(
+            first_page(FileFormat::Csv, "a\nb", records),
+            page("200", "211 hidden \u{b7} lines 204\u{2013}415"),
+        );
+    }
 }

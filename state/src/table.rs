@@ -1716,13 +1716,13 @@ pub struct TableState {
     /// The record of another query's result whose source records this table's
     /// query keeps, or `None` for a table that no drill opened.
     pub drilled: Option<Drilled>,
-    /// How many pages of 200 records the text a query is hosted over shows of
-    /// the query's result, one until the reader asks for more.
+    /// How many pages of 200 records the pane that hosts the query shows of the
+    /// query's result or its output, one until the reader asks for more.
     ///
     /// A run of an edited query shows one page again.
     pub pages: u32,
-    /// How many records of the query's result follow the ones the text shows,
-    /// 0 once it shows them all and while it shows whole.
+    /// How many records of the query's result or its output follow the ones the
+    /// pane shows, 0 once it shows them all and while the file's text shows whole.
     pub more: usize,
     /// What the last run said is wrong with the query, under
     /// [`QUERY_DIAGNOSTICS_PATH`], each pinned to its place in the query's text.

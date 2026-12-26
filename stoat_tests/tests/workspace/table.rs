@@ -3798,6 +3798,206 @@ fn a_preview_waits_until_the_keys_of_a_result_rest() {
     }
 }
 
+/// The preview of `query` over the records of `file`, in the root `/test` and with
+/// each line numbered from 1.
+///
+/// Answers the harness, the file's editor, and the preview's.
+fn preview_over(file: &str, query: &str) -> (TestHarness, EditorId, EditorId) {
+    let (mut h, editor, _) = hosted_over("many.json", file.trim_end(), query);
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.settle();
+    let preview = focused_editor(&h);
+    (h, editor, preview)
+}
+
+/// A query that writes each record of its file into another one.
+const ALL_OUT: &str = "into \"out.json\"";
+
+/// The last of the rows that [`text_rows`] reads in `preview`.
+fn foot(h: &mut TestHarness, preview: EditorId) -> (String, String) {
+    text_rows(h, preview).pop().expect("a row")
+}
+
+/// The row under a page of a preview, which reads the count and the lines of `run`.
+fn rest_row(run: &str) -> (String, String) {
+    (String::new(), format!("\u{22ef} {run} \u{b7} more records"))
+}
+
+/// A preview of more than a page of records shows the first page over a row that
+/// counts the rest. The fold key on its last row shows another page until each
+/// record shows, and none of them folds then, as the tail of a long file does.
+#[test]
+fn the_fold_key_shows_another_page_of_a_preview() {
+    let (mut h, _, preview) = preview_over(&numbered_records(450), ALL_OUT);
+    let feet = ["Tab g e", "z a g e", "z a g e"].map(|keys| {
+        h.type_keys(keys);
+        foot(&mut h, preview)
+    });
+    assert_eq!(
+        feet,
+        [
+            rest_row("250 hidden \u{b7} lines 202\u{2013}452"),
+            rest_row("50 hidden \u{b7} lines 402\u{2013}452"),
+            ("452".to_string(), "]".to_string()),
+        ],
+    );
+
+    h.type_keys("g g");
+    let fifth = text_rows(&mut h, preview)[4].clone();
+    assert_eq!(
+        (fifth, tail_records(&h, preview)),
+        (("5".to_string(), guided("  { \"n\": 3 },")), Vec::new()),
+    );
+}
+
+/// A preview keeps its pages over an edit of the file. An edited query shows one
+/// page again, also where it writes the same text.
+#[test]
+fn a_preview_keeps_its_pages_until_the_query_changes() {
+    let query = |filter: &str| format!("{filter}\n{ALL_OUT}");
+    let (mut h, editor, preview) = preview_over(&numbered_records(450), &query("filter n >= 0"));
+    let file = h.stoat.active_workspace().editors[editor].buffer_id;
+    h.type_keys("Tab g e z a g e");
+    replace_first(&h, file, "  {\"n\": 0},\n", "");
+    rerun(&mut h);
+    let kept = foot(&mut h, preview);
+
+    let edited = ["filter n > 0", "filter n >= 1"].map(|filter| {
+        run_query(&mut h, editor, &query(filter));
+        let first = foot(&mut h, preview);
+        h.type_keys("g e z a g e");
+        [first, foot(&mut h, preview)]
+    });
+    let [first, second] = [
+        "249 hidden \u{b7} lines 202\u{2013}451",
+        "49 hidden \u{b7} lines 402\u{2013}451",
+    ]
+    .map(rest_row);
+    assert_eq!(
+        (kept, edited),
+        (
+            second.clone(),
+            [[first.clone(), second.clone()], [first, second]]
+        ),
+    );
+}
+
+/// The fold key goes on to page a preview that stands while a later run is refused.
+#[test]
+fn a_preview_pages_on_after_a_refused_run() {
+    let (mut h, editor, preview) = preview_over(&numbered_records(450), ALL_OUT);
+    h.write_file("out.json", "[]\n");
+    run_query(&mut h, editor, &format!("filter n >= 0\n{ALL_OUT}"));
+    let refused = hosted_table(&h, editor).refusal().is_some();
+    h.type_keys("Tab g e z a g e");
+
+    assert_eq!(
+        (refused, foot(&mut h, preview)),
+        (true, rest_row("50 hidden \u{b7} lines 402\u{2013}452")),
+    );
+}
+
+/// A preview whose place a result is to take keeps its pages while a selection holds
+/// the keys.
+#[test]
+fn a_preview_keeps_its_pages_while_a_result_waits() {
+    let (mut h, editor, preview) = preview_over(&numbered_records(450), ALL_OUT);
+    h.type_keys("Tab g e z a g e");
+    hold_a_run(&mut h, editor, "group {n} (take 1)");
+    h.type_keys("v");
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(
+        foot(&mut h, preview),
+        rest_row("50 hidden \u{b7} lines 402\u{2013}452"),
+    );
+}
+
+/// Once the query clears, the fold key on the file's closing line opens a page of the
+/// list's tail, though the preview had records left to show.
+#[test]
+fn a_cleared_preview_leaves_the_closing_line_to_the_list_tail() {
+    let (mut h, editor, _) = preview_over(&numbered_records(450), ALL_OUT);
+    write_query(&h, editor, "");
+    h.settle();
+    h.type_keys("Escape g e z a");
+
+    assert_eq!(tail_records(&h, editor), [(450, 203)]);
+}
+
+/// A preview and the file's own records each open on one page, however many pages the
+/// other one showed. The fold key pages whichever shows.
+#[test]
+fn a_preview_and_its_file_each_open_on_one_page() {
+    let (mut h, editor, _) = preview_over(&numbered_records(450), ALL_OUT);
+    h.type_keys("Tab g e z a");
+    run_query(&mut h, editor, "filter n >= 0");
+    let shown = ["", "g e z a"].map(|keys| {
+        h.type_keys(keys);
+        pages_shown(&mut h, editor)
+    });
+
+    run_query(&mut h, editor, ALL_OUT);
+    let preview = focused_editor(&h);
+    h.type_keys("g e");
+    assert_eq!(
+        (shown, foot(&mut h, preview)),
+        (
+            [(1, 202), (2, 402)],
+            rest_row("250 hidden \u{b7} lines 202\u{2013}452")
+        ),
+    );
+}
+
+/// A line opened under the last one of a page is taken back, and the cursor stays on
+/// the page.
+#[test]
+fn an_edit_at_the_foot_of_a_page_leaves_the_cursor_there() {
+    let (mut h, _, preview) = preview_over(&numbered_records(450), ALL_OUT);
+    let text = focused_text(&mut h).0;
+    h.type_keys("Tab g e o x Escape");
+    h.settle();
+
+    let (kept, _, cursor) = focused_text(&mut h);
+    assert_eq!(
+        (kept == text, cursor.row, foot(&mut h, preview)),
+        (
+            true,
+            200,
+            rest_row("250 hidden \u{b7} lines 202\u{2013}452")
+        ),
+    );
+}
+
+/// The cursor stays on its row of the screen in the page of the next run.
+#[test]
+fn another_page_keeps_the_row_of_the_screen() {
+    let (mut h, editor, preview) = preview_over(&numbered_records(450), ALL_OUT);
+    h.type_keys("Tab 1 0 0 j z z");
+    let scrolled = ["", "filter n > 0\n"].map(|filter| {
+        run_query(&mut h, editor, &format!("{filter}{ALL_OUT}"));
+        h.snapshot();
+        h.stoat.active_workspace().editors[preview].scroll_row
+    });
+
+    assert!(scrolled[0] > 0);
+    assert_eq!(scrolled[0], scrolled[1]);
+}
+
+/// A page under View Format draws its records laid out in the frame it lands in.
+#[test]
+fn a_page_of_a_preview_lands_laid_out() {
+    let (mut h, _, preview) = preview_over(&padded_records(401), ALL_OUT);
+    h.type_keys("Tab space T v g e");
+    action_handlers::dispatch(&mut h.stoat, &ToggleFold);
+    let [turn, rest] = turn_and_rest(&mut h);
+
+    assert_eq!((hosted_table(&h, preview).pages, turn == rest), (2, true));
+}
+
 /// A value deep in a line of a preview notes no path, since the pane goes by the
 /// name of the file that the query reads. The path a copy takes is the one in the
 /// text that shows.

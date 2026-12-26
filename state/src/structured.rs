@@ -381,7 +381,7 @@ struct Folds {
     /// whose tails an editor folds when it first takes the document.
     ///
     /// They stay out of each set's hash, since only an editor that holds no
-    /// creases folds them.
+    /// creases folds them. A document whose [`Reader`] folds no tails has none.
     tails: Vec<Tail>,
 }
 
@@ -464,6 +464,12 @@ struct Reader<'a> {
     /// Whether the editors draw the document's line notes, which count the keys
     /// and the items of the file's values. A text that a query gives draws none.
     noted: bool,
+    /// Whether an editor that first takes the document folds the tails of its long
+    /// lists.
+    ///
+    /// The text that an `into` would write shows its records by pages. A folded tail
+    /// would hide most of them once the last page shows.
+    tails: bool,
     /// The editor's languages, whose YAML grammar a YAML text parses with.
     languages: &'a LanguageRegistry,
     /// The theme's syntax styles, which the document's tokens draw in.
@@ -543,7 +549,7 @@ impl StructuredDocs {
     /// one as a whole.
     ///
     /// The next [`pump`] then reads the buffer as one that just opened. Its
-    /// parse starts at once, and the long lists of the text fold.
+    /// parse starts at once, and the long lists of a result fold.
     ///
     /// The editors of the buffer keep the colors, the notes, and the folds they
     /// draw of the document, so the caller gives each a new [`EditorState`].
@@ -755,6 +761,7 @@ impl Entry {
         let yaml = data_yaml::grammar(reader.languages);
         let styles = reader.styles.clone();
         let noted = reader.noted;
+        let tails = reader.tails;
         let lays_out = reader.layout;
         if lays_out {
             self.laid = Some(version);
@@ -767,7 +774,7 @@ impl Entry {
                 let channel = channel(&doc, &snapshot, &styles);
                 let facts = ParseFacts::of(&doc, format);
                 let gaps = lays_out.then(|| layout::gaps(&doc));
-                let folds = Folds::of(&doc, &snapshot, gaps.as_deref());
+                let folds = Folds::of(&doc, &snapshot, gaps.as_deref(), tails);
                 let mut marks = doc_marks(&doc, &snapshot, version);
                 if !noted {
                     marks.notes.clear();
@@ -797,14 +804,24 @@ impl Entry {
 }
 
 impl Folds {
-    /// The fold ranges and the long lists of `doc`, anchored in `snapshot`, the
-    /// text it was read from, with the ranges of its layout when `gaps`, the
-    /// gaps of its canonical layout, are given.
-    fn of(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot, gaps: Option<&[Gap]>) -> Folds {
+    /// The fold ranges of `doc`, anchored in `snapshot`, the text it was read
+    /// from.
+    ///
+    /// They hold the ranges of its layout when `gaps`, the gaps of its canonical
+    /// layout, are given, and its long lists when `tails` is set.
+    fn of(
+        doc: &Arc<Doc>,
+        snapshot: &TextBufferSnapshot,
+        gaps: Option<&[Gap]>,
+        tails: bool,
+    ) -> Folds {
         Folds {
             written: FoldRanges::of(fold_ranges(doc, None), snapshot),
             laid: gaps.map(|gaps| FoldRanges::of(fold_ranges(doc, Some(gaps)), snapshot)),
-            tails: long_lists(doc, snapshot),
+            tails: match tails {
+                true => long_lists(doc, snapshot),
+                false => Vec::new(),
+            },
         }
     }
 }
@@ -897,7 +914,8 @@ impl BufferEdits {
 /// A text that a query gives, its result or the JSON or NDJSON that its `into`
 /// would write, reads as a file of its format does. Its editors draw no line notes
 /// and take no path under their cursors, and it publishes no diagnostics, since it
-/// is the text of no file.
+/// is the text of no file. The text of an `into` folds no list tail either, as its
+/// pane shows the records by pages.
 ///
 /// While an editor shows the buffer in Data View, it holds the path of the
 /// value under its cursor in the last document, which is read again when the
@@ -978,14 +996,13 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         else {
             continue;
         };
+        let read_only = ws.buffers.read_only(buffer);
         let reader = Reader {
             path,
             format,
             layout: shown && shows_view_format(&ws.buffers, buffer, data_format(format)),
-            noted: !ws
-                .buffers
-                .read_only(buffer)
-                .is_some_and(ReadOnly::is_query_text),
+            noted: !read_only.is_some_and(ReadOnly::is_query_text),
+            tails: !matches!(read_only, Some(ReadOnly::Output(_))),
             languages: language_registry,
             styles: syntax_styles,
         };
