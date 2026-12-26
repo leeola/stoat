@@ -44,7 +44,7 @@
 use crate::{
     app::Stoat,
     buffer::{BufferId, SharedBuffer, TextBufferSnapshot},
-    buffer_registry::BufferRegistry,
+    buffer_registry::{BufferRegistry, ReadOnly},
     data_view::{self, DataFormat, Presentation},
     data_yaml,
     diagnostics::{DiagnosticSet, PublishedSpan},
@@ -458,6 +458,9 @@ struct Reader<'a> {
     format: SourceFormat,
     /// Whether the parse lays the document out for View Format.
     layout: bool,
+    /// Whether the editors draw the document's line notes, which count the keys
+    /// and the items of the file's values. The result of a query draws none.
+    noted: bool,
     /// The editor's languages, whose YAML grammar a YAML text parses with.
     languages: &'a LanguageRegistry,
     /// The theme's syntax styles, which the document's tokens draw in.
@@ -531,6 +534,18 @@ impl StructuredDocs {
         self.entries
             .get(&buffer)
             .is_some_and(|entry| matches!(entry.layout, Layout::TooLarge))
+    }
+
+    /// Drop what the store holds of `buffer`, whose text gives way to another
+    /// one as a whole.
+    ///
+    /// The next [`pump`] then reads the buffer as one that just opened. Its
+    /// parse starts at once, and the long lists of the text fold.
+    ///
+    /// The editors of the buffer keep the colors, the notes, and the folds they
+    /// draw of the document, so the caller gives each a new [`EditorState`].
+    pub(crate) fn forget(&mut self, buffer: BufferId) {
+        self.entries.remove(&buffer);
     }
 
     /// Re-point every token channel the store keeps at `interner`.
@@ -736,6 +751,7 @@ impl Entry {
         let format = reader.format;
         let yaml = data_yaml::grammar(reader.languages);
         let styles = reader.styles.clone();
+        let noted = reader.noted;
         let lays_out = reader.layout;
         if lays_out {
             self.laid = Some(version);
@@ -749,7 +765,10 @@ impl Entry {
                 let facts = ParseFacts::of(&doc, format);
                 let gaps = lays_out.then(|| layout::gaps(&doc));
                 let folds = Folds::of(&doc, &snapshot, gaps.as_deref());
-                let marks = doc_marks(&doc, &snapshot, version);
+                let mut marks = doc_marks(&doc, &snapshot, version);
+                if !noted {
+                    marks.notes.clear();
+                }
                 let problems = problems_of(&doc, &snapshot);
                 let layout = match gaps {
                     Some(gaps) => lay_out(gaps, &doc, &snapshot),
@@ -872,6 +891,9 @@ impl BufferEdits {
 /// them. Each landing replaces them, and they clear when the buffer turns
 /// away or leaves the store.
 ///
+/// The result of a query reads as a JSON file does, but its editors draw no
+/// line notes, and it publishes no diagnostics, since it has no path.
+///
 /// While an editor shows the buffer in Data View, it holds the path of the
 /// value under its cursor in the last document, which is read again when the
 /// cursor or the buffer's version moves and the document is of that version.
@@ -947,7 +969,7 @@ pub fn pump(stoat: &mut Stoat) -> bool {
     let mut moved = false;
     let mut too_large = false;
     for (buffer, Read { format, shown }) in read {
-        let (Some(source), Some(path)) = (ws.buffers.get(buffer), ws.buffers.path_for(buffer))
+        let (Some(source), Some(path)) = (ws.buffers.get(buffer), ws.buffers.data_name(buffer))
         else {
             continue;
         };
@@ -955,6 +977,7 @@ pub fn pump(stoat: &mut Stoat) -> bool {
             path,
             format,
             layout: shown && shows_view_format(&ws.buffers, buffer, data_format(format)),
+            noted: ws.buffers.read_only(buffer) != Some(ReadOnly::Derived),
             languages: language_registry,
             styles: syntax_styles,
         };
@@ -979,7 +1002,9 @@ pub fn pump(stoat: &mut Stoat) -> bool {
 
         let turned = shown && !entry.shown;
         entry.shown = shown;
-        entry.publish(diagnostics, path, shown, landed);
+        if let Some(path) = ws.buffers.path_for(buffer) {
+            entry.publish(diagnostics, path, shown, landed);
+        }
         if let Some(channel) = entry.colors().filter(|_| landed || turned) {
             install(&mut ws.editors, buffer, channel);
         }
@@ -2067,7 +2092,7 @@ fn read_buffers(ws: &Workspace, open: &BTreeMap<String, DataOpen>) -> HashMap<Bu
 
     let mut read = HashMap::new();
     for (buffer, shown) in tabled.chain(shown) {
-        let Some(format) = ws.buffers.path_for(buffer).and_then(table::source_format) else {
+        let Some(format) = ws.buffers.data_name(buffer).and_then(table::source_format) else {
             continue;
         };
         if format.structured() {

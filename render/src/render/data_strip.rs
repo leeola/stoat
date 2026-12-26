@@ -416,7 +416,7 @@ pub(crate) fn model(
             },
             read_only: buffers.read_only(editor.buffer_id).map(|kind| match kind {
                 ReadOnly::Compressed => GZIP,
-                ReadOnly::Permission | ReadOnly::Revision => READ_ONLY,
+                ReadOnly::Permission | ReadOnly::Revision | ReadOnly::Derived => READ_ONLY,
             }),
         })),
         (Presentation::DataView, DataKind::StructuredText) => {

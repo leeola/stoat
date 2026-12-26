@@ -14,7 +14,7 @@ use crate::{
     jumplist,
     pane::{Axis, PaneId, View},
     paths::display_name,
-    table,
+    table::{self, derived},
     view_lifecycle::{self, FullWindowScreen},
     walkthrough,
     walkthrough::{Point, Range, RangeSpec},
@@ -34,9 +34,10 @@ use stoat_text::{Bias, Rope, SelectionGoal};
 /// the file until the user leaves the view, and the status row says so.
 ///
 /// A query hosted behind the file's text keeps the keys the user types into it,
-/// and so does the editor over a cell of its rows. A table that shows in place of
-/// the text moves its cursor to the cell of the range's last byte, unless that
-/// editor is open, as [`table::follow_jumps`] has it.
+/// and so does the editor over a cell of its rows. The query's result then stays
+/// in front of the text, with the range selected beneath. A table that shows in
+/// place of the text moves its cursor to the cell of the range's last byte, unless
+/// a cell's editor is open, as [`table::follow_jumps`] has it.
 ///
 /// A pane that showed an editor records where it was on its jumplist, so a
 /// backward jump there returns to it.
@@ -185,6 +186,9 @@ fn conflict_view_has_focus(ws: &Workspace) -> bool {
 /// Record the position of the editor that `pane` shows on the pane's own
 /// jumplist, with the view it sits in and its cursor's screen row.
 ///
+/// For a pane that shows a query's result, this is the position in the file
+/// beneath, which the goto moves.
+///
 /// The open records this too when it swaps in another file, and the list
 /// absorbs the second push. A goto within the file the pane shows swaps
 /// nothing, so this push is its only record, and its row is what lets the
@@ -197,7 +201,8 @@ fn push_jump(ws: &mut Workspace, pane: PaneId) {
             _ => return,
         }
     };
-    let Some(editor) = ws.editors.get_mut(editor_id) else {
+    let file = derived::file_editor(ws, editor_id);
+    let Some(editor) = ws.editors.get_mut(file) else {
         return;
     };
     let entry = jumplist::pane_entry(editor, pane_diff);

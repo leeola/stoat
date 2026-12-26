@@ -23,7 +23,7 @@ use crate::{
     pane::{FocusTarget, PaneId, View},
     paths::display_name,
     search_state::SearchText,
-    table::{self, SourceFormat, catalog, relation},
+    table::{self, SourceFormat, catalog, derived, relation},
     term_session::TermId,
     view_lifecycle::{
         EditorDisposal, dispose_covered, dispose_view, release_list_width, release_screen_width,
@@ -919,6 +919,10 @@ pub fn show_scratch_with_text(stoat: &mut Stoat, text: &str) -> BufferId {
 /// over any other buffer closes back to the view it covered, which the open
 /// then displaces.
 ///
+/// A query's result in the pane gives its place to the text of the file the query
+/// reads. An open of that file then keeps the query, and any other open leaves the
+/// file as the pane's last accessed buffer.
+///
 /// A displaced Run pane ends as a pane close ends it, its running processes
 /// killed and its Cmds gone, unless another pane or a dock holds the same
 /// run.
@@ -973,6 +977,10 @@ pub fn show_buffer_in_pane(
     let parked = same_table && table::park_table(ws, target);
     if !parked {
         table::close_table_for_open(ws, &executor, target);
+    }
+    if let View::Editor(shown) = ws.panes.pane(target).view {
+        let file = derived::file_editor(ws, shown);
+        ws.panes.pane_mut(target).view = View::Editor(file);
     }
     ws.buffers.mark_shown(buffer_id);
     if let View::Editor(eid) = ws.panes.pane(target).view
@@ -1208,8 +1216,9 @@ pub fn goto_last_accessed(stoat: &mut Stoat) -> UpdateEffect {
 /// Each other pane that showed the buffer returns to the buffer it showed most
 /// recently that is still open, and a latched diff pane re-enters the diff
 /// there. A pane that has shown nothing else still open gets a fresh scratch
-/// buffer, and so does an editor no pane of the active tab shows. Text, a grid
-/// and a data diff all count as showing the buffer.
+/// buffer, and so does an editor no pane of the active tab shows. Text, a grid,
+/// a data diff and the result of a query over the buffer all count as showing
+/// it.
 ///
 /// On the conflict view the focused buffer is the merged text. Its close ends
 /// the view, and the pane returns to the file the view opened on.
@@ -1378,7 +1387,7 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
             .filter(|&pane| match ws.panes.pane(pane).view {
                 View::Editor(eid) => ws
                     .editors
-                    .get(eid)
+                    .get(derived::file_editor(ws, eid))
                     .is_some_and(|editor| editor.buffer_id == buffer_id),
                 View::Table(id) => ws
                     .tables

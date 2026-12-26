@@ -22,6 +22,7 @@ use crate::{
     editor_view,
     nav_list::NavList,
     pane::{FocusTarget, PaneId, View},
+    table::derived,
     workspace::WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
@@ -320,8 +321,9 @@ pub fn live_entry(editor: &mut EditorState) -> JumpEntry {
 ///
 /// A query is typed in a scratch buffer that no pane shows on its own, so its
 /// cursor is no place to jump back to. While the query hosted behind a
-/// Structured Text has the keys, the entry is the text's own position. A pane
-/// that shows a table answers `None`, whichever part of the table has the keys.
+/// Structured Text has the keys, the entry is the text's own position, also
+/// where the query's result shows in place of that text. A pane that shows a
+/// table answers `None`, whichever part of the table has the keys.
 ///
 /// A plain file editor in a split pane also records the row of its text area
 /// that its cursor sits on, as [`JumpEntry::file_screen_row`]. A dock's editor
@@ -352,7 +354,10 @@ pub fn live_jump(stoat: &mut Stoat) -> Option<JumpEntry> {
     let ws = stoat.active_workspace_mut();
     let editor = match ws.pane_editor(text) == Some(text) {
         true => focused_editor_mut(stoat)?,
-        false => ws.editors.get_mut(text)?,
+        false => {
+            let file = derived::file_editor(ws, text);
+            ws.editors.get_mut(file)?
+        },
     };
     Some(pane_entry(editor, pane_diff))
 }
@@ -451,6 +456,9 @@ pub fn record_change_landing(stoat: &mut Stoat) {
 /// Record `target` pane's outgoing editor position on its own jumplist before
 /// a file open swaps its editor, so the open reverses with a backward jump.
 ///
+/// A pane that shows a query's result records the position in the file that the
+/// query reads, since the open drops the result with its text.
+///
 /// A no-op when the pane already shows `incoming` (a same-buffer reopen) or
 /// shows no editor. Kept out of
 /// [`show_buffer_in_pane`](crate::buffer_lifecycle::show_buffer_in_pane) so a jumplist walk
@@ -468,7 +476,8 @@ pub fn record_pane_switch(
             View::Editor(eid) => (eid, pane.diff_mode),
             _ => return,
         };
-        let Some(editor) = ws.editors.get_mut(eid) else {
+        let file = derived::file_editor(ws, eid);
+        let Some(editor) = ws.editors.get_mut(file) else {
             return;
         };
         if editor.buffer_id == incoming {

@@ -1,3 +1,4 @@
+use crate::{agent_goto::goto, agent_ipc::open_with_no_terminal};
 use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use futures::FutureExt;
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, TextDocumentSyncKind};
@@ -19,6 +20,7 @@ use std::{
 use stoat::{
     EventLoop,
     action_handlers::{self, pane},
+    agent_ipc::BridgeOutcome,
     app::{self, Stoat, UpdateEffect},
     auto_reload,
     buffer::BufferId,
@@ -57,15 +59,16 @@ use stoat::{
     },
     test_harness::{self, TestHarness, editor},
     window::{MAIN_WINDOW, WindowId},
+    workspace::BridgeWaiter,
 };
 use stoat_action::{
-    Action, ApplyQueryWrites, CloseBuffer, CloseOtherBuffers, Conflict, CycleDataView, DiffChanges,
-    GotoLastAccessed, NewTab, OpenCommits, ReloadBuffer, SaveBuffer, ShowDataView, ShowText,
-    SplitRight, TableCatalogDrop, TableDown, TableDropAccept, TableEditQuery, TableFocusCatalog,
-    TableFocusQuery, TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery,
-    TableView, Terminal, ToggleDataView, ToggleFold, WriteQuit,
+    Action, ApplyQueryWrites, CloseBuffer, CloseOtherBuffers, ClosePane, CloseTab, Conflict,
+    CycleDataView, DiffChanges, GotoLastAccessed, NewTab, OpenCommits, ReloadBuffer, SaveBuffer,
+    ShowDataView, ShowText, SplitRight, TableCatalogDrop, TableDown, TableDropAccept,
+    TableEditQuery, TableFocusCatalog, TableFocusQuery, TableFormatQuery, TableRedoQuery,
+    TableToggleLayout, TableUndoQuery, TableView, Terminal, ToggleDataView, ToggleFold, WriteQuit,
 };
-use stoat_config::{DataOpen, LineNumbers};
+use stoat_config::{DataOpen, LineNumbers, WrapMode};
 use stoat_kit::{
     diag::{Code, Diagnostic as KitDiagnostic},
     shape::{self, RowTag, TreeRoot},
@@ -73,6 +76,7 @@ use stoat_kit::{
 };
 use stoat_text::Point;
 use stoatty_protocol::window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent};
+use tokio::sync::mpsc;
 
 /// Opens `text` as the file `name` in the focused pane and returns the editor
 /// that shows it, the one under the table when the file shows as a table.
@@ -1070,17 +1074,8 @@ fn a_parked_structured_table_leaves_with_its_editor() {
 /// closes, with the table still behind it.
 #[test]
 fn a_parked_table_waits_beneath_a_view_over_its_text() {
-    let covers: [&dyn Action; 4] = [&OpenCommits, &DiffChanges, &Conflict, &Terminal];
-    let back = covers.map(|cover| {
-        let mut h = TestHarness::with_size(80, 24);
-        h.stage_review_scenario("/repo", &[("o.json", "[{\"n\": 1}]\n", "[{\"n\": 2}]\n")]);
-        h.fake_git().add_repo("/repo").conflicted_file(
-            "c.txt",
-            Some("base\n"),
-            Some("ours\n"),
-            Some("theirs\n"),
-        );
-        h.open_file(Path::new("/repo/o.json"));
+    let back = COVERS.map(|cover| {
+        let mut h = json_in_a_conflicted_repo();
         show_table(&mut h);
         h.type_keys("q");
         let text = focused_view(&h);
@@ -1088,15 +1083,39 @@ fn a_parked_table_waits_beneath_a_view_over_its_text() {
         action_handlers::dispatch(&mut h.stoat, cover);
         h.settle();
         let covered = focused_view(&h) != text;
-        match focused_view(&h) {
-            View::Terminal(shell) => h.exit_shell(shell),
-            _ => h.type_keys("q"),
-        }
-        h.settle();
+        close_cover(&mut h);
         (covered, focused_view(&h) == text, parked_flags(&h))
     });
 
     assert_eq!(back, [(); 4].map(|()| (true, true, vec![true])));
+}
+
+/// The actions that open a commits list, a changes view, the conflict view, and
+/// a shell over the view of the focused pane.
+const COVERS: [&dyn Action; 4] = [&OpenCommits, &DiffChanges, &Conflict, &Terminal];
+
+/// A harness over a repository with a change to `o.json`, which the focused pane
+/// shows, and with a conflict in another file.
+fn json_in_a_conflicted_repo() -> TestHarness {
+    let mut h = TestHarness::with_size(80, 24);
+    h.stage_review_scenario("/repo", &[("o.json", "[{\"n\": 1}]\n", "[{\"n\": 2}]\n")]);
+    h.fake_git().add_repo("/repo").conflicted_file(
+        "c.txt",
+        Some("base\n"),
+        Some("ours\n"),
+        Some("theirs\n"),
+    );
+    h.open_file(Path::new("/repo/o.json"));
+    h
+}
+
+/// Closes the view that one of [`COVERS`] opened in the focused pane.
+fn close_cover(h: &mut TestHarness) {
+    match focused_view(h) {
+        View::Terminal(shell) => h.exit_shell(shell),
+        _ => h.type_keys("q"),
+    }
+    h.settle();
 }
 
 /// Whether each table of the workspace is parked.
@@ -1942,17 +1961,781 @@ fn only_a_structured_tables_rows_carry_what_a_filter_found() {
     );
 }
 
-/// A query whose rows are not records of the file, as a group's are, shows
-/// the whole file, also after a filter shaped it, each line with the note
-/// Data View writes after it.
-#[test]
-fn a_grouped_result_shows_the_whole_file() {
-    let (mut h, editor, _) = reshaped(PAID);
-    write_query(&h, editor, "group {status} (take 1)");
-    h.settle();
-    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+/// The orders counted by their customer's tier, a record that stands for two
+/// orders and one that stands for one.
+const BY_TIER: &str = "group {customer.tier} (aggregate {orders = count this})";
 
-    assert_eq!(text_rows(&mut h, editor), whole_rows());
+/// The text of the result of [`BY_TIER`].
+const TIERS: &str =
+    "[\n  { \"tier\": \"gold\", \"orders\": 2 },\n  { \"tier\": \"silver\", \"orders\": 1 }\n]";
+
+/// The text of the focused pane, why it is read only, and the place of its
+/// cursor.
+fn focused_text(h: &mut TestHarness) -> (String, Option<ReadOnly>, Point) {
+    let offset = text_cursor(h).expect("a cursor");
+    let ws = h.stoat.active_workspace();
+    let id = ws.editors[focused_editor(h)].buffer_id;
+    let buffer = ws.buffers.get(id).expect("the pane's buffer");
+    let buffer = buffer.read().expect("poisoned");
+    (
+        buffer.rope().to_string(),
+        ws.buffers.read_only(id),
+        buffer.rope().offset_to_point(offset),
+    )
+}
+
+/// The buffer that holds the result of the query hosted over `editor`'s file.
+fn result_buffer(h: &TestHarness, editor: EditorId) -> BufferId {
+    let result = hosted_table(h, editor).derived.as_ref();
+    result.expect("a result").buffer
+}
+
+/// How many buffers of the workspace hold the result of a query.
+fn results_held(h: &TestHarness) -> usize {
+    let buffers = &h.stoat.active_workspace().buffers;
+    buffers
+        .summaries()
+        .iter()
+        .filter(|buffer| buffers.read_only(buffer.id) == Some(ReadOnly::Derived))
+        .count()
+}
+
+/// A query that regroups the records shows its result in its pane as read-only
+/// JSON, with the cursor on the first record. The pane shows the whole file
+/// again once the query clears, each line with the note Data View writes after
+/// it.
+#[test]
+fn a_regrouped_result_takes_the_pane_and_gives_it_back() {
+    let (mut h, editor, _) = reshaped(BY_TIER);
+    let result = focused_text(&mut h);
+    h.type_keys("% d");
+    h.settle();
+    let shows_file = focused_view(&h) == View::Editor(editor);
+
+    assert_eq!(
+        (result, (shows_file, text_rows(&mut h, editor))),
+        (
+            (TIERS.to_string(), Some(ReadOnly::Derived), Point::new(1, 2)),
+            (true, whole_rows()),
+        ),
+    );
+}
+
+/// A step that needs the records of the file is refused after a `group`, and
+/// the pane keeps the result it shows.
+#[test]
+fn a_refused_step_after_a_group_keeps_the_result() {
+    let (mut h, editor, _) = reshaped(BY_TIER);
+    let view = focused_view(&h);
+    run_query(&mut h, editor, &format!("{BY_TIER}\nset {{orders = 0}}"));
+    let refused = hosted_table(&h, editor)
+        .refusal()
+        .map(|refusal| refusal.code);
+
+    let tiers = (TIERS.to_string(), Some(ReadOnly::Derived), Point::new(1, 2));
+    assert_eq!(
+        (focused_view(&h), focused_text(&mut h), refused),
+        (view, tiers, Some(Code::Provenance)),
+    );
+}
+
+/// The result belongs to its query, so an edit typed into its text is taken
+/// back and leaves no unsaved buffer. The cursor keeps its line.
+#[test]
+fn an_edit_of_the_result_is_taken_back() {
+    let (mut h, ..) = reshaped(BY_TIER);
+    h.type_keys("Tab");
+    let shown = focused_text(&mut h);
+
+    for keys in ["d", "x x x d", "o a b Escape", "i { Enter Escape u", "% d"] {
+        h.type_keys(keys);
+        h.settle();
+        let (text, read_only, cursor) = focused_text(&mut h);
+        let unsaved = h.stoat.active_workspace().buffers.dirty_buffers().len();
+
+        assert_eq!(
+            ((text, read_only), unsaved),
+            ((shown.0.clone(), shown.1), 0),
+            "the result should take {keys:?} back"
+        );
+        assert!(
+            cursor.row <= 2,
+            "the cursor should stay on a record after {keys:?}, not at {cursor:?}"
+        );
+    }
+}
+
+/// Another file that opens in the pane of a result takes the query with it, and
+/// the result's buffer goes too.
+#[test]
+fn another_file_in_the_result_pane_drops_the_result() {
+    let (mut h, ..) = reshaped(BY_TIER);
+    let held = results_held(&h);
+    open(&mut h, "notes.txt", "notes\n");
+
+    assert_eq!(
+        (
+            held,
+            h.stoat.active_workspace().tables.len(),
+            results_held(&h)
+        ),
+        (1, 0, 0),
+    );
+}
+
+/// Another program asks for the file while the reader types into the query whose
+/// result covers it. The result stands as the reader left it, what the reader
+/// types next goes on in the query, and the place asked for waits in the file.
+#[test]
+fn an_agents_goto_and_open_leave_the_result_in_its_pane() {
+    let (mut h, editor, _) = reshaped(BY_TIER);
+    let result = focused_view(&h);
+    let file = Path::new("/test/orders.json");
+    h.type_keys("Tab j space T q A");
+    goto(&mut h, file, "9");
+    open_with_no_terminal(&mut h, vec![file.to_path_buf()], false);
+    h.type_text(" ");
+    h.settle();
+
+    let typed = buffer_text(&h, hosted_table(&h, editor).query_buffer);
+    let cursors = [text_cursor(&mut h), h.stoat.newest_cursor_offset(editor)];
+    assert_eq!(
+        (focused_view(&h), typed, cursors),
+        (
+            result,
+            format!("{BY_TIER} "),
+            [TIERS.rfind('{'), ORDERS_JSON.rfind(']')]
+        ),
+    );
+}
+
+/// A jump into the file shows the place in the file's text. The result comes back
+/// once the query takes the keys or changes.
+#[test]
+fn a_jump_into_the_file_shows_it_in_place_of_the_result() {
+    let returns: [fn(&mut TestHarness, EditorId); 2] = [
+        |h, _| h.type_keys("space T q"),
+        |h, editor| run_query(h, editor, "distinct {status}"),
+    ];
+    let shown = returns.map(|returns| {
+        let (mut h, editor, _) = reshaped(BY_TIER);
+        h.type_keys("Tab");
+        goto(&mut h, Path::new("/test/orders.json"), "9");
+        h.settle();
+        let jumped = (
+            focused_view(&h) == View::Editor(editor),
+            text_cursor(&mut h),
+        );
+        returns(&mut h, editor);
+        h.settle();
+        (jumped, focused_text(&mut h).1)
+    });
+
+    let jumped = (true, ORDERS_JSON.rfind(']'));
+    assert_eq!(shown, [(jumped, Some(ReadOnly::Derived)); 2]);
+}
+
+/// A jump back to a place in the result's own text stays in the result.
+#[test]
+fn a_jump_back_inside_a_result_keeps_it() {
+    let (mut h, ..) = reshaped(BY_TIER);
+    h.type_keys("Tab g e");
+    let end = focused_text(&mut h).2;
+    h.type_keys("ctrl-o");
+    h.settle();
+
+    let (_, read_only, place) = focused_text(&mut h);
+    assert_eq!(
+        (end.row, read_only, place),
+        (3, Some(ReadOnly::Derived), Point::new(1, 2)),
+    );
+}
+
+/// The jumplist of a pane that shows a result holds places in the file, so a walk
+/// back from the query, and from a file opened over the result, lands there.
+#[test]
+fn a_walk_back_from_a_result_lands_in_its_file() {
+    let walk = |away: bool, keys: [&str; 2]| {
+        let (mut h, _, buffer) = reshaped(BY_TIER);
+        goto(&mut h, Path::new("/test/orders.json"), "9");
+        h.settle();
+        if away {
+            open(&mut h, "notes.txt", "notes\n");
+        }
+        keys.map(|key| {
+            h.type_keys(key);
+            h.settle();
+            let shown = h.stoat.focused_editor_ids().map(|(_, buffer)| buffer);
+            (shown == Some(buffer), text_cursor(&mut h))
+        })
+    };
+
+    let [first, last] = [Some(0), ORDERS_JSON.rfind(']')].map(|place| (true, place));
+    assert_eq!(
+        [walk(false, ["ctrl-o", "ctrl-i"]), walk(true, ["ctrl-o"; 2])],
+        [[first, last], [last, first]],
+    );
+}
+
+/// A diff over a result compares the file. The result is back in its pane once the
+/// diff closes, and Enter on a change shows the place in the file's text.
+#[test]
+fn a_diff_over_a_result_compares_the_file() {
+    let mut h = json_in_a_conflicted_repo();
+    let (editor, buffer) = h.stoat.focused_editor_ids().expect("the file");
+    type_hosted(&mut h, "group {n} (take 1)");
+    rerun(&mut h);
+    h.type_keys("Tab");
+    let result = focused_view(&h);
+
+    let left = ["q", "Enter"].map(|key| {
+        h.type_keys("space d f");
+        h.settle();
+        let compared = match focused_view(&h) {
+            View::DataDiff(diff) => Some(h.stoat.active_workspace().data_diffs[diff].buffer),
+            _ => None,
+        };
+        h.type_keys(key);
+        h.settle();
+        let mode = h.stoat.focused_mode().to_string();
+        (compared, focused_view(&h), mode)
+    });
+    assert_eq!(
+        left,
+        [result, View::Editor(editor)].map(|view| (Some(buffer), view, "normal".to_string())),
+    );
+}
+
+/// A pane that shows a result pairs its file with the file of the pane beside it.
+#[test]
+fn a_result_pane_pairs_the_file_of_its_query() {
+    let (mut h, _, buffer) = reshaped(BY_TIER);
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    let notes = open(&mut h, "notes.txt", "notes\n");
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        ws.pair_panes().map(|pair| pair.map(|(_, file)| file)),
+        Some([buffer, ws.editors[notes].buffer_id]),
+    );
+}
+
+/// The file and the line that a user's command reads over a result make a place
+/// in the file.
+#[test]
+fn a_users_command_over_a_result_reads_a_place_in_the_file() {
+    let (mut h, ..) = reshaped(BY_TIER);
+    h.stoat.reload_user_config(concat!(
+        "command at { arg f = text(default: file); arg l = text(default: line); ",
+        "run = shell(\"echo {f}:{l}\"); output = notify; }",
+    ));
+    goto(&mut h, Path::new("/test/orders.json"), "9");
+    run_command(&mut h, "at");
+    h.settle();
+
+    let lines: Vec<_> = h
+        .fake_shell
+        .invocations()
+        .into_iter()
+        .map(|run| run.cmd)
+        .collect();
+    assert_eq!(lines, ["echo /test/orders.json:9"]);
+}
+
+/// The data chord reads a result as the data file it came from, so it gives the
+/// query the keys back from the result's text.
+#[test]
+fn the_data_chord_opens_over_a_result() {
+    let (mut h, editor, _) = reshaped(BY_TIER);
+    let focus = ["Tab", "space T q"].map(|keys| {
+        h.type_keys(keys);
+        hosted_table(&h, editor).focus
+    });
+
+    assert_eq!(focus, [TableFocus::Grid, TableFocus::Query]);
+}
+
+/// A query that keeps its records gives the pane back to the file, which shows
+/// the records it kept.
+#[test]
+fn a_query_that_keeps_its_records_gives_the_file_back() {
+    let (mut h, editor, _) = reshaped(BY_TIER);
+    let held = results_held(&h);
+    run_query(&mut h, editor, PAID);
+
+    assert_eq!(
+        (held, results_held(&h), focused_view(&h)),
+        (1, 0, View::Editor(editor)),
+    );
+    assert_eq!(text_rows(&mut h, editor), paid_rows());
+}
+
+/// The result of an edited query takes the place of the one before in the same
+/// editor. The cursor keeps its line, on the last record at most, and starts
+/// over after a result with no record. A pinned chord that select mode opened and
+/// the pane's wrapping stay as they were.
+#[test]
+fn another_result_keeps_the_place_and_the_keys() {
+    let (mut h, editor, _) = reshaped_over(&numbered_records(9), "group {n} (take 1)");
+    let result = focused_editor(&h);
+    h.stoat.active_workspace_mut().editors[result].wrap_override = Some(WrapMode::None);
+    h.type_keys("Tab 5 j l v space");
+    h.stoat.set_focused_pinned(true);
+
+    let places = [8, 3, 0, 2].map(|kept| {
+        let query = format!("group {{n}} (take 1)\ntake {kept}");
+        run_query(&mut h, editor, &query);
+        focused_text(&mut h).2
+    });
+    assert_eq!(
+        places,
+        [(6, 3), (3, 3), (0, 0), (1, 2)].map(|(row, column)| Point::new(row, column))
+    );
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (
+            focused_view(&h),
+            h.stoat.focused_mode(),
+            ws.editors[result].wrap_override
+        ),
+        (View::Editor(result), "space", Some(WrapMode::None)),
+    );
+    assert!(h.stoat.focused_editor_pinned() && h.stoat.in_chord_from_select());
+}
+
+/// The cursor stays on its row of the screen in the text of the next result, which
+/// the terminal takes with no ease from the scroll of the one before.
+#[test]
+fn another_result_keeps_the_row_of_the_screen() {
+    let by_n = "group {n} (take 1)";
+    let (mut h, editor, _) = reshaped_over(&numbered_records(150), by_n);
+    let result = focused_editor(&h);
+    h.type_keys("Tab 1 0 0 j z z");
+    h.snapshot();
+    let scrolled = h.stoat.active_workspace().editors[result].scroll_row;
+    run_query(&mut h, editor, &format!("{by_n}\ntake 140"));
+    let swaps = h.stoat.active_workspace().editors[result].pool_swap;
+    h.snapshot();
+
+    let row = h.stoat.active_workspace().editors[result].scroll_row;
+    assert_eq!((scrolled > 0, swaps, row), (true, true, scrolled));
+}
+
+/// A result of over 200 records opens with its tail folded, as a file of that
+/// length does, whatever result it follows. A shorter one shows each of its
+/// records.
+#[test]
+fn only_a_long_result_folds_its_tail() {
+    let by_n = "group {n} (take 1)";
+    let (mut h, editor, _) = reshaped_over(&numbered_records(300), by_n);
+    let result = focused_editor(&h);
+    let numbers = ["", "\ntake 2", "\ntake 250"].map(|take| {
+        run_query(&mut h, editor, &format!("{by_n}{take}"));
+        let rows = text_rows(&mut h, result).into_iter();
+        rows.map(|(number, _)| number).collect::<Vec<_>>()
+    });
+
+    assert_eq!(
+        numbers,
+        [
+            vec!["1", "2", "3", "4", "302"],
+            vec!["1", "2", "3", "4"],
+            vec!["1", "2", "3", "4", "252"],
+        ]
+    );
+}
+
+/// An edit of the query that gives the same records leaves the result's text
+/// alone, and the result takes the query, the step that regrouped, and the
+/// records behind each of its own.
+#[test]
+fn a_run_with_the_same_records_leaves_the_text_alone() {
+    let statuses = "distinct {status}";
+    let (mut h, editor, _) = reshaped(statuses);
+    let read = |h: &TestHarness| {
+        let result = hosted_table(h, editor).derived.as_ref().expect("a result");
+        let ws = h.stoat.active_workspace();
+        let buffer = ws.buffers.get(result.buffer).expect("its buffer");
+        let version = buffer.read().expect("poisoned").version();
+        let behind: Vec<_> = result
+            .behind
+            .iter()
+            .map(|behind| behind.as_ref().map(|behind| behind.count))
+            .collect();
+        (
+            version,
+            result.query.to_string(),
+            result.regrouped.step,
+            behind,
+        )
+    };
+    let held = read(&h);
+    let filtered = format!("filter order_id != 10243\n{statuses}");
+    run_query(&mut h, editor, &filtered);
+
+    let version = held.0;
+    assert_eq!(
+        [held, read(&h)],
+        [
+            (version, statuses.to_string(), 0, vec![Some(2), Some(1)]),
+            (version, filtered, 1, vec![Some(1), Some(1)]),
+        ]
+    );
+}
+
+/// The pane keeps its result while the next run is out, and shows that run's
+/// records once it ends.
+#[test]
+fn a_result_stands_while_the_next_run_is_out() {
+    let (mut h, editor, _) = reshaped(BY_TIER);
+    let read = |h: &mut TestHarness| {
+        let text = focused_text(h).0;
+        let result = hosted_table(h, editor).derived.as_ref().expect("a result");
+        (text, result.query.to_string())
+    };
+    let count = "aggregate {orders = count this}";
+    hold_a_run(&mut h, editor, count);
+    let out = read(&mut h);
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(
+        [out, read(&mut h)],
+        [(TIERS, BY_TIER), ("[\n  { \"orders\": 3 }\n]", count)]
+            .map(|(text, query)| (text.to_string(), query.to_string()))
+    );
+}
+
+/// A run that ends while a chord, a selection, an insert session, or a Value Menu
+/// holds the keys of the text shows its result once they rest, so none of them
+/// lands on the result.
+#[test]
+fn a_result_waits_until_the_keys_of_the_text_rest() {
+    for keys in ["space", "v", "i", "space v"] {
+        let (mut h, editor, _) = reshaped(PAID);
+        h.type_keys("Tab j 1 6 l");
+        hold_a_run(&mut h, editor, BY_TIER);
+        h.type_keys(keys);
+        h.run_held_blocking();
+        h.settle();
+        let waits = focused_view(&h) == View::Editor(editor);
+        h.type_keys("Escape");
+        h.settle();
+
+        assert_eq!(
+            (waits, focused_text(&mut h).0),
+            (true, TIERS.to_string()),
+            "{keys:?} should hold the result back until Escape",
+        );
+    }
+}
+
+/// The run loop parses and colors a file's text ahead of the turn that lands a
+/// result, so the landing asks for another turn. A result that stands asks for
+/// none.
+#[test]
+fn a_landed_result_asks_for_the_turn_that_reads_its_text() {
+    let (mut h, editor, _) = reshaped(PAID);
+    hold_a_run(&mut h, editor, BY_TIER);
+    h.run_held_blocking();
+    h.run_until_parked();
+    let _ = h.stoat.redraw_notify.notified().now_or_never();
+    h.stoat.drive_pumps();
+    let asked = h.stoat.redraw_notify.notified().now_or_never().is_some();
+    h.settle();
+
+    assert_eq!((asked, table::pump_tables(&mut h.stoat)), (true, false));
+}
+
+/// A pump that takes an edit of the result back, or that puts the result in a pane
+/// which shows its file, asks for another turn. A pump at rest asks for none.
+#[test]
+fn a_pump_that_puts_a_result_right_asks_for_a_turn() {
+    let (mut h, editor, _) = reshaped(BY_TIER);
+    let buffer = result_buffer(&h, editor);
+    let pumped = |h: &mut TestHarness| {
+        let _ = h.stoat.redraw_notify.notified().now_or_never();
+        let moved = table::pump_tables(&mut h.stoat);
+        let asked = h.stoat.redraw_notify.notified().now_or_never();
+        (moved, asked.is_some())
+    };
+
+    let rests = pumped(&mut h);
+    edit_file(&h, buffer, 0..1, "");
+    let edited = pumped(&mut h);
+    let panes = &mut h.stoat.active_workspace_mut().panes;
+    panes.pane_mut(panes.focus()).view = View::Editor(editor);
+    let turned = pumped(&mut h);
+
+    let [none, asks] = [false, true].map(|moves| (moves, moves));
+    assert_eq!(
+        [rests, edited, turned, pumped(&mut h)],
+        [none, asks, asks, none]
+    );
+}
+
+/// The rows of a query show as a table while its table has the pane, so the query
+/// has no result until the table parks behind the text.
+#[test]
+fn a_result_waits_until_its_table_parks() {
+    let (mut h, ..) = reshaped(PAID);
+    h.type_keys("space T c");
+    set_query(&h, BY_TIER);
+    rerun(&mut h);
+    let tabled = (parked_flags(&h), results_held(&h));
+    h.type_keys("space T c space T c");
+    h.settle();
+
+    assert_eq!(
+        (tabled, focused_text(&mut h).0),
+        ((vec![false], 0), TIERS.to_string())
+    );
+}
+
+/// A result that lands while another view covers the file takes the pane once that
+/// view closes, and its text is read as a file's is. The changes view closes onto
+/// the place of its cursor in the file, so the file's text shows after it.
+#[test]
+fn a_result_lands_beneath_another_view() {
+    let shown = COVERS.map(|cover| {
+        let mut h = json_in_a_conflicted_repo();
+        type_hosted(&mut h, "group {n} (take 1)");
+        action_handlers::dispatch(&mut h.stoat, cover);
+        h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+        let held = results_held(&h);
+        close_cover(&mut h);
+
+        let parse = &h.stoat.active_workspace().editors[focused_editor(&h)].parse;
+        let parsed = parse.is_some();
+        (held, focused_text(&mut h).1, parsed)
+    });
+
+    let result = (1, Some(ReadOnly::Derived), true);
+    assert_eq!(shown, [result, (1, None, true), result, result]);
+}
+
+/// A pane that closes with another view over a result takes the query and its result
+/// along.
+#[test]
+fn a_pane_closed_over_a_result_drops_it() {
+    let left = COVERS.map(|cover| {
+        let mut h = json_in_a_conflicted_repo();
+        action_handlers::dispatch(&mut h.stoat, &SplitRight);
+        type_hosted(&mut h, "group {n} (take 1)");
+        rerun(&mut h);
+        let held = results_held(&h);
+
+        action_handlers::dispatch(&mut h.stoat, cover);
+        h.settle();
+        action_handlers::dispatch(&mut h.stoat, &ClosePane);
+        h.settle();
+        (
+            held,
+            results_held(&h),
+            h.stoat.active_workspace().tables.len(),
+        )
+    });
+
+    assert_eq!(left, [(1, 0, 0); 4]);
+}
+
+/// A result that waits beneath another view gives its place there to the file,
+/// so the file's text comes back once that view closes.
+#[test]
+fn a_covered_result_gives_way_to_the_file() {
+    let back = COVERS.map(|cover| {
+        let mut h = json_in_a_conflicted_repo();
+        let (editor, buffer) = h.stoat.focused_editor_ids().expect("the file");
+        type_hosted(&mut h, "group {n} (take 1)");
+        h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+        h.settle();
+        let shown = focused_view(&h) != View::Editor(editor);
+
+        action_handlers::dispatch(&mut h.stoat, cover);
+        h.settle();
+        let buffers = &mut h.stoat.active_workspace_mut().buffers;
+        buffers.set_presentation(buffer, Some(Presentation::Text));
+        h.settle();
+        let held = results_held(&h);
+        close_cover(&mut h);
+        (shown, held, focused_view(&h) == View::Editor(editor))
+    });
+
+    assert_eq!(back, [(); 4].map(|()| (true, 0, true)));
+}
+
+/// A program that waits on the file hears that it closed once the reader quits
+/// the pane of its query's result. The file's buffer goes with the pane, as it
+/// does from its text.
+#[test]
+fn a_quit_of_a_result_pane_closes_the_file_a_program_waits_on() {
+    let (mut h, _, buffer) = reshaped(BY_TIER);
+    let (done, mut outcome) = mpsc::unbounded_channel();
+    let waiter = BridgeWaiter {
+        client: 0,
+        label: "git".into(),
+        done,
+    };
+    h.stoat.active_workspace_mut().hold_buffer(buffer, waiter);
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    open(&mut h, "notes.txt", "notes\n");
+    h.stoat.active_workspace_mut().panes.focus_next();
+    let on_result = focused_text(&mut h).1;
+    run_command(&mut h, "q");
+    h.settle();
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (on_result, outcome.try_recv(), ws.tables.len()),
+        (Some(ReadOnly::Derived), Ok(BridgeOutcome::Closed), 0),
+    );
+    assert_eq!(
+        (ws.buffers.get(buffer).is_none(), results_held(&h)),
+        (true, 0)
+    );
+}
+
+/// A close of the file from another pane takes its query and the result along.
+#[test]
+fn a_close_of_the_file_drops_its_result() {
+    let (mut h, editor, _) = reshaped(PAID);
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    run_query(&mut h, editor, BY_TIER);
+    let held = results_held(&h);
+    action_handlers::dispatch(&mut h.stoat, &CloseBuffer);
+    h.settle();
+
+    assert_eq!(
+        (
+            held,
+            h.stoat.active_workspace().tables.len(),
+            results_held(&h)
+        ),
+        (1, 0, 0),
+    );
+}
+
+/// A result whose buffer closes comes back from its query, and nothing of the
+/// closed one stays.
+#[test]
+fn a_closed_result_comes_back_from_its_query() {
+    let (mut h, editor, _) = reshaped(BY_TIER);
+    let open = |h: &TestHarness| h.stoat.active_workspace().buffers.summaries().len();
+    let before = open(&h);
+    let buffer = result_buffer(&h, editor);
+    buffer_lifecycle::close_buffer_by_id(&mut h.stoat, buffer);
+    h.settle();
+
+    assert_eq!(
+        (focused_text(&mut h).0, open(&h)),
+        (TIERS.to_string(), before)
+    );
+}
+
+/// A result leaves with its query also when no pump has taken an edit of its text
+/// back yet, so no buffer with unsaved edits stays behind.
+#[test]
+fn an_edited_result_leaves_with_its_query() {
+    let (mut h, editor, _) = reshaped(BY_TIER);
+    edit_file(&h, result_buffer(&h, editor), 0..1, "");
+    let ws = h.stoat.active_workspace_mut();
+    let id = table::hosted(ws, editor).expect("the query's table");
+    table::take_table(ws, id);
+
+    assert_eq!(
+        (focused_view(&h), results_held(&h)),
+        (View::Editor(editor), 0)
+    );
+}
+
+/// A tab that closes over a result which another tab shows too leaves the result
+/// there.
+#[test]
+fn a_closed_tab_leaves_the_result_to_another_tab() {
+    let (mut h, ..) = reshaped(BY_TIER);
+    let result = focused_view(&h);
+    action_handlers::dispatch(&mut h.stoat, &NewTab);
+    let panes = &mut h.stoat.active_workspace_mut().panes;
+    panes.pane_mut(panes.focus()).view = result.clone();
+    action_handlers::dispatch(&mut h.stoat, &CloseTab);
+    h.settle();
+
+    assert_eq!((focused_view(&h), results_held(&h)), (result, 1));
+}
+
+/// The Value Menu over a result marks the value it acts on in the result, and
+/// takes the mark back as it closes.
+#[test]
+fn the_value_menu_over_a_result_takes_its_mark_back() {
+    let (mut h, editor, _) = reshaped(BY_TIER);
+    let result = focused_editor(&h);
+    h.type_keys("Tab 1 0 l");
+    let marked = ["space v", "Escape"].map(|keys| {
+        h.type_keys(keys);
+        let marks = &h.stoat.active_workspace().editors[result].pick_marks;
+        (hosted_table(&h, editor).focus, marks.is_some())
+    });
+
+    assert_eq!(
+        marked,
+        [(TableFocus::Menu, true), (TableFocus::Grid, false)]
+    );
+}
+
+/// A result stands at no path, so what its parse finds is published nowhere.
+#[test]
+fn a_result_publishes_no_diagnostics() {
+    let (h, ..) = reshaped(BY_TIER);
+    let published = ["/test/orders.json", "result.json"]
+        .map(|path| h.stoat.diagnostics.version_for(Path::new(path)) > 0);
+
+    assert_eq!(published, [true, false]);
+}
+
+/// A result draws its text in the colors of a JSON file, with none of the line
+/// notes that count the keys and the items of a file's values.
+#[test]
+fn a_result_draws_its_lines_without_notes() {
+    let (mut h, ..) = reshaped(BY_TIER);
+    let result = focused_editor(&h);
+    let parsed = h.stoat.active_workspace().editors[result].parse.is_some();
+    let lines: Vec<(String, String)> = TIERS
+        .lines()
+        .zip(1..)
+        .map(|(line, number)| (number.to_string(), guided(line)))
+        .collect();
+
+    assert_eq!((parsed, text_rows(&mut h, result)), (true, lines));
+}
+
+/// A result shows in Data View on lines of its own, also where the settings open
+/// a JSON file as Text and where a file of lines as long opens in View Format.
+#[test]
+fn a_result_shows_as_data_on_its_own_lines() {
+    let mut h = TestHarness::default();
+    let opens = &mut h.stoat.settings.data_view_open;
+    opens.insert("json".to_string(), DataOpen::Text);
+    let file = format!("[{{\"pad\": \"{}\"}}]\n", "x".repeat(900));
+    let editor = open(&mut h, "pads.json", &file);
+    h.type_keys("space T t space T q i");
+    h.type_text("group {pad} (take 1)");
+    h.type_keys("Escape");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.type_keys("Tab");
+    h.settle();
+
+    let result = focused_editor(&h);
+    let editors = &h.stoat.active_workspace().editors;
+    assert_eq!(
+        (
+            h.stoat.focused_presentation(),
+            [editor, result].map(|id| editors[id].view_formatted()),
+        ),
+        (
+            Some((DataFormat::Json, Presentation::DataView)),
+            [true, false]
+        ),
+    );
 }
 
 /// Records that share a line leave the text whole and mark the table flat,
@@ -3864,10 +4647,16 @@ pub(crate) fn hosted_over(
     let mut h = TestHarness::default();
     let editor = open(&mut h, name, file);
     let buffer = h.stoat.active_workspace().editors[editor].buffer_id;
+    type_hosted(&mut h, query);
+    (h, editor, buffer)
+}
+
+/// Types `query` into the query that the data chord hosts over the focused text,
+/// and leaves it in normal mode with the keys.
+fn type_hosted(h: &mut TestHarness, query: &str) {
     h.type_keys("space T q i");
     h.type_text(query);
     h.type_keys("Escape");
-    (h, editor, buffer)
 }
 
 /// The table hosted behind `editor`'s text.
@@ -3922,6 +4711,13 @@ fn first(text: &str, needle: &str) -> Range<usize> {
 pub(crate) fn rerun(h: &mut TestHarness) {
     h.settle();
     h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+}
+
+/// Writes `query` over the query hosted behind `editor`'s text and lands its
+/// run.
+fn run_query(h: &mut TestHarness, editor: EditorId, query: &str) {
+    write_query(h, editor, query);
+    rerun(h);
 }
 
 /// The [`Left`] of a file holding `file` under a query holding `query`.
@@ -9619,6 +10415,18 @@ fn a_save_from_a_hosted_query_writes_the_file_of_the_text() {
     );
 }
 
+/// The result of a query hides the file's text, and a save from the query still
+/// writes the file.
+#[test]
+fn a_save_from_the_query_of_a_result_writes_the_file() {
+    let (mut h, _, buffer) = reshaped(BY_TIER);
+    edit_file(&h, buffer, 0..0, " ");
+    action_handlers::dispatch(&mut h.stoat, &SaveBuffer);
+    h.settle();
+
+    assert_eq!(on_disk(&h, buffer), format!(" {ORDERS_JSON}"));
+}
+
 /// No buffer backs a database's table, so a close from its query closes no
 /// file and keeps the query.
 #[test]
@@ -9629,6 +10437,25 @@ fn a_close_over_a_databases_table_keeps_its_query() {
     h.type_text("take 2");
 
     assert_eq!(query_text(&h), "take 2");
+}
+
+/// A close from a query closes the file that the query's result hides, and the
+/// pane returns to the file it showed before.
+#[test]
+fn a_close_from_the_query_of_a_result_returns_the_pane() {
+    let mut h = TestHarness::default();
+    open(&mut h, "a.rs", "fn a() {}\n");
+    open(&mut h, "orders.json", ORDERS_JSON);
+    h.type_keys("space T q i");
+    h.type_text(BY_TIER);
+    h.type_keys("Escape");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let held = results_held(&h);
+    action_handlers::dispatch(&mut h.stoat, &CloseBuffer);
+    h.settle();
+
+    let title = h.stoat.active_workspace().view_title(&focused_view(&h));
+    assert_eq!((held, title.as_str(), results_held(&h)), (1, "a.rs", 0));
 }
 
 /// A close over a grid or from its query leaves the pane on the file or the

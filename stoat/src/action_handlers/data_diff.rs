@@ -11,7 +11,7 @@ use crate::{
     data_view::{self, DataFormat, DataKind, Presentation},
     editor_view,
     pane::{FocusTarget, View},
-    table::{self, SourceFormat, TableSource},
+    table::{self, SourceFormat, TableSource, derived},
     workspace::diff,
 };
 
@@ -198,14 +198,14 @@ pub(super) fn open_over_focused(stoat: &mut Stoat) -> bool {
     if let Some(table) = ws.focused_grid_mut() {
         table.mode = "normal".into();
     }
-    if let View::Editor(id) = cover.view
+    let focus = ws.panes.focus();
+    if let View::Editor(id) = ws.panes.pane(focus).view
         && let Some(editor) = ws.editors.get_mut(id)
     {
         editor.mode = "normal".into();
     }
     let state = DataDiffState::new(cover.buffer, cover.name, cover.format, Some(cover.view));
     let diff = ws.data_diffs.insert(state);
-    let focus = ws.panes.focus();
     ws.panes.pane_mut(focus).view = View::DataDiff(diff);
     ws.panes.widen(focus);
     data_diff::pump_data_diffs(stoat);
@@ -244,9 +244,10 @@ fn editor_cover(stoat: &Stoat) -> Option<Cover> {
     let FocusTarget::SplitPane = ws.focus else {
         return None;
     };
-    let View::Editor(id) = ws.panes.pane(ws.panes.focus()).view else {
+    let View::Editor(shown) = ws.panes.pane(ws.panes.focus()).view else {
         return None;
     };
+    let id = derived::file_editor(ws, shown);
     let editor = ws
         .editors
         .get(id)

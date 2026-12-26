@@ -1358,6 +1358,7 @@ fn render_read_only_frame(
         ReadOnly::Compressed => "read only \u{b7} gzip",
         ReadOnly::Permission => "read only \u{b7} no write access",
         ReadOnly::Revision => "read only \u{b7} revision",
+        ReadOnly::Derived => "read only \u{b7} derived",
     };
     let spec = LabeledRing {
         style: BorderStyle::Dashed,
@@ -4581,6 +4582,9 @@ fn push_left(left: &mut Vec<StatusSeg>, cursor: &mut u16, end_x: u16, text: Stri
 /// The muted segment the status row names a read-only buffer's kind in, or
 /// `None` for a buffer that writes back.
 ///
+/// The result of a query has no segment either, since the row counts its groups
+/// or its records in words of their own.
+///
 /// A compressed buffer reads the file's size on disk and its text's size,
 /// `disk_len` and `text_len` in bytes. A buffer a state file restored without
 /// the disk size reads the kind alone. A buffer the process lacks write
@@ -4603,6 +4607,7 @@ fn read_only_note(
         },
         ReadOnly::Permission => " read only ".to_owned(),
         ReadOnly::Revision => format!(" at {} ", revision?),
+        ReadOnly::Derived => return None,
     })
 }
 
@@ -5244,6 +5249,10 @@ fn pane_status_info(
 /// position and the path are the ones of the value under the table's cursor,
 /// and a table with no rows has neither. The selections of the text do not
 /// count there.
+///
+/// Where the query's result shows in place of the text, the name and the
+/// unsaved mark are those of the text's file. The path is absent there, since
+/// the values of the result stand at no path of that file.
 fn editor_status_info(
     editor_id: EditorId,
     workspace_root: &Path,
@@ -5259,9 +5268,15 @@ fn editor_status_info(
     let buffer_id = editor.buffer_id;
     let data = data_strip::presented(editor, buffers, open);
     let revision = buffers.revision(buffer_id);
+    let read_only = buffers.read_only(buffer_id);
+    let hosted = table::hosted_head(tables, buffers, editor_id).map(|id| &tables[id]);
+    let origin = hosted
+        .filter(|_| read_only == Some(ReadOnly::Derived))
+        .and_then(|table| table.source.buffer());
     let path = buffers
         .path_for(buffer_id)
-        .or(revision.map(|source| source.path.as_path()));
+        .or(revision.map(|source| source.path.as_path()))
+        .or_else(|| buffers.path_for(origin?));
     let filename = status_filename(editor, path, workspace_root, home).to_string();
     // The fields come off the same buffer at the same moment, and the bar
     // wants them together. One acquisition answers for all of them, so the
@@ -5283,8 +5298,11 @@ fn editor_status_info(
             )
         })
         .unwrap_or_default();
+    let dirty = match origin.and_then(|file| buffers.get(file)) {
+        Some(file) => file.read().is_ok_and(|file| file.dirty),
+        None => dirty,
+    };
 
-    let hosted = table::hosted_head(tables, buffers, editor_id).map(|id| &tables[id]);
     let query = hosted.and_then(TableState::query_facts).filter(|facts| {
         let shaped = facts.filtered || facts.sorted || facts.edits.is_some();
         facts.scope.is_some() || facts.derived.is_some() || (facts.sourced && shaped)
@@ -5318,6 +5336,7 @@ fn editor_status_info(
             editor
                 .data_path
                 .as_ref()
+                .filter(|_| read_only != Some(ReadOnly::Derived))
                 .map(|(_, _, path, _)| path.clone()),
             Some((
                 editor.selections.primary_index() + 1,
@@ -5329,7 +5348,7 @@ fn editor_status_info(
     PaneStatusInfo {
         filename: Some(filename),
         buffer_id: Some(buffer_id),
-        read_only: buffers.read_only(buffer_id),
+        read_only,
         disk_len: buffers.disk_len(buffer_id),
         text_len,
         revision: revision.map(|source| diff::short_sha(&source.sha)),
@@ -6563,8 +6582,8 @@ mod tests {
 
     /// A compressed buffer names both sizes, or the kind alone without the size
     /// on disk, and a buffer the process lacks write access to reads `read only`.
-    /// A revision buffer names its commit. A buffer that writes back has no
-    /// segment.
+    /// A revision buffer names its commit. A buffer that writes back and the
+    /// result of a query have no segment.
     #[test]
     fn the_read_only_note_names_the_kind_and_the_sizes() {
         assert_eq!(
@@ -6574,6 +6593,7 @@ mod tests {
                 read_only_note(Some(ReadOnly::Compressed), None, 190_464, None),
                 read_only_note(Some(ReadOnly::Permission), None, 5, None),
                 read_only_note(Some(ReadOnly::Revision), None, 5, Some("a1b2c3d")),
+                read_only_note(Some(ReadOnly::Derived), None, 5, None),
             ],
             [
                 None,
@@ -6581,6 +6601,7 @@ mod tests {
                 Some(" gzip ".to_owned()),
                 Some(" read only ".to_owned()),
                 Some(" at a1b2c3d ".to_owned()),
+                None,
             ],
         );
     }

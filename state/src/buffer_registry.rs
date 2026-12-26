@@ -18,6 +18,10 @@ use std::{
 use stoat_language::{Language, SyntaxMap, SyntaxState, drop_syntax_in_background};
 use stoat_text::{Anchor, LineEnding, Rope};
 
+/// The file name that the result of a query over a data file shows under, whose
+/// extension is the format of its text.
+pub const RESULT_NAME: &str = "result.json";
+
 /// Anchored, start-sorted LSP symbol kinds for one buffer, keyed by span. Built
 /// from a semantic-tokens response and queried by offset via
 /// [`BufferRegistry::lsp_symbol_kind_at`].
@@ -108,6 +112,9 @@ pub enum ReadOnly {
     /// [`RevisionSource`] names. The buffer has no path, so no save, reload,
     /// diff, or language server reaches it.
     Revision,
+    /// The text is the result of a query over a data file, which the hosted
+    /// table writes. The buffer has no path, so no save writes it.
+    Derived,
 }
 
 /// The file and the commit whose text a revision buffer holds.
@@ -540,6 +547,24 @@ impl BufferRegistry {
     /// writes back and for an unknown id.
     pub fn read_only(&self, id: BufferId) -> Option<ReadOnly> {
         self.buffers.get(&id).and_then(|e| e.read_only)
+    }
+
+    /// The path whose extension says the data format of `id`'s text, and whose
+    /// file name the text shows under.
+    ///
+    /// It is the buffer's own path, or [`RESULT_NAME`] for the result of a
+    /// query, which has no file. Any other buffer with no path answers `None`,
+    /// and so does an unknown id.
+    ///
+    /// A reader of the format or of the shown name calls this. A reader of the
+    /// disk calls [`Self::path_for`], since no file stands behind a result.
+    pub fn data_name(&self, id: BufferId) -> Option<&Path> {
+        let entry = self.buffers.get(&id)?;
+        let derived = entry.read_only == Some(ReadOnly::Derived);
+        entry
+            .path
+            .as_deref()
+            .or_else(|| derived.then(|| Path::new(RESULT_NAME)))
     }
 
     /// Record how the reader chose to show `id`, or `None` to forget the
@@ -1600,6 +1625,26 @@ mod tests {
         assert_eq!(
             [preview, edited, filled, file, BufferId::new(99)].map(|id| reg.is_empty_scratch(id)),
             [false; 5]
+        );
+    }
+
+    /// A file's buffer goes by its path and a query's result by the name it reads
+    /// as. A scratch buffer has no name.
+    #[test]
+    fn data_name_reads_a_path_or_the_result_name() {
+        let mut reg = BufferRegistry::new();
+        let (file, _) = reg.open(Path::new("/orders.json"), "[]");
+        let (result, _) = reg.new_scratch();
+        reg.set_read_only(result, Some(ReadOnly::Derived));
+        let (scratch, _) = reg.new_scratch();
+
+        assert_eq!(
+            [file, result, scratch].map(|id| reg.data_name(id)),
+            [
+                Some(Path::new("/orders.json")),
+                Some(Path::new("result.json")),
+                None
+            ],
         );
     }
 

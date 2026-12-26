@@ -807,8 +807,8 @@ pub fn focus_flags(
         && ws.panes.pane(ws.panes.focus()).blames(editor);
     let tabular = ws
         .buffers
-        .path_for(buffer_id)
-        .is_some_and(|path| DataFormat::of(path).is_some())
+        .data_name(buffer_id)
+        .is_some_and(|name| DataFormat::of(name).is_some())
         || hosted_query_has_keys(ws);
     FocusFlags {
         lsp,

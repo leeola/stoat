@@ -321,6 +321,7 @@ fn read_only_message(stoat: &Stoat, buffer_id: BufferId, kind: ReadOnly, path: &
                 .unwrap_or_default();
             format!("{name} is read only: a revision of {sha}")
         },
+        ReadOnly::Derived => format!("{name} is read only: a query's result"),
     }
 }
 

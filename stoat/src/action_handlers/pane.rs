@@ -9,7 +9,7 @@ use crate::{
         Axis, Direction, DockSide, DockVisibility, FloatSize, FocusTarget, Pane, PaneId, PaneTree,
         View,
     },
-    table::{self, TableSource},
+    table::{self, TableSource, derived},
     view_lifecycle::{
         EditorDisposal, FullWindowScreen, can_come_back, covered_session, dispose_covered,
         dispose_view, focused_screen, restore_covered_session, return_to_session,
@@ -389,12 +389,16 @@ pub fn close_pane_by_id(stoat: &mut Stoat, id: PaneId) -> bool {
 /// session, which is when the caller exits.
 ///
 /// A clean bridged buffer that the quit released is closed with it, whether the
-/// pane showed its text, its table or its data diff.
+/// pane showed its text, its table, its data diff or the result of a query over
+/// it.
 pub(super) fn quit_pane(stoat: &mut Stoat, id: PaneId) -> bool {
     let held = {
         let ws = stoat.active_workspace();
         let shown = match ws.panes.pane(id).view {
-            View::Editor(editor) => ws.editors.get(editor).map(|editor| editor.buffer_id),
+            View::Editor(editor) => ws
+                .editors
+                .get(derived::file_editor(ws, editor))
+                .map(|editor| editor.buffer_id),
             View::Table(table) => ws.tables.get(table).and_then(|table| table.source.buffer()),
             View::DataDiff(diff) => ws.data_diffs.get(diff).map(|diff| diff.buffer),
             _ => None,

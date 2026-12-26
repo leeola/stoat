@@ -113,7 +113,10 @@ impl DataFormat {
 }
 
 /// The data format of buffer `id` and how it shows, or `None` for a buffer
-/// with no file or a file that is not data.
+/// with no [`BufferRegistry::data_name`] and for a file that is not data.
+///
+/// The result of a query has such a name but no file, so it presents as a JSON
+/// file does.
 ///
 /// A choice the reader made for the buffer wins. Without one, `open`, the
 /// `data_view.open.<ext>` setting, decides by the file's extension, and an
@@ -123,8 +126,7 @@ pub fn presented(
     open: &BTreeMap<String, DataOpen>,
     id: BufferId,
 ) -> Option<(DataFormat, Presentation)> {
-    let path = buffers.path_for(id)?;
-    let ext = extension(path)?;
+    let ext = extension(buffers.data_name(id)?)?;
     let format = DataFormat::of_extension(&ext)?;
     let shown = match (buffers.presentation(id), open.get(&ext)) {
         (Some(chosen), _) => chosen,

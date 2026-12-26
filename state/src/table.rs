@@ -36,6 +36,7 @@ use crate::{
     structured::{self, SharedDoc, StructuredDocs},
     table::{
         catalog::{Catalog, CatalogKind, JoinSide},
+        derived::ResultPane,
         detail::DetailRow,
         relation::RelationRef,
     },
@@ -97,6 +98,7 @@ use tokio::sync::{
 
 mod aliases;
 pub mod catalog;
+pub mod derived;
 pub mod detail;
 pub mod export;
 mod hosted;
@@ -1228,6 +1230,7 @@ impl CellRefusal {
             CellRefusal::ReadOnly(ReadOnly::Compressed) => "read only: compressed file",
             CellRefusal::ReadOnly(ReadOnly::Permission) => "read only: no write access",
             CellRefusal::ReadOnly(ReadOnly::Revision) => "read only: revision",
+            CellRefusal::ReadOnly(ReadOnly::Derived) => "read only: query result",
             CellRefusal::Structured(SourceFormat::Ron) => "read only: ron file",
             CellRefusal::Structured(SourceFormat::Yaml) => "read only: yaml file",
             CellRefusal::Structured(_) => "read only: json file",
@@ -1621,6 +1624,12 @@ pub struct TableState {
     /// [`enter_text`] sets it and [`follow_jumps`] takes it. The text has the
     /// keys in between.
     follow: Option<usize>,
+    /// The version of the query's text at the last jump into the file, whose
+    /// text shows in place of the query's result while the query stays as it is.
+    ///
+    /// [`enter_text`] sets it, and [`derived::sync`] takes it once the query has
+    /// the keys.
+    landed: Option<u64>,
     /// The first line and the first column the grid shows.
     ///
     /// A line is a result row, or a detail row of the open row, so with no
@@ -1690,6 +1699,13 @@ pub struct TableState {
     /// Whether the pane that hosts the query shows the last run's rows as a table
     /// in place of the text, as it does for a `flatten` that no `set` follows.
     pub flattened: bool,
+    /// The result that the pane which hosts the query shows in place of the text,
+    /// or `None` while it shows the text.
+    ///
+    /// Only a query whose own steps regroup the records has one, which
+    /// [`QueryFacts::derived`] tells. The table owns the result's editor and
+    /// buffer, so a close of the table disposes them.
+    pub derived: Option<ResultPane>,
     /// How many pages of 200 records the text a query is hosted over shows of
     /// the query's result, one until the reader asks for more.
     ///
@@ -1869,6 +1885,7 @@ impl TableState {
             details: Vec::new(),
             seek: None,
             follow: None,
+            landed: None,
             scroll: (0, 0),
             viewport: (0, 0),
             pixel_box: None,
@@ -1881,6 +1898,7 @@ impl TableState {
             query_facts: None,
             flat: false,
             flattened: false,
+            derived: None,
             pages: 1,
             more: 0,
             diagnostics: DiagnosticSet::default(),
@@ -2646,6 +2664,18 @@ impl TableState {
             .then_some(facts)
     }
 
+    /// Whether the last run that started has ended with rows, so that
+    /// [`Self::result`] holds all of them.
+    ///
+    /// A run that is refused never does. One that streamed its rows does once the
+    /// table adopts the whole document of the text.
+    fn run_ended(&self) -> bool {
+        !self.result.running
+            && self.result.summary.is_some()
+            && self.result.diagnostics.is_empty()
+            && self.streamed.is_none()
+    }
+
     /// The clause that the selected row of the open Value Menu writes into the
     /// query, which the head of the query hosted over the file's text previews
     /// as its Ghost Line.
@@ -3158,6 +3188,12 @@ impl TableState {
             let query = query.read().expect("buffer poisoned");
             query.rope().chars().all(char::is_whitespace)
         })
+    }
+
+    /// The version of the query's text, 0 for a query with no buffer.
+    fn query_version(&self, buffers: &BufferRegistry) -> u64 {
+        let query = buffers.get(self.query_buffer);
+        query.map_or(0, |query| query.read().expect("buffer poisoned").version())
     }
 
     /// The layout that the table's rows show in, which the cursor, the scroll,
@@ -5276,7 +5312,9 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
 ///
 /// The text a query is hosted over then shows only the lines of the records
 /// that the query's last run over that text kept, in the run's order, with a
-/// row that counts each run of lines it hides.
+/// row that counts each run of lines it hides. A run that regrouped the records
+/// has no such lines, so its rows show in the text's place, as [`derived`]
+/// describes.
 ///
 /// A cell editor lives only while its table gives it the keys. A press on the
 /// table or a palette action can give them to another part, and the editor of
@@ -5284,8 +5322,9 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
 ///
 /// Answers whether a write or a walk landed, a pane changed its view, a table
 /// closed, a cell editor closed, a query was read, a run started, a message
-/// came in, a seek moved a cursor, or a hosted query's text changed shape, so
-/// a caller that drives the pumps to rest stops once nothing moves.
+/// came in, a seek moved a cursor, or a hosted query's text changed shape or
+/// gave its place to a result, so a caller that drives the pumps to rest stops
+/// once nothing moves.
 ///
 /// See also:
 /// - [`write::apply`] and [`export::apply`], whose writes land here before any run starts.
@@ -5390,6 +5429,12 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         }
     }
     moved |= hosted::sync(ws, &settings.data_view_open);
+    if derived::sync(ws, executor, &settings.data_view_open) {
+        // The structured store reads a result's text on the next turn, which
+        // nothing else asks for once the run has ended.
+        redraw_notify.notify_one();
+        moved = true;
+    }
 
     // The sync decides which tables show in place of their text, and the chips
     // of those count as a grid's do.
@@ -6204,8 +6249,9 @@ pub fn insert_table(
 /// Its pending run drops with it, which stops the run. Its query's editor
 /// and scratch buffer leave with it, and so do an open cell editor's, so no
 /// close leaves the query's text or a typed value behind as a buffer of its
-/// own.
+/// own. A pane that shows the query's result shows the file's text again.
 pub fn take_table(ws: &mut Workspace, id: TableId) -> Option<TableState> {
+    derived::show_source(ws, id);
     let mut table = ws.tables.remove(id)?;
     ws.editors.remove(table.query_editor);
     ws.buffers.remove(table.query_buffer);
@@ -6279,13 +6325,26 @@ pub fn head_height(lines: u32, noted: bool) -> u16 {
     query + RULE_PX + HOSTED_STRIP_PX + RULE_PX + HOSTED_TEXT_PAD_PX
 }
 
-/// The parked table of a JSON, NDJSON, RON, or YAML file that `editor`
-/// covers, among `tables`, which [`hosted`] and [`hosted_head`] answer from.
+/// The parked table of a JSON, NDJSON, RON, or YAML file that waits behind
+/// `editor`, among `tables`, which [`hosted`] and [`hosted_head`] answer from.
+///
+/// It waits behind the file's editor, and behind the editor that shows its
+/// query's result in place of the file's.
 fn hosted_among(tables: &SlotMap<TableId, TableState>, editor: EditorId) -> Option<TableId> {
     let covered = Some(View::Editor(editor));
+    let shows_result = |table: &TableState| {
+        table
+            .derived
+            .as_ref()
+            .is_some_and(|result| result.editor == editor)
+    };
     tables
         .iter()
-        .find(|(_, table)| table.parked && table.source.structured() && table.covered == covered)
+        .find(|(_, table)| {
+            table.parked
+                && table.source.structured()
+                && (table.covered == covered || shows_result(table))
+        })
         .map(|(id, _)| id)
 }
 
@@ -6359,14 +6418,20 @@ pub fn leave_query(ws: &mut Workspace, pane: PaneId) -> bool {
 }
 
 /// Take the ground of the value a Value Menu acts on off the text that table
-/// `id` is hosted behind, as the menu closes.
+/// `id` is hosted behind, and off its query's result, as the menu closes.
 pub fn unpick(ws: &mut Workspace, id: TableId) {
-    let host = match ws.tables.get(id).and_then(|table| table.covered.as_ref()) {
-        Some(View::Editor(editor)) => *editor,
-        _ => return,
+    let Some(table) = ws.tables.get(id) else {
+        return;
     };
-    if let Some(text) = ws.editors.get_mut(host) {
-        text.pick_marks = None;
+    let host = match table.covered {
+        Some(View::Editor(editor)) => Some(editor),
+        _ => None,
+    };
+    let result = table.derived.as_ref().map(|result| result.editor);
+    for editor in host.into_iter().chain(result) {
+        if let Some(text) = ws.editors.get_mut(editor) {
+            text.pick_marks = None;
+        }
     }
 }
 
@@ -6408,7 +6473,8 @@ pub fn keep_query<T>(stoat: &mut Stoat, pane: PaneId, open: impl FnOnce(&mut Sto
 /// the file places the text's cursor.
 ///
 /// The query hosted behind the text leaves them as [`leave_query`] has it, and a
-/// chord pinned there goes along to the text.
+/// chord pinned there goes along to the text. The text shows in place of a result
+/// of that query, until the query takes the keys again or changes.
 ///
 /// A table that a `flatten` shows in place of the text lends them with its mode,
 /// until [`follow_jumps`] takes both back. The text's cursor starts on the cell
@@ -6442,6 +6508,13 @@ pub fn enter_text(ws: &mut Workspace, pane: PaneId) {
         if let Some(edit) = table.cell_edit.take() {
             edit.input.dispose(ws);
         }
+    }
+
+    let covering = hosted(ws, editor).map(|id| &mut ws.tables[id]);
+    if let Some(table) = covering
+        && table.covered == Some(View::Editor(editor))
+    {
+        table.landed = Some(table.query_version(&ws.buffers));
     }
     leave_query(ws, pane);
 }

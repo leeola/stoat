@@ -1,5 +1,7 @@
 use super::{ContextValue, TextDefault};
-use crate::{app::Stoat, command_palette, editor_state, editor_state::EditorId, pane::View};
+use crate::{
+    app::Stoat, command_palette, editor_state, editor_state::EditorId, pane::View, table::derived,
+};
 
 /// The text that `default` gives an empty argument.
 ///
@@ -19,14 +21,18 @@ pub fn default_text(stoat: &mut Stoat, default: &TextDefault) -> String {
 /// The selection, the file, and the line come from the editor of the
 /// workspace's focused split pane, the pane under the palette. The palette's
 /// own input takes the keys while the palette is open, and it never answers.
+///
+/// A pane that shows a query's result answers the file the query reads and the
+/// line of the cursor in that file, so the two still make one place. The
+/// selection is the one in the result.
 pub(crate) fn resolve(stoat: &mut Stoat, value: ContextValue) -> String {
     let text = match value {
         ContextValue::GitLastSubject => last_subject(stoat),
         ContextValue::Selection => {
             pane_editor(stoat).and_then(|editor| editor_state::selection_text(stoat, editor))
         },
-        ContextValue::File => pane_editor(stoat).and_then(|editor| pane_file(stoat, editor)),
-        ContextValue::Line => pane_editor(stoat).and_then(|editor| cursor_line(stoat, editor)),
+        ContextValue::File => file_editor(stoat).and_then(|editor| pane_file(stoat, editor)),
+        ContextValue::Line => file_editor(stoat).and_then(|editor| cursor_line(stoat, editor)),
     };
     text.unwrap_or_default()
 }
@@ -47,6 +53,12 @@ fn pane_editor(stoat: &Stoat) -> Option<EditorId> {
         View::Editor(id) => Some(*id),
         _ => None,
     }
+}
+
+/// The editor over the file of the workspace's focused split pane, which is the
+/// [`pane_editor`] unless that shows the result of a query over the file.
+fn file_editor(stoat: &Stoat) -> Option<EditorId> {
+    pane_editor(stoat).map(|editor| derived::file_editor(stoat.active_workspace(), editor))
 }
 
 /// The path of the buffer that `editor` shows, relative to the workspace root

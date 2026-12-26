@@ -68,7 +68,7 @@ use crate::{
     ssh,
     surface::Surface,
     symbol_finder::SymbolFinder,
-    table::{self, TableState, catalog::TableDrop},
+    table::{self, TableState, catalog::TableDrop, derived},
     term_session::{TermId, ViewLocation},
     theme::PanelRole,
     theme_colors::{self, ResolvedChrome},
@@ -6278,6 +6278,10 @@ impl Stoat {
     /// cell edit or an applied query leaves its unsaved text. A close of a
     /// query's own text would leave its table with no query to read.
     ///
+    /// The result that a query shows in place of the file's text is a text with
+    /// no path too. The query means the file behind it, and the result answers
+    /// its own buffer while it has the keys itself.
+    ///
     /// A table over a database and a Run pane answer `None`, since neither
     /// shows a file's text. So does a paused reword, which takes the keys ahead
     /// of the pane. A close of its message would leave the confirm with an empty
@@ -6296,7 +6300,13 @@ impl Stoat {
         }
 
         match keymap_state::focused_view(ws)? {
-            View::Editor(text) => ws.editors.get(*text).map(|editor| editor.buffer_id),
+            View::Editor(shown) => {
+                let text = match ws.pane_editor(*shown) == Some(*shown) {
+                    true => *shown,
+                    false => derived::file_editor(ws, *shown),
+                };
+                ws.editors.get(text).map(|editor| editor.buffer_id)
+            },
             View::Run(_) => None,
             _ => ws.focused_buffer(),
         }

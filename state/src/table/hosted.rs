@@ -24,6 +24,10 @@
 //! in place of the text, which [`TableState::flattened`] tells the pane that
 //! draws them. The text keeps its whole shape behind the table.
 //!
+//! A query that regroups the records makes rows that no line stands for either.
+//! They show as a text of their own in the pane, which [`table::derived`]
+//! describes, and the file's text keeps its whole shape out of view.
+//!
 //! The reshaped text carries the query's own notes in place of the ones the
 //! whole file reads. The array's opening line counts the kept records and
 //! gives the sort, each record's opening line gives its path, and each value
@@ -190,7 +194,8 @@ struct Preview {
 /// it too. The text shows whole while its query is blank or draws no head,
 /// while its file shows as Text, and for a result whose rows are not values
 /// of the file or whose values share a line. [`TableState::flat`] tells the
-/// last case apart.
+/// last case apart. The rows of a query that regroups the records show in the
+/// text's place, where [`table::derived::sync`] puts them.
 ///
 /// Under View Format the lines a reshape shows draw laid out in the frame it
 /// lands.
@@ -200,23 +205,25 @@ struct Preview {
 /// `data_view.open` setting, which decides how a file with no choice of its
 /// own presents.
 pub(crate) fn sync(ws: &mut Workspace, open: &BTreeMap<String, DataOpen>) -> bool {
-    let hosts: Vec<(TableId, EditorId)> = ws
-        .tables
-        .iter()
-        .filter_map(|(id, table)| match table.covered {
-            Some(View::Editor(editor)) => Some((id, editor)),
-            _ => None,
-        })
-        .collect();
-
     let mut moved = false;
-    for (id, editor) in hosts {
+    for (id, editor) in covering(ws) {
         if sync_editor(ws, open, id, editor) {
             structured::lay_out_shown(ws, editor);
             moved = true;
         }
     }
     moved
+}
+
+/// Each table of `ws` that covers an editor, with that editor.
+pub(super) fn covering(ws: &Workspace) -> Vec<(TableId, EditorId)> {
+    ws.tables
+        .iter()
+        .filter_map(|(id, table)| match table.covered {
+            Some(View::Editor(editor)) => Some((id, editor)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The nodes of `doc` that `rows` came from, each once where its first row
@@ -428,7 +435,7 @@ fn sync_editor(
 
 /// Whether `editor` shows its file in Data View, as the strip over its pane
 /// reads it, which a diff view and a conflict view do not.
-fn presents_data(
+pub(super) fn presents_data(
     editor: &EditorState,
     buffers: &BufferRegistry,
     open: &BTreeMap<String, DataOpen>,
@@ -437,6 +444,20 @@ fn presents_data(
         && editor.conflict_view.is_none()
         && data_view::presented(buffers, open, editor.buffer_id)
             .is_some_and(|(_, shown)| shown == Presentation::DataView)
+}
+
+/// Whether something holds the keys of `editor`, the text that `table` is hosted
+/// over, so that no rows can take the text's place yet.
+///
+/// A chord, a selection, and an insert session on the text hold them, and so
+/// does a Value Menu. Rows that came in then would take a key typed for the
+/// text.
+pub(super) fn text_busy(table: &TableState, editor: &EditorState) -> bool {
+    match table.focus {
+        TableFocus::Query => false,
+        TableFocus::Menu => true,
+        _ => editor.mode != "normal",
+    }
 }
 
 /// Show `editor`'s whole text again, without the query's marks or the values
@@ -487,9 +508,8 @@ fn uncover(table: &mut TableState) {
 /// A run whose last step into the records is a `flatten`, and that ends in no
 /// `set`, leaves the table [`TableState::flattened`] over the whole text.
 ///
-/// That table takes the keys from the text, so it waits while a chord, a
-/// selection, or an insert session on the text holds them, and while a Value
-/// Menu does. Nothing typed for the text then lands on the table's grid.
+/// That table takes the keys from the text, so it waits while [`text_busy`]
+/// holds. Nothing typed for the text then lands on the table's grid.
 ///
 /// A query can move on while its run is out. The run's marks then give no test
 /// of the values it found, since they can fail the one that the query reads.
@@ -503,14 +523,10 @@ fn reshape(
     };
     let present = buffer.read().expect("buffer poisoned").version();
     let result = &table.result;
-    let ended = !result.running
-        && result.summary.is_some()
-        && result.diagnostics.is_empty()
-        && table.streamed.is_none();
     let typed = |query| table.blanked.is_none_or(|blank| query > blank);
     let Some((source, query)) = table
         .ran
-        .filter(|&(source, query)| ended && source == present && typed(query))
+        .filter(|&(source, query)| table.run_ended() && source == present && typed(query))
     else {
         return false;
     };
@@ -525,12 +541,7 @@ fn reshape(
     let facts = table.query_facts();
     let flattened =
         facts.is_some_and(|facts| facts.scope == Some(Scope::Flatten) && facts.edits.is_none());
-    let text_busy = match table.focus {
-        TableFocus::Query => false,
-        TableFocus::Menu => true,
-        _ => editor.mode != "normal",
-    };
-    if flattened && text_busy {
+    if flattened && text_busy(table, editor) {
         return false;
     }
 

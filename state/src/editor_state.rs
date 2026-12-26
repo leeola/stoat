@@ -803,7 +803,7 @@ impl EditorState {
 
     /// The row of the text area the primary cursor sits on, 0 for a cursor
     /// above the view and past the last row for one below it.
-    fn cursor_screen_row(&mut self) -> u32 {
+    pub(crate) fn cursor_screen_row(&mut self) -> u32 {
         editor_view::cursor_display_row(self).saturating_sub(self.scroll_row)
     }
 

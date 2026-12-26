@@ -44,7 +44,7 @@ use crate::{
     ssh::RemoteTarget,
     structured::StructuredDocs,
     syntax_parse::{ParseJobOutput, parse_buffer_step},
-    table::{self, TableFocus, TableId, TableState, relation::RelationRef},
+    table::{self, TableFocus, TableId, TableState, derived, relation::RelationRef},
     term_session::{TermId, TermSession, ViewLocation},
     view_lifecycle::{self, EditorDisposal},
     walkthrough::run::SlideParts,
@@ -2978,12 +2978,13 @@ impl Workspace {
     }
 
     /// The two panes a pair diff compares, in layout order, each with the
-    /// buffer it shows.
+    /// buffer of its file.
     ///
     /// A pair is exactly two split panes that show an editor over a buffer with
     /// a file path, on two different buffers. A pane of any other kind is
     /// passed over, so two files beside a run pane are a pair. A third file
-    /// pane leaves no pair, because nothing says which two to compare.
+    /// pane leaves no pair, because nothing says which two to compare. A pane
+    /// that shows a query's result counts as one of the file the query reads.
     ///
     /// The first entry is the pane earlier in [`PaneTree::split_panes`] order,
     /// the left pane of a side-by-side split and the top pane of a stacked one.
@@ -2994,7 +2995,8 @@ impl Workspace {
             let View::Editor(editor_id) = pane.view else {
                 return None;
             };
-            let buffer_id = self.editors.get(editor_id)?.buffer_id;
+            let file = derived::file_editor(self, editor_id);
+            let buffer_id = self.editors.get(file)?.buffer_id;
             self.buffers.path_for(buffer_id)?;
             Some((pane_id, buffer_id))
         });

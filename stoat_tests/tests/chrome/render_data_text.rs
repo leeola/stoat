@@ -2330,17 +2330,11 @@ fn a_query_with_no_filter_sort_or_records_reads_the_parse_facts() {
 
 /// A query whose own step regroups the records reads what the step did and the
 /// count of its rows in the step chip's color, in place of the parse's facts.
-/// The count groups its thousands.
+/// The count groups its thousands. The position alone follows, the first
+/// record's in the result, since that record stands at no path of the file.
 #[test]
 fn a_regrouped_query_counts_its_result_in_the_status_row() {
-    let counted = |words| {
-        inked(&[
-            ("json", JSON_WORD),
-            (words, STEP_CHIP[1]),
-            ("$", MUTED),
-            ("1:1", MUTED),
-        ])
-    };
+    let counted = |words| inked(&[("json", JSON_WORD), (words, STEP_CHIP[1]), ("2:3", MUTED)]);
 
     assert_eq!(
         [
@@ -2364,6 +2358,45 @@ fn a_regrouped_query_counts_its_result_in_the_status_row() {
     let mut ids = in_pixels(120, "ids.json", objects(1200).as_bytes());
     host_query(&mut ids, "distinct {id}");
     assert_eq!(status_tail(&ids), counted("distinct \u{b7} 1,200"));
+}
+
+/// The status row over a query's result names the file the query reads, in the
+/// colors the file's own row gives the name.
+#[test]
+fn the_result_status_row_names_the_source_file() {
+    let file = in_pixels(120, "orders.json", ORDERS_JSON.as_bytes());
+    let result = hosted_in_pixels("group {status} (take 1)");
+    let name = &status_row_runs(&file)[3..6];
+    let tail = inked(&[
+        ("json", JSON_WORD),
+        ("grouped \u{b7} 2", STEP_CHIP[1]),
+        ("2:3", MUTED),
+    ]);
+
+    let words: Vec<&str> = name[1..].iter().map(|(word, _)| word.as_str()).collect();
+    assert_eq!(words, ["orders", ".json"]);
+    assert_eq!(status_row_runs(&result)[3..], [name, &tail[..]].concat());
+}
+
+/// The status row over a query's result marks the unsaved edits of the file that
+/// it names, though the result's own text has none.
+#[test]
+fn the_result_status_row_marks_unsaved_edits_of_its_file() {
+    let mut h = in_pixels(120, "orders.json", ORDERS_JSON.as_bytes());
+    h.type_keys("o Escape");
+    host_query(&mut h, "group {status} (take 1)");
+    h.type_keys("Tab");
+    h.snapshot();
+
+    assert_eq!(
+        status_tail(&h),
+        inked(&[
+            ("json", JSON_WORD),
+            ("grouped \u{b7} 2", STEP_CHIP[1]),
+            ("[+]", MUTED),
+            ("2:3", MUTED),
+        ]),
+    );
 }
 
 /// A query typed after `% d` clears the last one reads no count of the run
@@ -3367,9 +3400,11 @@ fn a_pane_too_short_for_the_box_keeps_the_refusal_row() {
 /// The box stands at the foot of a pane that its text is too long for. It
 /// follows the text's last line in a view that starts further down than one
 /// the text fills, as a jump near the text's end leaves it.
+///
+/// No run of the query gave a result to show, so the text is the file's.
 #[test]
 fn a_refusal_box_follows_the_end_of_a_long_text() {
-    let mut h = refused_set_in_cells(12);
+    let mut h = hosted_in_cells(120, GROUPED_SET);
     let foot = pane_rows(&h, 11).split_off(9);
     app::focused_editor_mut(&mut h.stoat)
         .expect("a focused editor")

@@ -11,7 +11,7 @@ use crate::{
     conflict_session, diff_changes,
     editor_state::{EditorId, EditorState},
     pane::{FocusTarget, Pane, PaneId, PaneTree, View},
-    table,
+    table::{self, derived},
     term_session::{TermId, TermSession},
     workspace::Workspace,
 };
@@ -307,7 +307,8 @@ fn uncover(ws: &mut Workspace, executor: &Executor, id: PaneId) {
 ///
 /// An editor's bridge waiters are released when no editor still holds its
 /// buffer, as abandoned when the buffer is dirty. A table and a data diff
-/// release those of the file they show in the same way. What a commits list, a
+/// release those of the file they show in the same way, and so does the result
+/// of a query that shows in place of its file's text. What a commits list, a
 /// changes view or the conflict view covered goes as [`dispose_covered`]
 /// releases it, so the waiters of a file beneath one stay.
 pub fn dispose_view(ws: &mut Workspace, executor: &Executor, view: View, editors: EditorDisposal) {
@@ -317,6 +318,12 @@ pub fn dispose_view(ws: &mut Workspace, executor: &Executor, view: View, editors
                 dispose_covered(ws, executor, Some(View::Editor(displaced)));
                 return;
             }
+
+            let kept = editors == EditorDisposal::GcIfUnreferenced && ws.editor_referenced(id);
+            let id = match kept {
+                true => id,
+                false => derived::close_result(ws, id).unwrap_or(id),
+            };
 
             let buffer_id = ws.editors.get(id).map(|editor| editor.buffer_id);
             match editors {
@@ -450,8 +457,15 @@ fn view_held(ws: &Workspace, view: &View) -> bool {
 ///
 /// Every editor-swapping site calls this on the editor it displaced, so a pane
 /// never leaves a dangling editor behind.
+///
+/// The result of a query closes with its editor, and the editor of the file
+/// under it goes too.
 pub fn gc_editor_if_unreferenced(ws: &mut Workspace, editor_id: EditorId) {
     if ws.editor_referenced(editor_id) {
+        return;
+    }
+    if let Some(file) = derived::close_result(ws, editor_id) {
+        gc_editor_if_unreferenced(ws, file);
         return;
     }
     if let Some(editor) = ws.editors.remove(editor_id) {
