@@ -1565,6 +1565,12 @@ pub struct TableState {
     /// grid opens on the cell the text cursor stood in, and the tree on the
     /// row of the value it stood in.
     pub seek: Option<usize>,
+    /// The byte that the text's cursor stood on as a jump into the text under
+    /// this table began, until the table's cursor follows that jump.
+    ///
+    /// [`enter_text`] sets it and [`follow_jumps`] takes it. The text has the
+    /// keys in between.
+    follow: Option<usize>,
     /// The first line and the first column the grid shows.
     ///
     /// A line is a result row, or a detail row of the open row, so with no
@@ -1799,6 +1805,7 @@ impl TableState {
             open_row: None,
             details: Vec::new(),
             seek: None,
+            follow: None,
             scroll: (0, 0),
             viewport: (0, 0),
             pixel_box: None,
@@ -3721,6 +3728,10 @@ impl TableState {
     /// as [`Self::land_cell`] finds it. The tree's goes to the row of that
     /// value, which [`Self::reveal`] opens the way to.
     ///
+    /// The rows that show in place of the file's text follow a jump into it. A step
+    /// to a change stops at the start of a line there, so the byte counts to the
+    /// value that [`value_ahead`] finds.
+    ///
     /// The seek clears when that run ends, also when the run could not read the
     /// source or no row holds the byte's record, as when a query filters the
     /// record out. A byte meant for one text then never lands in a later one.
@@ -3747,6 +3758,9 @@ impl TableState {
         else {
             return false;
         };
+        if self.parked && self.flattened {
+            return self.land_cell(&doc, value_ahead(&doc, offset));
+        }
         if self.shown_layout() == TableLayout::Tree {
             return self.reveal_byte(&doc, offset);
         }
@@ -5980,11 +5994,17 @@ pub fn hosted_head(
 /// A pane with no room for the head of the query draws the text under a hosted
 /// `flatten` too, so the keys and the wheel there stay with the text.
 ///
+/// While a jump into the file lands, the table gives its keys to the text and
+/// this answers `None`, from [`enter_text`] until [`follow_jumps`].
+///
 /// See also:
 /// - [`TableState::flattened`] for the runs whose rows show so.
 pub fn flattened_over(ws: &Workspace, editor: EditorId) -> Option<TableId> {
     ws.editors.get(editor)?.query_head.as_ref()?;
-    hosted(ws, editor).filter(|&id| ws.tables[id].flattened)
+    hosted(ws, editor).filter(|&id| {
+        let table = &ws.tables[id];
+        table.flattened && table.follow.is_none()
+    })
 }
 
 /// The board px of a hosted query's head over a file's text, for a query of
@@ -6052,6 +6072,166 @@ pub fn query_table_id(ws: &Workspace) -> Option<TableId> {
         View::Editor(editor) => hosted(ws, editor),
         _ => None,
     }
+}
+
+/// Give the keys of pane `pane` back to its file's text from the query hosted
+/// behind it, leaving the query in normal mode, and answer whether the keys
+/// moved.
+///
+/// An open Value Menu closes as its keys go back to the text. A table view keeps
+/// its focus, and so does a pane whose query does not have the keys.
+///
+/// See also:
+/// - [`enter_text`] for a jump into the file.
+pub fn leave_query(ws: &mut Workspace, pane: PaneId) -> bool {
+    let View::Editor(editor) = ws.panes.pane(pane).view else {
+        return false;
+    };
+    let Some(id) = hosted(ws, editor) else {
+        return false;
+    };
+    let table = &mut ws.tables[id];
+    if !matches!(table.focus, TableFocus::Query | TableFocus::Menu) {
+        return false;
+    }
+
+    table.focus = TableFocus::Grid;
+    table.value_menu = None;
+    let query = table.query_editor;
+    if let Some(query) = ws.editors.get_mut(query) {
+        query.mode = "normal".to_string();
+        query.pinned = false;
+    }
+    unpick(ws, id);
+    true
+}
+
+/// Take the ground of the value a Value Menu acts on off the text that table
+/// `id` is hosted behind, as the menu closes.
+pub fn unpick(ws: &mut Workspace, id: TableId) {
+    let host = match ws.tables.get(id).and_then(|table| table.covered.as_ref()) {
+        Some(View::Editor(editor)) => *editor,
+        _ => return,
+    };
+    if let Some(text) = ws.editors.get_mut(host) {
+        text.pick_marks = None;
+    }
+}
+
+/// Run `open`, an open of a file in pane `pane` that another program asked for,
+/// and leave the keys with the query hosted there while it has them.
+///
+/// The reader can be typing into that query. An open gives the keys to the text
+/// of the file, where the letters typed next would run as commands.
+pub fn keep_query<T>(stoat: &mut Stoat, pane: PaneId, open: impl FnOnce(&mut Stoat) -> T) -> T {
+    let ws = stoat.active_workspace_mut();
+    let table = match ws.panes.pane(pane).view {
+        View::Editor(editor) => hosted(ws, editor),
+        _ => None,
+    };
+    let held = table
+        .map(|id| (id, ws.tables[id].focus))
+        .filter(|(_, focus)| matches!(focus, TableFocus::Query | TableFocus::Menu));
+    if let Some((id, _)) = held {
+        ws.tables[id].focus = TableFocus::Grid;
+    }
+
+    let opened = open(stoat);
+
+    if let Some((id, focus)) = held
+        && let Some(table) = stoat.active_workspace_mut().tables.get_mut(id)
+    {
+        table.focus = focus;
+    }
+    opened
+}
+
+/// Give the keys of pane `pane` to the text of the file it shows, so a jump into
+/// the file places the text's cursor.
+///
+/// The query hosted behind the text leaves them as [`leave_query`] has it, and a
+/// chord pinned there goes along to the text.
+///
+/// A table that a `flatten` shows in place of the text lends them with its mode,
+/// until [`follow_jumps`] takes both back. The text's cursor starts on the cell
+/// of that table's cursor.
+pub fn enter_text(ws: &mut Workspace, pane: PaneId) {
+    let View::Editor(editor) = ws.panes.pane(pane).view else {
+        return;
+    };
+    let typed = ws.pane_editor(editor);
+
+    if let Some(id) = flattened_over(ws, editor)
+        && let Some(text) = ws.editors.get_mut(editor)
+    {
+        let table = &mut ws.tables[id];
+        table.move_text_cursor(text);
+        table.follow = Some(newest_offset(text));
+        text.mode = mem::replace(&mut table.mode, "normal".to_string());
+    }
+    if let Some([typed, text]) =
+        typed.and_then(|typed| ws.editors.get_disjoint_mut([typed, editor]))
+    {
+        text.carry_pinned_chord(typed);
+    }
+    leave_query(ws, pane);
+}
+
+/// Move the cursor of each table that lent its keys to its text in [`enter_text`]
+/// to the cell of the value under the text's cursor, and give the table back the
+/// keys and the mode.
+///
+/// The table's cursor stays where it is when no row holds that value, and when
+/// the open that lent the keys moved no cursor.
+///
+/// The event loop runs this before each event and after the pumps. Keys that
+/// arrive together are handled before any paint, so the key after a jump would
+/// otherwise edit the text that the table hides.
+///
+/// A jump can open the diff view over its text, where the table does not show.
+/// The text keeps the keys there, and the table follows once it shows again.
+pub fn follow_jumps(ws: &mut Workspace) {
+    let Workspace {
+        tables, editors, ..
+    } = ws;
+    for table in tables.values_mut() {
+        let (Some(began), Some(View::Editor(text))) = (table.follow, table.covered.as_ref()) else {
+            continue;
+        };
+        let Some(text) = editors
+            .get_mut(*text)
+            .filter(|text| table.flattened && !text.diff_view)
+        else {
+            continue;
+        };
+
+        table.follow = None;
+        table.mode = mem::replace(&mut text.mode, "normal".to_string());
+        text.pinned = false;
+
+        let landed = newest_offset(text);
+        if landed == began {
+            continue;
+        }
+        table.seek = Some(landed);
+        table.land_seek(text.display_map.buffer_snapshot().version());
+    }
+}
+
+/// The byte of `doc` that a jump to byte `offset` is about, where the jump can
+/// have stopped ahead of the values of its line.
+///
+/// It is the first value on the rest of the line. On a line that only opens or
+/// closes a container it is the first byte that is no blank, since
+/// [`Doc::cell_at`] counts an indent to the value before it.
+fn value_ahead(doc: &Arc<Doc>, offset: usize) -> usize {
+    let rest = doc.text().get(offset..).unwrap_or_default();
+    let line = rest.lines().next().unwrap_or_default();
+    let solid = offset + line.len() - line.trim_start().len();
+
+    (offset..offset + line.len())
+        .find(|&at| doc.node_at(at).first_child().is_none())
+        .unwrap_or(solid)
 }
 
 /// Close the table that pane `pane_id` shows and put back the view it

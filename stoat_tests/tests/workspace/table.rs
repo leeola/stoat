@@ -24,6 +24,7 @@ use stoat::{
     buffer::BufferId,
     buffer_lifecycle,
     buffer_registry::{AutoReloadMode, ReadOnly},
+    cursor_motion,
     data_view::{DataFormat, DataKind, Presentation},
     debounce::FS_WATCH_DEBOUNCE,
     display_map::{PreviewPart, PreviewText},
@@ -8694,6 +8695,103 @@ fn a_jump_from_a_hosted_query_records_the_place_in_its_text() {
     h.type_keys("ctrl-o");
 
     assert_eq!(text_cursor(&mut h), Some(orders_offset("refunded")));
+}
+
+/// Opens the file that [`hosted_query`] shows again and jumps to `refunded` in
+/// its text, as a definition or a mark in the same file does.
+fn jump_to_refunded(h: &mut TestHarness) {
+    h.stoat.open_file(Path::new("/test/orders.json"));
+    cursor_motion::jump_to_offset(&mut h.stoat, orders_offset("refunded"));
+}
+
+/// The cursor that a jump into the file places is the text's, which takes the
+/// keys from the query over it.
+#[test]
+fn a_jump_into_the_file_leaves_its_hosted_query() {
+    let (mut h, editor, _) = hosted_query("take 2");
+    let query = hosted_table(&h, editor).query_editor;
+    let typed = h.stoat.newest_cursor_offset(query);
+    jump_to_refunded(&mut h);
+
+    assert_eq!(
+        (
+            hosted_table(&h, editor).focus,
+            h.stoat.newest_cursor_offset(editor),
+            h.stoat.newest_cursor_offset(query),
+        ),
+        (TableFocus::Grid, Some(orders_offset("refunded")), typed),
+    );
+}
+
+/// The Value Menu acts on the value under the text's cursor, which the jump
+/// moves.
+#[test]
+fn a_jump_into_the_file_closes_its_value_menu() {
+    let (mut h, editor) = orders_text();
+    let gold = text_cell(&mut h, editor, "\"gold\"");
+    press(&mut h, MouseButton::Left, KeyModifiers::ALT, gold);
+    jump_to_refunded(&mut h);
+    let state = pressed(&mut h, editor);
+
+    let picked = &h.stoat.active_workspace().editors[editor].pick_marks;
+    assert_eq!(
+        (state, picked.is_some()),
+        (
+            (
+                Some(orders_offset("refunded")),
+                None,
+                Some(TableFocus::Grid),
+                "normal".to_string()
+            ),
+            false,
+        ),
+    );
+}
+
+/// The jumplist holds a place in the text, which the pane shows already.
+#[test]
+fn a_jump_back_from_a_hosted_query_lands_in_its_text() {
+    let (mut h, editor, _) = hosted_query("take 2");
+    h.type_keys("Tab");
+    put_cursor(&mut h, orders_offset("refunded"));
+    h.type_keys("g g space T q ctrl-o");
+
+    let focused = h.stoat.active_workspace().focused_editor();
+    assert_eq!(
+        (
+            focused.map(|(id, _)| id),
+            h.stoat.newest_cursor_offset(editor)
+        ),
+        (Some(editor), Some(orders_offset("refunded"))),
+    );
+}
+
+/// A goto chord pinned in the query walks on in the text, as it walks on into
+/// another file, and is gone from the query.
+#[test]
+fn a_chord_pinned_in_a_query_goes_along_into_the_text() {
+    let held = |h: &TestHarness| {
+        let focused = h.stoat.active_workspace().focused_editor();
+        let mode = h.stoat.focused_mode().to_string();
+        let pinned = h.stoat.focused_editor_pinned();
+        (focused.map(|(id, _)| id), mode, pinned)
+    };
+    let (mut h, editor, _) = hosted_query("take 2");
+    let query = hosted_table(&h, editor).query_editor;
+    h.snapshot();
+    let (x, y) = drawn_at(&h, "take");
+    h.type_keys("space g g");
+    jump_to_refunded(&mut h);
+    let text = held(&h);
+    click(&mut h, x, y);
+
+    assert_eq!(
+        (text, held(&h)),
+        (
+            (Some(editor), "space_goto".to_string(), true),
+            (Some(query), "normal".to_string(), false),
+        ),
+    );
 }
 
 /// The filter keeps the three `west` records, and the text cursor goes to the

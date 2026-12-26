@@ -1,5 +1,5 @@
 use crate::{
-    app::Stoat,
+    app::{self, Stoat},
     buffer::{BufferId, SharedBuffer},
     conflict_session::{ConflictFrame, ConflictLayout, ConflictViewState},
     diff_changes::RevealFlash,
@@ -698,6 +698,24 @@ impl EditorState {
             conflict_layout: None,
             cursor_screen_cell: None,
             ghost_cursor_cell: None,
+        }
+    }
+
+    /// Hold the pinned chord that `from` holds, or keep this editor's own mode
+    /// when `from` holds none.
+    ///
+    /// A pane that hands its keys from `from` to this editor calls this, so a
+    /// chord the user still holds survives. Every other mode of `from` stays
+    /// behind, since it belongs to the text it was entered on.
+    ///
+    /// [`Self::pinned`] is what marks a mode as pinned. A user config that still
+    /// ships `*_pin` mode blocks marks it by name instead, which
+    /// [`app::is_pinned_mode`] answers for.
+    pub(crate) fn carry_pinned_chord(&mut self, from: &EditorState) {
+        if from.pinned || app::is_pinned_mode(&from.mode) {
+            self.mode = from.mode.clone();
+            self.pinned = from.pinned;
+            self.chord_origin = from.chord_origin;
         }
     }
 

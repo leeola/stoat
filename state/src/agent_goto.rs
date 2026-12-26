@@ -14,6 +14,7 @@ use crate::{
     jumplist,
     pane::{Axis, PaneId, View},
     paths::display_name,
+    table,
     view_lifecycle::{self, FullWindowScreen},
     walkthrough,
     walkthrough::{Point, Range, RangeSpec},
@@ -31,6 +32,10 @@ use stoat_text::{Bias, Rope, SelectionGoal};
 /// agent, a shell, a run, or the conflict view. Keyboard focus stays where it
 /// is, and the goto sets no mode. So a conflict view that fills the tab covers
 /// the file until the user leaves the view, and the status row says so.
+///
+/// A query hosted behind the file's text keeps the keys the user types into it.
+/// A table that shows in place of the text moves its cursor to the cell of the
+/// range's last byte, as [`table::follow_jumps`] has it.
 ///
 /// A pane that showed an editor records where it was on its jumplist, so a
 /// backward jump there returns to it.
@@ -61,9 +66,10 @@ pub fn goto(stoat: &mut Stoat, path: &Path, spec: RangeSpec) -> Value {
         pane
     };
     note_covered(stoat, target, &absolute);
-    if buffer_lifecycle::open_file_in_pane_now(stoat, target, &absolute, OpenOrigin::Named)
-        .is_none()
-    {
+    let opened = table::keep_query(stoat, target, |stoat| {
+        buffer_lifecycle::open_file_in_pane_now(stoat, target, &absolute, OpenOrigin::Named)
+    });
+    if opened.is_none() {
         return cannot_open();
     }
 

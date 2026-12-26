@@ -20,7 +20,7 @@ use crate::{
     editor_state::{EditorId, EditorState, PendingLanding},
     editor_view, jumplist,
     pane::{PaneId, View},
-    view_lifecycle,
+    table, view_lifecycle,
     workspace::{Workspace, diff::DiffLanding},
 };
 use slotmap::SlotMap;
@@ -126,10 +126,10 @@ pub(super) fn close_changes_view(stoat: &mut Stoat, to_covered_diff: bool) -> Up
 /// Show `landing`'s buffer in pane `focus` with its selections, at
 /// `screen_row` when the cursor had one in the stack.
 ///
-/// A pane that shows the buffer keeps its editor. Another buffer replaces the
-/// pane's editor with a jump recorded. A pane that shows no editor keeps its
-/// view. With `covered_diff` the pane re-enters the per-file diff on the landed
-/// buffer.
+/// A pane that shows the buffer keeps its editor, which takes the keys from a
+/// query hosted behind it. Another buffer replaces the pane's editor with a jump
+/// recorded. A pane that shows no editor keeps its view. With `covered_diff` the
+/// pane re-enters the per-file diff on the landed buffer.
 fn land_on_excerpt(
     stoat: &mut Stoat,
     focus: PaneId,
@@ -143,7 +143,9 @@ fn land_on_excerpt(
         return;
     };
     let shown = ws.editors.get(editor_id).map(|editor| editor.buffer_id);
-    if shown != Some(buffer_id) {
+    if shown == Some(buffer_id) {
+        table::enter_text(stoat.active_workspace_mut(), focus);
+    } else {
         let Some(buffer) = ws.buffers.get(buffer_id) else {
             return;
         };

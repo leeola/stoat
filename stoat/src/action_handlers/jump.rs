@@ -15,6 +15,7 @@ use crate::{
     editor_view,
     jumplist::{JumpEntry, JumpView, live_jump},
     pane::{FocusTarget, View},
+    table,
 };
 
 /// Jump the focused pane to `entry` in the view the entry was taken in, and
@@ -30,7 +31,9 @@ use crate::{
 /// Otherwise the entry lands as a plain-file entry.
 ///
 /// A plain-file or per-file diff entry shows its file in the pane, so a
-/// changes view there parks. A diff entry turns the diff view on.
+/// changes view there parks. A diff entry turns the diff view on. The text of a
+/// file that the pane shows already takes the keys from the query hosted behind
+/// it, as an open of the file gives them to it.
 ///
 /// An entry in a file of the conflict session turns the conflict view to that
 /// file and brings the view forward.
@@ -46,7 +49,7 @@ pub(crate) fn apply_jump_entry(stoat: &mut Stoat, entry: JumpEntry) {
     }
 
     let resolved = {
-        let ws = stoat.active_workspace();
+        let ws = stoat.active_workspace_mut();
         let pane_id = match ws.focus {
             FocusTarget::SplitPane => ws.panes.focus(),
             FocusTarget::Dock(_) => return,
@@ -56,6 +59,7 @@ pub(crate) fn apply_jump_entry(stoat: &mut Stoat, entry: JumpEntry) {
             _ => None,
         };
         if current_buffer == Some(entry.buffer_id) {
+            table::enter_text(ws, pane_id);
             None
         } else {
             match ws.buffers.get(entry.buffer_id) {

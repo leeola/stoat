@@ -39,7 +39,7 @@ use crate::{
     pending_chord::SurroundReplaceStage,
     render::{BlankedBuffer, modal_surfaces::boxed_modal_surfaces},
     run::PtyNotification,
-    ssh_session, term_keys,
+    ssh_session, table, term_keys,
     term_session::TermId,
     ui::{FrameBatches, RenderFrame, StoattyPeer, WindowFrame},
     undercurl, view_lifecycle,
@@ -248,7 +248,8 @@ pub trait EventLoop {
     /// buffer the read installs as. The request's `done` then answers whether
     /// anything is held, so a caller never waits on files that did not open.
     /// Returns [`UpdateEffect::None`] when no live workspace owns the session
-    /// or the request names no file.
+    /// or the request names no file. A query hosted behind the first file keeps
+    /// the keys, as [`table::keep_query`] has it.
     ///
     /// An [`AgentControl::ClientGone`] drops the waiters and the view watcher
     /// of a connection that went away, and leaves the active workspace as it
@@ -306,6 +307,9 @@ pub trait EventLoop {
     /// buffer's map, and a write under `.git` stales every map. A diff open's
     /// hunks land in the pumps too, and the second drive then starts the job
     /// that brings their colors in the same frame.
+    ///
+    /// It ends with [`table::follow_jumps`], so a jump that a pump lands shows in
+    /// the same frame.
     fn drive_background(&mut self);
 
     /// Advance every asynchronous request the editor has out, and report
@@ -395,6 +399,7 @@ pub trait EventLoop {
 
 impl EventLoop for Stoat {
     fn handle_window_ipc(&mut self, message: WindowIpc) -> UpdateEffect {
+        table::follow_jumps(self.active_workspace_mut());
         let event = match message {
             WindowIpc::Connected => {
                 self.window_ipc_connected = true;
@@ -1102,6 +1107,7 @@ impl EventLoop for Stoat {
         self.sync_repo_root();
         debounce::drain_fs_watch_events(self);
         self.drain_external();
+        table::follow_jumps(self.active_workspace_mut());
         let focus_before = self.focus_before_change();
         let chord_before = crate::render::pending_chord_hints(self);
 
@@ -1947,6 +1953,7 @@ impl EventLoop for Stoat {
     }
 
     fn handle_agent_control(&mut self, ctl: AgentControl) -> UpdateEffect {
+        table::follow_jumps(self.active_workspace_mut());
         match ctl {
             AgentControl::Open {
                 uid,
@@ -2008,12 +2015,14 @@ impl EventLoop for Stoat {
                         first,
                         OpenOrigin::Named,
                     ),
-                    None => crate::buffer_lifecycle::open_file_in_pane(
-                        self,
-                        target,
-                        first,
-                        OpenOrigin::Named,
-                    ),
+                    None => table::keep_query(self, target, |stoat| {
+                        crate::buffer_lifecycle::open_file_in_pane(
+                            stoat,
+                            target,
+                            first,
+                            OpenOrigin::Named,
+                        )
+                    }),
                 };
                 let mut opens = vec![(first, opened)];
                 for path in rest {
@@ -2266,6 +2275,7 @@ impl EventLoop for Stoat {
         // every map and still reports none.
         self.drive_diff_jobs();
         button_repeat::drain(self);
+        table::follow_jumps(self.active_workspace_mut());
     }
 
     fn drive_pumps(&mut self) -> bool {
@@ -2303,7 +2313,7 @@ impl EventLoop for Stoat {
         let conflict_file = action_handlers::conflict_view::pump_conflict_file(self);
         let diff_changes_stack = crate::diff_changes::pump_diff_changes_stack(self);
         let structured = crate::structured::pump(self);
-        let tables = crate::table::pump_tables(self);
+        let tables = table::pump_tables(self);
         let held_apply = action_handlers::table::land_held_apply(self);
         let data_diffs = crate::data_diff::pump_data_diffs(self);
         let widened_screen = action_handlers::pane::widen_focused_screen(self);

@@ -10,7 +10,7 @@
 //! drive it live in the file handlers.
 
 use crate::{
-    app::{self, Stoat, UpdateEffect},
+    app::{Stoat, UpdateEffect},
     badge::{Anchor, Badge, BadgeSource, BadgeState},
     buffer::{BufferId, SharedBuffer},
     buffer_registry::{OpenOrigin, ReadOnly, RevisionSource},
@@ -888,10 +888,14 @@ pub fn show_scratch_with_text(stoat: &mut Stoat, text: &str) -> BufferId {
 /// Show `buffer_id` in `target` by swapping the pane's editor to a fresh
 /// [`EditorState`] over the buffer, garbage-collecting the outgoing one.
 ///
-/// Returns early with the pane untouched when it already shows this buffer,
-/// so re-showing an open buffer skips the editor swap. The buffer must
+/// Returns early with the pane's view untouched when it already shows this
+/// buffer, so re-showing an open buffer skips the editor swap. The buffer must
 /// already be registered in the workspace. Callers that read from disk go
 /// through [`open_file_in_pane`].
+///
+/// A query hosted behind the text of that buffer gives its keys to the text, and
+/// so does a table that shows in place of the text, as [`table::enter_text`] has
+/// it. A caller that places a cursor after the open then places the text's.
 ///
 /// The displaced buffer becomes the pane's last accessed one, which is what
 /// [`goto_last_accessed`] switches back to.
@@ -929,13 +933,9 @@ pub fn show_scratch_with_text(stoat: &mut Stoat, text: &str) -> BufferId {
 /// there. A quit and the pane finder return to a shell or an agent, `:terminal`
 /// returns to a shell, and `:commits` returns to a list.
 ///
-/// A pinned mode on the displaced editor carries onto the new one, and the pin
-/// travels with it, so a chord the user still holds survives the swap. Every
-/// other mode is dropped, since the new editor starts on a different buffer.
-///
-/// [`EditorState::pinned`] is what marks a mode as pinned. A user config that
-/// still ships `*_pin` mode blocks marks it by name instead, which
-/// [`app::is_pinned_mode`] answers for.
+/// A pinned mode on the displaced editor carries onto the new one, as
+/// [`EditorState::carry_pinned_chord`] has it. Every other mode is dropped,
+/// since the new editor starts on a different buffer.
 pub fn show_buffer_in_pane(
     stoat: &mut Stoat,
     workspace: WorkspaceId,
@@ -981,6 +981,7 @@ pub fn show_buffer_in_pane(
             .get(eid)
             .is_some_and(|e| e.buffer_id == buffer_id)
     {
+        table::enter_text(ws, target);
         return Some(buffer_id);
     }
 
@@ -991,19 +992,13 @@ pub fn show_buffer_in_pane(
     let outgoing_diff_view = old
         .and_then(|eid| ws.editors.get(eid))
         .is_some_and(|editor| editor.diff_view);
-    let carried_mode = old
-        .and_then(|eid| ws.editors.get(eid))
-        .filter(|editor| editor.pinned || app::is_pinned_mode(&editor.mode))
-        .map(|editor| (editor.mode.clone(), editor.pinned, editor.chord_origin));
 
     let unreachable = take_unreachable(ws, target);
     stash_commits_list(ws, target, &executor);
     let disposer = executor.clone();
     let mut editor = ws.seeded_editor(buffer_id, buffer, executor);
-    if let Some((mode, pinned, chord_origin)) = carried_mode {
-        editor.mode = mode;
-        editor.pinned = pinned;
-        editor.chord_origin = chord_origin;
+    if let Some(displaced) = old.and_then(|eid| ws.editors.get(eid)) {
+        editor.carry_pinned_chord(displaced);
     }
     let new_editor_id = ws.editors.insert(editor);
 

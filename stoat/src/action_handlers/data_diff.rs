@@ -138,8 +138,8 @@ pub(super) fn show_data_diff(stoat: &mut Stoat) -> bool {
 /// [`TableState::land_record`](crate::table::TableState::land_record) lands
 /// it, so under the grid's query the cursor still stands on the working
 /// record's cell. The editor lands as a jump does, centered when it lands
-/// outside the rows the editor showed. A focus that is no data diff does
-/// nothing.
+/// outside the rows the editor showed, and takes the keys from a query hosted
+/// behind it. A focus that is no data diff does nothing.
 pub(super) fn open(stoat: &mut Stoat) -> UpdateEffect {
     let ws = stoat.active_workspace_mut();
     if ws
@@ -163,6 +163,9 @@ pub(super) fn open(stoat: &mut Stoat) -> UpdateEffect {
         table.land_record(record, field);
     }
     if let Some(offset) = offset {
+        let ws = stoat.active_workspace_mut();
+        let pane = ws.panes.focus();
+        table::enter_text(ws, pane);
         cursor_motion::jump_to_offset(stoat, offset);
         // The editor kept the rows its last paint measured under the diff, so
         // it centers now.

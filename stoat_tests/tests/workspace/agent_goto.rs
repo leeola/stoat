@@ -33,7 +33,7 @@ fn two_files() -> (TestHarness, PathBuf) {
 }
 
 /// Send a goto for `path` and `range`, and return its reply.
-fn goto(h: &mut TestHarness, path: &Path, range: &str) -> Value {
+pub(crate) fn goto(h: &mut TestHarness, path: &Path, range: &str) -> Value {
     let uid = h.stoat.active_workspace().uid;
     let (reply, mut replies) = oneshot::channel();
     h.stoat.handle_agent_control(AgentControl::Goto {

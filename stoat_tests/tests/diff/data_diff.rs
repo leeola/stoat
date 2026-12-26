@@ -1,4 +1,4 @@
-use crossterm::event::{MouseButton, MouseEventKind};
+use crossterm::event::{Event, MouseButton, MouseEventKind};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -19,7 +19,9 @@ use stoat::{
     buffer_lifecycle,
     data_diff::{self, DataDiffBody},
     data_view::Presentation,
+    editor_state::EditorId,
     host::FsHost,
+    input_parse::{self, InputStep},
     minimap::{EdgeClass, MinimapDrag, SINGLE_MINIMAP_STRIP_ID, emit},
     pane::{Axis, DockPanel, DockSide, DockVisibility, FocusTarget, View},
     render::{TypeScale, review},
@@ -3057,6 +3059,110 @@ fn a_flatten_table_waits_and_comes_back_in_normal_mode() {
             h.stoat.focused_mode(),
         ),
         ((Some("data_diff"), "normal"), Some(table), "normal"),
+    );
+}
+
+/// The third order of [`ITEMS_JSON`] with its tier changed since HEAD, under
+/// `query` hosted over the text, and the text's editor. The query has the keys.
+fn changed_tier(query: &str) -> (TestHarness, EditorId) {
+    let head = ITEMS_JSON.replace("silver", "bronze");
+    let file = ("data/orders.json", head.as_str(), ITEMS_JSON);
+    let mut h = grid_in(TestHarness::with_size(160, 40), file);
+    let focused = h.stoat.active_workspace().focused_editor();
+    let (editor, _) = focused.expect("the text");
+
+    h.type_keys("space T q i");
+    h.type_text(query);
+    h.type_keys("Escape");
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.settle();
+    h.snapshot();
+    (h, editor)
+}
+
+/// The cell of the table hosted over `editor`'s text, and whether it has the
+/// keys.
+fn hosted_cell(h: &TestHarness, editor: EditorId) -> ((usize, usize), bool) {
+    let ws = h.stoat.active_workspace();
+    let id = table::hosted(ws, editor).expect("a hosted table");
+    (ws.tables[id].cursor, ws.focused_grid_id() == Some(id))
+}
+
+/// Opens a diff over [`changed_tier`] with `open`, steps to its change, and leaves
+/// it with `leave`.
+fn change_from(h: &mut TestHarness, open: &str, leave: &str) {
+    h.type_keys(open);
+    h.settle_diff_jobs();
+    h.snapshot();
+    h.type_keys("] g");
+    h.type_keys(leave);
+    h.snapshot();
+}
+
+/// Feeds `keys` as one burst, which the event loop handles before it pumps or
+/// paints, and paints once after it.
+fn burst(h: &mut TestHarness, keys: &str) {
+    for step in input_parse::parse_input_sequence(keys).expect("keys") {
+        if let InputStep::Key(key) = step {
+            h.stoat.update(Event::Key(key));
+        }
+    }
+    h.snapshot();
+}
+
+/// A changes view that closes, a change that it opens, and a step out of the
+/// Structured Diff each place a cursor in the file that the pane shows. It is
+/// the text's, and not that of the query over it.
+///
+/// A changes view lands at the start of the changed row, and the Structured Diff
+/// on the changed value.
+#[test]
+fn a_change_opens_in_the_text_under_a_query() {
+    let landed = [("c", "q"), ("c", "Enter"), ("f", "Enter")].map(|(open, leave)| {
+        let (mut h, editor) = changed_tier("take 3");
+        change_from(&mut h, &format!("space d {open}"), leave);
+        let focused = h.stoat.active_workspace().focused_editor();
+        (
+            focused.map(|(id, _)| id) == Some(editor),
+            h.stoat.newest_cursor_offset(editor),
+        )
+    });
+
+    let row = ITEMS_JSON.find("  { \"order_id\": 10243");
+    let tier = ITEMS_JSON.find("\"silver\"");
+    assert_eq!(landed, [row, row, tier].map(|offset| (true, offset)));
+}
+
+/// The table that a `flatten` shows goes to the first row of the changed order,
+/// and to the changed value's column where the step lands on it.
+#[test]
+fn a_change_opens_on_its_cell_of_the_flatten_table() {
+    let landed = [("c", "q"), ("f", "Enter")].map(|(open, leave)| {
+        let (mut h, editor) = changed_tier("flatten items");
+        change_from(&mut h, &format!("space d {open}"), leave);
+        hosted_cell(&h, editor)
+    });
+
+    assert_eq!(landed, [((3, 0), true), ((3, 1), true)]);
+}
+
+/// A change that the changes view opens shows in the diff view of the text, which
+/// has the keys there. The table follows the text's cursor once the view closes,
+/// although keys can arrive in one burst with either step.
+#[test]
+fn the_flatten_table_follows_a_jump_once_the_diff_view_closes() {
+    let (mut h, editor) = changed_tier("flatten items");
+    change_from(&mut h, "Tab space d c", "");
+    burst(&mut h, "<Enter>f1");
+    let under = (
+        hosted_cell(&h, editor),
+        h.stoat.newest_cursor_offset(editor),
+    );
+    burst(&mut h, "<Space>dffv");
+
+    assert_eq!(
+        (under, hosted_cell(&h, editor)),
+        ((((0, 0), false), ITEMS_JSON.find("10243")), ((3, 1), true)),
     );
 }
 

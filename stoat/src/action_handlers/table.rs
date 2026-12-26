@@ -26,8 +26,8 @@ use crate::{
     pane::{FocusTarget, View},
     structured,
     table::{
-        self, CellEdit, CellRefusal, GridSpot, MenuEntry, SourceFormat, TableFocus, TableId,
-        TableLayout, TableSource, TableState, ValueEntry, ValueMenu,
+        self, CellEdit, CellRefusal, GridSpot, MenuEntry, SourceFormat, TableFocus, TableLayout,
+        TableSource, TableState, ValueEntry, ValueMenu,
         catalog::{self, JoinSide},
         export, relation, write,
     },
@@ -303,38 +303,19 @@ pub(crate) fn focus_grid(stoat: &mut Stoat) -> UpdateEffect {
     UpdateEffect::Redraw
 }
 
-/// Give the focused Structured Text's keys back to its text from the query
-/// hosted behind it, leaving the query in normal mode, and answer whether the
-/// keys moved.
+/// Leave the query of the focused split pane as [`table::leave_query`] does, and
+/// answer whether the keys moved.
 ///
 /// A view switch reads the file the pane shows, which the query's scratch
 /// buffer is not, so each switch calls this first, as a press on the text
-/// does. A table view keeps its focus. An open Value Menu closes as its keys go
-/// back to the text.
+/// does.
 pub(crate) fn leave_query(stoat: &mut Stoat) -> bool {
     let ws = stoat.active_workspace_mut();
     let FocusTarget::SplitPane = ws.focus else {
         return false;
     };
-    let View::Editor(editor) = ws.panes.pane(ws.panes.focus()).view else {
-        return false;
-    };
-    let Some(id) = table::hosted(ws, editor) else {
-        return false;
-    };
-    let table = &mut ws.tables[id];
-    if !matches!(table.focus, TableFocus::Query | TableFocus::Menu) {
-        return false;
-    }
-
-    table.focus = TableFocus::Grid;
-    table.value_menu = None;
-    let query = table.query_editor;
-    if let Some(query) = ws.editors.get_mut(query) {
-        query.mode = "normal".to_string();
-    }
-    unpick(ws, id);
-    true
+    let pane = ws.panes.focus();
+    table::leave_query(ws, pane)
 }
 
 /// Leave the focused table's query in normal mode and give its catalog panel
@@ -892,7 +873,7 @@ pub(super) fn step_menu(stoat: &mut Stoat, forward: bool) -> UpdateEffect {
 pub(super) fn close_menu(stoat: &mut Stoat) -> UpdateEffect {
     let ws = stoat.active_workspace_mut();
     if let Some(id) = table::query_table_id(ws) {
-        unpick(ws, id);
+        table::unpick(ws, id);
     }
     on_query_table(stoat, TableState::close_menu)
 }
@@ -976,7 +957,7 @@ fn take_value_menu(stoat: &mut Stoat) -> Option<ValueMenu> {
     let table = ws.tables.get_mut(id)?;
     let menu = table.value_menu.take()?;
     table.focus = TableFocus::Grid;
-    unpick(ws, id);
+    table::unpick(ws, id);
     Some(menu)
 }
 
@@ -1084,18 +1065,6 @@ pub(super) fn pick_value_entry(stoat: &mut Stoat, entry: ValueEntry) -> UpdateEf
 
     menu.selected = at;
     accept_menu(stoat)
-}
-
-/// Take the ground of the value a Value Menu acts on off the text that table
-/// `id` is hosted behind, as the menu closes.
-fn unpick(ws: &mut Workspace, id: TableId) {
-    let host = match ws.tables.get(id).and_then(|table| table.covered.as_ref()) {
-        Some(View::Editor(editor)) => *editor,
-        _ => return,
-    };
-    if let Some(text) = ws.editors.get_mut(host) {
-        text.pick_marks = None;
-    }
 }
 
 /// Write the edits that the `set` ending the focused query previews in its

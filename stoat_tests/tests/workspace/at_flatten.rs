@@ -1,19 +1,27 @@
 //! A query hosted over a file's text whose rows an `at` or a `flatten` takes
 //! from inside the records.
 
-use crate::table::{
-    after_keys, buffer_text, click, drawn_at, focused_table, hold_a_run, hosted_over, hosted_table,
-    left_as, on_disk, predicate, rerun, reshaped_over, shows_ranges, text_rows, turn_and_rest,
-    write_query,
+use crate::{
+    agent_goto::goto,
+    agent_ipc::open_with_no_terminal,
+    table::{
+        after_keys, buffer_text, click, drawn_at, focused_table, hold_a_run, hosted_over,
+        hosted_table, left_as, on_disk, predicate, rerun, reshaped_over, shows_ranges, text_rows,
+        turn_and_rest, write_query,
+    },
 };
 use crossterm::event::MouseEventKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use stoat::{
     EventLoop, action_handlers,
+    agent_ipc::AgentControl,
     app::{self, UpdateEffect},
     buffer::BufferId,
+    cursor_motion,
     editor_state::EditorId,
+    event_loop,
     keymap::StateValue,
+    location_picker::LocationEntry,
     session_report,
     table::{self, GridSpot, TABLE_RUN_DEBOUNCE, TableFocus},
     test_fixture::{
@@ -21,16 +29,22 @@ use stoat::{
         table::{ITEMS_JSON, ORDERS_JSON},
     },
     test_harness::TestHarness,
+    window::MAIN_WINDOW,
 };
 use stoat_action::{SaveBuffer, SplitRight, ValueMenuOpen};
 use stoat_config::MinimapMode;
 use stoat_kit::chip::ChipKind;
-use tokio::sync::mpsc;
+use stoat_scheduler::Task;
+use stoatty_protocol::window_ipc::WindowIpcEvent;
+use tokio::sync::{mpsc, oneshot};
 
 /// The JsonQueryAt board's `flatten` over [`ITEMS_JSON`], whose rows hold two
 /// fields of an order and three of one of its items.
 const FLAT: &str = "flatten items\nselect {order_id, customer.tier, sku = items.sku, \
                     qty = items.qty, price = items.price}";
+
+/// The path of the file that [`reshaped_over`] opens.
+const ORDERS: &str = "/test/orders.json";
 
 /// The text shows the kept items alone, each at its own line number under a
 /// row that reads its path and its order. The row under the last of them
@@ -274,6 +288,256 @@ fn a_seek_lands_on_a_cell_of_the_flatten_table() {
     h.settle();
 
     assert_eq!(hosted_table(&h, editor).cursor, (3, 1));
+}
+
+/// Opens the file that the pane shows again and jumps to the third order's tier
+/// in its text, as a definition or a mark in the same file does.
+fn jump_to_tier(h: &mut TestHarness) {
+    h.stoat.open_file(Path::new(ORDERS));
+    cursor_motion::jump_to_offset(&mut h.stoat, items_offset("\"silver\""));
+}
+
+/// The offset of the first `needle` in [`ITEMS_JSON`].
+fn items_offset(needle: &str) -> usize {
+    ITEMS_JSON.find(needle).expect("a needle of ITEMS_JSON")
+}
+
+/// The table goes to the cell of the value that a jump lands on and has the keys
+/// there, whether it or its query had them before. A value that no row holds
+/// moves nothing.
+#[test]
+fn a_jump_into_the_file_lands_on_its_cell() {
+    let landed = |query: &str, keys: &str, needle: &str| {
+        let (mut h, editor, _) = reshaped_over(ITEMS_JSON, query);
+        h.snapshot();
+        h.type_keys(keys);
+        let typed = hosted_table(&h, editor).query_editor;
+        let before = h.stoat.newest_cursor_offset(typed);
+
+        h.stoat.open_file(Path::new(ORDERS));
+        cursor_motion::jump_to_offset(&mut h.stoat, items_offset(needle));
+        h.snapshot();
+
+        let stayed = h.stoat.newest_cursor_offset(typed) == before;
+        let table = hosted_table(&h, editor);
+        (table.cursor, table.focus, stayed)
+    };
+
+    assert_eq!(
+        [
+            landed("flatten items", "Tab", "\"silver\""),
+            landed("flatten items", "", "\"silver\""),
+            landed("flatten items\nfilter order_id != 10242", "Tab j", "10242"),
+        ],
+        [(3, 1), (3, 1), (1, 0)].map(|cell| (cell, TableFocus::Grid, true)),
+    );
+}
+
+/// A step to a change stops at the start of a line, ahead of the line's values. A
+/// line that only opens or closes an order leaves the table's cursor in its column.
+#[test]
+fn a_jump_to_the_start_of_a_line_goes_to_its_first_value() {
+    let spread = ITEMS_JSON.replace("  { \"order_id\"", "  {\n    \"order_id\"");
+    let yaml =
+        "id: 1\nitems:\n  - sku: a\n    qty: 1\n---\nid: 2\nitems:\n  - sku: b\n    qty: 2\n";
+    let landed = |name: &str, file: &str, line: &str| {
+        let (mut h, editor, _) = hosted_over(name, file, "flatten items");
+        h.advance_clock(TABLE_RUN_DEBOUNCE);
+        h.settle();
+        h.snapshot();
+        h.type_keys("Tab l l");
+
+        h.stoat.open_file(&Path::new("/test").join(name));
+        cursor_motion::jump_to_offset(&mut h.stoat, file.find(line).expect("a line"));
+        h.snapshot();
+        hosted_table(&h, editor).cursor
+    };
+
+    assert_eq!(
+        [
+            landed("orders.json", ITEMS_JSON, "  { \"order_id\": 10243"),
+            landed("orders.json", &spread, "  {\n    \"order_id\": 10243"),
+            landed(
+                "orders.json",
+                ITEMS_JSON,
+                "    ] },\n  { \"order_id\": 10243"
+            ),
+            landed("orders.yaml", yaml, "  - sku: b"),
+        ],
+        [(3, 0), (3, 2), (2, 2), (1, 1)],
+    );
+}
+
+/// An order repeats its cells in the row of each of its items, so the last row
+/// is not the first that holds its order.
+#[test]
+fn an_open_of_the_shown_file_keeps_the_cell() {
+    let (mut h, editor, _) = on_the_table(ITEMS_JSON, "flatten items");
+    h.type_keys("G");
+    h.stoat.open_file(Path::new(ORDERS));
+    h.snapshot();
+
+    assert_eq!(hosted_table(&h, editor).cursor, (4, 0));
+}
+
+/// The text's cursor stays on the place of the last jump while the table's moves
+/// on, so a second jump there leaves the text's cursor where it is.
+#[test]
+fn a_second_jump_to_one_place_moves_the_table_back() {
+    let (mut h, editor, _) = on_the_table(ITEMS_JSON, "flatten items");
+    let cells = ["k k", ""].map(|keys| {
+        jump_to_tier(&mut h);
+        h.snapshot();
+        h.type_keys(keys);
+        hosted_table(&h, editor).cursor
+    });
+
+    assert_eq!(cells, [(1, 1), (3, 1)]);
+}
+
+/// Keys that arrive together are handled before the next paint.
+#[test]
+fn a_key_right_behind_a_jump_acts_on_the_table() {
+    let (mut h, editor, buffer) = on_the_table(ITEMS_JSON, "flatten items");
+    jump_to_tier(&mut h);
+    h.type_keys("j d");
+
+    assert_eq!(
+        (hosted_table(&h, editor).cursor, buffer_text(&h, buffer)),
+        ((4, 1), ITEMS_JSON.to_string()),
+    );
+}
+
+/// A window brings its wheel over a socket, which the event loop reads after the
+/// keys of the terminal and ahead of the next pump. The pane has room for two rows
+/// of the table, so the jump to row 3 scrolls by two.
+#[test]
+fn a_wheel_right_behind_a_jump_scrolls_the_table() {
+    let (mut h, editor, _) = on_the_table(ITEMS_JSON, "flatten items");
+    h.resize(160, 7);
+    h.snapshot();
+    jump_to_tier(&mut h);
+    let notch = WindowIpcEvent::Wheel {
+        window: MAIN_WINDOW.0,
+        col: 80,
+        row: 4,
+        mods: 0,
+        lines: 1.0,
+    };
+    event_loop::deliver_window_event(&mut h.stoat, notch);
+    h.snapshot();
+
+    let table = hosted_table(&h, editor);
+    assert_eq!((table.scroll.0, table.cursor), (3, (3, 1)));
+}
+
+/// A definition's answer lands in a pump that runs after the tables' own.
+#[test]
+fn a_definition_in_the_file_shows_on_its_cell_at_once() {
+    let (mut h, editor, _) = on_the_table(ITEMS_JSON, "flatten items");
+    let entry = LocationEntry {
+        path: ORDERS.into(),
+        offset: items_offset("\"silver\""),
+        line: 11,
+        column: 46,
+        text: String::new(),
+        block: None,
+    };
+    let answer = Task::ready(vec![entry]);
+    h.stoat.pending_lsp_jump.arm("definition", answer);
+    h.stoat.drive_background();
+
+    assert_eq!(hosted_table(&h, editor).cursor, (3, 1));
+}
+
+/// The walkthrough mode outlives each of its stops, and a stop is a jump.
+#[test]
+fn a_jump_leaves_the_table_its_mode() {
+    let (mut h, editor, _) = on_the_table(ITEMS_JSON, "flatten items");
+    h.stoat.set_focused_mode("walkthrough".to_string());
+    jump_to_tier(&mut h);
+    h.snapshot();
+
+    let text = &h.stoat.active_workspace().editors[editor];
+    assert_eq!(
+        (h.stoat.focused_mode(), text.mode.as_str()),
+        ("walkthrough", "normal"),
+    );
+}
+
+/// A chord pinned in the query goes along with a jump, and a table holds no pin.
+/// The text that shows once the query changes is in normal mode with none.
+#[test]
+fn a_pinned_chord_ends_on_the_flatten_table() {
+    let (mut h, editor, _) = reshaped_over(ITEMS_JSON, "flatten items");
+    h.snapshot();
+    h.type_keys("space g g");
+    jump_to_tier(&mut h);
+    h.snapshot();
+    let mode = h.stoat.focused_mode().to_string();
+    h.type_keys("Escape");
+    write_query(&h, editor, "take 3");
+    rerun(&mut h);
+
+    let focused = h.stoat.active_workspace().focused_editor();
+    assert_eq!(
+        (
+            mode.as_str(),
+            focused.map(|(id, _)| id),
+            h.stoat.focused_mode(),
+            h.stoat.focused_editor_pinned(),
+        ),
+        ("space_goto", Some(editor), "normal", false),
+    );
+}
+
+/// An agent can send a goto and an action within one turn of the event loop.
+#[test]
+fn an_act_right_behind_a_goto_starts_on_its_cell() {
+    let (mut h, editor, _) = on_the_table(ITEMS_JSON, "flatten items");
+    goto(&mut h, Path::new(ORDERS), "11:46-11:53");
+    let uid = h.stoat.active_workspace().uid;
+    h.stoat.handle_agent_control(AgentControl::Act {
+        uid,
+        expr: "TableDown".to_string(),
+        reply: oneshot::channel().0,
+    });
+
+    assert_eq!(hosted_table(&h, editor).cursor, (4, 1));
+}
+
+/// Another program asks for the file while the reader types into its query. The
+/// text and the table over it go to the place, and what the reader types next
+/// goes on in the query.
+///
+/// The cursor of a text that the table hides stands at the start of the table's
+/// cell once the file opens again.
+#[test]
+fn an_agents_goto_and_open_leave_the_query_its_keys() {
+    let left = ["take 3", "flatten items"].map(|query| {
+        let (mut h, editor, _) = reshaped_over(ITEMS_JSON, query);
+        h.snapshot();
+        h.type_keys("A");
+        goto(&mut h, Path::new(ORDERS), "11:46-11:53");
+        open_with_no_terminal(&mut h, vec![ORDERS.into()], false);
+        h.type_text("0");
+
+        let text = h.stoat.newest_cursor_offset(editor);
+        let table = hosted_table(&h, editor);
+        let typed = buffer_text(&h, table.query_buffer);
+        (text, table.cursor, table.focus, typed)
+    });
+
+    let start = items_offset("\"silver\"");
+    let end = start + "\"silver".len();
+    let keeps = |at, cell, query: &str| (Some(at), cell, TableFocus::Query, query.to_string());
+    assert_eq!(
+        left,
+        [
+            keeps(end, (0, 0), "take 30"),
+            keeps(start, (3, 1), "flatten items0"),
+        ],
+    );
 }
 
 /// The tree that a cycle of the views opens over the table holds the rows of the
