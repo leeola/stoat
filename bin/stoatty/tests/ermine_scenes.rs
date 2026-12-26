@@ -3672,6 +3672,10 @@ fn a_finished_cargo_test_draws_its_report() {
 /// which starts 10 px inside it in the muted color that a step writes its
 /// shell text in. The 24 px key line follows the Island, and the plate ends on
 /// its last pixel row, `top + 84`.
+///
+/// The block takes the width of the palette's plate from the last frame that
+/// drew it, and opens on a narrower plate when no frame did. So the typed line
+/// settles ahead of its `<Enter>`.
 #[test]
 // The scratch config is this test's own disk state, set up before the child runs.
 #[allow(clippy::disallowed_methods)]
@@ -3690,7 +3694,7 @@ fn the_run_block_plate_holds_one_island_between_its_cmd_line_and_its_key_line() 
         home.path(),
         "basic-diff",
         "unstaged.txt",
-        ":hello<Enter><Settle:500>",
+        ":hello<Settle><Enter><Settle:500>",
     );
 
     let top = (40..shot.height)
