@@ -460,7 +460,7 @@ fn occluded(frag: vec2<f32>, instance: u32, passes: u32) -> bool {
             bitcast<u32>(instances[base + 26u]),
             shape_j & 15u
         );
-        if sdf < -0.5 {
+        if covers_pixel(sdf) {
             return true;
         }
     }
@@ -497,7 +497,7 @@ fn boxed(frag: vec2<f32>) -> bool {
             bitcast<u32>(instances[base + 26u]),
             shape_j & 15u
         );
-        if sdf < -0.5 {
+        if covers_pixel(sdf) {
             return true;
         }
     }

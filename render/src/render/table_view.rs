@@ -5676,17 +5676,15 @@ fn paint_label(
     let row = u32::from(m.cell[1]);
     let box_top = (top + u32::from(above) * row).saturating_sub(m.px(LABEL_RISE_PX));
 
-    // A panel's stroke hides only under a later panel, and only past that
-    // panel's rim px, so a plain panel 1 px wider than the box at each end cuts
-    // the ring. A panel leaves its rim px to the bars under it too, so an
-    // occluding bar paints the box.
+    // The ring's stroke hides inside the box of a later panel that is no
+    // backdrop, so the label's box is such a panel.
     let (first, last) = (start / cell, end.div_ceil(cell));
     let logical = |px: u32| (px as f32 / m.scale).round() as i32;
     let edges = [
         0,
-        logical(last * cell - end) - 1,
+        logical(last * cell - end),
         logical(row) - i32::from(LABEL_HEIGHT_PX),
-        logical(start - first * cell) - 1,
+        logical(start - first * cell),
     ]
     .map(edge);
     let cells = |px: u32| u16::try_from(px).unwrap_or(u16::MAX);
@@ -5696,7 +5694,7 @@ fn paint_label(
         style: BorderStyle::None_,
         border: spec.base,
         corner_radius: 0,
-        fill: None,
+        fill: Some(spec.base),
         shadow: PanelShadow::None_,
         edges,
         corners: 0,
@@ -5716,18 +5714,6 @@ fn paint_label(
         ),
         scene,
     );
-
-    let (box_left, box_right) = (m.px_cols(start), m.px_cols(end));
-    Bar {
-        x: i16::try_from(box_left).unwrap_or(i16::MAX),
-        y: 0,
-        width: box_right - box_left,
-        height: m.rows16(LABEL_HEIGHT_PX),
-        color: spec.base,
-        radius: 0,
-        corners: 0,
-    }
-    .render_occluding(line, scene);
 
     let line_top = (box_top + m.px(LABEL_HEIGHT_PX) / 2).saturating_sub(row / 2);
     let line = placer.line(m, lifted, line_top, scene);

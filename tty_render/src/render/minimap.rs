@@ -1658,12 +1658,49 @@ mod tests {
     /// rect notches a square hole out of that chrome.
     #[test]
     fn a_rounded_corner_keeps_the_chrome_beneath_it() {
+        let red = red_under_a_box(0.0);
+        let at = |x: u32, y: u32| red[(y * TARGET + x) as usize];
+
+        // A pixel a cell and a half in from the corner sits a clear pixel and a
+        // half inside the declared rect, and a clear pixel outside the rounded
+        // body. The body's edge crosses neither pixel read here.
+        assert_eq!(
+            at(1, 1),
+            255,
+            "the corner is rounded away, so the strip survives under it"
+        );
+        assert_eq!(at(12, 12), 0, "and the body itself still hides the strip");
+    }
+
+    /// A box hides a pixel that it covers whole, and one that it leaves open by
+    /// less than a step of a color, since a GPU can round the distance to a
+    /// rounded box. A pixel open by more keeps the chrome beneath it.
+    ///
+    /// The pixel read lies in the middle of the box's top row.
+    #[test]
+    fn a_box_hides_a_pixel_open_by_less_than_a_color_step() {
+        let top_row = [0.0, 1.0 / 512.0, 1.0 / 64.0].map(|open| red_under_a_box(open)[12]);
+        assert_eq!(
+            top_row,
+            [0, 0, 255],
+            "only the pixel open by four color steps should keep the strip"
+        );
+    }
+
+    /// The red of each pixel of the target with a box over a red strip of 24 by
+    /// 24 pixels.
+    ///
+    /// The box rounds its corners by 8 pixels, and each of its edges stands
+    /// `open` pixels inside the strip's.
+    fn red_under_a_box(open: f32) -> Vec<u8> {
         let (device, queue) = require_headless_device();
 
         // A 4x2-cell strip is 24 by 24 pixels under a 6x12 cell, so a radius of
-        // 8 rounds well inside its 12-pixel half-extent.
+        // 8 rounds well inside its 12-pixel half-extent. An outlined thumb would
+        // draw its ring over the outermost pixels of the strip.
         let mut command = red_strip(4, 2, 1, 12);
         command.bg = Rgba::new(255, 0, 0, 255);
+        command.thumb_border = None;
         let grid = red_grid(command, vec![Vec::new()], None);
 
         let panel = Panel {
@@ -1687,20 +1724,12 @@ mod tests {
             // Above the strip's own seq, which is what makes it occlude.
             seq: 1,
         };
-        let occluders: [Occluder; 1] = [panel_occluder(&panel, 1.0)];
+        let occluder = Occluder {
+            edge_px: [open; 4],
+            ..panel_occluder(&panel, 1.0)
+        };
 
-        let red = render_red(&device, &queue, &grid, &occluders, metrics());
-        let at = |x: u32, y: u32| red[(y * TARGET + x) as usize];
-
-        // A pixel a cell and a half in from the corner sits a clear pixel and a
-        // half inside the declared rect, and a clear pixel outside the rounded
-        // body. The half-pixel ring the threshold spares reaches neither.
-        assert_eq!(
-            at(1, 1),
-            255,
-            "the corner is rounded away, so the strip survives under it"
-        );
-        assert_eq!(at(12, 12), 0, "and the body itself still hides the strip");
+        render_red(&device, &queue, &grid, &[occluder], metrics())
     }
 
     /// A fractional scroll used to carry every block across pixel centers, so

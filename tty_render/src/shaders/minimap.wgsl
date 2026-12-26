@@ -114,7 +114,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 o.edge_modes,
                 o.corners
             );
-            if sdf < -0.5 {
+            if covers_pixel(sdf) {
                 discard;
             }
         }

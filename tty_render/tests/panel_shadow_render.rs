@@ -303,11 +303,14 @@ fn a_panel_shadow_falls_on_a_pane_pool_composite() {
         "the shadow reaches inside the shadowless box, got {:?}",
         at(&plain, inside)
     );
-    assert!(
-        near(at(&pooled, inside), at(&plain, inside)),
-        "inside the shadowless box one shadow shows and not two, got {:?} over {:?}",
-        at(&pooled, inside),
-        at(&plain, inside)
+    let [left, right] = [4.0, 6.0].map(|col| (col * cell_w) as u32);
+    let [top, bottom] = [1.0, 3.0].map(|row| (row * cell_h) as u32);
+    let doubled = (top..bottom)
+        .flat_map(|y| (left..right).map(move |x| (x, y)))
+        .find(|&px| !near(at(&pooled, px), at(&plain, px)));
+    assert_eq!(
+        doubled, None,
+        "every pixel of the shadowless box should show one shadow and not two"
     );
     assert!(
         darker(at(&pooled, early), pool_rgb)

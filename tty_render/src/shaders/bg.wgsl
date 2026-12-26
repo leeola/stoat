@@ -82,7 +82,7 @@ fn occluded(frag: vec2<f32>) -> bool {
                 o.edge_modes,
                 o.corners
             );
-            if sdf < -0.5 {
+            if covers_pixel(sdf) {
                 return true;
             }
         }

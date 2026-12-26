@@ -4771,8 +4771,10 @@ fn a_raw_csv_offers_the_duckdb_import() {
 ///
 /// The ring stands where the raw table scene measures its frame, the border
 /// from (14, 40) to (1425, 869). Its top edge breaks for the label's box, from
-/// x 1022 to 1412. The side edges are 1 px columns, too thin for a pixel row's
-/// fill runs, so they count by nearness down x 14 and x 1425.
+/// x 1022 to 1412. The box fills with the surface from y 34 to 45, of which
+/// the first 2 px stand over the pane's cells. The side edges are 1 px
+/// columns, too thin for a pixel row's fill runs, so they count by nearness
+/// down x 14 and x 1425.
 ///
 /// The DuckDB table scene reads its label, which ends without a time, inside
 /// the 314 px from x 1100. With the time, the label's cyan ink runs 372 px,
@@ -4805,6 +4807,10 @@ fn an_into_applied_from_the_grid_shows_the_created_table() {
         (
             "the top edge on both sides of the label",
             fill_runs(&created, (14, 40, 1412), DUCK_FRAME) == [(19, 1003), (1413, 8)],
+        ),
+        (
+            "the surface in the label's left pad",
+            pixels_of(&created, (1022, 34, 5, 12), BASE) == 5 * 12,
         ),
         (
             "the bottom edge",

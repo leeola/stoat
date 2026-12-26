@@ -149,10 +149,10 @@ impl StatusBar<'_> {
             limit,
         );
 
-        // A panel hides a component of lower seq only half a pixel inside its
-        // box, so one whole hairline still crosses the box's top edge. The
-        // hairline breaks over each box with a panel, as a segment's background
-        // bar breaks it.
+        // A panel hides the hairline only inside its rounded box, so a whole
+        // one would show at the box's corners and over a box that stands inside
+        // the row. The hairline breaks over each box with a panel, as a
+        // segment's background bar breaks it.
         let mut from = 0;
         for item in &layout {
             if let LeftItem::Box { index, cells } = item

@@ -1428,8 +1428,7 @@ fn a_ridden_mark_paints_at_its_hosts_shift() {
 /// a stroke under a modal does not show through it.
 ///
 /// The panel draws in its own pass, so here only the stroke's discard shows.
-/// The box spans the 40 columns at the left. Its outer half pixel stays standing
-/// for the box's own anti-aliased edge, so the stroke keeps column 39.
+/// The box spans the 40 columns at the left and covers each of them whole.
 #[test]
 fn a_later_filled_box_hides_the_stroke_beneath_it() {
     let (device, queue) = require_headless_device();
@@ -1465,7 +1464,7 @@ fn a_later_filled_box_hides_the_stroke_beneath_it() {
     let open = render_red(&device, &queue, &list, &[1.0], &[], &[]);
     let hidden = render_red(&device, &queue, &list, &[1.0], &[], &occluders);
 
-    let under_box = |at: usize| at as u32 % TARGET < 39;
+    let under_box = |at: usize| at as u32 % TARGET < 40;
     assert!(
         (0..open.len()).any(|at| under_box(at) && open[at] > 0),
         "the stroke runs under the box",

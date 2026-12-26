@@ -1243,10 +1243,10 @@ pub(crate) fn push_bar_occluders(bars: &[Bar], out: &mut Vec<Occluder>) {
 
 /// The rect `bar` draws, as an occluder.
 ///
-/// A pass discards a fragment only half a pixel inside an occluder's edge, which
-/// leaves a panel's anti-aliased rim standing. A bar has no such rim, so the box
-/// grows by that half pixel, and the hidden pixels are the ones whose centers
-/// lie inside the bar.
+/// A pass discards a fragment half a pixel or more inside an occluder's edge,
+/// which leaves a panel's anti-aliased rim standing. A bar has no such rim, so
+/// the box grows by that half pixel, and the hidden pixels are the ones whose
+/// centers lie inside the bar.
 fn bar_occluder(bar: &Bar) -> Occluder {
     let sixteenths = |value: f32| value / BAR_CELL_FRACTION;
     Occluder {

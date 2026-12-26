@@ -804,6 +804,186 @@ fn a_chip_occludes_only_the_box_it_draws() {
     }
 }
 
+/// A box hides a layer beneath it at every pixel the box covers whole, its
+/// outermost pixels included, and at no other pixel.
+///
+/// The filled box over the bare ground shows which pixels it covers whole. Its
+/// edges stand on whole pixels and its corners are round, so the pixels that its
+/// corners cross are covered in part. The same box with no fill then lies over
+/// one layer at a time. A hidden pixel shows the ground, and any other pixel
+/// shows what it shows with no box.
+#[test]
+fn a_box_hides_a_layer_at_exactly_the_pixels_it_covers_whole() {
+    let (device, queue) = require_headless_device();
+    let (ground, color) = (Rgb::new(10, 20, 30), Rgb::new(200, 50, 50));
+    let fill = Rgb::new(50, 200, 50);
+
+    let font_size = 30;
+    let [cell_w, cell_h] = cell_size(font_size, 1.0).map(|side| side.round() as u32);
+    let (width, height) = (cell_w * 8, cell_h * 4);
+    let (target, view) = offscreen_target(&device, width, height);
+    let mut renderer = renderer(&device, [width, height], font_size, 1.0, ground);
+    let (rows, cols) = renderer.grid_size();
+
+    let filled = |bg: Rgb| {
+        let mut grid = Grid::new(rows, cols);
+        for r in 0..rows {
+            for c in 0..cols {
+                grid.get_mut(r, c).bg = bg;
+            }
+        }
+        grid
+    };
+    let cover = Panel {
+        top: 1,
+        left: 2,
+        width: 4,
+        height: 2,
+        style: BorderStyle::None_,
+        border: ground,
+        corner_radius: 8,
+        fill: None,
+        shadow: PanelShadow::None_,
+        edges: [Edge::Inset(5); 4],
+        corners: 0,
+        fillets: 0,
+        fillet_radius: 0,
+        hatch: None,
+        above_pools: false,
+        backdrop: false,
+        anchor: None,
+        seq: 100,
+    };
+
+    let mut shoot = |live: &Grid, pool: Option<&Grid>| {
+        let pool = pool.map(|grid| PoolComposite {
+            id: 0,
+            grid,
+            cell: PoolCell::Live,
+            origin_cells: [0.0, 0.0],
+            scissor: [0, 0, width, height],
+            shift_rows: 0.0,
+            content_changed: true,
+            scrolled_rows: None,
+            occludable: true,
+            skip_clear: false,
+            changed_rows: None,
+            dim: 0.0,
+        });
+        renderer.render_pools_into(
+            &device,
+            &queue,
+            &view,
+            live,
+            still_frame(&Damage::Full, &Damage::Partial(Vec::new())),
+            pool.as_slice(),
+            &[],
+        );
+        read_back(&device, &queue, &target, width, height)
+    };
+
+    let whole = {
+        let mut live = filled(ground);
+        live.set_panels(vec![Panel {
+            fill: Some(fill),
+            ..cover
+        }]);
+        shoot(&live, None)
+    };
+
+    let below = Panel {
+        top: 0,
+        left: 0,
+        width: cols as u16,
+        height: rows as u16,
+        corner_radius: 0,
+        fill: Some(color),
+        edges: [Edge::Inset(0); 4],
+        seq: 1,
+        ..cover
+    };
+    let lay = |layer: &str, live: &mut Grid| match layer {
+        "bar" => live.set_bars(vec![Bar {
+            x: 0,
+            y: 0,
+            width: cols as u16 * 16,
+            height: rows as u16 * 16,
+            color,
+            seq: 1,
+            occludes: false,
+            hatch: None,
+            radius: 0,
+            corners: 0,
+            nudge: [0, 0],
+        }]),
+        "runs" => live.set_text_runs(
+            (0..rows as i16)
+                .map(|row| TextRun {
+                    col: 0,
+                    row: row * 16,
+                    scale: 256,
+                    color,
+                    bg: Some(color),
+                    bold: false,
+                    italic: false,
+                    follow: 0,
+                    anchor: None,
+                    text: " ".repeat(cols).into(),
+                    seq: 1,
+                    nudge: [0, 0],
+                })
+                .collect(),
+        ),
+        "icon" => live.set_icons(vec![Icon {
+            top: 0,
+            left: 0,
+            kind: IconKind::Error,
+            color,
+            size: 8,
+            offset: [0, 0],
+            seq: 1,
+        }]),
+        "line" => live.set_polylines(vec![Polyline {
+            points: vec![[0, 32], [cols as i16 * 16, 32]],
+            width: 256,
+            color,
+            seq: 1,
+        }]),
+        _ => {},
+    };
+
+    let wrong: Vec<_> = ["bar", "runs", "icon", "line", "panel", "pool"]
+        .into_iter()
+        .filter_map(|layer| {
+            let mut live = filled(ground);
+            lay(layer, &mut live);
+            let pool = (layer == "pool").then(|| filled(color));
+            let lower: Vec<_> = (layer == "panel").then_some(below).into_iter().collect();
+
+            live.set_panels(lower.clone());
+            let open = shoot(&live, pool.as_ref());
+            live.set_panels([lower, vec![cover]].concat());
+            let covered = shoot(&live, pool.as_ref());
+
+            let hidden = |x: u32, y: u32| pixel(&whole, width, x, y) == [fill.r, fill.g, fill.b];
+            let want = |x: u32, y: u32| match hidden(x, y) {
+                true => [ground.r, ground.g, ground.b],
+                false => pixel(&open, width, x, y),
+            };
+            (0..height)
+                .flat_map(|y| (0..width).map(move |x| (x, y)))
+                .find(|&(x, y)| pixel(&covered, width, x, y) != want(x, y))
+                .map(|at| (layer, at))
+        })
+        .collect();
+    assert_eq!(
+        wrong,
+        [],
+        "no layer should differ from the ground where the box covers it whole, or from \
+         itself elsewhere, first at pixel (x, y)",
+    );
+}
+
 /// A box whose edge reaches across the cell beside it occludes what lies under
 /// that reach and nothing past it, at scale 1 and at scale 2.
 ///

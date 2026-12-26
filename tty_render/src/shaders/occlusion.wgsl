@@ -64,10 +64,6 @@ fn rounded_box_sdf(p: vec2<f32>, half: vec2<f32>, r: f32) -> f32 {
 // fragment's quadrant names the corner it lies toward, and that corner takes
 // `corner_radius` when `corners` holds its bit and stays square when it does
 // not.
-//
-// Callers discard at -0.5 rather than 0, which leaves the outer half-pixel ring
-// standing so the box's own anti-aliased edge blends over the chrome beneath it
-// instead of over a hard hole.
 fn occluder_sdf(
     frag: vec2<f32>,
     cell: vec2<f32>,
@@ -88,4 +84,23 @@ fn occluder_sdf(
     let rounded = ((corners >> corner) & 1u) == 1u;
     let radius = select(0.0, min(corner_radius, min(half.x, half.y)), rounded);
     return rounded_box_sdf(p, half, radius);
+}
+
+// The part of a pixel that can stay open where a box covers the pixel whole.
+// Less than one step of an 8-bit color shows through that much.
+const OPEN_PART: f32 = 1.0 / 256.0;
+
+// Whether a box covers the whole pixel of a fragment whose center lies at the
+// signed distance `sdf` from the box, as occluder_sdf measures it.
+//
+// The center of such a pixel lies half a pixel or more inside the edge. What
+// lies beneath a pixel that an edge or a corner's arc crosses stays, so the
+// box's own anti-aliased edge has no hard hole under it.
+//
+// The outermost pixels of a box with its edges between two pixels have their
+// centers at exactly half a pixel. The distance to a rounded box comes from a
+// square root, which a GPU can round to either side of that, and OPEN_PART
+// keeps those pixels covered all the same.
+fn covers_pixel(sdf: f32) -> bool {
+    return sdf <= OPEN_PART - 0.5;
 }
