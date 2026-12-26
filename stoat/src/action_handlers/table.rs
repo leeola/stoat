@@ -12,6 +12,7 @@ use crate::{
     data_view::{self, DataFormat, DataKind, Presentation},
     data_yaml,
     editor_state::EditorId,
+    input_history::InputHistory,
     input_view::{InputView, SubmitTarget},
     kit::{
         check,
@@ -1755,6 +1756,22 @@ fn step_query_history(
     };
 
     match step(&mut query.write().expect("buffer poisoned")) {
+        true => UpdateEffect::Redraw,
+        false => UpdateEffect::None,
+    }
+}
+
+/// Walk the focused hosted query one `step` through the history of its file,
+/// and redraw when the step wrote a query.
+///
+/// See also:
+/// - [`history::step`], which says when a step writes nothing.
+pub(super) fn walk_history(
+    stoat: &mut Stoat,
+    step: fn(&mut InputHistory, &str) -> Option<String>,
+) -> UpdateEffect {
+    let ws = stoat.active_workspace_mut();
+    match table::query_table_id(ws).is_some_and(|id| history::step(ws, id, step)) {
         true => UpdateEffect::Redraw,
         false => UpdateEffect::None,
     }

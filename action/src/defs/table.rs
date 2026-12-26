@@ -710,6 +710,28 @@ define_action!(
 );
 
 define_action!(
+    QueryHistoryPrevDef,
+    QueryHistoryPrev,
+    "QueryHistoryPrev",
+    ActionKind::QueryHistoryPrev,
+    "recall an older query",
+    "Write the next older query of the file's history over the hosted query, \
+     while the query is empty or still reads a recalled one.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    QueryHistoryNextDef,
+    QueryHistoryNext,
+    "QueryHistoryNext",
+    ActionKind::QueryHistoryNext,
+    "recall a newer query",
+    "Write the next newer query of the file's history over the hosted query, \
+     and past the newest the text the recall began from.",
+    ActionPriority::Rare
+);
+
+define_action!(
     ValueMenuOpenDef,
     ValueMenuOpen,
     "ValueMenuOpen",

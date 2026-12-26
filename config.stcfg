@@ -987,6 +987,8 @@ on init {
 #   table_pending  the focused table view's query previews a write into a
 #                  table or a file and no write of it is going, which Enter
 #                  applies
+#   table_history  the hosted query with the keys is empty, or shows a query
+#                  the up arrow recalled, and its file has a history
 #   table_notice   the focused table view shows its Import Notice, which
 #                  Escape in the grid takes down
 #   pair           exactly two split panes show two different files
@@ -2008,6 +2010,17 @@ on key {
         Escape -> DiscardQueryWrites() "text";
         Tab -> TableFocusGrid() "text";
         Enter -> ApplyQueryWrites() "apply";
+    }
+    # The arrows in an empty query walk the queries that ran over its file. They
+    # walk on while the query reads the one they recalled, and in any other
+    # text they move the cursor.
+    view == file && table_focus == query && table_history && mode == normal && !modal {
+        Up -> QueryHistoryPrev() "history";
+        Down -> QueryHistoryNext();
+    }
+    view == file && table_focus == query && table_history && mode == insert && !modal {
+        Up -> QueryHistoryPrev() "history";
+        Down -> QueryHistoryNext();
     }
     # A row of a query's result stands for many records of the file, and Enter
     # opens those records in a pane beside the result.

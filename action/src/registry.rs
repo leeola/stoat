@@ -162,13 +162,13 @@ use crate::{
         },
         table::{
             ApplyQueryWrites, DataDiffOpen, DiscardQueryWrites, DrillBack, DrillIntoRecords,
-            OpenQueryFinder, QuerySave, TableAddColumn, TableApply, TableCatalogDrop,
-            TableCatalogImport, TableCatalogNew, TableCatalogNext, TableCatalogOpen,
-            TableCatalogPrev, TableCellCancel, TableCellCommit, TableCellEdit, TableCollapse,
-            TableColumnMenu, TableDown, TableDropAccept, TableDropCancel, TableEditQuery,
-            TableExpand, TableFilterOut, TableFilterValue, TableFirstColumn, TableFirstRow,
-            TableFocusCatalog, TableFocusGrid, TableFocusQuery, TableFormatQuery, TableImport,
-            TableJoinDrop, TableJoinPick, TableLastColumn, TableLastRow, TableLeft,
+            OpenQueryFinder, QueryHistoryNext, QueryHistoryPrev, QuerySave, TableAddColumn,
+            TableApply, TableCatalogDrop, TableCatalogImport, TableCatalogNew, TableCatalogNext,
+            TableCatalogOpen, TableCatalogPrev, TableCellCancel, TableCellCommit, TableCellEdit,
+            TableCollapse, TableColumnMenu, TableDown, TableDropAccept, TableDropCancel,
+            TableEditQuery, TableExpand, TableFilterOut, TableFilterValue, TableFirstColumn,
+            TableFirstRow, TableFocusCatalog, TableFocusGrid, TableFocusQuery, TableFormatQuery,
+            TableImport, TableJoinDrop, TableJoinPick, TableLastColumn, TableLastRow, TableLeft,
             TableMenuAccept, TableMenuClose, TableMenuNext, TableMenuPrev, TableNoticeClose,
             TablePageDown, TablePageUp, TableRedoQuery, TableRemoveChip, TableRight, TableRowClose,
             TableRowOpen, TableRun, TableSort, TableToggleLayout, TableUndoQuery, TableUp,
@@ -1221,6 +1221,8 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(DiscardQueryWrites::DEF, |_| {
         Ok(Box::new(DiscardQueryWrites))
     });
+    add(QueryHistoryPrev::DEF, |_| Ok(Box::new(QueryHistoryPrev)));
+    add(QueryHistoryNext::DEF, |_| Ok(Box::new(QueryHistoryNext)));
     add(QuerySave::DEF, |params| {
         let name = params
             .first()
@@ -2045,6 +2047,8 @@ mod tests {
         "DrillIntoRecords",
         "DrillBack",
         "DiscardQueryWrites",
+        "QueryHistoryPrev",
+        "QueryHistoryNext",
         "OpenQueryFinder",
         "ValueMenuOpen",
         "ValueMenuFilter",
@@ -2958,6 +2962,7 @@ mod tests {
         // + 1 ToggleViewFormat.
         // + 2 SortKeys/SortData.
         // + 2 ApplyQueryWrites/DiscardQueryWrites.
+        // + 2 QueryHistoryPrev/QueryHistoryNext.
         // + 2 DrillIntoRecords/DrillBack.
         // + 1 QuerySave.
         // + 1 OpenQueryFinder.
@@ -2970,7 +2975,7 @@ mod tests {
         // + 1 SetWindowOrder.
         // + 2 SendPaneNextWindow, SendPanePrevWindow.
         // + 1 TogglePaneGlobal.
-        assert_eq!(all().count(), 631);
+        assert_eq!(all().count(), 633);
     }
 
     #[test]

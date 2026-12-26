@@ -10,7 +10,7 @@ use crate::{
     lsp::{LspSymbolKind, registry::LspRegistry},
     pane::{FocusTarget, View},
     rebase::RebasePause,
-    table::{self, GridSpot, TableFocus, TableLayout, TableState},
+    table::{self, GridSpot, TableFocus, TableLayout, TableState, history},
     workspace::{self, Workspace},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -63,6 +63,7 @@ pub const BUILTIN_FIELDS: &[&str] = &[
     "table_layout",
     "table_spot",
     "table_pending",
+    "table_history",
     "table_notice",
     "table_catalog",
     "table_join",
@@ -118,6 +119,9 @@ pub struct Flags {
     /// is going, which `Enter` in the grid applies. See
     /// [`TableState::sink_pending`] and [`TableState::writing`].
     pub(crate) table_pending: bool,
+    /// Whether the focused hosted query has the keys and its arrows walk the
+    /// history of its file. See [`history::walks`].
+    pub(crate) table_history: bool,
     /// Whether the focused table view shows its Import Notice, which Escape in
     /// the grid takes down. See [`TableState::notice`].
     pub(crate) table_notice: bool,
@@ -236,6 +240,7 @@ impl Flags {
             table_pending: ws
                 .focused_table()
                 .is_some_and(|table| table.sink_pending() && !table.writing()),
+            table_history: table::query_table_id(ws).is_some_and(|id| history::walks(ws, id)),
             table_notice: ws.focused_table().is_some_and(|table| table.notice),
             table_catalog: ws
                 .focused_table()
@@ -346,6 +351,9 @@ pub struct StoatKeymapState<'a> {
     /// Whether the focused table view has a pending write and no write of it
     /// is going.
     table_pending: StateValue,
+    /// Whether the arrows in the focused hosted query walk the history of its
+    /// file.
+    table_history: StateValue,
     /// Whether the focused table view shows its Import Notice.
     table_notice: StateValue,
     /// Whether the focused table view draws its catalog panel.
@@ -474,6 +482,7 @@ impl<'a> StoatKeymapState<'a> {
                 .map(|layout| StateValue::String(layout.into())),
             table_spot: flags.table_spot.map(|spot| StateValue::String(spot.into())),
             table_pending: StateValue::Bool(flags.table_pending),
+            table_history: StateValue::Bool(flags.table_history),
             table_notice: StateValue::Bool(flags.table_notice),
             table_catalog: StateValue::Bool(flags.table_catalog),
             table_join: StateValue::Bool(flags.table_join),
@@ -637,6 +646,7 @@ impl KeymapState for StoatKeymapState<'_> {
             "table_layout" => self.table_layout.as_ref(),
             "table_spot" => self.table_spot.as_ref(),
             "table_pending" => Some(&self.table_pending),
+            "table_history" => Some(&self.table_history),
             "table_notice" => Some(&self.table_notice),
             "table_catalog" => Some(&self.table_catalog),
             "table_join" => Some(&self.table_join),

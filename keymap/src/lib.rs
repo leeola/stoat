@@ -5010,6 +5010,48 @@ mod tests {
         );
     }
 
+    /// The arrows in a hosted query that walks the history of its file recall an
+    /// older and a newer query, in normal and in insert mode. In any other query
+    /// they move the cursor, which insert mode does without a binding.
+    #[test]
+    fn arrows_in_an_empty_hosted_query_walk_its_history() {
+        let keymap = Keymap::compile(&parse_config(DEFAULT_KEYMAP));
+        let arrows = |mode: &str, walks| {
+            let state = TestState::new()
+                .set("mode", StateValue::String(mode.into()))
+                .set("view", StateValue::String("file".into()))
+                .set("pane", StateValue::String("editor".into()))
+                .set("table_focus", StateValue::String("query".into()))
+                .set("table_history", StateValue::Bool(walks));
+            [KeyCode::Up, KeyCode::Down].map(|code| {
+                let actions = keymap.lookup(&state, &key_event(code, KeyModifiers::NONE))?;
+                Some(
+                    actions
+                        .iter()
+                        .map(|action| action.name.clone())
+                        .collect::<Vec<_>>(),
+                )
+            })
+        };
+
+        let one = |name: &str| Some(vec![name.to_string()]);
+        let walk = ["QueryHistoryPrev", "QueryHistoryNext"].map(one);
+        assert_eq!(
+            [
+                arrows("normal", true),
+                arrows("insert", true),
+                arrows("normal", false),
+                arrows("insert", false),
+            ],
+            [
+                walk.clone(),
+                walk,
+                ["MoveUp", "MoveDown"].map(one),
+                [None, None],
+            ],
+        );
+    }
+
     /// Enter in the normal mode of a pane that shows its query's result opens the
     /// records behind the row. A Value Menu over the result keeps an Enter of its
     /// own, and over the file's own text Enter does what it does in any editor.

@@ -625,6 +625,8 @@ action_kinds! {
     DrillIntoRecords,
     DrillBack,
     DiscardQueryWrites,
+    QueryHistoryPrev,
+    QueryHistoryNext,
     QuerySave,
     OpenQueryFinder,
     ValueMenuOpen,

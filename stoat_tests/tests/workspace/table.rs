@@ -34,6 +34,7 @@ use stoat::{
     event_loop, file_content,
     file_finder::FinderPathCache,
     host::{DuckError, DuckHost, FsHost, RelationInfo},
+    input_history::InputHistory,
     input_view::InputView,
     keymap::{KeymapState, StateValue},
     keymap_state::{self, StoatKeymapState},
@@ -67,10 +68,11 @@ use stoat::{
 use stoat_action::{
     Action, ApplyQueryWrites, CloseBuffer, CloseOtherBuffers, ClosePane, CloseTab, Conflict,
     CycleDataView, DiffChanges, DrillBack, DrillIntoRecords, FloatToggle, FocusLeft,
-    GotoLastAccessed, NewTab, OpenCommits, ReloadBuffer, SaveBuffer, SendPaneNextWindow,
-    ShowDataView, ShowText, SplitRight, TableCatalogDrop, TableDown, TableDropAccept,
-    TableEditQuery, TableFocusCatalog, TableFocusQuery, TableFormatQuery, TableRedoQuery,
-    TableToggleLayout, TableUndoQuery, TableView, Terminal, ToggleDataView, ToggleFold, WriteQuit,
+    GotoLastAccessed, NewTab, OpenCommits, QueryHistoryPrev, ReloadBuffer, SaveBuffer,
+    SendPaneNextWindow, ShowDataView, ShowText, SplitRight, TableCatalogDrop, TableDown,
+    TableDropAccept, TableEditQuery, TableFocusCatalog, TableFocusQuery, TableFormatQuery,
+    TableRedoQuery, TableToggleLayout, TableUndoQuery, TableView, Terminal, ToggleDataView,
+    ToggleFold, WriteQuit,
 };
 use stoat_config::{DataOpen, LineNumbers, WrapMode};
 use stoat_kit::{
@@ -11605,6 +11607,134 @@ fn a_changed_root_keeps_each_files_history() {
             kept("orders.json", &[PAID, REFUNDED, PAID]),
         ],
     );
+}
+
+/// A [`rooted_query`] of `text` over a file with `queries` in its history, oldest first,
+/// and the buffer of the query.
+fn query_with_history(text: &str, queries: &[&str]) -> (TestHarness, BufferId) {
+    let (mut h, editor, _) = rooted_query(text);
+    let queries = queries.iter().map(|query| query.to_string()).collect();
+    h.stoat.active_workspace_mut().query_history.insert(
+        PathBuf::from("orders.json"),
+        InputHistory::from_entries(queries),
+    );
+    let query = hosted_table(&h, editor).query_buffer;
+    (h, query)
+}
+
+/// The arrows in a blank query walk the queries of its file, from normal and from insert
+/// mode. The walk stays on the oldest query, and past the newest it gives the blank text
+/// back.
+#[test]
+fn the_arrows_walk_the_history_of_the_file() {
+    let walked = [("", ""), ("", "i"), ("  ", "")].map(|(blank, mode)| {
+        let (mut h, query) = query_with_history(blank, &[REFUNDED, PAID]);
+        h.type_keys(mode);
+        ["Up", "Up", "Up", "Down", "Down"].map(|key| {
+            h.type_keys(key);
+            buffer_text(&h, query)
+        })
+    });
+
+    let walk = |blank| [PAID, REFUNDED, REFUNDED, PAID, blank].map(str::to_string);
+    assert_eq!(walked, [walk(""), walk(""), walk("  ")]);
+}
+
+/// A recall leaves the cursor at the end of the query, in either mode. An edit there ends
+/// the walk, so the arrow after it moves the cursor. A query cleared in a walk is empty
+/// again, so the arrow starts at the newest.
+#[test]
+fn an_edited_recall_ends_the_walk() {
+    let left = [
+        "Up A x Escape Up",
+        "Up i x Escape Up",
+        "i Up x Up",
+        "Up Up % d Up",
+    ]
+    .map(|keys| {
+        let (mut h, query) = query_with_history("", &[REFUNDED, PAID]);
+        h.type_keys(keys);
+        buffer_text(&h, query)
+    });
+
+    assert_eq!(left, ["x", "x", "x", ""].map(|end| format!("{PAID}{end}")));
+}
+
+/// Each file walks its own history, so the arrows recall nothing in the query over a file
+/// that has none.
+#[test]
+fn each_file_walks_its_own_history() {
+    let (mut h, query) = query_with_history("", &[PAID]);
+    h.type_keys("Up");
+    let recalled = buffer_text(&h, query);
+    let editor = open(&mut h, "items.json", ITEMS_JSON);
+    type_hosted(&mut h, "");
+    let walks = predicate(&h, "table_history");
+    h.type_keys("Up");
+
+    let other = hosted_table(&h, editor).query_buffer;
+    assert_eq!(
+        (recalled, walks, buffer_text(&h, other)),
+        (
+            PAID.to_string(),
+            Some(StateValue::Bool(false)),
+            String::new(),
+        ),
+    );
+}
+
+/// The keymap's `table_history` holds while the query has the keys and is blank or reads a
+/// recalled query. Without it a recall that the palette runs writes and draws nothing
+/// either, so a query that the reader typed stays, also one that the history holds.
+#[test]
+fn a_recall_keeps_a_typed_query() {
+    let left = [
+        ("", ""),
+        ("", "Up"),
+        ("", "Tab"),
+        (PAID, ""),
+        ("take 2", ""),
+    ]
+    .map(|(typed, keys)| {
+        let (mut h, query) = query_with_history(typed, &[REFUNDED, PAID]);
+        h.type_keys(keys);
+        let walks = predicate(&h, "table_history");
+        let effect = action_handlers::dispatch(&mut h.stoat, &QueryHistoryPrev);
+        (walks, effect, buffer_text(&h, query))
+    });
+
+    let (redraw, none) = (UpdateEffect::Redraw, UpdateEffect::None);
+    assert_eq!(
+        left,
+        [
+            (true, redraw, PAID),
+            (true, redraw, REFUNDED),
+            (false, none, ""),
+            (false, none, PAID),
+            (false, none, "take 2"),
+        ]
+        .map(|(walks, effect, text)| (
+            Some(StateValue::Bool(walks)),
+            effect,
+            text.to_string()
+        )),
+    );
+}
+
+/// A recalled query that runs is its file's newest once it gives the keys back. That ends
+/// the walk, so the arrows move the cursor in it, and the next empty query starts there.
+#[test]
+fn a_query_that_gives_the_keys_back_ends_the_walk() {
+    let (mut h, query) = query_with_history("", &[REFUNDED, PAID]);
+    h.type_keys("Up Up");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.type_keys("Tab space T q");
+
+    let left = ["Down", "% d Up", "Up"].map(|keys| {
+        h.type_keys(keys);
+        buffer_text(&h, query)
+    });
+    assert_eq!(left, [REFUNDED, REFUNDED, PAID]);
 }
 
 /// Puts the focused editor's one cursor on byte `offset` of its text.

@@ -8,8 +8,13 @@
 //! reader is done with the query. A query joins the history once a run of it has ended without a
 //! refusal and it has given the keys back. A write that takes a step out of the query puts it in
 //! first, since no later run reads the query whole.
+//!
+//! The arrows walk the history back into an empty query, so the reader gets an earlier query back
+//! without typing it. In a text that the reader typed they have to move the cursor. So a walk goes
+//! on only while the query still reads what the last step recalled.
 
 use crate::{
+    input_history::InputHistory,
     table::{TableFocus, TableId},
     workspace::Workspace,
 };
@@ -26,6 +31,8 @@ use std::{
 ///
 /// A text joins once. Later runs of it leave its time as it is, until an edit of the query.
 ///
+/// It ends a walk of the history, so the next walk starts at this query.
+///
 /// See also:
 /// - [`table::pump_tables`](crate::table::pump_tables), which does this for each query that has
 ///   given the keys back.
@@ -35,6 +42,7 @@ pub fn remember(ws: &mut Workspace, id: TableId, now: i64) {
     };
     let queries = ws.query_history.entry(file).or_default();
     queries.push_at(text, Some(now));
+    queries.reset();
     ws.tables[id].remembered = Some(version);
 }
 
@@ -47,6 +55,62 @@ pub fn rekey(ws: &mut Workspace, root: &Path) {
         .into_iter()
         .map(|(file, queries)| (key_under(root, &ws.git_root.join(file)), queries))
         .collect();
+}
+
+/// Whether the arrows walk the file's history in the query of table `id`.
+///
+/// They do while the query is hosted over a file with a history, has the keys, and is blank or
+/// still reads the query that the walk recalled last. In any other text an arrow moves the cursor.
+///
+/// See also:
+/// - [`step`], which walks one query on.
+pub fn walks(ws: &Workspace, id: TableId) -> bool {
+    walked(ws, id).is_some()
+}
+
+/// Write the query that one step of a walk recalls over the query of table `id`, and answer whether
+/// it wrote.
+///
+/// The step is [`InputHistory::prev`] for an older query and [`InputHistory::next`] for a newer
+/// one. A walk starts at the newest query, from a blank text, and a step past the newest writes
+/// that blank text back. Each step leaves the cursor at the end of the text, where the reader types
+/// on.
+///
+/// It writes nothing where [`walks`] is false, so it never replaces a query that the reader typed.
+/// It writes nothing past the oldest query either.
+pub fn step(
+    ws: &mut Workspace,
+    id: TableId,
+    step: fn(&mut InputHistory, &str) -> Option<String>,
+) -> bool {
+    let Some((file, text)) = walked(ws, id) else {
+        return false;
+    };
+    let table = &ws.tables[id];
+    let (Some(queries), Some(query), Some(editor)) = (
+        ws.query_history.get_mut(&file),
+        ws.buffers.get(table.query_buffer),
+        ws.editors.get_mut(table.query_editor),
+    ) else {
+        return false;
+    };
+
+    if text.trim().is_empty() {
+        queries.reset();
+    }
+    let Some(recalled) = step(queries, &text) else {
+        return false;
+    };
+
+    query
+        .write()
+        .expect("buffer poisoned")
+        .edit(0..text.len(), &recalled);
+    let snapshot = editor.display_map.snapshot();
+    editor
+        .selections
+        .set_block_cursor(recalled.len(), snapshot.buffer_snapshot());
+    true
 }
 
 /// Put each query that has given the keys back into the history of its file, as [`remember`]
@@ -84,6 +148,21 @@ fn unremembered(ws: &Workspace, id: TableId) -> Option<(PathBuf, String, u64)> {
     let text = query.rope().to_string();
     let text = text.trim();
     (!text.is_empty()).then(|| (file, text.to_owned(), version))
+}
+
+/// The key of its file and the text of the query of table `id`, or `None` where [`walks`] is false.
+fn walked(ws: &Workspace, id: TableId) -> Option<(PathBuf, String)> {
+    let table = ws.tables.get(id)?;
+    if table.focus != TableFocus::Query {
+        return None;
+    }
+    let file = file_of(ws, id)?;
+    let queries = ws.query_history.get(&file)?;
+    let recalled = queries.cursor().and_then(|at| queries.entries().get(at));
+
+    let query = ws.buffers.get(table.query_buffer)?;
+    let text = query.read().expect("buffer poisoned").rope().to_string();
+    (text.trim().is_empty() || recalled == Some(&text)).then_some((file, text))
 }
 
 /// The key of the file whose text table `id` is hosted over, or `None` for a table that is hosted
