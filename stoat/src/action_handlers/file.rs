@@ -287,20 +287,26 @@ fn save_buffer_flow(stoat: &mut Stoat, buffer_id: BufferId, force: bool) -> Save
 }
 
 /// Refuse the save of `buffer_id`, a buffer with no path, when it holds a
-/// revision, and find nothing to save in any other buffer with no path.
+/// revision or a query's result, and find nothing to save in any other buffer
+/// with no path.
 ///
 /// A revision buffer's text is a commit's, so its save refuses as a read-only
-/// buffer's does and names the working file the buffer stands for.
+/// buffer's does and names the working file the buffer stands for. A result's
+/// text is its query's, so its save refuses the same way, under the name the
+/// result shows.
 fn refuse_pathless(stoat: &mut Stoat, buffer_id: BufferId) -> SaveFlow {
-    let Some(path) = stoat
-        .active_workspace()
-        .buffers
-        .revision(buffer_id)
-        .map(|source| source.path.clone())
-    else {
+    let buffers = &stoat.active_workspace().buffers;
+    let refused = match buffers.read_only(buffer_id) {
+        Some(kind @ ReadOnly::Derived) => buffers.data_name(buffer_id).map(|name| (kind, name)),
+        _ => buffers
+            .revision(buffer_id)
+            .map(|source| (ReadOnly::Revision, source.path.as_path())),
+    };
+    let Some((kind, path)) = refused else {
         return SaveFlow::NoTarget;
     };
-    let message = read_only_message(stoat, buffer_id, ReadOnly::Revision, &path);
+
+    let message = read_only_message(stoat, buffer_id, kind, path);
     stoat.set_status(message);
     SaveFlow::RefusedReadOnly
 }

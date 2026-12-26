@@ -1,3 +1,4 @@
+use crate::table;
 use futures::channel::oneshot;
 use ratatui::layout::Rect;
 use std::{
@@ -19,7 +20,10 @@ use stoat::{
     },
     run::RunId,
     term_session::{TermId, ViewLocation},
-    test_fixture::{drain_apc, fake_term_session, table::SALES_CSV},
+    test_fixture::{
+        drain_apc, fake_term_session,
+        table::{ORDERS_JSON, SALES_CSV},
+    },
     test_harness::TestHarness,
     theme::scope,
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME, WindowId},
@@ -1445,6 +1449,27 @@ fn a_table_tab_reads_its_file_with_a_suffix() {
             ),
         ),
     );
+}
+
+/// The tab of a pane that shows a query's result reads `result.json`, split as
+/// a data file's name is, and the result opens no tab of its own. The tab reads
+/// the file's name again once the query clears.
+#[test]
+fn a_result_pane_names_its_tab_result_json() {
+    let (mut h, ..) = table::reshaped_over(ORDERS_JSON, "group {status} (take 1)");
+    let tabs = |h: &TestHarness| {
+        let ws = h.stoat.active_workspace();
+        (ws.tabs.len(), ws.tab_title(0), ws.tab_label(0))
+    };
+    let over_result = tabs(&h);
+    h.type_keys("% d");
+    h.settle();
+
+    let reads = |stem: &str| {
+        let suffix = (".json".to_string(), scope::UI_TAG_DATA);
+        (1, format!("{stem}.json"), (stem.to_string(), Some(suffix)))
+    };
+    assert_eq!([over_result, tabs(&h)], ["result", "orders"].map(reads));
 }
 
 /// A parse that lands after a drive polled its job wakes the parse notify,

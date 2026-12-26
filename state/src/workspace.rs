@@ -1309,7 +1309,8 @@ impl Workspace {
     /// as the file's stem, then its extension as a suffix in the tag's scope.
     /// A gzip file's suffix holds both extensions, so `CHANGELOG.md.gz` reads
     /// `CHANGELOG` then `.md.gz`. A data diff's tab reads the same with `±`
-    /// before the stem, as its title leads. Every other tab reads as
+    /// before the stem, as its title leads. A query's result has no file, and
+    /// its tab reads `result` then `.json`. Every other tab reads as
     /// [`Self::tab_title`] names it, with no suffix. So does a renamed tab,
     /// whose name is the user's, and a diff view, whose title leads with `±`.
     pub fn tab_label(&self, idx: usize) -> (String, Option<(String, &'static str)>) {
@@ -1361,7 +1362,9 @@ impl Workspace {
     /// extension and no file's mark. A table's tab is its source file's, as
     /// the file's own editor's tab would be, since the grid is that file shown
     /// as data, and so is a data diff's. A database's table answers `None`, so
-    /// its tab reads the relation's name with no extension.
+    /// its tab reads the relation's name with no extension. An editor on a
+    /// query's result answers as [`Self::editor_file`] does, so its tab takes
+    /// the extension and no file's mark.
     fn tab_file(&self, idx: usize) -> Option<&Path> {
         if self.conflict_tab(idx).is_some() {
             return None;
@@ -1405,7 +1408,9 @@ impl Workspace {
     /// The file editor `id` shows, or `None` for one with no file.
     ///
     /// The conflict view's merged column edits a scratch buffer, so its editor
-    /// answers the file the view resolves.
+    /// answers the file the view resolves. An editor on a query's result
+    /// answers the result's name with no directory, so no file of the
+    /// repository matches it.
     fn editor_file(&self, id: EditorId) -> Option<&Path> {
         if let Some(session) = self
             .conflict
@@ -1415,13 +1420,14 @@ impl Workspace {
             return Some(&session.file.path);
         }
         let editor = self.editors.get(id)?;
-        self.buffers.path_for(editor.buffer_id)
+        self.buffers.data_name(editor.buffer_id)
     }
 
     /// What a pane that shows `view` calls itself in the tab bar.
     ///
-    /// An editor names its file, or reads as scratch when it has none. The
-    /// conflict view's merged column names the file the view resolves. A
+    /// An editor names its file, or reads as scratch when it has none. A
+    /// query's result has none either, and its editor reads as `result.json`.
+    /// The conflict view's merged column names the file the view resolves. A
     /// terminal or an agent names itself by the title its child set, cut to
     /// [`TAB_TITLE_MAX_COLS`], and by its kind until the child sets one. A
     /// commits list reads `commits`, in a parked tab too, and so does a rebase

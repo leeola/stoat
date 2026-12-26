@@ -9502,7 +9502,7 @@ fn set_query(h: &TestHarness, text: &str) {
 }
 
 /// Runs the palette command `name`.
-fn run_command(h: &mut TestHarness, name: &str) {
+pub(crate) fn run_command(h: &mut TestHarness, name: &str) {
     h.type_keys(":");
     h.type_text(name);
     h.type_keys("Enter");

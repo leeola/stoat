@@ -1,3 +1,4 @@
+use crate::table;
 use futures::{FutureExt, channel::oneshot};
 use lsp_types::{
     OneOf, SaveOptions, ServerCapabilities, TextDocumentSyncCapability, TextDocumentSyncKind,
@@ -16,6 +17,7 @@ use stoat::{
     host::{FakeFsOp, FsHost},
     lsp::sync,
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, PaneId, View},
+    test_fixture::table::ORDERS_JSON,
     test_harness,
     test_harness::{TestHarness, editor},
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME},
@@ -872,6 +874,26 @@ fn save_refuses_a_compressed_buffer_and_leaves_the_file() {
             true,
             Some("notes.txt.gz is read only: decompressed from gzip in memory")
         )
+    );
+}
+
+/// The result of a query is no file's text, so each save command writes nothing
+/// there and says what the text is. The commands that also quit stay.
+#[test]
+fn a_save_of_a_result_says_it_is_a_query_result() {
+    let (mut h, ..) = table::reshaped_over(ORDERS_JSON, "group {status} (take 1)");
+    h.type_keys("Tab");
+    let said = ["w", "w!", "wq", "wq!"].map(|command| {
+        table::run_command(&mut h, command);
+        h.stoat.pending_message.take()
+    });
+
+    let mut written = h.fake_fs().ops();
+    written.retain(|op| matches!(op, FakeFsOp::Write { .. } | FakeFsOp::WriteAtomic { .. }));
+    let refusal = Some("result.json is read only: a query's result".to_string());
+    assert_eq!(
+        (said, written, h.stoat.quit_requested),
+        ([(); 4].map(|()| refusal.clone()), vec![], false),
     );
 }
 
