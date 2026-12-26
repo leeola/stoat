@@ -4491,6 +4491,26 @@ mod tests {
         );
     }
 
+    /// The alias of a source names the left side in a condition, so a field called the
+    /// same is read behind it, and `(==field)` reads that field on both sides.
+    #[test]
+    fn a_join_key_reads_a_field_called_as_the_alias() {
+        let docs = Docs(vec![
+            ("nodes", json_doc(r#"[{"id": 1, "left": 2}, {"id": 2}]"#)),
+            ("edges", json_doc(r#"[{"id": 7, "left": 2}]"#)),
+        ]);
+        let joined = |condition: &str| {
+            let text = format!("from left = nodes | join e = edges ({condition})");
+            shown(&ran_in(&text, &docs).0)
+        };
+
+        let pair = "- {left = {id = 1, left = 2}, e = {id = 7, left = 2}}";
+        assert_eq!(
+            ["left.left == e.left", "==left"].map(joined),
+            [[pair], [pair]]
+        );
+    }
+
     #[test]
     fn spec_r3_joins_groups_and_sorts() {
         let text = "from s = sales\n\

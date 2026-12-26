@@ -1168,8 +1168,9 @@ impl Lowerer<'_> {
     /// resolve.
     ///
     /// The records the steps read are the left side and `source` the right,
-    /// each under its name, which must differ. The steps after it read the
-    /// joined records through those names.
+    /// each under its name, which must differ. The condition and the steps
+    /// after it read the records through those names. The alias of the query's
+    /// source ends here, so a field called as it is reads as any other field.
     fn join(&mut self, source: &Source, on: &JoinOn, options: &[Opt], span: Span) -> Option<Op> {
         let (side, one) = self.join_options(options, span);
         let left = match self.sides {
@@ -1192,8 +1193,8 @@ impl Lowerer<'_> {
         if let Some(right) = &right {
             self.order = self.order.with_nested(right.order());
         }
-        let on = self.join_cond(on, &left, &right_name);
         self.alias = None;
+        let on = self.join_cond(on, &left, &right_name);
         self.sides = Some((Arc::clone(&left), Arc::clone(&right_name)));
         Some(Op::Join {
             right: right?,
@@ -1460,9 +1461,9 @@ impl Lowerer<'_> {
     /// equalities between a path under each side's name, and else to an
     /// expression over the joined record.
     ///
-    /// A left key reads the left records as the steps before the join read
-    /// them, and a right key reads the right records with no name of this
-    /// query in scope.
+    /// A left key reads the left records, under the side names of the join
+    /// before this one if there is one. A right key reads the right records
+    /// with no name of this query in scope.
     fn join_cond(&mut self, on: &JoinOn, left: &Arc<str>, right: &Arc<str>) -> JoinCond {
         let expr = match on {
             JoinOn::Same(path) => {
@@ -1483,21 +1484,20 @@ impl Lowerer<'_> {
         }
 
         let outer = (
-            self.alias.take(),
             self.sides.replace((Arc::clone(left), Arc::clone(right))),
             mem::replace(&mut self.place, Place::Join),
         );
         let cond = self.expr(expr);
-        (self.alias, self.sides, self.place) = outer;
+        (self.sides, self.place) = outer;
         JoinCond::Expr(cond)
     }
 
-    /// A join's right key, which reads the right records with no alias or
-    /// side name of this query in scope.
+    /// A join's right key, which reads the right records with no side name of
+    /// this query in scope.
     fn right_key(&mut self, path: &ast::Path) -> Expr {
-        let outer = (self.alias.take(), self.sides.take());
+        let sides = self.sides.take();
         let key = Expr::Path(self.path(path));
-        (self.alias, self.sides) = outer;
+        self.sides = sides;
         key
     }
 
