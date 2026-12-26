@@ -6592,27 +6592,35 @@ fn a_descent_marks_the_string_it_found() {
 ///
 /// A chip's box hugs its label at the caption size. The `group`'s box is
 /// 163 px wide from x 19, and the `select`'s after it 87 px from x 188. The
-/// second keys start the `select`'s box at x 19, and the `into`'s after it is
-/// 134 px wide from x 112. The round corners take 2 px off either end of a
-/// box's first and last pixel row.
+/// tag `derived · read only` closes the row on the same purple, in a box 157 px
+/// wide from x 1193, 10 px inside the pane. The second keys start the
+/// `select`'s box at x 19, and the `into`'s after it is 134 px wide from
+/// x 112. The round corners take 2 px off either end of a box's first and last
+/// pixel row.
+///
+/// The chips follow the typed text, and the tag waits for the run, which lands
+/// a debounce after the last edit. So the first scene waits for purple right
+/// of its chips.
 #[test]
 fn step_and_sink_chips_and_lines_take_their_tints() {
     let mut home = support::scratch_home();
-    let head = |keys: &str, ground: [u8; 3]| {
+    let head = |keys: &str, x: u32, ground: [u8; 3]| {
         let mut session = structured_session(home.path(), "data-view", "orders.json");
         play(&mut session, keys);
-        wait_for(&mut session, "the chip row's chips", |shot| {
-            pixels_of(shot, (9, 86, 1350, 16), ground) > 0
+        wait_for(&mut session, "the chip row's last box", |shot| {
+            pixels_of(shot, (x, 86, 1359 - x, 16), ground) > 0
         });
         session.snapshot().expect("a snapshot")
     };
     let grouped = head(
         "<Space>Tqigroup {customer.tier} (aggregate {orders = count this})<Enter>\
          select {tier, orders}<Esc>",
+        700,
         TINT_STEP,
     );
     let written = head(
         "<Space>Tqiselect {order_id, total}<Enter>into orders_gold<Esc>",
+        9,
         TINT_SINK,
     );
 
@@ -6636,8 +6644,8 @@ fn step_and_sink_chips_and_lines_take_their_tints() {
             bar_columns(&grouped, (58, 18), SPECIAL) == [9, 10],
         ),
         (
-            "the boxes of the group and the select",
-            box_edges(&grouped, TINT_STEP) == [[(21, 159), (190, 83)]; 2],
+            "the boxes of the group, the select, and the derived tag",
+            box_edges(&grouped, TINT_STEP) == [[(21, 159), (190, 83), (1195, 153)]; 2],
         ),
     ];
     expect_checks(&grouped, &mut home, &checks, "grouped_chrome");

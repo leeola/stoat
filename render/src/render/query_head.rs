@@ -28,7 +28,7 @@ use stoat_state::{
     cell_text,
     editor_state::{EditorId, EditorState},
     kit::diag::Code,
-    table::{self, HeadRows, Scope, TableBox, TableState},
+    table::{self, DerivedFacts, HeadRows, Scope, TableBox, TableState},
     theme::{PanelRole, Theme, TypeRole, scope},
 };
 use stoat_widgets::{
@@ -45,9 +45,13 @@ const VIEW_ONLY: &str = "view only";
 /// The rule that parts a hosted head's count from [`VIEW_ONLY`].
 const RULE: &str = "\u{2502}";
 
-/// The runs that close a hosted head's chip row over a run with no record of
-/// the file, each in its scope's foreground, which name the chord that cycles
-/// the file's views to its table.
+/// The runs that close a hosted head's chip row over a run whose rows are no
+/// records of the file, each in its scope's foreground, which name the chord
+/// that cycles the file's views to its table.
+///
+/// A query over a nested `group` makes such a run, and so does a `join` with
+/// `one:true`. A run whose own steps regroup the records closes with
+/// [`DERIVED`].
 ///
 /// The chord spells out `CycleDataView`'s binding, as the data strip's hints
 /// do, so a rebinding of it has to change it here too.
@@ -82,6 +86,10 @@ const SCOPED_SHARED: [(&str, &str); 3] = [
     ("Space T c", scope::UI_DATA_STRIP_KEY),
     (" table", scope::UI_TEXT_MUTED),
 ];
+
+/// The words of the chip that closes a hosted head's chip row over a run whose
+/// query regroups the records, so that no write reaches the file from its rows.
+const DERIVED: &str = "derived \u{b7} read only";
 
 /// The word of the chip that opens a hosted head chip row's right side over a
 /// `set`'s preview, which says the text shows writes the file does not hold.
@@ -370,7 +378,12 @@ pub(crate) fn writable(table: &TableState, buffers: &BufferRegistry) -> bool {
 /// A run whose rows are records of the file counts them in `ui.text`, out of
 /// the file's records in `ui.text.muted`, then a rule in `ui.data.strip.gap`
 /// and the muted [`VIEW_ONLY`], or [`SHARED`] for a run whose records share
-/// lines. Any other run reads [`UNSOURCED`].
+/// lines.
+///
+/// A run with [`table::QueryFacts::derived`] counts its rows in `ui.text`, with
+/// the [`derived_words`] after the count muted, then a rule and the [`DERIVED`]
+/// chip in the step chip's colors. Any other run whose rows are no records of
+/// the file reads [`UNSOURCED`].
 ///
 /// The list items that a filter found inside the records follow the records'
 /// count, such as `294 of 1,200 records · 371 items matched`. A run that found
@@ -430,6 +443,13 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
         let writes = format!(" {noun} \u{b7} {}", table::counted(edits, "edit"));
         return vec![chip, count(writes), rule, runs(&APPLY)];
     }
+    if let Some(derived) = facts.derived {
+        let chip = Piece {
+            runs: vec![(DERIVED.into(), scope::UI_TABLE_CHIP_STEP)],
+            chip: Some(scope::UI_TABLE_CHIP_STEP),
+        };
+        return vec![count(derived_words(facts.shown, derived)), rule, chip];
+    }
     if table.flattened {
         let rows = format!("{} \u{b7} table view", table::counted(facts.shown, "row"));
         return vec![Piece {
@@ -477,6 +497,29 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
             runs(&[(VIEW_ONLY, scope::UI_TEXT_MUTED)]),
         ],
     }
+}
+
+/// The words that follow the count of the `shown` rows of a run with `facts`,
+/// such as ` groups from 1,034 records`.
+///
+/// The rows count as groups, or as distinct records, only where
+/// [`DerivedFacts::one_each`] holds. The records leave off where the run has no
+/// count of them.
+fn derived_words(shown: usize, facts: DerivedFacts) -> String {
+    let noun = match facts.keyword {
+        "group" if facts.one_each => "group",
+        "distinct" if facts.one_each => "distinct record",
+        _ => "row",
+    };
+    let plural = match shown {
+        1 => "",
+        _ => "s",
+    };
+    let from = facts.from.map_or(String::new(), |from| {
+        let from = usize::try_from(from).unwrap_or(usize::MAX);
+        format!(" from {}", table::counted(from, "record"))
+    });
+    format!(" {noun}{plural}{from}")
 }
 
 /// The runs of the row that says why `table`'s last run was refused, or `None`
@@ -815,9 +858,10 @@ pub(crate) fn fader(frame: FrameCtx<'_>, focused: bool) -> impl Fn([u8; 3]) -> [
 
 #[cfg(test)]
 mod tests {
-    use super::{Run, fitted_runs};
+    use super::{Run, derived_words, fitted_runs};
     use crate::render::{paint, table_view};
     use std::borrow::Cow;
+    use stoat_state::table::DerivedFacts;
 
     fn runs(parts: &[(&'static str, &'static str)]) -> Vec<Run> {
         parts
@@ -854,6 +898,43 @@ mod tests {
                     runs(&[("ab", "x"), ("\u{2026}", "y")]),
                 ],
             ),
+        );
+    }
+
+    /// The rows of a `group` that keeps several records a group are no groups,
+    /// so they count as rows.
+    #[test]
+    fn a_regrouped_count_says_what_each_row_is() {
+        let words = |shown, keyword, from, one_each| {
+            let facts = DerivedFacts {
+                keyword,
+                from,
+                one_each,
+            };
+            derived_words(shown, facts)
+        };
+
+        assert_eq!(
+            [
+                words(3, "group", Some(1_034), true),
+                words(1, "group", Some(1), true),
+                words(9, "group", Some(1_034), false),
+                words(1, "distinct", None, true),
+                words(2, "distinct", Some(3), true),
+                words(6, "distinct", Some(3), false),
+                words(1, "aggregate", Some(3), true),
+                words(2, "join", None, false),
+            ],
+            [
+                " groups from 1,034 records",
+                " group from 1 record",
+                " rows from 1,034 records",
+                " distinct record",
+                " distinct records from 3 records",
+                " rows from 3 records",
+                " row from 3 records",
+                " rows",
+            ],
         );
     }
 }

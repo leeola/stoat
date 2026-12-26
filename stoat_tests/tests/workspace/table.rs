@@ -39,8 +39,8 @@ use stoat::{
     lsp::sync,
     pane::{PaneId, PaneTree, View},
     table::{
-        self, CellEdit, GridSpot, MenuEntry, QueryFacts, Scope, SourceFormat, TableFocus, TableId,
-        TableLayout, TableResult, TableSource, TableState,
+        self, CellEdit, DerivedFacts, GridSpot, MenuEntry, QueryFacts, Scope, SourceFormat,
+        TableFocus, TableId, TableLayout, TableResult, TableSource, TableState,
         catalog::{
             self, Catalog, CatalogKind, CatalogRow, JoinCount, JoinSide, PANEL_CELLS, PanelPlace,
             TableDrop,
@@ -1231,6 +1231,12 @@ fn a_hosted_query_runs_while_parked() {
 /// counts the records that hold its rows too. One inside a nested query gives
 /// that count alone, and no row of its result reads as the file's.
 ///
+/// A query whose own step regroups the records says which step did, how many
+/// records reached it, and whether each row is a group of its own. A nested
+/// query's filter drops records after the run counts them, so a first step over
+/// one has no count. An empty result of a `group` is not sourced either, though
+/// no row of it lacks an origin.
+///
 /// A filter that found values in lists of the kept records counts the items that
 /// hold them, with the levels a `**` found its values at. A value that `$` reads
 /// from another record counts for neither, and a `flatten` and a `set` count
@@ -1259,6 +1265,7 @@ fn query_facts_count_rows_and_records() {
             lone: false,
             sourced,
             scope: None,
+            derived: None,
             parents: None,
             edits: None,
             values: None,
@@ -1269,6 +1276,16 @@ fn query_facts_count_rows_and_records() {
         kept(true, false, shown, true).map(|facts| QueryFacts {
             matched,
             depths,
+            ..facts
+        })
+    };
+    let derived = |keyword, from, one_each, facts: Option<QueryFacts>| {
+        facts.map(|facts| QueryFacts {
+            derived: Some(DerivedFacts {
+                keyword,
+                from,
+                one_each,
+            }),
             ..facts
         })
     };
@@ -1293,6 +1310,12 @@ fn query_facts_count_rows_and_records() {
             PAID,
             "sort {-total}",
             "group {status} (take 1)",
+            "group {status} (sort {total})",
+            "filter status == \"paid\" | distinct {status}",
+            "filter order_id < 0 | group {status} (take 1)",
+            "from (from \"orders.json\" | filter status == \"paid\") | group {status} (take 1)",
+            "from (from \"orders.json\" | group {status} (take 1))",
+            "distinct {items} | flatten items",
             "at items",
             "flatten items",
             "at items | flatten sku",
@@ -1312,7 +1335,18 @@ fn query_facts_count_rows_and_records() {
         [
             kept(true, false, 2, true),
             kept(false, true, 3, true),
+            derived("group", Some(3), true, kept(false, false, 2, false)),
+            derived("group", Some(3), false, kept(false, false, 3, false)),
+            derived("distinct", Some(2), true, kept(true, false, 1, false)),
+            derived("group", Some(0), true, kept(true, false, 0, false)),
+            derived("group", None, true, kept(false, false, 1, false)),
             kept(false, false, 2, false),
+            derived(
+                "distinct",
+                Some(3),
+                false,
+                within(0, None, kept(false, false, 6, false))
+            ),
             within(3, Some(Scope::At), kept(false, false, 6, true)),
             within(3, Some(Scope::Flatten), kept(false, false, 6, false)),
             within(3, Some(Scope::Flatten), kept(false, false, 6, false)),
@@ -1343,6 +1377,37 @@ fn query_facts_count_rows_and_records() {
                 within(3, Some(Scope::At), kept(false, false, 6, true))
             ),
         ],
+    );
+}
+
+/// The engine that holds a table can run a query's first steps itself, so what
+/// it gives counts no records that reached a step. It makes one row a group,
+/// which a later `flatten` can make several of.
+#[test]
+fn a_group_of_a_database_table_has_no_count_of_its_records() {
+    let derived = |step: &str| {
+        let (mut h, editor, _) = hosted_query(&format!("from main.reps | {step}"));
+        h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+        seed_database(&h, REPS_SQL);
+        h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+        let facts = hosted_table(&h, editor).query_facts();
+        facts.and_then(|facts| facts.derived)
+    };
+
+    assert_eq!(
+        [
+            "group {team} (aggregate {n = count this})",
+            "group {team} (aggregate {n = count this}) | derive {both = [n, n]} | flatten both",
+            "distinct {team}",
+        ]
+        .map(derived),
+        [("group", true), ("group", false), ("distinct", true)].map(|(keyword, one_each)| {
+            Some(DerivedFacts {
+                keyword,
+                from: None,
+                one_each,
+            })
+        }),
     );
 }
 
@@ -1413,6 +1478,7 @@ fn a_run_in_flight_keeps_the_last_query_facts() {
             lone: false,
             sourced: true,
             scope: None,
+            derived: None,
             parents: None,
             edits: None,
             values: None,

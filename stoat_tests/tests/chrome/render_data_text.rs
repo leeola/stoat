@@ -2821,15 +2821,20 @@ fn a_hosted_chip_gives_way_to_the_count_of_kept_records() {
     );
 }
 
-/// A grouped result's rows stand for many records, so the right side of its
-/// hosted chip row says it holds none of the file's and names the chord that
-/// shows the result as a table, in the hint color.
+/// The rows of a query over a nested group are no records of the file, and no
+/// step of its own regrouped them. So the right side of its hosted chip row
+/// says it holds none of the file's records and names the chord that shows the
+/// result as a table, in the hint color.
 ///
-/// The harness draws type at a full cell, 9 px a char, so the group's chip
-/// label runs from 16 px and its mark stands at 130 px.
+/// A `from` gives no chip, so nothing else stands on the row.
 #[test]
-fn a_grouped_result_says_it_has_no_source_records() {
-    let h = hosted_in_pixels("group {status} (take 1)");
+fn a_result_over_a_nested_group_says_it_has_no_source_records() {
+    let mut h = in_pixels(120, "orders.json", ORDERS_JSON.as_bytes());
+    h.stoat.active_workspace_mut().git_root = "/test".into();
+    host_query(
+        &mut h,
+        "from (from \"orders.json\" | group {status} (take 1))",
+    );
     let caption = h.stoat.theme.type_scale(TypeRole::Caption);
     let col = |px| M1.px_cols(px) as i16;
     let runs = [
@@ -2844,12 +2849,54 @@ fn a_grouped_result_says_it_has_no_source_records() {
         pen += advance(text.chars().count(), caption);
         (at, text.to_string(), color)
     });
-    let chip = [
-        (col(16), "group status".to_string(), STEP_CHIP[1]),
-        (col(130), "\u{d7}".to_string(), MUTED),
-    ];
 
-    assert_eq!(row_words(&h, 31), [&chip[..], &unsourced[..]].concat());
+    assert_eq!(row_words(&h, 31), unsourced);
+}
+
+/// The right side of a grouped query's chip row counts its groups in `ui.text`,
+/// with the records that reached the `group` muted, then a rule and the tag
+/// `derived · read only` in the step chip's colors, as the JsonQueryGroup board
+/// sets them.
+///
+/// The first filter keeps all three orders, and the second the two paid ones,
+/// which make one group. The tag's box is 16 px tall with a 4 px radius,
+/// reaches 6 px past its words at each end, and ends 10 px inside the Island's
+/// right side. It draws ahead of the strip's own chips.
+#[test]
+fn a_grouped_result_counts_its_groups_and_says_derived() {
+    let [two, one] = ["order_id > 0", "status == \"paid\""]
+        .map(|kept| hosted_in_pixels(&format!("filter {kept}\ngroup {{status}} (take 1)")));
+    let tag = "derived \u{b7} read only";
+    let caption = two.stoat.theme.type_scale(TypeRole::Caption);
+    let right = M1.px_cols(u32::from(focused_area(&two).width) * 9 + 1 - 10) as i16;
+    let width = advance(tag.chars().count(), caption) + 2 * M1.cols(6) as i16;
+
+    let end = |h: &TestHarness| {
+        let words: Vec<(String, [u8; 3])> = row_words(h, 49)
+            .into_iter()
+            .map(|(_, text, color)| (text, color))
+            .collect();
+        (words[words.len() - 4..].to_vec(), bars_in(h, 45..71)[0])
+    };
+    let expected = |count, words| {
+        (
+            inked(&[
+                (count, COUNT_INK),
+                (words, MUTED),
+                ("\u{2502}", GAP_RULE),
+                (tag, STEP_CHIP[1]),
+            ]),
+            (50, 16, right - width, width as u16, STEP_CHIP[0], 4, 0),
+        )
+    };
+
+    assert_eq!(
+        [&two, &one].map(end),
+        [
+            expected("2", " groups from 3 records"),
+            expected("1", " group from 2 records"),
+        ],
+    );
 }
 
 /// A terminal that draws no pixel rows draws a hosted query's lines a row

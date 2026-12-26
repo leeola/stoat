@@ -74,7 +74,7 @@ use stoat_kit::{
     edit::{self, TextEdit},
     export::FileOutput,
     mutate::{self, WriteSet},
-    plan::{self, IntoMode, Op, Plan},
+    plan::{self, IntoMode, Op, Plan, PlanSource, Regrouped},
     run::{self, Event, NoteKind as RunNoteKind, PendingInto, RunOptions, Summary},
     shape::{self, Column, TreeRoot, TreeRow},
     source::{
@@ -1084,6 +1084,13 @@ pub struct QueryFacts {
     /// neither and for a result whose rows are no values of the file, as a
     /// group's are. The steps of a nested query do not count.
     pub scope: Option<Scope>,
+    /// What the query's own steps made of the records, or `None` for a query
+    /// with no step that makes its rows out of many of them.
+    ///
+    /// A run can have none and still not be [`Self::sourced`], since the steps
+    /// of a nested query do not count, and neither does a `join` with
+    /// `one:true`.
+    pub derived: Option<DerivedFacts>,
     /// How many records hold the rows, after an `at` or a `flatten`, also one
     /// of a nested query.
     pub parents: Option<u64>,
@@ -1105,6 +1112,32 @@ pub struct QueryFacts {
     /// record whose values all read as the `set` gives them counts there, though
     /// no write changes it.
     pub written: Option<u64>,
+}
+
+/// The last `distinct`, `group`, `aggregate`, or `join` among a query's own
+/// steps, and what it made its rows of.
+///
+/// See also:
+/// - [`QueryFacts::derived`] for the runs that have one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DerivedFacts {
+    /// The keyword the query writes the step with.
+    pub keyword: &'static str,
+    /// How many records reached the step, or `None` where the run has no count
+    /// of them.
+    ///
+    /// A first step over a nested query has none, since that query's own steps
+    /// can drop records after the run counts them. A step over a table that a
+    /// SQL engine holds can have none too, since the engine can run the steps
+    /// ahead of it.
+    pub from: Option<u64>,
+    /// Whether no group, and no distinct record, gave more than one row, so that
+    /// the count of the rows is the count of those.
+    ///
+    /// A `group` whose steps keep several records gives a row for each, and a
+    /// `flatten` after the step makes many rows of one. For a `join`, which
+    /// makes no groups, it says nothing.
+    pub one_each: bool,
 }
 
 /// Which part of a table view takes the keys, its grid, its query, its Column
@@ -1674,6 +1707,19 @@ pub struct TableState {
     /// The frame the grid draws in, by whether the last planned run's rows
     /// each map to one record of the source.
     pub frame: FrameKind,
+    /// The text of the last planned run's query and the last of its own steps
+    /// that makes rows out of many records, or `None` for a query with no such
+    /// step.
+    ///
+    /// The query's buffer can hold another text, since the reader can type on
+    /// while the run is out.
+    regrouped: Option<(Arc<str>, Regrouped)>,
+    /// Whether the steps of the last planned run's query read a relation's scan,
+    /// so that [`Summary::scanned`] counts the records which reach the first.
+    ///
+    /// A nested query's scan counts them before that query's steps, and a SQL
+    /// engine's statement after the steps that it ran.
+    scans: bool,
     /// How the table lays its rows out, a tree for a JSON, NDJSON, RON, or
     /// YAML source when it opens and a grid for any other.
     pub layout: TableLayout,
@@ -1840,6 +1886,8 @@ impl TableState {
             diagnostics: DiagnosticSet::default(),
             resolved: Vec::new(),
             frame,
+            regrouped: None,
+            scans: false,
             layout,
             tree: Vec::new(),
             tree_root: TreeRoot::List,
@@ -3379,12 +3427,16 @@ impl TableState {
             TableMsg::Planned {
                 resolved,
                 keeps_provenance,
+                regrouped,
+                scans,
             } => {
                 self.resolved = resolved;
                 self.frame = match keeps_provenance {
                     true => self.source.own_frame(),
                     false => FrameKind::Query,
                 };
+                self.regrouped = regrouped;
+                self.scans = scans;
             },
             TableMsg::Refused(diagnostics) => self.refuse_all(query, diagnostics),
             TableMsg::Header(columns) => {
@@ -3619,6 +3671,7 @@ impl TableState {
             lone: doc.record(0) == Some(doc.root()),
             sourced: records.is_some(),
             scope,
+            derived: self.derived_facts(summary),
             parents: summary.parents,
             edits: summary.write.as_ref().map(|write| write.writes.len()),
             values: summary
@@ -3629,6 +3682,33 @@ impl TableState {
                 .write
                 .as_ref()
                 .map(|write| hosted::holders(write, doc)),
+        })
+    }
+
+    /// The [`QueryFacts::derived`] of the run that ended in `summary`.
+    fn derived_facts(&self, summary: &Summary) -> Option<DerivedFacts> {
+        let &(_, Regrouped { step, keyword }) = self.regrouped.as_ref()?;
+        let from = match step.checked_sub(1) {
+            Some(before) => summary.step_counts.get(before).copied().flatten(),
+            None => self.scans.then_some(summary.scanned),
+        };
+
+        // The rows that one group gave share what is behind them. A step that a
+        // SQL engine ran has no count. It gives one row a group, with nothing
+        // behind it, which only an `at` or a `flatten` can make several of.
+        let by_engine = summary.parents.is_none() && summary.step_counts.get(step) == Some(&None);
+        let mut groups = HashSet::new();
+        let one_each = by_engine
+            || self.result.rows.iter().all(|row| {
+                row.behind
+                    .as_ref()
+                    .is_some_and(|behind| groups.insert(Arc::as_ptr(behind)))
+            });
+
+        Some(DerivedFacts {
+            keyword,
+            from,
+            one_each,
         })
     }
 
@@ -4146,9 +4226,14 @@ enum TableMsg {
     ///
     /// It holds what each name or path the sources wrote became, and whether
     /// each row maps to one record of the source.
+    ///
+    /// The last two are the [`TableState::regrouped`] and the
+    /// [`TableState::scans`] of the run.
     Planned {
         resolved: Vec<(String, String)>,
         keeps_provenance: bool,
+        regrouped: Option<(Arc<str>, Regrouped)>,
+        scans: bool,
     },
     /// Why the text or the query cannot run.
     Refused(Vec<Diagnostic>),
@@ -4336,6 +4421,13 @@ impl Job {
         let planned = TableMsg::Planned {
             resolved: plan.resolved.clone(),
             keeps_provenance: plan.keeps_provenance(),
+            regrouped: plan
+                .regrouped()
+                .map(|regrouped| (Arc::from(query.as_str()), regrouped)),
+            scans: matches!(
+                &plan.source,
+                PlanSource::Relation(relation) if relation.sql().is_none()
+            ),
         };
         if !sink.send(planned) {
             return;
@@ -6990,6 +7082,7 @@ mod tests {
                 TableMsg::Planned {
                     resolved,
                     keeps_provenance,
+                    ..
                 } => iter::once(match keeps_provenance {
                     true => "planned raw".to_string(),
                     false => "planned query".to_string(),
@@ -7958,6 +8051,7 @@ mod tests {
             lone: false,
             sourced: true,
             scope: None,
+            derived: None,
             parents: None,
             edits: None,
             values: None,

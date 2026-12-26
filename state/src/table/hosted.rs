@@ -1611,6 +1611,7 @@ mod tests {
             lone: false,
             sourced: true,
             scope,
+            derived: None,
             parents: None,
             edits: None,
             values: None,
