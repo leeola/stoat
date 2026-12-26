@@ -222,14 +222,14 @@ pub(crate) fn render_pane(
                     buffers,
                     undercurls: &mut *undercurls,
                 };
-                let (reserve, rows) =
+                let (reserve, rows, note) =
                     query_head::paint(table, is_focused, content_area, ctx, frame, buf, scene)?;
-                Some((reserve, rows, table.focus == TableFocus::Query))
+                Some((reserve, rows, note, table.focus == TableFocus::Query))
             });
             // The rows of a hosted `flatten` stand for no line of the text, so
             // they draw under the head in its place.
             if let Some(id) = hosted.filter(|&id| tables[id].flattened)
-                && let Some((reserve, rows, _)) = &head
+                && let Some((reserve, rows, ..)) = &head
                 && let Some(editor) = editors.get_mut(*editor_id)
             {
                 (editor.head_px, editor.head_rows) = *reserve;
@@ -309,7 +309,19 @@ pub(crate) fn render_pane(
                     && !tray.as_ref().is_some_and(|(model, _)| model.focused)
                     && !head.as_ref().is_some_and(|&(.., query)| query);
                 let labels = if reads { frame.goto_word_labels } else { None };
-                editor.foot_rows = tray.as_ref().map_or(0, |(_, layout)| layout.rows);
+                let note = head
+                    .as_ref()
+                    .and_then(|(_, _, note, _)| note.as_ref())
+                    .filter(|_| tray.is_none());
+                let pixels = table_view::pixel_metrics(frame, scene);
+                // The strip maps the lines that a fold hides too, so it can run
+                // on past the text's last row, beside the box.
+                let (note_area, _) = split_minimap_strip(content_area, frame.minimap_enabled);
+                editor.foot_rows = match (&tray, note) {
+                    (Some((_, layout)), _) => layout.rows,
+                    (None, Some(note)) => note.rows(note_area, pixels, theme),
+                    (None, None) => 0,
+                };
                 editor.foot_list_rows = tray.as_ref().map_or(0, |(_, layout)| {
                     u16::try_from(layout.commits.len()).unwrap_or(u16::MAX)
                 });
@@ -325,7 +337,7 @@ pub(crate) fn render_pane(
                         head_reserve(data_strip::HEAD_PX, *metrics)
                     }),
                 };
-                editor.query_head = head.as_ref().map(|(_, rows, _)| rows.clone());
+                editor.query_head = head.as_ref().map(|(_, rows, ..)| rows.clone());
                 let text_area = text_rows(content_area, editor);
                 let rise = TextRise::of((editor.head_px, editor.head_rows), scene);
                 editor.text_inset = rise.map_or(0, |rise| rise.inset);
@@ -381,6 +393,10 @@ pub(crate) fn render_pane(
                         .bg
                         .unwrap_or(crate::render::surface_blank(theme).bg);
                     rise.lower(text_area, style_rgb(Some(surface)), scene);
+                }
+                if let Some(note) = note {
+                    let end = text_end(editor, text_area.height, rise, pixels);
+                    note.paint(note_area, end, is_focused, frame, buf, scene);
                 }
                 editor.head_hits = match &strip {
                     Some((model, metrics)) => data_strip::render(
@@ -685,6 +701,28 @@ pub(crate) fn text_rows(content: Rect, editor: &EditorState) -> Rect {
             .saturating_sub(editor.head_rows)
             .saturating_sub(editor.foot_rows),
         ..content
+    }
+}
+
+/// How far down the pane's content the last display row ends that `editor`
+/// shows in `height` rows of text, in physical px under `metrics` and in cell
+/// rows without them.
+///
+/// Text that rises toward its head ends as far above its cells as `rise` says.
+fn text_end(
+    editor: &mut EditorState,
+    height: u16,
+    rise: Option<TextRise>,
+    metrics: Option<RowMetrics>,
+) -> u32 {
+    let lines = editor.display_map.snapshot().line_count();
+    let shown = lines
+        .saturating_sub(editor.scroll_row)
+        .min(u32::from(height));
+    let rows = u32::from(editor.head_rows) + shown;
+    match metrics {
+        Some(m) => rows * u32::from(m.cell[1]) - rise.map_or(0, |rise| rise.rise),
+        None => rows,
     }
 }
 

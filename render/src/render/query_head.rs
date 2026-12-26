@@ -6,10 +6,11 @@
 //! with the table's own painters, laid out by [`TableBox::hosted`] in pixels.
 
 use crate::render::{
-    self, FrameCtx, TypeScale, paint,
+    self, FrameCtx, TypeScale, editor, paint,
     pane::{self, head_reserve},
-    pixel_rows::{self, PixelBar, Placer},
+    pixel_rows::{self, PixelBar, Placer, RowMetrics},
     table_view::{self, GhostLine, StripEnd, TableCtx},
+    text_note::TextNote,
 };
 use ratatui::{
     buffer::Buffer,
@@ -140,6 +141,21 @@ const ADD_IT: [(&str, &str); 3] = [
     (" add it", scope::UI_DIAGNOSTIC_ERROR),
 ];
 
+/// The words after the two steps in the message of an `E-provenance` refusal
+/// whose mutation follows a step that makes rows of many records.
+const NO_ORIGIN: &str = ", which leaves rows with no single origin";
+
+/// The words that close a boxed note with the way to edit the records behind a
+/// row that stands for many.
+const DRILL_IN: &str = " Drill in first (\u{21b5}), then edit the records.";
+
+/// The board px between the edges of a [`provenance_note`]'s box and its words,
+/// across and down.
+const NOTE_PAD_PX: [u16; 2] = [10, 8];
+
+/// The rows of text that a pane keeps over a boxed note, at least.
+const TEXT_ROWS_MIN: u16 = 3;
+
 /// A run of a hosted head's text, with the scope whose foreground it draws in.
 type Run = (Cow<'static, str>, &'static str);
 
@@ -157,7 +173,8 @@ struct Piece {
 
 /// Paint the head of the query that `table` hosts over its file's text at the
 /// top of `content`, the pane's content, and answer the head's logical px, the
-/// cell rows it keeps, and the rows that a press on it reads.
+/// cell rows it keeps, the rows that a press on it reads, and the note that the
+/// pane draws in a box under the text.
 ///
 /// The chip row's close marks go into the table's
 /// [`TableState::strip_hits`], and in pixels the head's box into its
@@ -178,6 +195,11 @@ struct Piece {
 /// by [`preview_runs`]. In pixels the note stands on a 28 px row inside the
 /// query box, which grows to hold it, and in cells on a row of its own.
 ///
+/// A refusal that [`provenance_note`] words has no such row, and the answer
+/// holds its boxed note. The refusal keeps the row where the box would leave
+/// the pane under [`TEXT_ROWS_MIN`] rows of text, and where a hosted `flatten`
+/// draws its rows in place of the text.
+///
 /// While the table's Value Menu selects a row that writes a clause, the head
 /// shows the clause as its last query line, the [`ghost_line`], and is a line
 /// taller for it, under eight lines in all. The query's editor shows the lines
@@ -193,20 +215,32 @@ pub(crate) fn paint(
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
-) -> Option<((u16, u16), HeadRows)> {
+) -> Option<((u16, u16), HeadRows, Option<TextNote>)> {
     let ghost = ghost_line(table, ctx.buffers);
     let lines = match &ghost {
         Some(ghost) => ghost.number,
         None => table_view::query_lines(table, ctx.buffers),
     };
     let pieces = end_pieces(table, writable(table, ctx.buffers));
-    let note = refusal_runs(table).or_else(|| preview_runs(table));
-    let Some(m) = table_view::pixel_metrics(frame, scene) else {
-        let rows = u16::try_from(lines.clamp(1, table::QUERY_ROWS_MAX)).unwrap_or(1);
+    let metrics = table_view::pixel_metrics(frame, scene);
+    let boxed = provenance_note(table).filter(|note| {
+        let head = reserve(lines, false, metrics).1;
+        let (note_area, _) = editor::split_minimap_strip(content, frame.minimap_enabled);
+        let foot = note.rows(note_area, metrics, frame.theme);
+        let text = content.height.saturating_sub(head).saturating_sub(foot);
+        !table.flattened && text >= TEXT_ROWS_MIN
+    });
+    let note = match boxed {
+        Some(_) => None,
+        None => refusal_runs(table).or_else(|| preview_runs(table)),
+    };
+    let reserve = reserve(lines, note.is_some(), metrics);
+    if reserve.1 >= content.height {
+        return None;
+    }
+    let Some(m) = metrics else {
         let noted = u16::from(note.is_some());
-        if rows.saturating_add(noted).saturating_add(1) >= content.height {
-            return None;
-        }
+        let rows = reserve.1 - noted - 1;
 
         let query = Rect {
             height: rows,
@@ -257,13 +291,9 @@ pub(crate) fn paint(
             query: query.y..query.bottom(),
             chips: chips.y..chips.bottom(),
         };
-        return Some(((0, rows + noted + 1), rows_at));
+        return Some((reserve, rows_at, boxed));
     };
 
-    let reserve = head_reserve(table::head_height(lines, note.is_some()), Some(m));
-    if reserve.1 >= content.height {
-        return None;
-    }
     let reach = pane::island_reach(content, frame, m);
     let look = TableBox::hosted(m, content, reach, lines, note.is_some());
     paint_ground(&look, reach, focused, frame, buf, scene);
@@ -283,7 +313,21 @@ pub(crate) fn paint(
         scene,
     );
     table.pixel_box = Some(look);
-    Some((reserve, look.head_rows()))
+    Some((reserve, look.head_rows(), boxed))
+}
+
+/// The logical px and the cell rows that a head over `lines` query lines keeps
+/// at the top of its pane, with a row for the note under them where it is
+/// `noted`.
+///
+/// Without `metrics` the head takes a cell row for each line, one for the note,
+/// and one for the chips, and no px.
+fn reserve(lines: u32, noted: bool, metrics: Option<RowMetrics>) -> (u16, u16) {
+    if metrics.is_some() {
+        return head_reserve(table::head_height(lines, noted), metrics);
+    }
+    let rows = u16::try_from(lines.clamp(1, table::QUERY_ROWS_MAX)).unwrap_or(1);
+    (0, rows + u16::from(noted) + 1)
 }
 
 /// The Ghost Line that the head of `table`'s query shows while the selected
@@ -520,6 +564,65 @@ fn derived_words(shown: usize, facts: DerivedFacts) -> String {
         format!(" from {}", table::counted(from, "record"))
     });
     format!(" {noun}{plural}{from}")
+}
+
+/// The note that says, in a box under the text, why a mutation of `table`'s
+/// query cannot write, or `None` while the last run was not refused for a step
+/// that leaves its rows with no single origin.
+///
+/// The run wrote the steps that the note reads, so the note stands while the
+/// reader types past that run.
+///
+/// See also:
+/// - [`provenance_runs`] for the words.
+pub(crate) fn provenance_note(table: &TableState) -> Option<TextNote> {
+    let refusal = table
+        .refusal()
+        .filter(|refusal| refusal.code == Code::Provenance)?;
+    Some(TextNote {
+        runs: provenance_runs(&refusal.message)?,
+        pad: NOTE_PAD_PX,
+    })
+}
+
+/// The runs of the note over the `message` of an `E-provenance` refusal, as the
+/// JsonQueryGroup board words and colors it, or `None` for one that the head
+/// reads as it stands.
+///
+/// The message opens with the mutation and the step it follows, each a keyword
+/// in backticks. A step of the query's source stands there with its owner, so
+/// it has no note, since nothing in the query shows that step. A mutation with
+/// no side of a `join one:true` to write through has none either, since its
+/// rows have a single origin.
+///
+/// The records behind a row of a `join` are not to be drilled into, so its note
+/// ends with the reason.
+fn provenance_runs(message: &str) -> Option<Vec<Run>> {
+    let (steps, _) = message.split_once(NO_ORIGIN)?;
+    let (mutation, regrouping) = steps
+        .strip_prefix('`')?
+        .strip_suffix('`')?
+        .split_once("` follows `")?;
+    let (reason, way_out) = match regrouping {
+        "group" => (": groups have no single origin.", DRILL_IN),
+        "distinct" => (": distinct records have no single origin.", DRILL_IN),
+        "aggregate" => (": an aggregate has no single origin.", DRILL_IN),
+        "join" => (": joined records have no single origin.", ""),
+        _ => return None,
+    };
+
+    let code = Code::Provenance.as_str();
+    Some(vec![
+        (
+            format!("\u{25cf} {code}").into(),
+            scope::UI_DIAGNOSTIC_ERROR,
+        ),
+        (" on ".into(), scope::UI_DATA_BOX),
+        (mutation.to_string().into(), scope::UI_TABLE_CHIP_STEP),
+        (" after ".into(), scope::UI_DATA_BOX),
+        (regrouping.to_string().into(), scope::UI_TABLE_CHIP_STEP),
+        (format!("{reason}{way_out}").into(), scope::UI_DATA_BOX),
+    ])
 }
 
 /// The runs of the row that says why `table`'s last run was refused, or `None`
@@ -858,7 +961,7 @@ pub(crate) fn fader(frame: FrameCtx<'_>, focused: bool) -> impl Fn([u8; 3]) -> [
 
 #[cfg(test)]
 mod tests {
-    use super::{Run, derived_words, fitted_runs};
+    use super::{Run, derived_words, fitted_runs, provenance_runs};
     use crate::render::{paint, table_view};
     use std::borrow::Cow;
     use stoat_state::table::DerivedFacts;
@@ -868,6 +971,55 @@ mod tests {
             .iter()
             .map(|&(text, scope)| (Cow::Borrowed(text), scope))
             .collect()
+    }
+
+    /// The note over a mutation gives the reason of the step it follows, and
+    /// sends the reader to the records behind a row but for a `join`'s. A step
+    /// of the query's source, and a mutation with no side to write through, get
+    /// no note.
+    #[test]
+    fn a_provenance_note_gives_the_reason_of_its_step() {
+        let read = |message: &str| -> Option<String> {
+            let runs = provenance_runs(message)?;
+            Some(runs.into_iter().map(|(text, _)| text).collect())
+        };
+        let regrouped = |steps: &str| {
+            read(&format!(
+                "{steps}, which leaves rows with no single origin to write to"
+            ))
+        };
+        let note = |text: &str| Some(format!("\u{25cf} E-provenance on {text}"));
+
+        assert_eq!(
+            [
+                regrouped("`set` follows `group`"),
+                regrouped("`delete` follows `distinct`"),
+                regrouped("`unset` follows `aggregate`"),
+                regrouped("`rename` follows `join`"),
+                regrouped("`set` follows the source's `group`"),
+                read(
+                    "`set` follows `join`, which leaves no side name of `join one:true` to write \
+                     through"
+                ),
+            ],
+            [
+                note(
+                    "set after group: groups have no single origin. Drill in first (\u{21b5}), \
+                     then edit the records."
+                ),
+                note(
+                    "delete after distinct: distinct records have no single origin. Drill in \
+                     first (\u{21b5}), then edit the records."
+                ),
+                note(
+                    "unset after aggregate: an aggregate has no single origin. Drill in first \
+                     (\u{21b5}), then edit the records."
+                ),
+                note("rename after join: joined records have no single origin."),
+                None,
+                None,
+            ],
+        );
     }
 
     /// A row of runs that fits stays whole. A cut one ends in U+2026 in the

@@ -64,6 +64,7 @@ pub(crate) mod table_view;
 pub mod term_pane;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_fixture;
+pub(crate) mod text_note;
 pub(crate) mod value_menu;
 pub mod walkthrough;
 pub(crate) mod walkthrough_picker;

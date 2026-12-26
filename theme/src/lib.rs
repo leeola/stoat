@@ -906,6 +906,9 @@ pub mod scope {
     ///
     /// The strip's other words take [`UI_TEXT_MUTED`].
     pub const UI_DATA_STRIP_CHIP: &str = "ui.data.strip.chip";
+    /// The box that holds a note under the text a query is hosted over, as its
+    /// text's foreground and its background.
+    pub const UI_DATA_BOX: &str = "ui.data.box";
     /// The rule along the foot of the header strip, as its foreground.
     pub const UI_DATA_STRIP_RULE: &str = "ui.data.strip.rule";
     /// The vertical rule that parts the header strip's gzip words from its
@@ -2583,6 +2586,9 @@ mod tests {
     /// Both shipped themes color the header strip of a data file shown as
     /// Text, as the chip's text and box, the rule, the gap, the chord, and the
     /// muted words, which take the board's gray under ermine.
+    ///
+    /// The last two colors are the text and the ground of the box that holds a
+    /// note under the file's text, the JsonQueryGroup board's under ermine.
     #[test]
     fn the_shipped_themes_color_the_data_strip() {
         let strip = |theme: &Theme| {
@@ -2593,14 +2599,20 @@ mod tests {
                 theme.get(scope::UI_DATA_STRIP_GAP).fg,
                 theme.get(scope::UI_DATA_STRIP_KEY).fg,
                 theme.get(scope::UI_TEXT_MUTED).fg,
+                theme.get(scope::UI_DATA_BOX).fg,
+                theme.get(scope::UI_DATA_BOX).bg,
             ]
         };
 
         assert_eq!(
             shipped_themes().each_ref().map(strip),
             [
-                [0xa3a9b5, 0x22252b, 0x22252b, 0x3e434e, 0x6cc7d6, 0x838a98],
-                [0xfafafa, 0x333842, 0x333842, 0x636d83, 0x56b6c2, 0x636d83],
+                [
+                    0xa3a9b5, 0x22252b, 0x22252b, 0x3e434e, 0x6cc7d6, 0x838a98, 0xa3a9b5, 0x141619,
+                ],
+                [
+                    0xfafafa, 0x333842, 0x333842, 0x636d83, 0x56b6c2, 0x636d83, 0xabb2bf, 0x333842,
+                ],
             ]
             .map(|colors| colors.map(|hex| Some(rgb(hex)))),
         );

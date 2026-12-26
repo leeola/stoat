@@ -111,6 +111,7 @@ theme default_dark {
     ui.tag.data.jsonc.fg  = info;
 
     ui.data.strip.chip = { fg: text, bg: subtle };
+    ui.data.box = { fg: dim, bg: subtle };
     ui.data.strip.rule.fg = subtle;
     ui.data.strip.gap.fg = muted;
     ui.data.strip.key.fg = info;
@@ -532,6 +533,7 @@ theme ermine_night inherits default_dark {
     ui.readonly.frame.fg = readonly_line;
 
     ui.data.strip.chip = { fg: gray, bg: divider };
+    ui.data.box = { fg: gray, bg: table_query };
     ui.data.strip.rule.fg = divider;
     ui.data.strip.gap.fg = strong;
     ui.data.strip.key.fg = info;

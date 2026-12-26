@@ -974,6 +974,49 @@ fn a_refusal_takes_the_row_of_the_preview() {
     );
 }
 
+/// A refusal that reads in a box under the text leaves no row under the query's
+/// lines, neither its own nor the counts of the preview before it.
+#[test]
+fn a_boxed_refusal_drops_the_row_of_the_preview() {
+    let mut h = items_in_pixels("at items\nset many:true {price = 42.0}");
+    let heads = [
+        "at items\nset {price = 42.0}",
+        "group {customer.tier} (take 1)\nset {n = 0}",
+    ]
+    .map(|query| {
+        host_query(&mut h, query);
+        let editor = focused_editor(&h);
+        (editor.head_px, editor.foot_rows)
+    });
+
+    assert_eq!(heads, [(104, 0), (76, 3)]);
+}
+
+/// A refused run keeps the table of the `flatten` before it, and no text stands
+/// there to hang a box under, so why the run was refused takes the row under
+/// the query's lines.
+#[test]
+fn a_refusal_over_a_flatten_table_keeps_its_row() {
+    let mut h = items_in_pixels(FLAT);
+    host_query(
+        &mut h,
+        "flatten items\ngroup {items.sku} (take 1)\nset {n = 0}",
+    );
+    let refusal: String = row_words(&h, 62)
+        .into_iter()
+        .map(|(_, text, _)| text)
+        .collect();
+
+    assert_eq!(
+        (refusal.as_str(), footers(&h)),
+        (
+            "\u{25cf} E-provenance \u{b7} `set` follows `group`, which leaves rows with no single \
+             origin to write to",
+            vec![FOOTER.to_string()],
+        ),
+    );
+}
+
 /// A `set` over whole records keeps its counts on the chip row and takes no row
 /// of its own for them.
 #[test]

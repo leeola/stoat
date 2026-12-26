@@ -20,7 +20,7 @@ use stoat::{
     theme_colors::dim_rgb,
 };
 use stoat_action::{DeleteSelection, OpenFileFinder, SaveBuffer, SetTheme};
-use stoat_config::{LineNumbers, TabBarMode};
+use stoat_config::{LineNumbers, MinimapMode, TabBarMode};
 use stoat_text::Bias;
 use stoat_widgets::text_run;
 use stoatty_protocol::{
@@ -253,6 +253,30 @@ const SHIPPED: &str = "filter status == \"paid\" | set many:true {status = \"shi
 /// [`SHIPPED`] without its `many:true`, which a run refuses with `E-multi`,
 /// since two orders are paid.
 const MULTI: &str = "filter status == \"paid\" | set {status = \"shipped\"}";
+
+/// A query that counts the orders of each tier, and the same with a `set` over
+/// the counts, which a run refuses with `E-provenance`.
+const GROUPED: &str = "group {customer.tier} (aggregate {orders = count this})";
+const GROUPED_SET: &str =
+    "group {customer.tier} (aggregate {orders = count this})\nset {orders = 0}";
+
+/// The runs of the box that says why [`GROUPED_SET`] cannot write, in the
+/// JsonQueryGroup board's words and its colors under ermine_night.
+const GROUPED_NOTE: [(&str, [u8; 3]); 6] = [
+    ("\u{25cf} E-provenance ", DIAGNOSTIC_ERROR),
+    ("on ", BOX_INK),
+    ("set ", STEP_CHIP[1]),
+    ("after ", BOX_INK),
+    ("group", STEP_CHIP[1]),
+    (
+        ": groups have no single origin. Drill in first (\u{21b5}), then edit the records.",
+        BOX_INK,
+    ),
+];
+
+/// ermine_night's `ui.data.box` foreground, the JsonQueryGroup board's
+/// `#a3a9b5`. The box fills in [`QUERY_SURFACE`].
+const BOX_INK: [u8; 3] = [0xa3, 0xa9, 0xb5];
 
 /// The corner label of a query over a file.
 const RAW_CORNER: &str = "query \u{b7} Kit \u{b7} raw";
@@ -3257,16 +3281,7 @@ fn an_e_multi_row_colors_many_true_and_names_the_chord() {
         (" add it", DIAGNOSTIC_ERROR),
     ];
     let h = hosted_in_pixels(MULTI);
-    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
-    let mut before = 0;
-    let placed: Vec<_> = runs
-        .iter()
-        .map(|&(text, color)| {
-            let col = M1.px_cols(40) as i16 + advance(before, ui);
-            before += text.chars().count();
-            (col, text.to_string(), color)
-        })
-        .collect();
+    let placed = edge_to_edge(&h, 40, &runs);
     let inked: Vec<_> = runs
         .iter()
         .flat_map(|&(text, [r, g, b])| {
@@ -3280,6 +3295,217 @@ fn an_e_multi_row_colors_many_true_and_names_the_chord() {
     assert_eq!(
         (row_words(&h, 26), inks(&hosted_in_cells(120, MULTI), &row)),
         (placed, inked),
+    );
+}
+
+/// A `set` after a `group` reads why it cannot write in a box under the text, a
+/// blank row below the text's last line. The box fills its row but for a cell
+/// at each side of the pane, and its words start a cell inside it.
+///
+/// The head keeps no row for the refusal, so its chip row is its third.
+#[test]
+fn a_set_after_a_group_reads_its_refusal_in_a_box() {
+    let h = refused_set_in_cells(24);
+    let editor = focused_editor(&h);
+    let width = focused_area(&h).width;
+    let words: String = GROUPED_NOTE.iter().map(|(text, _)| *text).collect();
+    let chips = ends_row(
+        width - 1,
+        "  group tier \u{b7} count \u{d7}   set {orders = 0} \u{d7}",
+        "2 groups from 3 records \u{2502}  derived \u{b7} read only",
+    );
+
+    assert_eq!(
+        (
+            (editor.head_rows, editor.foot_rows),
+            pane_rows(&h, 3).split_off(2),
+            under_text(&h),
+            inks(&h, &words),
+            note_grounds(&h, text_rows_end(&h) + 1),
+        ),
+        (
+            (3, 2),
+            vec![chips],
+            vec![String::new(), format!("  {words}")],
+            glyphs(&GROUPED_NOTE.map(|(text, [r, g, b])| (text, Color::Rgb(r, g, b)))),
+            format!("b{}b", "n".repeat(usize::from(width) - 2)),
+        ),
+    );
+}
+
+/// A pane keeps three rows of text over the box, so a pane too low for both
+/// reads the refusal on a row under the query's lines, with its chip row
+/// after it.
+///
+/// The head takes three rows without the refusal's and the box takes two, so
+/// a pane of eight rows is the lowest with room for the box.
+#[test]
+fn a_pane_too_short_for_the_box_keeps_the_refusal_row() {
+    let [low, high] = [8, 9].map(refused_set_in_cells);
+    let kept = |h: &TestHarness| {
+        let editor = focused_editor(h);
+        (
+            focused_area(h).height,
+            editor.head_rows,
+            editor.foot_rows,
+            pane_rows(h, editor.head_rows).split_off(2),
+        )
+    };
+    let chips = pane_rows(&high, 3).swap_remove(2);
+    let row = "    \u{25cf} E-provenance \u{b7} `set` follows `group`, which leaves rows with no \
+               single origin to write to";
+
+    assert_eq!(
+        [&low, &high].map(kept),
+        [
+            (7, 4, 0, vec![row.to_string(), chips.clone()]),
+            (8, 3, 2, vec![chips]),
+        ],
+    );
+}
+
+/// The box stands at the foot of a pane that its text is too long for. It
+/// follows the text's last line in a view that starts further down than one
+/// the text fills, as a jump near the text's end leaves it.
+#[test]
+fn a_refusal_box_follows_the_end_of_a_long_text() {
+    let mut h = refused_set_in_cells(12);
+    let foot = pane_rows(&h, 11).split_off(9);
+    app::focused_editor_mut(&mut h.stoat)
+        .expect("a focused editor")
+        .scroll_row = 5;
+    h.snapshot();
+    let words: String = GROUPED_NOTE.iter().map(|(text, _)| *text).collect();
+    let boxed = vec![String::new(), format!("  {words}")];
+
+    assert_eq!([foot, under_text(&h)], [boxed.clone(), boxed]);
+}
+
+/// The box ends a cell before the minimap strip of its pane, since the strip
+/// maps the lines that a fold hides too and so runs on past the text's last
+/// row. Its words wrap there.
+///
+/// A pane too low for the wrapped box reads the refusal on a row, though the
+/// box on one line would leave it three rows of text.
+#[test]
+fn a_refusal_box_ends_before_the_minimap_strip() {
+    let mut h = refused_set_in_cells(24);
+    h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
+    h.resize(114, 24);
+    h.snapshot();
+    let boxed = (under_text(&h), note_grounds(&h, text_rows_end(&h) + 2));
+    h.resize(114, 9);
+    h.snapshot();
+    let editor = focused_editor(&h);
+
+    let lines = [
+        "",
+        "  \u{25cf} E-provenance on set after group: groups have no single origin. Drill in first \
+         (\u{21b5}), then edit the",
+        "  records.",
+    ];
+    assert_eq!(
+        (boxed, (editor.head_rows, editor.foot_rows)),
+        (
+            (
+                lines.map(str::to_string).to_vec(),
+                format!("b{}{}", "n".repeat(105), "b".repeat(8)),
+            ),
+            (4, 0),
+        ),
+    );
+}
+
+/// The box stands while the reader types past the run that it reads.
+#[test]
+fn a_refusal_box_stands_while_its_step_is_typed() {
+    let mut h = refused_set_in_cells(24);
+    let refused = (under_text(&h), focused_editor(&h).foot_rows);
+    {
+        let ws = h.stoat.active_workspace();
+        let table = &ws.tables[table::query_table_id(ws).expect("a hosted query")];
+        let query = ws.buffers.get(table.query_buffer).expect("the query");
+        let mut query = query.write().expect("poisoned");
+        let brace = query.rope().len() - 1;
+        query.edit(brace..brace, "0");
+    }
+    h.settle();
+    h.snapshot();
+
+    assert_eq!(
+        (
+            hosted_text(&h),
+            (under_text(&h), focused_editor(&h).foot_rows)
+        ),
+        (GROUPED_SET.replace("= 0", "= 00"), refused),
+    );
+}
+
+/// The pixel box hangs 12 px under the text's last line, 8 px inside both sides
+/// of the pane. Its words start 10 px in and 8 px down from its corner, and it
+/// ends 8 px under their one line.
+///
+/// The box hides the text that scrolls under it, so it is an occluding bar.
+#[test]
+fn a_refusal_box_stands_under_the_last_record() {
+    let h = hosted_in_pixels(GROUPED_SET);
+    let area = focused_area(&h);
+    let editor = focused_editor(&h);
+    let text = i32::from(editor.head_px) + ORDERS_JSON.lines().count() as i32 * 18;
+    let right = i32::from(area.width) * 9 - 8;
+
+    assert_eq!(
+        (
+            (editor.head_px, editor.foot_rows),
+            covers_in(&h, area, QUERY_SURFACE),
+            row_words(&h, text + 20),
+        ),
+        (
+            (76, 3),
+            vec![([0, 0], 6, [8, text + 12, right, text + 46])],
+            edge_to_edge(&h, 18, &GROUPED_NOTE),
+        ),
+    );
+}
+
+/// The words of a pixel box wrap at its width, over lines 18 px apart. In an
+/// unfocused pane the box and its words fade toward the surface as the pane's
+/// colors do.
+///
+/// The harness draws a char 9 px wide, so the 64 chars of the first line and
+/// the 18 px at each side of them fill a pane of 68 cells.
+#[test]
+fn an_unfocused_refusal_box_wraps_and_fades_with_its_pane() {
+    let mut h = hosted_in_pixels_of(70, GROUPED_SET);
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    h.resize(70, 48);
+    let area = focused_area(&h);
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let faded = |color| dim_rgb(color, SURFACE, 0.5);
+    let boxes = covers_in(&h, area, faded(QUERY_SURFACE));
+    let [(_, _, [_, top, _, bottom])] = boxes[..] else {
+        panic!("one box, not {boxes:?}");
+    };
+    let lines = [top + 8, top + 26].map(|top| {
+        let runs = runs_in(&h, area, top).into_iter();
+        runs.map(|(_, _, text, color)| (text, color))
+            .unzip::<_, _, String, Vec<_>>()
+    });
+
+    let first = "\u{25cf} E-provenance on set after group: groups have no single origin.";
+    let second = "Drill in first (\u{21b5}), then edit the records.";
+    let colors = GROUPED_NOTE.map(|(_, color)| faded(color)).to_vec();
+    assert_eq!(
+        (area.width, bottom - top, lines),
+        (
+            68,
+            52,
+            [
+                (first.to_string(), colors),
+                (second.to_string(), vec![faded(BOX_INK)]),
+            ],
+        ),
     );
 }
 
@@ -4366,6 +4592,55 @@ fn hosted_text_in_cells(width: u16, text: &str, query: &str) -> TestHarness {
     h
 }
 
+/// [`GROUPED_SET`] hosted by [`hosted_in_cells`] over the result of
+/// [`GROUPED`], in a window 120 by `rows` cells.
+fn refused_set_in_cells(rows: u16) -> TestHarness {
+    let mut h = hosted_in_cells(120, GROUPED);
+    h.resize(120, rows);
+    host_query(&mut h, GROUPED_SET);
+    h.type_keys("Tab");
+    h.snapshot();
+    h
+}
+
+/// The rows of `h`'s focused pane from its top to the end of its text, whose
+/// last line closes an array.
+fn text_rows_end(h: &TestHarness) -> u16 {
+    let rows = pane_rows(h, focused_area(h).height);
+    let close = rows
+        .iter()
+        .rposition(|row| row.ends_with(']'))
+        .expect("the pane shows the end of its text");
+    close as u16 + 1
+}
+
+/// The rows of `h`'s focused pane under its text, but for the blank ones that
+/// end the pane.
+fn under_text(h: &TestHarness) -> Vec<String> {
+    let mut rows = pane_rows(h, focused_area(h).height).split_off(text_rows_end(h).into());
+    let read = rows
+        .iter()
+        .rposition(|row| !row.is_empty())
+        .map_or(0, |last| last + 1);
+    rows.truncate(read);
+    rows
+}
+
+/// The background of each cell of row `row` of `h`'s focused pane, `n` on the
+/// box of a refusal, `b` on the editor surface, and `?` on any other color.
+fn note_grounds(h: &TestHarness, row: u16) -> String {
+    let area = focused_area(h);
+    let buf = h.rendered_buffer();
+    let [note, surface] = [QUERY_SURFACE, SURFACE].map(|[r, g, b]| Color::Rgb(r, g, b));
+    (area.left()..area.right())
+        .map(|x| match buf[(x, area.y + row)].bg {
+            bg if bg == note => 'n',
+            bg if bg == surface => 'b',
+            _ => '?',
+        })
+        .collect()
+}
+
 /// [`ORDERS_JSON`] shown as [`shown`] shows a file in a window `width` by
 /// `rows` cells, with the Value Menu open on the value at its first `needle`.
 fn menu_in_cells(width: u16, rows: u16, needle: &str) -> TestHarness {
@@ -4608,6 +4883,30 @@ pub(crate) fn bars_in(h: &TestHarness, tops: Range<i32>) -> Vec<HeadBar> {
         .collect()
 }
 
+/// Each occluding bar in `color` of `h`'s scene, as its nudge, its corner
+/// radius, and the px from `area`'s corner to its left, its top, its right and
+/// its bottom.
+fn covers_in(h: &TestHarness, area: Rect, color: [u8; 3]) -> Vec<([i16; 2], u8, [i32; 4])> {
+    let px = |sixteenths: i32, cell: i32| (sixteenths * cell + 8).div_euclid(16);
+    placed(h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::Bar(bar) if bar.occludes && bar.color == color => {
+                let left = i32::from(bar.x) - i32::from(area.x) * 16;
+                let top = i32::from(bar.y) - i32::from(area.y) * 16;
+                let sides = [
+                    px(left, 9),
+                    px(top, 18),
+                    px(left + i32::from(bar.width), 9),
+                    px(top + i32::from(bar.height), 18),
+                ];
+                Some((nudge, bar.radius, sides))
+            },
+            _ => None,
+        })
+        .collect()
+}
+
 /// The bars 1 px high on the row that starts `row` px down, by [`bars_in`],
 /// each as its top in the row, its left, its width, and its color.
 fn corner_bars(h: &TestHarness, row: i32) -> Vec<(i32, i16, u16, [u8; 3])> {
@@ -4717,6 +5016,24 @@ pub(crate) fn row_words(h: &TestHarness, top: i32) -> Vec<(i16, String, [u8; 3])
         .collect();
     words.sort_by_key(|word| word.0);
     words
+}
+
+/// `runs` edge to edge at the Ui size from `start` px right of the focused
+/// pane's left, as [`row_words`] reads them.
+fn edge_to_edge(
+    h: &TestHarness,
+    start: u32,
+    runs: &[(&str, [u8; 3])],
+) -> Vec<(i16, String, [u8; 3])> {
+    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    let mut before = 0;
+    runs.iter()
+        .map(|&(text, color)| {
+            let col = M1.px_cols(start) as i16 + advance(before, ui);
+            before += text.chars().count();
+            (col, text.to_string(), color)
+        })
+        .collect()
 }
 
 /// The runs that end `h`'s hosted chip row over a run that kept `shown` of
