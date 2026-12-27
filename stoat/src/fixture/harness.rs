@@ -51,9 +51,12 @@ const DEFAULT_ROWS: u16 = 24;
 /// next arrives. A script that needs a longer hold writes a `<Wait:N>` token.
 const INTER_KEY_DELAY: Duration = Duration::from_millis(20);
 
-/// How long [`Handle::query`] waits for the session socket to appear. The socket
-/// is bound by a task the run loop spawns, so the first query races that bind.
-const QUERY_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// The bound on a wait that spans the start of the run loop, for its first frame
+/// or for the session socket, which a task that runs beside the loop binds.
+///
+/// A machine whose disk stalls takes many seconds over either. That says nothing
+/// about the behavior under test, so the bound ends only a session that hangs.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 
 const QUERY_RETRY_DELAY: Duration = Duration::from_millis(20);
 
@@ -351,8 +354,8 @@ impl Handle {
 
     /// Send `request` over the session agent socket and return the JSON reply.
     ///
-    /// Retries connecting for [`QUERY_CONNECT_TIMEOUT`] because the socket is
-    /// bound by a task the run loop spawns, so an early query races that bind.
+    /// Retries connecting for [`STARTUP_TIMEOUT`] because the socket is bound by
+    /// a task that runs beside the loop, so an early query races that bind.
     pub async fn query(&self, request: &Query) -> Result<Value, HarnessError> {
         let line = serde_json::to_string(request).context(JsonSnafu)?;
 
@@ -386,7 +389,7 @@ impl Handle {
     }
 
     async fn connect(&self) -> Result<UnixStream, HarnessError> {
-        let deadline = Instant::now() + QUERY_CONNECT_TIMEOUT;
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
         loop {
             match UnixStream::connect(&self.socket_path).await {
                 Ok(stream) => return Ok(stream),
@@ -430,7 +433,7 @@ mod tests {
         let (_dir, mut harness) = basic_diff_harness();
         harness.run(|mut handle| async move {
             handle
-                .await_frame(|_| true, Duration::from_secs(5))
+                .await_frame(|_| true, STARTUP_TIMEOUT)
                 .await
                 .expect("the harness should render at least one frame");
         });
