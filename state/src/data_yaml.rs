@@ -1650,6 +1650,79 @@ x: 1
         }
     }
 
+    /// A string in quotes goes on in any column below its first line, whatever
+    /// that line starts with.
+    #[test]
+    fn a_string_in_quotes_goes_on_in_the_column_of_its_key() {
+        for (value, text) in [
+            ("'x\ny'", "x y"),
+            ("\"x\n\\x41\"", "x A"),
+            ("\"x\n..\\\"y\"", "x ..\"y"),
+        ] {
+            let doc = doc(&format!("a: {value}\nb: 1\nc: 2\n"));
+
+            assert_eq!(
+                (doc.error_count(), scalars(&doc.root())),
+                (
+                    0,
+                    vec![
+                        format!("$.a Str({text:?})"),
+                        "$.b Int(1)".to_string(),
+                        "$.c Int(2)".to_string(),
+                    ],
+                ),
+            );
+        }
+    }
+
+    /// A string that nothing closes is one error, and the keys below its item
+    /// read. The quote of a string further down does not close it.
+    #[test]
+    fn a_string_with_no_end_keeps_the_keys_below_it() {
+        for quote in ["\"", "'"] {
+            for (open, below, read) in [
+                ("'x", "z", "z"),
+                ("'x\n  y", "' z'", " z"),
+                ("\n    'x", "'#z'", "#z"),
+            ] {
+                let text = format!("first: 1\nsteps:\n- run: {open}\n- run: {below}\nlast: 1\n");
+                let doc = doc(&text.replace('\'', quote));
+
+                assert_eq!(
+                    (doc.error_count(), scalars(&doc.root())),
+                    (
+                        1,
+                        vec![
+                            "$.first Int(1)".to_string(),
+                            "$.steps[0].run Null".to_string(),
+                            format!("$.steps[1].run Str({read:?})"),
+                            "$.last Int(1)".to_string(),
+                        ],
+                    ),
+                );
+            }
+        }
+    }
+
+    /// A line whose indent fits no block is one error, and the keys in quotes
+    /// below it read.
+    #[test]
+    fn a_line_between_two_blocks_keeps_the_keys_in_quotes_below_it() {
+        let doc = doc("\"a\":\n  \"b\": 1\n \"c\": 2\n  \"d\": 3\n\"e\": 4\n");
+
+        assert_eq!(
+            (doc.error_count(), scalars(&doc.root())),
+            (
+                1,
+                vec![
+                    "$.a.b Int(1)".to_string(),
+                    "$.a.d Int(3)".to_string(),
+                    "$.e Int(4)".to_string(),
+                ],
+            ),
+        );
+    }
+
     /// A flow collection keeps the bytes of its brackets and of the comma
     /// after each entry but its last, a merge entry's comma among them.
     #[test]

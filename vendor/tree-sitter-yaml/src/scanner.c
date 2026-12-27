@@ -158,6 +158,8 @@ typedef struct {
     int32_t blk_imp_row;
     int32_t blk_imp_col;
     int16_t blk_imp_tab;
+    // The quote of the string that opened last when that string has no end, and 0 otherwise.
+    int16_t qot_opn;
     Array(int16_t) ind_typ_stk;
     Array(int16_t) ind_len_stk;
 
@@ -183,6 +185,8 @@ static unsigned serialize(Scanner *scanner, char *buffer) {
     size += sizeof(int32_t);
     *(int16_t *)&buffer[size] = scanner->blk_imp_tab;
     size += sizeof(int16_t);
+    *(int16_t *)&buffer[size] = scanner->qot_opn;
+    size += sizeof(int16_t);
     int16_t *typ_itr = scanner->ind_typ_stk.contents + 1;
     int16_t *typ_end = scanner->ind_typ_stk.contents + scanner->ind_typ_stk.size;
     int16_t *len_itr = scanner->ind_len_stk.contents + 1;
@@ -203,6 +207,7 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
     scanner->blk_imp_row = -1;
     scanner->blk_imp_col = -1;
     scanner->blk_imp_tab = 0;
+    scanner->qot_opn = 0;
     array_delete(&scanner->ind_typ_stk);
     array_push(&scanner->ind_typ_stk, IND_ROT);
     array_delete(&scanner->ind_len_stk);
@@ -218,6 +223,8 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
         scanner->blk_imp_col = *(int32_t *)&buffer[size];
         size += sizeof(int32_t);
         scanner->blk_imp_tab = *(int16_t *)&buffer[size];
+        size += sizeof(int16_t);
+        scanner->qot_opn = *(int16_t *)&buffer[size];
         size += sizeof(int16_t);
         while (size < length) {
             array_push(&scanner->ind_typ_stk, *(int16_t *)&buffer[size]);
@@ -670,8 +677,6 @@ static bool scn_dqt_str_cnt(Scanner *scanner, TSLexer *lexer, TSSymbol result_sy
     if (scanner->cur_col == 0 && scn_drs_doc_end(scanner, lexer)) {
         mrk_end(scanner, lexer);
         RET_SYM(scanner->cur_chr == '-' ? S_DRS_END : S_DOC_END);
-    } else {
-        adv(scanner, lexer);
     }
     while (is_nb_double_char(lexer->lookahead)) {
         adv(scanner, lexer);
@@ -687,8 +692,6 @@ static bool scn_sqt_str_cnt(Scanner *scanner, TSLexer *lexer, TSSymbol result_sy
     if (scanner->cur_col == 0 && scn_drs_doc_end(scanner, lexer)) {
         mrk_end(scanner, lexer);
         RET_SYM(scanner->cur_chr == '-' ? S_DRS_END : S_DOC_END);
-    } else {
-        adv(scanner, lexer);
     }
     while (is_nb_single_char(lexer->lookahead)) {
         adv(scanner, lexer);
@@ -885,6 +888,32 @@ static bool scn_dash_key(Scanner *scanner, TSLexer *lexer, int32_t col) {
     return !is_wht(lexer->lookahead);
 }
 
+// Whether the string behind an opening quote has an end, with nothing behind that end but what can follow a string.
+// The next quote below a string that nothing closes opens another string, so the text of that one stands behind it.
+static bool scn_qot_end(TSLexer *lexer, int32_t qot) {
+    for (;;) {
+        int32_t chr = lexer->lookahead;
+        if (chr == 0) {
+            return false;
+        }
+        lexer->advance(lexer, false);
+
+        bool is_esc = qot == '"' ? chr == '\\' : chr == qot && lexer->lookahead == qot;
+        if (is_esc && lexer->lookahead != 0) {
+            lexer->advance(lexer, false);
+        } else if (chr == qot) {
+            break;
+        }
+    }
+
+    bool has_wsp = is_wsp(lexer->lookahead);
+    while (is_wsp(lexer->lookahead)) {
+        lexer->advance(lexer, false);
+    }
+    return is_wht(lexer->lookahead) || lexer->lookahead == ':' || lexer->lookahead == ',' ||
+           lexer->lookahead == ']' || lexer->lookahead == '}' || (has_wsp && lexer->lookahead == '#');
+}
+
 static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     init(scanner);
     mrk_end(scanner, lexer);
@@ -984,13 +1013,22 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
         return true;
     }
 
+    // A string in quotes goes on in any column of a later line. One with no end stops at the column of its block, so it
+    // leaves the lines below it alone. Every token is valid while the parser recovers from an error, and a quote in the
+    // column of the block can then open the next key.
+    bool is_rec = valid_symbols[ERR_REC];
+    bool is_qot = is_br || (has_nwl && !scanner->qot_opn && !(is_rec && is_b));
+
+    // The recovery skips whole lines as the text of a string in double quotes. An open string would go on with them, so
+    // they pass for the text of the other kind when that string has no end.
+    TSSymbol br_dqt = is_rec && scanner->qot_opn == '"' ? BR_SQT_STR_CTN : BR_DQT_STR_CTN;
     if ((valid_symbols[R_DQT_STR_CTN] && is_r && scn_dqt_str_cnt(scanner, lexer, R_DQT_STR_CTN)) ||
-        (valid_symbols[BR_DQT_STR_CTN] && (is_br || has_nwl) && scn_dqt_str_cnt(scanner, lexer, BR_DQT_STR_CTN))) {
+        (valid_symbols[BR_DQT_STR_CTN] && (is_qot || (has_nwl && is_rec)) && scn_dqt_str_cnt(scanner, lexer, br_dqt))) {
         return true;
     }
 
     if ((valid_symbols[R_SQT_STR_CTN] && is_r && scn_sqt_str_cnt(scanner, lexer, R_SQT_STR_CTN)) ||
-        (valid_symbols[BR_SQT_STR_CTN] && is_br && scn_sqt_str_cnt(scanner, lexer, BR_SQT_STR_CTN))) {
+        (valid_symbols[BR_SQT_STR_CTN] && is_qot && scn_sqt_str_cnt(scanner, lexer, BR_SQT_STR_CTN))) {
         return true;
     }
 
@@ -1130,18 +1168,21 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
             MAY_UPD_IMP_COL();
             adv(scanner, lexer);
             mrk_end(scanner, lexer);
+            scanner->qot_opn = scn_qot_end(lexer, '"') ? 0 : '"';
             RET_SYM(R_DQT_STR_BGN)
         }
         if (valid_symbols[BR_DQT_STR_BGN] && is_br) {
             MAY_UPD_IMP_COL();
             adv(scanner, lexer);
             mrk_end(scanner, lexer);
+            scanner->qot_opn = scn_qot_end(lexer, '"') ? 0 : '"';
             RET_SYM(BR_DQT_STR_BGN)
         }
         if (valid_symbols[B_DQT_STR_BGN] && is_b) {
             MAY_UPD_IMP_COL();
             adv(scanner, lexer);
             mrk_end(scanner, lexer);
+            scanner->qot_opn = scn_qot_end(lexer, '"') ? 0 : '"';
             RET_SYM(B_DQT_STR_BGN)
         }
         if (valid_symbols[R_DQT_STR_END] && is_r) {
@@ -1149,7 +1190,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
             mrk_end(scanner, lexer);
             RET_SYM(R_DQT_STR_END)
         }
-        if (valid_symbols[BR_DQT_STR_END] && is_br) {
+        if (valid_symbols[BR_DQT_STR_END] && is_qot) {
             adv(scanner, lexer);
             mrk_end(scanner, lexer);
             RET_SYM(BR_DQT_STR_END)
@@ -1159,18 +1200,21 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
             MAY_UPD_IMP_COL();
             adv(scanner, lexer);
             mrk_end(scanner, lexer);
+            scanner->qot_opn = scn_qot_end(lexer, '\'') ? 0 : '\'';
             RET_SYM(R_SQT_STR_BGN)
         }
         if (valid_symbols[BR_SQT_STR_BGN] && is_br) {
             MAY_UPD_IMP_COL();
             adv(scanner, lexer);
             mrk_end(scanner, lexer);
+            scanner->qot_opn = scn_qot_end(lexer, '\'') ? 0 : '\'';
             RET_SYM(BR_SQT_STR_BGN)
         }
         if (valid_symbols[B_SQT_STR_BGN] && is_b) {
             MAY_UPD_IMP_COL();
             adv(scanner, lexer);
             mrk_end(scanner, lexer);
+            scanner->qot_opn = scn_qot_end(lexer, '\'') ? 0 : '\'';
             RET_SYM(B_SQT_STR_BGN)
         }
         if (valid_symbols[R_SQT_STR_END] && is_r) {
@@ -1184,7 +1228,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
                 RET_SYM(R_SQT_STR_END)
             }
         }
-        if (valid_symbols[BR_SQT_STR_END] && is_br) {
+        if (valid_symbols[BR_SQT_STR_END] && is_qot) {
             adv(scanner, lexer);
             if (lexer->lookahead == '\'') {
                 adv(scanner, lexer);
@@ -1338,9 +1382,9 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
         }
     } else if (lexer->lookahead == '\\') {
         bool is_r_dqt_esc_nwl = valid_symbols[R_DQT_ESC_NWL] && is_r;
-        bool is_br_dqt_esc_nwl = valid_symbols[BR_DQT_ESC_NWL] && is_br;
+        bool is_br_dqt_esc_nwl = valid_symbols[BR_DQT_ESC_NWL] && is_qot;
         bool is_r_dqt_esc_seq = valid_symbols[R_DQT_ESC_SEQ] && is_r;
-        bool is_br_dqt_esc_seq = valid_symbols[BR_DQT_ESC_SEQ] && is_br;
+        bool is_br_dqt_esc_seq = valid_symbols[BR_DQT_ESC_SEQ] && is_qot;
         if (is_r_dqt_esc_nwl || is_br_dqt_esc_nwl || is_r_dqt_esc_seq || is_br_dqt_esc_seq) {
             adv(scanner, lexer);
             if (is_nwl(lexer->lookahead)) {

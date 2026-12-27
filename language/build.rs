@@ -13,11 +13,14 @@ fn main() {
     // indent. The scanner includes schema.core.c, its default schema, from
     // beside it.
     //
-    // The scanner differs from that revision in four ways, and a later copy has
+    // The scanner differs from that revision in five ways, and a later copy has
     // to carry each of them over:
     // - In scn_blk_str_bgn and scan, a comment beside a block scalar is no part of its text.
     // - In scan, a key that starts with a dash ends a list in the column of its own key.
     //   scn_dash_key tells such a key from an item that lacks the blank behind its dash.
+    // - In scan, scn_dqt_str_cnt and scn_sqt_str_cnt, a string in quotes goes on in any column of a
+    //   later line, whatever that line starts with. scn_qot_end finds a string that has no end, and
+    //   that one stops at the column of its block, so the keys below it stay in the tree.
     // - Rows and columns are int32_t, so a file past line or column 32,767 reads whole. The stack
     //   of indents stays int16_t, and PUSH_IND refuses an indent that it cannot hold.
     // - serialize leaves out the blocks that its buffer has no room for, since tree-sitter aborts

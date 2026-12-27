@@ -123,14 +123,27 @@ mod tests {
         assert_eq!(tree.root_node().kind(), "stream");
     }
 
-    /// YAML allows the continuation line of a double-quoted scalar at any
-    /// indent, and an error node there uncolors the keys after the string.
+    /// YAML lets a string in quotes go on in any column below its first line,
+    /// and an error there takes the keys after the string out of the tree.
+    ///
+    /// The texts have each part of a string at the start of a line, and each
+    /// character that may stand behind its closing quote.
     #[test]
-    fn yaml_double_quoted_continuation_at_column_zero_parses() {
-        let mut p = Parser::new();
-        p.set_language(&yaml()).unwrap();
-        let tree = p.parse("a:\n  b: \"x\ny\"\n  c: 1\n", None).unwrap();
-        assert!(!tree.root_node().has_error());
+    fn yaml_string_in_quotes_goes_on_in_any_column() {
+        let texts = [
+            ("a:\n  b: \"x\ny\"\n  c: 1\n", 3),
+            ("a: 'x\ny'\nb: 1\nc: 2\n", 3),
+            ("a: \"x\n\"\nb: 1\n", 2),
+            ("- run: \"x\n\\x41\"\n  b: 1\n", 2),
+            ("a: \"x\n\\\ny\"\nb: 1\n", 2),
+            ("a: 'x\n''y\n'\nb: 1\n", 2),
+            ("a: \"x \\\" y\n\\\"\"\nb: 1\n", 2),
+            ("a: \"x\n---\"\nb: 'x\n.'\nc: 1\n", 3),
+            ("a: ['x\ny', 1]\nb: 2\n", 2),
+            ("a: [{'x\ny': 'x\ny'}, 'x\ny']\nb: 'x\ny' # n\n", 2),
+        ];
+        let read = texts.map(|(text, _)| yaml_keys(text));
+        assert_eq!(read, texts.map(|(_, keys)| (false, keys)));
     }
 
     fn yaml_tree(text: &str) -> Tree {
