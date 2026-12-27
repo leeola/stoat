@@ -354,7 +354,7 @@ const VIEW_ONLY: &str = "view only";
 
 /// ermine_night's `ui.text`, the StructQueryFilter board's `#dfe2e8`, which a
 /// hosted chip row's count of kept records draws in.
-const COUNT_INK: [u8; 3] = [0xdf, 0xe2, 0xe8];
+pub(crate) const COUNT_INK: [u8; 3] = [0xdf, 0xe2, 0xe8];
 
 /// ermine_night's `ui.table.query` background, the StructQueryFilter board's
 /// `#141619`, which fills a hosted query's box.
@@ -5686,7 +5686,7 @@ fn drill(h: &mut TestHarness) {
 
 /// The words that end the chip row of `h`'s focused pane in a cell terminal, the
 /// last row of the head over the pane's text.
-fn chip_row_end(h: &TestHarness) -> String {
+pub(crate) fn chip_row_end(h: &TestHarness) -> String {
     let row = pane_rows(h, focused_editor(h).head_rows).pop();
     let row = row.expect("a chip row");
     let (_, words) = row.rsplit_once("  ").expect("a gap before the words");

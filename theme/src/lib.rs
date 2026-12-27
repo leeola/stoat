@@ -1158,6 +1158,12 @@ pub mod scope {
     /// A Scope Chip and a Sink Chip end in no mark. A theme that leaves the
     /// scope unset draws the mark in its chip's foreground.
     pub const UI_TABLE_CHIP_CLOSE: &str = "ui.table.chip.close";
+    /// The scan bar that closes the chip row of a hosted query while its run
+    /// reads a large file, with the foreground for the part it has read and the
+    /// background for the whole file.
+    ///
+    /// A theme that leaves it unset draws the words of the row alone.
+    pub const UI_TABLE_SCAN: &str = "ui.table.scan";
     /// The rules that part a table view's row count from the rest of its chip
     /// strip, and the ring of each Capability Strip entry that its source
     /// cannot do, as their foreground.
@@ -2590,8 +2596,10 @@ mod tests {
     /// Text, as the chip's text and box, the rule, the gap, the chord, and the
     /// muted words, which take the board's gray under ermine.
     ///
-    /// The last two colors are the text and the ground of the box that holds a
-    /// note under the file's text, the JsonQueryGroup board's under ermine.
+    /// The two colors after those are the text and the ground of the box that
+    /// holds a note under the file's text, the JsonQueryGroup board's under
+    /// ermine. The last two are the part read and the whole of the scan bar,
+    /// the JsonQueryLarge board's under ermine.
     #[test]
     fn the_shipped_themes_color_the_data_strip() {
         let strip = |theme: &Theme| {
@@ -2604,6 +2612,8 @@ mod tests {
                 theme.get(scope::UI_TEXT_MUTED).fg,
                 theme.get(scope::UI_DATA_BOX).fg,
                 theme.get(scope::UI_DATA_BOX).bg,
+                theme.get(scope::UI_TABLE_SCAN).fg,
+                theme.get(scope::UI_TABLE_SCAN).bg,
             ]
         };
 
@@ -2612,9 +2622,11 @@ mod tests {
             [
                 [
                     0xa3a9b5, 0x22252b, 0x22252b, 0x3e434e, 0x6cc7d6, 0x838a98, 0xa3a9b5, 0x141619,
+                    0x7fb0ff, 0x262a32,
                 ],
                 [
                     0xfafafa, 0x333842, 0x333842, 0x636d83, 0x56b6c2, 0x636d83, 0xabb2bf, 0x333842,
+                    0x56b6c2, 0x333842,
                 ],
             ]
             .map(|colors| colors.map(|hex| Some(rgb(hex)))),

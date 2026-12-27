@@ -27,6 +27,7 @@ use stoat_state::{
     table::{
         self, DerivedFacts, HeadRows, Scope, TableBox, TableState,
         message::{HeadMessage, MessageLine, Run},
+        scan::Scan,
     },
     theme::{PanelRole, Theme, TypeRole, scope},
 };
@@ -35,7 +36,7 @@ use stoat_widgets::{
     bar::Bar,
     text_run::{self, TextRun},
 };
-use stoatty_protocol::command::panel::{CORNER_TOP_LEFT, CORNER_TOP_RIGHT};
+use stoatty_protocol::command::panel::{CORNER_BOTTOM_LEFT, CORNER_TOP_LEFT, CORNER_TOP_RIGHT};
 
 pub(crate) mod message;
 
@@ -127,8 +128,23 @@ const DISCARD: [(&str, &str); 2] = [
     (" discard", scope::UI_TEXT_MUTED),
 ];
 
-/// The board px between the pieces of a hosted head chip row's right side.
-const END_GAP_PX: u16 = 6;
+/// The words that close a hosted head's chip row while a scan is out, each in its
+/// scope's foreground, which give the key that stops the run.
+const CANCEL: [(&str, &str); 2] = [
+    ("Esc", scope::UI_DATA_STRIP_KEY),
+    ("cancel", scope::UI_TEXT_MUTED),
+];
+
+/// The board px of the scan bar on a hosted head's chip row, across and down,
+/// which the JsonQueryLarge board sets by `width: 180px; height: 6px`.
+const SCAN_BAR_PX: [u16; 2] = [180, 6];
+
+/// The corner radius of a scan bar in logical px, half its height, so that its
+/// ends are round.
+const SCAN_BAR_RADIUS: u8 = 3;
+
+/// The cells that a scan bar takes on a chip row in cells.
+const SCAN_BAR_CELLS: u16 = 10;
 
 /// The option that ends an `E-multi` refusal's message, in the scopes Kit's
 /// highlighter gives a field, an operator, and a keyword, as the
@@ -187,6 +203,7 @@ const TEXT_ROWS_MIN: u16 = 3;
 
 /// One piece of a hosted head chip row's right side, its runs drawn edge to
 /// edge, each in its scope's foreground.
+#[derive(Default)]
 struct Piece {
     runs: Vec<(Cow<'static, str>, &'static str)>,
     /// The scope whose background boxes the piece as a strip chip's does, or
@@ -195,6 +212,9 @@ struct Piece {
     /// The box reaches a strip chip's pad past the runs at each end, a cell in
     /// cells.
     chip: Option<&'static str>,
+    /// The percent that fills the scan bar which the piece draws in place of
+    /// runs, or `None` for a piece of runs.
+    bar: Option<u64>,
 }
 
 /// Paint the head of the query that `table` hosts over its file's text at the
@@ -213,8 +233,10 @@ struct Piece {
 /// off the box and the chip row. Every other terminal draws the query on a
 /// row per line and its chips on the row after them, with no px.
 ///
-/// The chip row's right side counts what the table's last run kept, by
-/// [`end_pieces`], and the chips stop short of it.
+/// The chip row's right side counts what the table's last run kept, or says how
+/// far a run that is out has read, by [`end_pieces`], and the chips stop short of
+/// it. Under a theme that sets no `ui.table.scan` the words say it alone, with no
+/// scan bar.
 ///
 /// A note under the query's lines reads why its last run was refused, by
 /// [`refusal_line`], or else what a `set` through an `at` or a `flatten` writes,
@@ -256,21 +278,25 @@ pub(crate) fn paint(
 ) -> Option<((u16, u16), HeadRows, Option<TextNote>)> {
     let metrics = table_view::pixel_metrics(frame, scene);
     let unparsed = table.parse_refusal().is_some();
+    let scans = table.scan().is_some();
     let own = table_view::query_lines(table, ctx.buffers);
     let message = table.head_message().filter(|message| {
-        let head = reserve(own, false, Some(message), metrics).1;
+        let head = reserve(own, false, Some(message), scans, metrics).1;
         table.refusal().is_some() || content.height.saturating_sub(head) >= TEXT_ROWS_MIN
     });
     let mut ghosts = ghost_lines(table, ctx.buffers);
     while let [_, .., last] = ghosts.as_slice()
-        && reserve(last.number, false, message.as_ref(), metrics).1 >= content.height
+        && reserve(last.number, false, message.as_ref(), scans, metrics).1 >= content.height
     {
         ghosts.pop();
     }
     let lines = ghosts.last().map_or(own, |ghost| ghost.number);
-    let pieces = end_pieces(table, writable(table, ctx.buffers));
+    let mut pieces = end_pieces(table, writable(table, ctx.buffers));
+    if frame.theme.try_get(scope::UI_TABLE_SCAN).is_none() {
+        pieces.retain(|piece| piece.bar.is_none());
+    }
     let boxed = boxed_note(table).filter(|note| {
-        let head = reserve(lines, false, message.as_ref(), metrics).1;
+        let head = reserve(lines, false, message.as_ref(), scans, metrics).1;
         let (note_area, _) = editor::split_minimap_strip(content, frame.minimap_enabled);
         let foot = note.rows(note_area, metrics, frame.theme);
         let text = content.height.saturating_sub(head).saturating_sub(foot);
@@ -280,7 +306,7 @@ pub(crate) fn paint(
         Some(_) => None,
         None => refusal_line(table).or_else(|| preview_line(table)),
     };
-    let reserve = reserve(lines, note.is_some(), message.as_ref(), metrics);
+    let reserve = reserve(lines, note.is_some(), message.as_ref(), scans, metrics);
     if reserve.1 >= content.height {
         return None;
     }
@@ -362,7 +388,7 @@ pub(crate) fn paint(
 
     let reach = pane::island_reach(content, frame, m);
     let message_px = message.as_ref().map_or(0, HeadMessage::px);
-    let look = TableBox::hosted(m, content, reach, lines, note.is_some(), message_px);
+    let look = TableBox::hosted(m, content, reach, lines, note.is_some(), message_px, scans);
     paint_ground(&look, reach, focused, frame, buf, scene);
     if let Some((line, top)) = note.as_ref().zip(look.note_line()) {
         message::line_px(line, &look, top, focused, frame, buf, scene);
@@ -382,7 +408,8 @@ pub(crate) fn paint(
 
 /// The logical px and the cell rows that a head over `lines` query lines keeps
 /// at the top of its pane, with a row for the note under them where it is
-/// `noted`, and the room of `message` under the chip row.
+/// `noted`, the room of `message` under the chip row, and the taller chip row of
+/// a head that `scans`.
 ///
 /// Without `metrics` the head takes a cell row for each line, one for the note,
 /// one for the chips, and one for each line of the message, and no px.
@@ -390,11 +417,13 @@ fn reserve(
     lines: u32,
     noted: bool,
     message: Option<&HeadMessage>,
+    scans: bool,
     metrics: Option<RowMetrics>,
 ) -> (u16, u16) {
     if metrics.is_some() {
         let message = message.map_or(0, HeadMessage::px);
-        return head_reserve(table::head_height(lines, noted, message), metrics);
+        let px = table::head_height(lines, noted, message, scans);
+        return head_reserve(px, metrics);
     }
     let rows = u16::try_from(lines.clamp(1, table::QUERY_ROWS_MAX)).unwrap_or(1);
     (
@@ -432,10 +461,11 @@ fn ghost_lines(table: &TableState, buffers: &BufferRegistry) -> Vec<GhostLine> {
 /// diagnostics, refusal with its fix, the block under its chip row, the target that
 /// its `into` cannot write, whether its last run ended in an error, and the facts of
 /// its last run, with whether that run's records share lines and whether the file is
-/// [`writable`]. It reads the query editor's text, highlights, scroll, and
-/// selections, and whether the terminal draws the query's cursor. The pane's
-/// [`message::Foot`] reads the lines that count the skipped records. None of those
-/// moves the pane's own editor, so a caret move in the query or a run that lands
+/// [`writable`]. It reads the [`TableState::scan`] of a run that is out, which moves
+/// alone while the run keeps no record. It reads the query editor's text, highlights,
+/// scroll, and selections, and whether the terminal draws the query's cursor. The
+/// pane's [`message::Foot`] reads the lines that count the skipped records. None of
+/// those moves the pane's own editor, so a caret move in the query or a run that lands
 /// would otherwise replay a stale head.
 ///
 /// The corner label of a drilled table stands for the drill's keyword too, which
@@ -458,6 +488,7 @@ pub(crate) fn head_key(
     table.corner_label().hash(&mut hasher);
     table.ghosts().hash(&mut hasher);
     table.query_facts().hash(&mut hasher);
+    table.scan().hash(&mut hasher);
     table.flat.hash(&mut hasher);
     table.diagnostics.version().hash(&mut hasher);
     // The diagnostics' version moves only when a refusal lands on the text its
@@ -513,6 +544,10 @@ pub(crate) fn writable(table: &TableState, buffers: &BufferRegistry) -> bool {
 /// The pieces that close the chip row of `table`'s hosted head on the right for
 /// its last run, left to right, or none before a run ends.
 ///
+/// A run that is out and reports its [`TableState::scan`] closes the row by
+/// [`scan_pieces`] in place of all of these, since they count what the run before
+/// it kept.
+///
 /// A run whose rows are records of the file counts them in `ui.text`, out of
 /// the file's records in `ui.text.muted`, then a rule in `ui.data.strip.gap`
 /// and the muted [`VIEW_ONLY`], or [`SHARED`] for a run whose records share
@@ -566,6 +601,9 @@ pub(crate) fn writable(table: &TableState, buffers: &BufferRegistry) -> bool {
 /// `writable`. An `into` whose target needs a mode keeps the key, which says there
 /// what the target needs.
 fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
+    if let Some(scan) = table.scan() {
+        return scan_pieces(scan, table.scan_noun());
+    }
     let Some(facts) = table.query_facts() else {
         return Vec::new();
     };
@@ -574,14 +612,14 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
             .iter()
             .map(|&(text, scope)| (Cow::Borrowed(text), scope))
             .collect(),
-        chip: None,
+        ..Piece::default()
     };
     let count = |number: usize, after: String| Piece {
         runs: vec![
             (cell_text::grouped(number).into(), scope::UI_TEXT),
             (after.into(), scope::UI_TEXT_MUTED),
         ],
-        chip: None,
+        ..Piece::default()
     };
     let rule = runs(&[(RULE, scope::UI_DATA_STRIP_GAP)]);
     let records = |number: usize| match number {
@@ -603,6 +641,7 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
         let chip = Piece {
             runs: vec![(PREVIEW.into(), scope::UI_TABLE_CHIP_SET)],
             chip: Some(scope::UI_TABLE_CHIP_SET),
+            ..Piece::default()
         };
         let mut pieces = vec![chip];
         if facts.scope.is_none() {
@@ -624,6 +663,7 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
         let chip = Piece {
             runs: vec![(DERIVED.into(), scope::UI_TABLE_CHIP_STEP)],
             chip: Some(scope::UI_TABLE_CHIP_STEP),
+            ..Piece::default()
         };
         let words = derived_words(facts.shown, derived);
         return vec![count(facts.shown, words), rule, chip];
@@ -649,7 +689,7 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
         let rows = format!("{} \u{b7} table view", table::counted(facts.shown, "row"));
         return vec![Piece {
             runs: vec![(rows.into(), scope::UI_TEXT_MUTED)],
-            chip: None,
+            ..Piece::default()
         }];
     }
     if let (Some(Scope::At), Some(parents)) = (facts.scope, facts.parents) {
@@ -689,6 +729,33 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
             runs(&[(VIEW_ONLY, scope::UI_TEXT_MUTED)]),
         ],
     }
+}
+
+/// The pieces that close a hosted head's chip row over a run that is out and has
+/// come as far as `scan`, left to right, as the JsonQueryLarge board sets them.
+///
+/// The muted word `scanning` opens them. The scan bar, [`Scan::sizes`] in
+/// `ui.text`, and the muted [`Scan::words`], which count each record as a `noun`,
+/// follow it, and the runs of [`CANCEL`] close the row, each a piece of its own.
+fn scan_pieces(scan: &Scan, noun: &str) -> Vec<Piece> {
+    let word = |text: Cow<'static, str>, scope| Piece {
+        runs: vec![(text, scope)],
+        ..Piece::default()
+    };
+    let bar = Piece {
+        bar: Some(scan.percent()),
+        ..Piece::default()
+    };
+    let [key, act] = CANCEL.map(|(text, scope)| word(text.into(), scope));
+
+    vec![
+        word("scanning".into(), scope::UI_TEXT_MUTED),
+        bar,
+        word(scan.sizes().into(), scope::UI_TEXT),
+        word(scan.words(noun).into(), scope::UI_TEXT_MUTED),
+        key,
+        act,
+    ]
 }
 
 /// The words that follow the count of the `shown` rows of a run with `facts`,
@@ -890,7 +957,9 @@ fn write_note(line: &MessageLine, row: Rect, theme: &Theme, buf: &mut Buffer) {
 ///
 /// A piece that would start in the row's first cell leaves off, with every
 /// piece left of it. A chip piece fills its cells in its chip scope's
-/// background, a cell past its runs at each end.
+/// background, a cell past its runs at each end. A scan bar fills
+/// [`SCAN_BAR_CELLS`] in `ui.table.scan`'s background, and the share read of them
+/// in its foreground.
 fn write_head_end(pieces: &[Piece], row: Rect, theme: &Theme, buf: &mut Buffer) -> u16 {
     let width = |text: &str| u16::try_from(text.chars().count()).unwrap_or(u16::MAX);
     let floor = row.x.saturating_add(1);
@@ -899,13 +968,22 @@ fn write_head_end(pieces: &[Piece], row: Rect, theme: &Theme, buf: &mut Buffer) 
     for piece in pieces.iter().rev() {
         let inset = u16::from(piece.chip.is_some());
         let text: u16 = piece.runs.iter().map(|(text, _)| width(text)).sum();
-        let cells = text.saturating_add(2 * inset);
+        let cells = match piece.bar {
+            Some(_) => SCAN_BAR_CELLS,
+            None => text.saturating_add(2 * inset),
+        };
         let Some(at) = end.checked_sub(cells).filter(|&at| at >= floor) else {
             break;
         };
 
         if let Some(chip) = piece.chip {
             table_view::fill(buf, at..at + cells, row.y, theme.get(chip).bg);
+        }
+        if let Some(percent) = piece.bar {
+            let style = theme.get(scope::UI_TABLE_SCAN);
+            let read = share_of(cells, percent);
+            table_view::fill(buf, at..at + cells, row.y, style.bg);
+            table_view::fill(buf, at..at + read, row.y, style.fg);
         }
         let mut x = at + inset;
         for (text, scope) in &piece.runs {
@@ -916,6 +994,12 @@ fn write_head_end(pieces: &[Piece], row: Rect, theme: &Theme, buf: &mut Buffer) 
         end = at.saturating_sub(1);
     }
     start
+}
+
+/// `percent` of `whole`, rounded.
+fn share_of(whole: u16, percent: u64) -> u16 {
+    let share = (u64::from(whole) * percent + 50) / 100;
+    u16::try_from(share).unwrap_or(whole)
 }
 
 /// Fill the query box of the head that `look` lays out in `ui.table.query`'s
@@ -1013,14 +1097,16 @@ fn island_span(m: &RowMetrics, area: Rect, reach: [i32; 4]) -> (i16, u16) {
 /// left from 10 px inside the row's right end, and answer the px the leftmost
 /// of them starts at, the row's right pad when none draws.
 ///
-/// The pieces draw at the Caption size, 6 px apart, so the last ends where the
-/// query's corner label does. Each color fades toward the editor surface as
-/// the colors of a pane that is `focused` or not do, and a scope with no RGB
-/// foreground draws in the theme's text color. A piece that would start left
-/// of the row's 10 px pad leaves off, with every piece left of it.
+/// The pieces draw at the Caption size, [`TableBox::strip_gap_px`] apart, so the
+/// last ends where the query's corner label does. Each color fades toward the
+/// editor surface as the colors of a pane that is `focused` or not do, and a
+/// scope with no RGB foreground draws in the theme's text color. A piece that
+/// would start left of the row's 10 px pad leaves off, with every piece left of
+/// it.
 ///
 /// A chip piece stands in a strip chip's box in its chip scope's background,
-/// which reaches a strip chip's pad past its runs at each end.
+/// which reaches a strip chip's pad past its runs at each end. A scan bar draws
+/// by [`scan_bars`].
 fn paint_head_end(
     pieces: &[Piece],
     look: &TableBox,
@@ -1054,7 +1140,10 @@ fn paint_head_end(
     for piece in pieces.iter().rev() {
         let inset = piece.chip.map_or(0, |_| chip_pad);
         let text: u16 = piece.runs.iter().map(|(text, _)| advance(text)).sum();
-        let sixteenths = text.saturating_add(2 * inset);
+        let sixteenths = match piece.bar {
+            Some(_) => m.cols(SCAN_BAR_PX[0]),
+            None => text.saturating_add(2 * inset),
+        };
         let Some(at) = end.checked_sub(sixteenths).filter(|&at| at >= floor) else {
             break;
         };
@@ -1065,6 +1154,15 @@ fn paint_head_end(
         if let Some(rgb) = ground {
             let chip_box = table_view::chip_box(look, &placed, at..at + sixteenths, faded(rgb));
             pixel_rows::bar(&mut placer, m, area, &chip_box, buf, scene);
+        }
+        if let Some(percent) = piece.bar {
+            for bar in scan_bars(look, at, percent, theme) {
+                let bar = PixelBar {
+                    color: faded(bar.color),
+                    ..bar
+                };
+                pixel_rows::bar(&mut placer, m, area, &bar, buf, scene);
+            }
         }
         let anchor = placer.line(m, area, placed.line, scene);
         let mut col = at + inset;
@@ -1086,10 +1184,49 @@ fn paint_head_end(
             col = col.saturating_add(advance(text));
         }
         start = Some(at);
-        end = at.saturating_sub(m.cols(END_GAP_PX));
+        end = at.saturating_sub(m.cols(look.strip_gap_px()));
     }
     placer.end(scene);
     start.map_or(right, |at| u32::from(at) * u32::from(m.cell[0]) / 16)
+}
+
+/// The bars that draw a scan bar on the chip row that `look` lays out, `percent` of it
+/// filled, with its left end `x` sixteenths from the area's left.
+///
+/// The first is the whole bar in `ui.table.scan`'s background, in the middle of the row,
+/// and the second the share read in its foreground, over the left end of the first. The
+/// share ends square where it stops, since the JsonQueryLarge board clips it to the whole.
+/// A color with no RGB value and a share of no width draw none.
+fn scan_bars(
+    look: &TableBox,
+    x: u16,
+    percent: u64,
+    theme: &Theme,
+) -> impl Iterator<Item = PixelBar> {
+    let m = &look.metrics;
+    let [width, height] = SCAN_BAR_PX;
+    let bar = |width, color, corners| {
+        let color = paint::style_rgb(color).filter(|_| width > 0)?;
+        Some(PixelBar {
+            x: i16::try_from(x).unwrap_or(i16::MAX),
+            y: look.strip_top() + m.px(look.strip_px().saturating_sub(height) / 2),
+            width,
+            height: m.rows16(height),
+            color,
+            radius: SCAN_BAR_RADIUS,
+            corners,
+        })
+    };
+
+    let whole = m.cols(width);
+    let read = share_of(whole, percent);
+    let style = theme.get(scope::UI_TABLE_SCAN);
+    [
+        bar(whole, style.bg, 0),
+        bar(read, style.fg, CORNER_TOP_LEFT | CORNER_BOTTOM_LEFT),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// Draw the edge that marks the chip row of a query that does not parse, down the left
@@ -1140,8 +1277,50 @@ pub(crate) fn fader_by(theme: &Theme, fade: f32) -> impl Fn([u8; 3]) -> [u8; 3] 
 
 #[cfg(test)]
 mod tests {
-    use super::{derived_words, provenance_runs};
-    use stoat_state::table::DerivedFacts;
+    use super::{derived_words, provenance_runs, scan_bars};
+    use ratatui::layout::Rect;
+    use stoat_state::{
+        picker::RowMetrics,
+        table::{DerivedFacts, TableBox},
+        theme::Theme,
+    };
+
+    /// The bars of a scan bar are its whole and, once some of the file is read, the share
+    /// read. A theme that sets one of the two colors draws the bar of that color alone.
+    #[test]
+    fn a_scan_bar_is_its_whole_and_the_share_read() {
+        let metrics = RowMetrics {
+            cell: [9, 18],
+            scale: 1.0,
+        };
+        let area = Rect::new(0, 0, 80, 20);
+        let look = TableBox::hosted(metrics, area, [0; 4], 1, false, 0, true);
+        let widths = |colors: &str, percent| -> Vec<u16> {
+            let (config, _) = stoat_config::parse(&format!("theme t {{ {colors} }}"));
+            let theme = Theme::from_config(&config.expect("theme parses"), "t");
+            scan_bars(&look, 16, percent, &theme.expect("theme loads"))
+                .map(|bar| bar.width)
+                .collect()
+        };
+        let both = "ui.table.scan = { fg: \"#7fb0ff\", bg: \"#262a32\" };";
+
+        assert_eq!(
+            [
+                widths(both, 0),
+                widths(both, 1),
+                widths(both, 99),
+                widths("ui.table.scan.fg = \"#7fb0ff\";", 50),
+                widths("ui.table.scan.bg = \"#262a32\";", 50),
+            ],
+            [
+                vec![320],
+                vec![320, 3],
+                vec![320, 317],
+                vec![160],
+                vec![320]
+            ],
+        );
+    }
 
     /// The note over a mutation gives the reason of the step it follows, and
     /// sends the reader to the records behind a row but for a `join`'s. A step

@@ -234,7 +234,10 @@ pub(crate) const CLAUSE_ACCENT_PX: u16 = 2;
 /// keeps after its number.
 const GUTTER_GAP_CELLS: u16 = 2;
 
-/// The board px between two pieces of a pixel chip strip.
+/// The board px between two pieces of a pixel table view's chip strip.
+///
+/// See also:
+/// - [`TableBox::strip_gap_px`] for a strip that may be a hosted head's chip row.
 const STRIP_GAP_PX: u16 = 6;
 
 /// The board px the `sort` word of a pixel chip strip stands further off the
@@ -2693,7 +2696,8 @@ fn paint_query_corner(
 /// They start 10 px in, with no word before them, and each close mark stands
 /// 6 px past its label in `ui.text.muted`'s foreground. Its chips and their
 /// count end 6 px short of the px that `fit` gives, where the row's right side
-/// starts.
+/// starts. The pieces of a head that scans stand 10 px apart and end 10 px short
+/// of it, as the JsonQueryLarge board sets them.
 ///
 /// Each close mark goes into `hits` with [`STRIP_CLOSE_SLACK_PX`] at each
 /// side, and the view switch's halves by their boxes.
@@ -2718,7 +2722,7 @@ fn paint_strip_px(
         (u32::from(advance) * u32::from(m.cell[0])).div_ceil(16)
     };
     let fg = |style: Style| scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
-    let (pad, gap) = (m.px(STRIP_CHIP_PAD_PX), m.px(STRIP_GAP_PX));
+    let (pad, gap) = (m.px(STRIP_CHIP_PAD_PX), m.px(look.strip_gap_px()));
 
     let text_style = theme.get(scope::UI_TEXT);
     let muted = fg(theme.get(scope::UI_TEXT_MUTED));
@@ -2890,8 +2894,9 @@ fn paint_view_px(
 }
 
 /// The physical px from the top of `look`'s chip strip to its chips' boxes,
-/// which centers a box in the strip's band, 4 px down in a table view's 24 px
-/// and 5 px down in a hosted head's 26 px.
+/// which centers a box in the strip's band, 4 px down in a table view's 24 px,
+/// 5 px down in a hosted head's 26 px, and 7 px down in the 30 px of one that
+/// scans.
 fn chip_drop(look: &TableBox) -> u32 {
     let band = look.strip_px().saturating_sub(STRIP_CHIP_PX);
     look.metrics.px(band / 2)

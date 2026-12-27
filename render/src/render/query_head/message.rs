@@ -403,7 +403,8 @@ mod tests {
                 pitch,
                 lines: Vec::new(),
             };
-            let look = TableBox::hosted(metrics, Rect::new(0, 0, 80, 20), [0; 4], 1, false, 0);
+            let look =
+                TableBox::hosted(metrics, Rect::new(0, 0, 80, 20), [0; 4], 1, false, 0, false);
             [0, 1, 2].map(|index| line_top(&message, &look, index))
         };
 

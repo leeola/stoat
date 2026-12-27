@@ -157,6 +157,10 @@ const STRIP_PX: u16 = 24;
 /// StructQueryFilter board sets by `height: 26px`.
 const HOSTED_STRIP_PX: u16 = 26;
 
+/// The px of the chip row of a hosted query while a scan is out, which the
+/// JsonQueryLarge board sets by `height: 30px`.
+const HOSTED_SCAN_STRIP_PX: u16 = 30;
+
 /// The px between a hosted query's head and the text under it, which the
 /// StructQueryFilter board sets by the text's `padding-top: 4px`.
 const HOSTED_TEXT_PAD_PX: u16 = 4;
@@ -460,6 +464,13 @@ pub struct TableBox {
     /// a gutter, a corner label, and a chip row of its own sizes, so each
     /// measure that differs from the TableRaw board's answers by this.
     pub hosted: bool,
+    /// Whether the chip row of a hosted head closes with the
+    /// [`TableState::scan`] of the run that is out.
+    ///
+    /// The JsonQueryLarge board draws that row taller, and its pieces further
+    /// apart, than the StructQueryFilter board draws the row that closes with
+    /// counts.
+    pub scans: bool,
 }
 
 /// A row of a pixel table's scratch grid and where it draws in its
@@ -555,6 +566,7 @@ impl TableBox {
             },
             note: 0,
             hosted: false,
+            scans: false,
         };
 
         look.body_rows = look.fitted_rows();
@@ -577,7 +589,8 @@ impl TableBox {
     /// that is `noted` keeps a row under the lines, which says why the query was
     /// refused, or what a `set` through an `at` or a `flatten` writes. It keeps
     /// `message` board px between its chip row and the text for the block of
-    /// [`TableState::head_message`], 0 without one.
+    /// [`TableState::head_message`], 0 without one. The chip row of a head that
+    /// `scans` is taller, by [`Self::strip_px`].
     pub fn hosted(
         metrics: RowMetrics,
         area: Rect,
@@ -585,6 +598,7 @@ impl TableBox {
         query_lines: u32,
         noted: bool,
         message: u16,
+        scans: bool,
     ) -> TableBox {
         let lines = query_lines.clamp(1, QUERY_ROWS_MAX);
         let left = u32::try_from(-i64::from(reach[3])).unwrap_or(0);
@@ -598,7 +612,7 @@ impl TableBox {
                 left,
                 0,
                 width,
-                metrics.px(head_height(lines, noted, message)),
+                metrics.px(head_height(lines, noted, message, scans)),
             ],
             query_lines: u16::try_from(lines).unwrap_or(1),
             body_rows: 0,
@@ -608,6 +622,7 @@ impl TableBox {
                 false => 0,
             },
             hosted: true,
+            scans,
         }
     }
 
@@ -686,12 +701,21 @@ impl TableBox {
         self.strip_top() + self.metrics.px(self.strip_px()) + self.metrics.px(RULE_PX)
     }
 
-    /// The board px of the chip strip's band, 24 in a table view and 26 in a
-    /// hosted head.
+    /// The board px of the chip strip's band, 24 in a table view, 26 in a hosted
+    /// head, and 30 in one that scans.
     pub fn strip_px(&self) -> u16 {
         match self.hosted {
-            true => HOSTED_STRIP_PX,
+            true => hosted_strip_px(self.scans),
             false => STRIP_PX,
+        }
+    }
+
+    /// The board px between two pieces of the chip strip, 10 in a hosted head
+    /// that scans and 6 in every other box.
+    pub fn strip_gap_px(&self) -> u16 {
+        match self.scans {
+            true => 10,
+            false => 6,
         }
     }
 
@@ -2864,6 +2888,17 @@ impl TableState {
     /// - [`Stoat::scan_limits`] for the size of a source whose run reports.
     pub fn scan(&self) -> Option<&Scan> {
         self.scan.as_ref()
+    }
+
+    /// The word for one of the records that [`Self::scan`] counts, for
+    /// [`Scan::words`].
+    ///
+    /// The records of an NDJSON file stand one to a line, so they count as lines.
+    pub fn scan_noun(&self) -> &'static str {
+        match self.source.format() {
+            Some(SourceFormat::Ndjson) => "line",
+            _ => "record",
+        }
     }
 
     /// Whether the text that the query is hosted over shows the records that the last
@@ -6755,26 +6790,36 @@ pub fn flattened_over(ws: &Workspace, editor: EditorId) -> Option<TableId> {
 
 /// The board px of a hosted query's head over a file's text, for a query of
 /// `lines` lines with a `noted` row under them or not, and a block of `message`
-/// board px under its chip row, 0 without one.
+/// board px under its chip row, 0 without one. The chip row of a head that
+/// `scans` closes with the scan of the run that is out.
 ///
 /// The head stacks the query's lines between a 4 px pad over and under them,
 /// a 1 px rule, the 26 px chip row, a 1 px rule, and the 4 px pad over the
 /// text, as the StructQueryFilter board sets them. That is 18N + 40 px for N
-/// lines, where N counts from one to eight as the head shows them. The 28 px
-/// note row stands inside the pads under the lines, as the StructQueryMutate
-/// board sets it. It says why the query was refused, or what a `set` through an
-/// `at` or a `flatten` writes. The block of [`TableState::head_message`] stands
+/// lines, where N counts from one to eight as the head shows them. A chip row
+/// that scans takes 30 px, as the JsonQueryLarge board sets it. The 28 px note
+/// row stands inside the pads under the lines, as the StructQueryMutate board
+/// sets it. It says why the query was refused, or what a `set` through an `at`
+/// or a `flatten` writes. The block of [`TableState::head_message`] stands
 /// between the chip row's rule and the pad over the text, as the JsonQueryErrors
 /// board sets it.
-pub fn head_height(lines: u32, noted: bool, message: u16) -> u16 {
+pub fn head_height(lines: u32, noted: bool, message: u16, scans: bool) -> u16 {
     let lines = u16::try_from(lines.clamp(1, QUERY_ROWS_MAX)).unwrap_or(1);
     let note = match noted {
         true => NOTE_PX,
         false => 0,
     };
     let query = 2 * QUERY_PAD_PX + lines * ROW_PX + note;
-    let chips = RULE_PX + HOSTED_STRIP_PX + RULE_PX;
+    let chips = RULE_PX + hosted_strip_px(scans) + RULE_PX;
     query + chips + message + HOSTED_TEXT_PAD_PX
+}
+
+/// The board px of the chip row of a hosted query, whether it `scans` or not.
+fn hosted_strip_px(scans: bool) -> u16 {
+    match scans {
+        true => HOSTED_SCAN_STRIP_PX,
+        false => HOSTED_STRIP_PX,
+    }
 }
 
 /// The parked table of a JSON, NDJSON, RON, or YAML file that waits behind
@@ -11324,7 +11369,8 @@ mod tests {
     #[test]
     fn a_hosted_head_stacks_its_lines_over_a_taller_chip_row() {
         let head = |reach, lines| {
-            let look = TableBox::hosted(M1, Rect::new(1, 2, 80, 20), reach, lines, false, 0);
+            let area = Rect::new(1, 2, 80, 20);
+            let look = TableBox::hosted(M1, area, reach, lines, false, 0, false);
             let strip = (look.strip_top(), look.strip_px());
             (
                 look.frame,
@@ -11349,7 +11395,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            [0, 1, 3, 8, 9].map(|lines| head_height(lines, false, 0)),
+            [0, 1, 3, 8, 9].map(|lines| head_height(lines, false, 0, false)),
             [58, 58, 94, 184, 184],
         );
     }
@@ -11360,8 +11406,9 @@ mod tests {
     #[test]
     fn a_noted_head_keeps_a_row_under_its_lines() {
         let head = |lines, noted| {
-            let look = TableBox::hosted(M1, Rect::new(1, 2, 80, 20), [1; 4], lines, noted, 0);
-            let height = head_height(lines, noted, 0);
+            let area = Rect::new(1, 2, 80, 20);
+            let look = TableBox::hosted(M1, area, [1; 4], lines, noted, 0, false);
+            let height = head_height(lines, noted, 0, false);
             (look.frame[3], height, look.strip_top(), look.note_line())
         };
 
@@ -11382,7 +11429,7 @@ mod tests {
     fn a_head_keeps_its_message_under_the_chip_row() {
         let head = |metrics, noted, message| {
             let area = Rect::new(1, 2, 80, 20);
-            let look = TableBox::hosted(metrics, area, [1; 4], 1, noted, message);
+            let look = TableBox::hosted(metrics, area, [1; 4], 1, noted, message, false);
             (look.frame[3], look.strip_top(), look.message_top())
         };
 
@@ -11397,6 +11444,33 @@ mod tests {
         );
     }
 
+    /// The chip row of a head that scans is 4 px taller, with its pieces 10 px
+    /// apart, and all under the row stands as much lower. A table view's strip
+    /// keeps its own height and gap.
+    #[test]
+    fn a_head_that_scans_has_a_30_px_chip_row() {
+        let area = Rect::new(1, 2, 80, 20);
+        let head = |message, scans| {
+            let look = TableBox::hosted(M1, area, [1; 4], 1, false, message, scans);
+            (
+                (look.frame[3], head_height(1, false, message, scans)),
+                (look.strip_px(), look.strip_gap_px()),
+                look.header_top(),
+            )
+        };
+        let view = TableBox::of(M1, area, [1; 4], 1, false);
+
+        assert_eq!(
+            [head(0, true), head(0, false), head(32, true)],
+            [
+                ((62, 62), (30, 10), 58),
+                ((58, 58), (26, 6), 54),
+                ((94, 94), (30, 10), 58),
+            ],
+        );
+        assert_eq!((view.strip_px(), view.strip_gap_px()), (24, 6));
+    }
+
     /// A row of a hosted head belongs to the query's lines or to the chip row
     /// where its middle stands on them, so the note's row, the rules, the block of a
     /// message, and the pad over the text belong to neither.
@@ -11404,7 +11478,7 @@ mod tests {
     fn a_hosted_head_reads_its_rows_by_their_middles() {
         let rows = |lines, noted, message| {
             let area = Rect::new(1, 2, 80, 20);
-            TableBox::hosted(M1, area, [1; 4], lines, noted, message).head_rows()
+            TableBox::hosted(M1, area, [1; 4], lines, noted, message, false).head_rows()
         };
         let place = |query, chips| HeadRows { query, chips };
 
@@ -11440,7 +11514,8 @@ mod tests {
         };
         let cell = |x, y| cells.head_hit(&cell_rows, x, y);
         let mut px = unloaded("sales.csv", SourceFormat::Csv);
-        let look = TableBox::hosted(M1, Rect::new(1, 2, 80, 20), [1; 4], 1, false, 0);
+        let area = Rect::new(1, 2, 80, 20);
+        let look = TableBox::hosted(M1, area, [1; 4], 1, false, 0, false);
         px.pixel_box = Some(look);
         px.strip_hits = vec![(StripHit::CloseChip(0), 100, 117)];
         let px_rows = look.head_rows();

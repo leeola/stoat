@@ -5,7 +5,7 @@
 //! Such a run reports its scan at a steady beat, behind the rows that it has kept up to
 //! there.
 
-use crate::table::STREAM_BYTES;
+use crate::{cell_text, table::STREAM_BYTES};
 use std::time::Duration;
 use stoat_kit::{run::Progress, source::Relation};
 
@@ -90,6 +90,59 @@ impl Scan {
         let percent = (self.progress.bytes * 100 + self.total / 2).checked_div(self.total);
         percent.unwrap_or(0).min(99)
     }
+
+    /// The size read out of the size of the text, such as `1.1 / 2.4 GB`.
+    ///
+    /// Both read in the unit of the whole, so that the first grows toward the second.
+    pub fn sizes(&self) -> String {
+        let total = decimal_size(self.total);
+        let read = self.progress.bytes;
+        match unit_of(self.total) {
+            Some((unit, _)) => format!("{:.1} / {total}", read as f64 / unit),
+            None => format!("{read} / {total}"),
+        }
+    }
+
+    /// The share read, the records read, the rows kept and the time left, such as
+    /// `46% · 8.9 M lines · 3,140 matches · ~9 s left`.
+    ///
+    /// `noun` is the word for one record, such as `line`. The words have no time left until
+    /// the first bytes are read, since that goes by the rate of the run so far.
+    pub fn words(&self, noun: &str) -> String {
+        let records = match self.progress.records {
+            1 => format!("1 {noun}"),
+            records => format!("{} {noun}s", short_count(records)),
+        };
+        let matches = match self.progress.matched {
+            1 => "1 match".to_string(),
+            matched => format!("{} matches", short_count(matched)),
+        };
+
+        let share = format!("{}%", self.percent());
+        [Some(share), Some(records), Some(matches), self.time_left()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" \u{b7} ")
+    }
+
+    /// The time that the rest of the text takes at the rate of the run so far, such as
+    /// `~9 s left`, or `None` while no byte is read.
+    ///
+    /// From two minutes on it reads in whole minutes.
+    fn time_left(&self) -> Option<String> {
+        let read = self.progress.bytes;
+        if read == 0 {
+            return None;
+        }
+
+        let rest = self.total.saturating_sub(read);
+        let seconds = (self.elapsed.as_secs_f64() * rest as f64 / read as f64).round() as u64;
+        Some(match seconds {
+            0..120 => format!("~{seconds} s left"),
+            _ => format!("~{} min left", (seconds + 30) / 60),
+        })
+    }
 }
 
 /// When a run over a sizable source reports its scan.
@@ -149,14 +202,31 @@ impl ScanReport {
 ///
 /// Fewer than 1000 bytes read as a whole number, such as `999 B`.
 pub fn decimal_size(bytes: u64) -> String {
+    match unit_of(bytes) {
+        Some((unit, word)) => format!("{:.1} {word}", bytes as f64 / unit),
+        None => format!("{bytes} B"),
+    }
+}
+
+/// The bytes and the word of the unit that `bytes` read in, or `None` for fewer than 1000
+/// bytes, which read as a whole number.
+fn unit_of(bytes: u64) -> Option<(f64, &'static str)> {
     // A size that one decimal place would round up to 1000 reads in the next unit.
-    let (unit, word) = match bytes {
-        0..1_000 => return format!("{bytes} B"),
-        1_000..999_950 => (1e3, "KB"),
-        999_950..999_950_000 => (1e6, "MB"),
-        _ => (1e9, "GB"),
-    };
-    format!("{:.1} {word}", bytes as f64 / unit)
+    match bytes {
+        0..1_000 => None,
+        1_000..999_950 => Some((1e3, "KB")),
+        999_950..999_950_000 => Some((1e6, "MB")),
+        _ => Some((1e9, "GB")),
+    }
+}
+
+/// `count` with its thousands grouped by commas, such as `3,140`, or in millions to one
+/// decimal place from a million on, such as `8.9 M`.
+fn short_count(count: u64) -> String {
+    match usize::try_from(count) {
+        Ok(count) if count < 1_000_000 => cell_text::grouped(count),
+        _ => format!("{:.1} M", count as f64 / 1e6),
+    }
 }
 
 #[cfg(test)]
@@ -261,6 +331,86 @@ mod tests {
                 percent(0, 0),
             ],
             [0, 1, 46, 99, 0],
+        );
+    }
+
+    #[test]
+    fn a_scan_reads_its_share_and_the_time_left() {
+        let words = |bytes, records, matched, ms| {
+            let scan = Scan {
+                progress: Progress {
+                    records,
+                    bytes,
+                    matched,
+                },
+                total: 2_400_000_000,
+                elapsed: Duration::from_millis(ms),
+            };
+            (scan.sizes(), scan.words("line"))
+        };
+        let read = |sizes: &str, words: &str| (sizes.to_string(), words.to_string());
+
+        assert_eq!(
+            [
+                words(1_104_000_000, 8_900_000, 3_140, 7_667),
+                words(0, 0, 0, 200),
+                words(1_200_000_000, 1, 1, 119_400),
+                words(1_200_000_000, 999_999, 1_000_000, 119_500),
+                words(800_000_000, 2, 2, 74_999),
+                words(2_400_000_000, 2, 2, 74_999),
+            ],
+            [
+                read(
+                    "1.1 / 2.4 GB",
+                    "46% \u{b7} 8.9 M lines \u{b7} 3,140 matches \u{b7} ~9 s left",
+                ),
+                read("0.0 / 2.4 GB", "0% \u{b7} 0 lines \u{b7} 0 matches"),
+                read(
+                    "1.2 / 2.4 GB",
+                    "50% \u{b7} 1 line \u{b7} 1 match \u{b7} ~119 s left",
+                ),
+                read(
+                    "1.2 / 2.4 GB",
+                    "50% \u{b7} 999,999 lines \u{b7} 1.0 M matches \u{b7} ~2 min left",
+                ),
+                read(
+                    "0.8 / 2.4 GB",
+                    "33% \u{b7} 2 lines \u{b7} 2 matches \u{b7} ~3 min left",
+                ),
+                read(
+                    "2.4 / 2.4 GB",
+                    "99% \u{b7} 2 lines \u{b7} 2 matches \u{b7} ~0 s left",
+                ),
+            ],
+        );
+    }
+
+    /// Both sizes read in the unit of the whole text, whatever the part read would read in
+    /// by itself.
+    #[test]
+    fn the_part_read_takes_the_unit_of_the_whole() {
+        let sizes = |bytes, total| {
+            Scan {
+                progress: Progress { bytes, ..read(1) },
+                total,
+                elapsed: Duration::ZERO,
+            }
+            .sizes()
+        };
+
+        assert_eq!(
+            [
+                sizes(31, 999),
+                sizes(999, 63_488),
+                sizes(999_949, 999_950),
+                sizes(50_000_000, 2_400_000_000),
+            ],
+            [
+                "31 / 999 B",
+                "1.0 / 63.5 KB",
+                "1.0 / 1.0 MB",
+                "0.1 / 2.4 GB"
+            ],
         );
     }
 

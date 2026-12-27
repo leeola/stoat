@@ -217,6 +217,7 @@ theme default_dark {
     ui.table.chip.set       = { fg: dim, bg: subtle };
     ui.table.chip.sink      = { fg: dim, bg: subtle };
     ui.table.chip.close.fg  = dim;
+    ui.table.scan           = { fg: accent, bg: subtle };
     ui.table.strip.rule.fg  = subtle;
     ui.table.count.fg       = muted;
     ui.table.capability.on  = { fg: dim, bg: subtle };
@@ -388,6 +389,7 @@ theme ermine_night inherits default_dark {
     let tint_filter      = "#29251b";
     let tint_sort        = "#1d2433";
     let tint_step        = "#22202b";
+    let bar_track        = "#262a32";
     let diff_cell_removed = "#4a2328";
     let diff_cell_added   = "#25402a";
     let diff_row_removed  = "#24191c";
@@ -584,6 +586,7 @@ theme ermine_night inherits default_dark {
     ui.table.chip.set       = { fg: green, bg: tint_ours };
     ui.table.chip.sink      = { fg: green, bg: tint_ours };
     ui.table.chip.close.fg  = disabled;
+    ui.table.scan           = { fg: blue, bg: bar_track };
     ui.table.strip.rule.fg  = hairline;
     ui.table.count.fg       = gray;
     ui.table.capability.on  = { fg: cyan, bg: tint_internal };

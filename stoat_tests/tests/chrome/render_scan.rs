@@ -1,22 +1,49 @@
 //! What the pane of a large data file says while the run of the query hosted over its text
 //! reads the file, as the JsonQueryLarge board draws it.
 
-use crate::render_data_text::{MUTED, host_query, in_pixels, inked, status_tail};
+use crate::{
+    render_data_text::{
+        CHORD, COUNT_INK, MUTED, SURFACE, advance, bars_in, chip_row_end, focused_area,
+        focused_editor, host_query, in_pixels, inked, placed, row_words, status_tail,
+    },
+    render_table::themed,
+};
+use ratatui::style::Color;
 use std::time::Duration;
 use stoat::{
-    table::scan::{HeldScan, ScanLimits},
-    test_fixture::table::events_ndjson,
+    render::TypeScale,
+    table::{
+        TABLE_RUN_DEBOUNCE,
+        scan::{HeldScan, ScanLimits},
+    },
+    test_fixture::{render_job_list::M1, table::events_ndjson},
     test_harness::TestHarness,
+    theme::TypeRole,
+    theme_colors::dim_rgb,
+};
+use stoatty_protocol::command::{
+    Command,
+    panel::{CORNER_BOTTOM_LEFT, CORNER_TOP_LEFT},
 };
 
 /// ermine_night's colors for the status row of a data file. In order they color the format
 /// word, the share that a scan has read, and the words of a filter.
+///
+/// The share takes the color of the part read of the scan bar, whose whole is [`TRACK`].
 const FORMAT_WORD: [u8; 3] = [0x8f, 0xd1, 0x8a];
 const SCANNING: [u8; 3] = [0x7f, 0xb0, 0xff];
 const QUERY_WORDS: [u8; 3] = [0xe8, 0xbd, 0x6a];
 
+/// ermine_night's ground of the scan bar, the board's `#262a32`.
+const TRACK: [u8; 3] = [0x26, 0x2a, 0x32];
+
 /// A query that keeps two of each 1,024 [`events`].
 const ERRORS: &str = "filter level == \"error\"";
+
+/// The size and the words of a chip row over a run of [`ERRORS`] that has read half of the
+/// [`events`] in the 8 seconds that [`scan`] says.
+const SIZES: &str = "31.7 / 63.5 KB";
+const HALFWAY: &str = "50% \u{b7} 1,024 lines \u{b7} 2 matches \u{b7} ~8 s left";
 
 /// 2,048 events shown in a window 200 cells wide.
 fn events() -> TestHarness {
@@ -35,6 +62,241 @@ fn scan(h: &mut TestHarness, query: &str, records: u64) {
         ..ScanLimits::default()
     };
     host_query(h, query);
+}
+
+/// The texts of the chip row over `h`'s focused text while a scan is out, left to right.
+fn scanning_row(h: &TestHarness) -> Vec<String> {
+    let words = row_words(h, 33).into_iter();
+    words.map(|(_, text, _)| text).collect()
+}
+
+/// The words stand 10 px apart around a bar 180 px wide, and the last ends 10 px inside the
+/// Island's right side, which stands 1 px past the pane's 9 px cells. The bar stands in the
+/// middle of the 30 px row, and its part read rounds at its left end alone.
+#[test]
+fn the_chip_row_closes_with_the_scan_bar() {
+    let mut h = events();
+    scan(&mut h, ERRORS, 1024);
+
+    let caption = h.stoat.theme.type_scale(TypeRole::Caption);
+    let width = |text: &str| advance(text.chars().count(), caption);
+    let gap = M1.cols(10) as i16;
+    let end = M1.px_cols(u32::from(focused_area(&h).width) * 9 + 1 - 10) as i16;
+    let cancel = end - width("cancel");
+    let key = cancel - gap - width("Esc");
+    let told = key - gap - width(HALFWAY);
+    let sizes = told - gap - width(SIZES);
+    let bar = sizes - gap - 320;
+    let scanning = bar - gap - width("scanning");
+
+    let word = |at, text: &str, color| (at, text.to_string(), color);
+    let share = CORNER_TOP_LEFT | CORNER_BOTTOM_LEFT;
+    let editor = focused_editor(&h);
+    assert_eq!(
+        (
+            row_words(&h, 33).split_off(2),
+            bars_in(&h, 39..40),
+            (editor.head_px, editor.head_rows),
+        ),
+        (
+            vec![
+                word(scanning, "scanning", MUTED),
+                word(sizes, SIZES, COUNT_INK),
+                word(told, HALFWAY, MUTED),
+                word(key, "Esc", CHORD),
+                word(cancel, "cancel", MUTED),
+            ],
+            vec![
+                (39, 6, bar, 320, TRACK, 3, 0),
+                (39, 6, bar, 160, SCANNING, 3, share),
+            ],
+            (62, 4),
+        ),
+    );
+}
+
+/// A run that keeps no record up to its first report sends nothing else, so the report by
+/// itself repaints the pane. The counts of the run before stand until then.
+#[test]
+fn the_first_report_of_a_scan_replaces_the_counts() {
+    let late = "filter n == 11500";
+    let mut h = events();
+    host_query(&mut h, late);
+    h.hold_blocking();
+    scan(&mut h, late, 1024);
+    h.snapshot();
+    let counts: Vec<String> = row_words(&h, 31)
+        .into_iter()
+        .map(|(_, text, _)| text)
+        .collect();
+    h.run_held_blocking();
+    h.settle();
+    h.snapshot();
+
+    assert_eq!(
+        (counts, scanning_row(&h)),
+        (
+            [
+                "n == 11500",
+                "\u{d7}",
+                "1",
+                " of 2,048 records",
+                "\u{2502}",
+                "view only"
+            ]
+            .map(String::from)
+            .to_vec(),
+            [
+                "n == 11500",
+                "\u{d7}",
+                "scanning",
+                SIZES,
+                "50% \u{b7} 1,024 lines \u{b7} 0 matches \u{b7} ~8 s left",
+                "Esc",
+                "cancel",
+            ]
+            .map(String::from)
+            .to_vec(),
+        ),
+    );
+}
+
+/// The scan of a run stands until the next run starts. A frame of the edited query before
+/// that run, which keeps no record either, leaves its report as the one change to the pane.
+#[test]
+fn a_later_report_replaces_the_scan_of_the_one_before() {
+    let mut h = events();
+    scan(&mut h, "filter n == 0", 1024);
+    h.stoat.scan_limits.held.as_mut().expect("held").records = 2048;
+    h.type_keys("A space Escape");
+    h.snapshot();
+    let edited = scanning_row(&h);
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.settle();
+    h.snapshot();
+
+    assert_eq!(
+        [&edited[3], &scanning_row(&h)[3]],
+        [SIZES, "63.5 / 63.5 KB"],
+    );
+}
+
+/// The chips of the row stand 10 px apart too, in the middle of its 30 px.
+#[test]
+fn the_chips_beside_a_scan_stand_10_px_apart() {
+    let mut h = events();
+    scan(&mut h, "filter level == \"error\" && n > 3", 1024);
+    let boxes: Vec<_> = bars_in(&h, 28..39)
+        .into_iter()
+        .map(|(top, height, x, width, ..)| (top, height, x, x + width as i16))
+        .collect();
+
+    let col = |px| M1.px_cols(px) as i16;
+    assert_eq!(
+        boxes,
+        [(34, 16, col(10), col(181)), (34, 16, col(191), col(263))],
+    );
+}
+
+/// The records of a file that keeps them on no lines of their own count as records.
+#[test]
+fn a_json_array_counts_the_records_read() {
+    let events = events_ndjson(2048);
+    let array = format!("[{}]", events.trim_end().replace('\n', ",\n"));
+    let mut h = in_pixels(200, "events.json", array.as_bytes());
+    scan(&mut h, ERRORS, 1024);
+
+    assert_eq!(
+        scanning_row(&h)[4],
+        "50% \u{b7} 1,024 records \u{b7} 2 matches \u{b7} ~8 s left",
+    );
+}
+
+/// The pieces that do not fit leave off from the left, so a narrow pane keeps the key that
+/// stops the run.
+#[test]
+fn a_narrow_pane_keeps_the_key_of_a_scan() {
+    let mut h = in_pixels(48, "events.ndjson", events_ndjson(2048).as_bytes());
+    scan(&mut h, ERRORS, 1024);
+
+    assert_eq!(
+        (scanning_row(&h), bars_in(&h, 39..40)),
+        (
+            ["level == \"error\"", "\u{d7}", "Esc", "cancel"]
+                .map(String::from)
+                .to_vec(),
+            vec![],
+        ),
+    );
+}
+
+/// A pane that lost the focus fades its scan bar toward the surface as it does its words.
+#[test]
+fn a_scan_bar_fades_with_its_pane() {
+    let mut h = events();
+    scan(&mut h, ERRORS, 1024);
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let bars: Vec<_> = placed(&h)
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            Command::Bar(bar) if bar.radius == 3 => Some((bar.width, bar.color)),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(
+        bars,
+        [(320, TRACK), (160, SCANNING)].map(|(width, color)| (width, dim_rgb(color, SURFACE, 0.5))),
+    );
+}
+
+/// On a terminal that draws no bars the scan bar takes ten cells, half of them in the color
+/// of the part read and the rest on its ground.
+#[test]
+fn a_cell_terminal_writes_the_scan_on_its_chip_row() {
+    let mut h = events();
+    h.stoat.stoatty = false;
+    scan(&mut h, ERRORS, 1024);
+    let end = format!("{SIZES} {HALFWAY} Esc cancel");
+
+    let area = focused_area(&h);
+    let y = area.y + focused_editor(&h).head_rows - 1;
+    let sizes = area.right() - 1 - end.chars().count() as u16;
+    let grounds: Vec<Color> = (sizes - 12..sizes)
+        .map(|x| h.rendered_buffer()[(x, y)].bg)
+        .collect();
+    let row_ground = h.rendered_buffer()[(area.right() - 1, y)].bg;
+    let [read, rest] = [SCANNING, TRACK].map(|[r, g, b]| Color::Rgb(r, g, b));
+
+    assert_eq!(
+        (chip_row_end(&h), grounds),
+        (
+            end,
+            [
+                vec![row_ground],
+                vec![read; 5],
+                vec![rest; 5],
+                vec![row_ground],
+            ]
+            .concat(),
+        ),
+    );
+}
+
+/// A theme that sets no color for the scan bar leaves no gap where the bar would stand.
+#[test]
+fn a_theme_without_a_scan_scope_writes_its_words_alone() {
+    let plain = "theme plain { ui.text.fg = \"#ffffff\"; }";
+    let mut h = themed(events(), plain, "plain");
+    h.stoat.stoatty = false;
+    scan(&mut h, ERRORS, 1024);
+
+    assert_eq!(
+        chip_row_end(&h),
+        format!("scanning {SIZES} {HALFWAY} Esc cancel"),
+    );
 }
 
 #[test]

@@ -376,6 +376,13 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   unset. A theme that leaves a kind unset draws its labels in `ui.text` with no
   box, and one that leaves the close unset draws the mark in its chip's color.
   default_dark draws every kind in its dim text on its subtle surface.
+- `ui.table.scan` -- the scan bar that closes the chip row over a JSON, NDJSON,
+  RON, or YAML file while the run of its query reads a large file. The
+  foreground draws the part of the file that the run has read, and the
+  background the whole. The words beside the bar draw in `ui.text.muted`, with
+  the sizes read and to read in `ui.text` and the key in `ui.data.strip.key`. A
+  theme that leaves the scope unset draws those words alone. default_dark draws
+  the part read in its accent color on its subtle surface.
 - `ui.table.count` -- the count of the rows a table view's last run kept, such
   as `3 of 10 rows`, near the right end of its chip strip, as its foreground.
   A theme that leaves it unset draws the count in `ui.text.muted`, and
