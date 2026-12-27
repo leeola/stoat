@@ -839,10 +839,12 @@ fn line_guides(marks: &LineMarks, snapshot: &DisplaySnapshot, rows: Range<u32>) 
             BlockRowKind::Block { .. } => None,
         })
         .collect();
-    let depths: Vec<(u32, u8)> = line_runs(&rows)
+    let mut depths: Vec<(u32, u8)> = line_runs(&rows)
         .into_iter()
         .flat_map(|run| run.clone().zip(marks.depths_in(buffer, run)))
         .collect();
+    // A sorted result shows its lines in another order than the file.
+    depths.sort_unstable_by_key(|(line, _)| *line);
 
     let step = marks.indent_width.max(1);
     let rope = buffer.rope();

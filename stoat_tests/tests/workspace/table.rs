@@ -1716,6 +1716,24 @@ fn folded_containers_take_their_fresh_counts_where_a_sort_moves_their_records() 
     assert_eq!(labels, [" 2 keys "; 2]);
 }
 
+/// Each record draws the guides of its own lines where a sort shows the records in
+/// another order than the file.
+#[test]
+fn a_sorted_result_keeps_its_guides() {
+    let record = |n: u32| format!("  {{\n    \"m\": {{\n      \"n\": {n}\n    }}\n  }}");
+    let file = format!("[\n{},\n{}\n]\n", record(1), record(2));
+    let (mut h, editor, _) = hosted_over("two.json", &file, "sort {-m.n}");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+
+    let guides: Vec<(String, usize)> = text_rows(&mut h, editor)
+        .into_iter()
+        .map(|(number, text)| (number, text.matches('\u{258f}').count()))
+        .collect();
+    let lines = [1, 7, 8, 9, 10, 11, 2, 3, 4, 5, 6, 12].map(|line: u32| line.to_string());
+    let drawn = [0, 1, 2, 3, 2, 1, 1, 2, 3, 2, 1, 0];
+    assert_eq!(guides, lines.into_iter().zip(drawn).collect::<Vec<_>>());
+}
+
 /// An array that closes on its last record's line shows no brackets, so the
 /// row that counts the lines hidden past the last record shown ends the text.
 /// It stands under every row View Format lays that record out on, and `k`
