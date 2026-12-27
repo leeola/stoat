@@ -4250,7 +4250,7 @@ fn the_help_detail_draws_on_the_editor_surface() {
 #[test]
 fn a_hover_ends_in_a_footer_on_the_raised_surface() {
     let mut home = support::scratch_home();
-    let mut session = spawn_settled(home.path(), "rust-lsp", "src/main.rs");
+    let mut session = spawn_loaded(home.path());
     play(&mut session, "/Greeter<Enter>");
 
     let deadline = Instant::now() + LSP_DEADLINE;
@@ -4304,7 +4304,7 @@ fn a_hover_ends_in_a_footer_on_the_raised_surface() {
 #[test]
 fn a_function_completion_leads_with_its_badge_on_the_function_tint() {
     let mut home = support::scratch_home();
-    let mut session = spawn_settled(home.path(), "rust-lsp", "src/main.rs");
+    let mut session = spawn_loaded(home.path());
     play(&mut session, "/unused<Enter>omai");
 
     let deadline = Instant::now() + LSP_DEADLINE;
@@ -8424,6 +8424,18 @@ fn spawn_settled(home: &Path, fixture: &str, file: &str) -> HeadlessSession {
     session
 }
 
+/// A session of the `rust-lsp` scene, once its rust-analyzer has loaded the
+/// crate.
+///
+/// The progress of the load moves the status row until the load ends, so the
+/// first frame settles no sooner. That wait has the time of a start and of a
+/// load, since a busy machine can hold the server back for longer than a stoat
+/// takes to start.
+fn spawn_loaded(home: &Path) -> HeadlessSession {
+    let scene = ermine_scene("rust-lsp", "src/main.rs", home);
+    spawn_within(scene, support::STARTUP_TIMEOUT + LSP_DEADLINE)
+}
+
 /// Wait until the basic-diff scene's modified row, row 5, shows its hunk lane
 /// in the accent, and then until the frame settles.
 fn wait_for_diff(session: &mut HeadlessSession) {
@@ -8498,6 +8510,12 @@ fn wait_for(session: &mut HeadlessSession, what: &str, landed: impl Fn(&Snapshot
 
 /// A session of `scene`, once its first frame settles.
 fn spawn_scene(scene: Scene) -> HeadlessSession {
+    spawn_within(scene, support::STARTUP_TIMEOUT)
+}
+
+/// A session of `scene`, once its first frame settles, which it must do before
+/// `timeout` has passed.
+fn spawn_within(scene: Scene, timeout: Duration) -> HeadlessSession {
     let mut session = HeadlessSession::spawn(scene).unwrap_or_else(|error| {
         panic!(
             "{error}. With no wgpu adapter, enter the devshell with `nix develop`, which \
@@ -8506,7 +8524,7 @@ fn spawn_scene(scene: Scene) -> HeadlessSession {
     });
 
     session
-        .wait_settled(support::SETTLE, support::STARTUP_TIMEOUT)
+        .wait_settled(support::SETTLE, timeout)
         .expect("the first frame settles; a stoat built without its fixture feature exits at once");
     session
 }
