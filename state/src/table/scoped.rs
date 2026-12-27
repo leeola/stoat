@@ -31,7 +31,8 @@ pub(crate) fn heads<'a>(rows: impl IntoIterator<Item = &'a Row>) -> HashMap<Node
         .filter_map(|row| {
             let node = row.origin.as_ref()?;
             let path = node.path();
-            let head = match row.parent.as_ref().and_then(id_of) {
+            let parent = row.parent.as_ref().map(|parent| &parent.value);
+            let head = match parent.and_then(id_of) {
                 Some(id) => format!("{path}{LEAD_END}{id}"),
                 None => path,
             };

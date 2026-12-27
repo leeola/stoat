@@ -20,7 +20,7 @@ use crate::{
         PlanStep, Root, SetField, Sink, SortKey, TableName,
     },
     shape,
-    source::{Behind, Element, Relation, Row, Scanned, SqlError, SqlRelation, SqlResult},
+    source::{Behind, Element, Parent, Relation, Row, Scanned, SqlError, SqlRelation, SqlResult},
     span::Span,
     sql::{self, Compiled},
     value::{Kind, Record, Tagged, Value},
@@ -1798,7 +1798,7 @@ fn at(row: &Row, path: &PathExpr, bounds: Bounds) -> Vec<Row> {
             origin: value.origin().cloned(),
             value,
             depth,
-            parent: Some(row.value.clone()),
+            parent: Some(Parent::from(row)),
             elements: Vec::new(),
             matches: Vec::new(),
             behind: None,
@@ -1905,7 +1905,7 @@ fn flatten(row: Row, path: &Arc<[Arc<str>]>) -> Vec<Row> {
                     value: replace(&row.value, path, element),
                     origin: row.origin.clone(),
                     depth: row.depth,
-                    parent: Some(row.value.clone()),
+                    parent: Some(Parent::from(&row)),
                     elements: row.elements.iter().cloned().chain(taken).collect(),
                     matches: row.matches.clone(),
                     behind: None,
@@ -1914,7 +1914,7 @@ fn flatten(row: Row, path: &Arc<[Arc<str>]>) -> Vec<Row> {
             .collect(),
         Kind::Null => Vec::new(),
         _ => vec![Row {
-            parent: Some(row.value.clone()),
+            parent: Some(Parent::from(&row)),
             ..row
         }],
     }
@@ -3790,6 +3790,85 @@ mod tests {
         );
     }
 
+    /// A step that makes a row's record anew leaves the row its place in its file,
+    /// which each field of a place reads. `@type` reads the record that the step
+    /// made, and a value that a step computes has no place.
+    #[test]
+    fn a_row_keeps_its_place_when_a_step_makes_its_record() {
+        let over = |doc: &str, text: &str| shown(&ran(text, json_doc(doc)).0);
+
+        assert_eq!(
+            [
+                over(CI, "at jobs\nselect {timeout}\nfilter @key == \"lint\""),
+                over(
+                    CI,
+                    "at jobs\n\
+                     derive {n = {a = 1}}\n\
+                     select {@key, @index, @path, @line, @file, n.@key, kind = @path.@type}",
+                ),
+                over(CI, "at jobs\nselect !{steps}\nselect {@key}"),
+                over(CI, "at jobs.test\nderive {n = 1}\nselect {@key, @type}"),
+                over(
+                    ORDERS,
+                    "filter order_id < 10243\nflatten items\nselect {@index, item = items.@index}",
+                ),
+                over(
+                    ORDERS,
+                    "from o = orders\njoin one:true r = orders (==order_id)\nselect {@index}",
+                ),
+            ],
+            [
+                vec!["$.jobs.lint {}"],
+                vec![
+                    "$.jobs.test {@key = test, @index = 0, @path = $.jobs.test, @line = 3, \
+                     @file = orders.json, kind = string}",
+                    "$.jobs.lint {@key = lint, @index = 1, @path = $.jobs.lint, @line = 3, \
+                     @file = orders.json, kind = string}",
+                ],
+                vec!["$.jobs.test {@key = test}", "$.jobs.lint {@key = lint}"],
+                vec![
+                    "$.jobs.test.timeout {@key = timeout, @type = record}",
+                    "$.jobs.test.steps {@key = steps, @type = record}",
+                ],
+                vec![
+                    "$[0] {@index = 0, item = 0}",
+                    "$[0] {@index = 0, item = 1}",
+                    "$[1] {@index = 1, item = 0}",
+                ],
+                vec![
+                    "$[0] {@index = 0}",
+                    "$[1] {@index = 1}",
+                    "$[2] {@index = 2}",
+                ],
+            ],
+        );
+    }
+
+    /// A `distinct` with no field gives the record of the file itself, which stands
+    /// for each one equal to it.
+    #[test]
+    fn a_row_of_several_records_has_no_place() {
+        assert_eq!(
+            [
+                "distinct\nselect {@path}",
+                "distinct {status}\nselect {@path}",
+                "group {status} (take 1)\nselect {@path}",
+                "aggregate {n = count this}\nselect {@path}",
+                "from o = orders\njoin r = orders (==order_id)\nselect {@path}",
+                "distinct\nat items\nselect {@parent.@path}\ntake 1",
+            ]
+            .map(|text| shown(&ran(text, json_doc(ORDERS)).0)),
+            [
+                vec!["- {}"; 3],
+                vec!["- {}"; 2],
+                vec!["- {}"; 2],
+                vec!["- {}"],
+                vec!["- {}"; 3],
+                vec!["$[0].items[0] {}"],
+            ],
+        );
+    }
+
     /// `at` from `$` walks the document each row came from, so both jobs move
     /// to its one `defaults`. A group's row came from none and moves to none.
     #[test]
@@ -3974,6 +4053,30 @@ mod tests {
                 vec![],
                 vec![],
                 vec![],
+            ],
+        );
+    }
+
+    /// The parent has the place of the row that the last `at` or `flatten` read,
+    /// also where a step made the record of that row.
+    #[test]
+    fn a_parent_keeps_the_place_of_its_row() {
+        assert_eq!(
+            [
+                "derive {n = 1}\nat items\nselect {id = @parent.@index}",
+                "derive {n = 1}\nflatten items\nselect {id = @parent.@index}",
+                "derive {n = 1}\nflatten status\nselect {id = @parent.@index}",
+                "filter order_id == 10242\n\
+                 flatten items\n\
+                 at items\n\
+                 select {id = @parent.@index}",
+            ]
+            .map(|text| column(&ran(text, json_doc(ORDERS)).0, "id")),
+            [
+                vec!["0", "0", "1", "2", "2", "2"],
+                vec!["0", "0", "1", "2", "2", "2"],
+                vec!["0", "1", "2"],
+                vec!["1", "1"],
             ],
         );
     }
@@ -4981,6 +5084,15 @@ mod tests {
                 paired("@index == 0 && o.order_id == 10242"),
                 paired("any o.items (i -> i.@index == 2) && i.@index == 1"),
                 skus(
+                    "from i = orders\n\
+                     derive {n = 1}\n\
+                     at items\n\
+                     derive {n = 1}\n\
+                     join o = (from orders | derive {n = 1}) \
+                     (i.@parent.@index == o.@index && i.@index == 1)\n\
+                     select {sku = i.sku}"
+                ),
+                skus(
                     "from s = orders\n\
                      at **.sku\n\
                      join o = orders (s.@depth == 3 && o.order_id == 10242)\n\
@@ -5007,6 +5119,7 @@ mod tests {
                 several.clone(),
                 several,
                 vec!["mug", "lamp", "mat"],
+                vec!["tee", "pen"],
                 vec!["tee", "pen"],
                 vec!["mug", "tee", "lamp", "mat", "pen", "mug"],
                 vec!["mug", "lamp"],
@@ -6099,13 +6212,15 @@ mod tests {
         let held = |(rows, summary): (Vec<Row>, Summary)| {
             let rows = rows.into_iter().map(|row| {
                 let value = (nodes(&row.value), row.value, row.depth);
-                let parent = row.parent.as_ref().map(nodes);
+                let parent = row
+                    .parent
+                    .map(|parent| (nodes(&parent.value), parent.value, parent.origin));
                 let keys = row.behind.iter().flat_map(|behind| &behind.keys);
                 let behind = (
                     keys.flatten().flat_map(nodes).collect::<Vec<_>>(),
                     row.behind,
                 );
-                (value, parent, row.parent, row.origin, row.matches, behind)
+                (value, parent, row.origin, row.matches, behind)
             });
             (rows.collect::<Vec<_>>(), summary)
         };
@@ -6452,6 +6567,18 @@ mod tests {
         assert_eq!(
             set_applied("at items\nfilter sku == \"lamp\"\nset {sku = @parent.status}"),
             ORDERS.replacen("\"sku\": \"lamp\"", "\"sku\": \"refunded\"", 1),
+        );
+    }
+
+    #[test]
+    fn a_set_reads_the_place_of_a_derived_row() {
+        let jobs = r#"{"jobs": {"test": {"timeout": 45}, "lint": {"timeout": 20}}}"#;
+        assert_eq!(
+            json_applied(
+                jobs,
+                "at jobs\nderive {n = 1}\nset many:true {timeout = @index}"
+            ),
+            r#"{"jobs": {"test": {"timeout": 0}, "lint": {"timeout": 1}}}"#,
         );
     }
 

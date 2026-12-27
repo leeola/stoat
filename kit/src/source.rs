@@ -17,10 +17,12 @@ pub const TICK_RECORDS: u64 = 1024;
 /// One record as a step sees it, with the node it came from.
 ///
 /// `origin` survives the steps that keep a record's provenance, so a
-/// mutation can write back to the file. `depth` counts the levels below the
-/// start of the `**` descent that reached the record, which `@depth` answers.
-/// `parent` is the record that the last `at` or `flatten` read to make the row,
-/// which `@parent` answers. A row that no such step made has none.
+/// mutation can write back to the file. `@key`, `@path` and the other fields
+/// that tell a place in a file read it too, since a `value` that a step made is
+/// in no file. `depth` counts the levels below the start of the `**` descent that
+/// reached the record, which `@depth` answers. `parent` is the record that the
+/// last `at` or `flatten` read to make the row, which `@parent` answers. A row
+/// that no such step made has none.
 ///
 /// `elements` holds the elements of a file that `flatten` steps put in the place
 /// of their lists, in the order of the steps. A step that keeps `origin` keeps
@@ -39,7 +41,7 @@ pub struct Row {
     pub value: Value,
     pub origin: Option<NodeRef>,
     pub depth: Option<u32>,
-    pub parent: Option<Value>,
+    pub parent: Option<Parent>,
     pub elements: Vec<Element>,
     pub matches: Vec<Match>,
     /// The source records a regrouped row stands for, or `None` for a row with one origin or
@@ -104,6 +106,37 @@ impl Row {
                     .or_insert_with(|| Arc::new(behind.moved_to(whole)));
                 Arc::clone(moved)
             }),
+        }
+    }
+}
+
+/// The record that an `at` or a `flatten` read to make a row.
+///
+/// It holds the origin of the row that the record was in as well. A step before the
+/// `at` can have made the record, as a `derive` does, and `@parent.@key` reads the
+/// place of such a parent from there.
+#[derive(Clone, Debug)]
+pub struct Parent {
+    pub value: Value,
+    pub origin: Option<NodeRef>,
+}
+
+impl Parent {
+    /// The parent with each node that it holds from a chunk of the text replaced by the same
+    /// node of `whole`.
+    fn moved_to(&self, whole: &mut Whole<'_>) -> Parent {
+        Parent {
+            value: self.value.moved_to(whole),
+            origin: self.origin.as_ref().map(|origin| whole.node(origin)),
+        }
+    }
+}
+
+impl From<&Row> for Parent {
+    fn from(row: &Row) -> Parent {
+        Parent {
+            value: row.value.clone(),
+            origin: row.origin.clone(),
         }
     }
 }
@@ -492,7 +525,8 @@ fn ticking(
 #[cfg(test)]
 mod tests {
     use super::{
-        Behind, Catalog, DocRelation, Element, EmptyCatalog, Relation, Row, Scanned, SourceName,
+        Behind, Catalog, DocRelation, Element, EmptyCatalog, Parent, Relation, Row, Scanned,
+        SourceName,
         stream::{StreamFormat, StreamRelation},
     };
     use crate::{
@@ -690,7 +724,10 @@ mod tests {
             keys: vec![Some(rows[0].value.clone())],
         });
         let sharing = |row: Row| Row {
-            parent: Some(Value::List(Arc::clone(&records))),
+            parent: Some(Parent {
+                value: Value::List(Arc::clone(&records)),
+                origin: None,
+            }),
             behind: Some(Arc::clone(&behind)),
             ..row
         };
@@ -699,7 +736,10 @@ mod tests {
 
         let moved = source::moved_to(rows, &text, &doc);
         let parents = moved.iter().map(|row| match &row.parent {
-            Some(Value::List(records)) => Arc::as_ptr(records),
+            Some(Parent {
+                value: Value::List(records),
+                ..
+            }) => Arc::as_ptr(records),
             other => panic!("the parent should stay a list, not {other:?}"),
         });
         let behind = moved.iter().flat_map(|row| &row.behind).map(Arc::as_ptr);

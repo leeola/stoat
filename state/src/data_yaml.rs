@@ -1867,12 +1867,17 @@ x: 1
         assert_eq!(
             [
                 (stream, "filter exists a | set many:true {a = @doc}"),
+                (
+                    stream,
+                    "filter exists a | derive {n = 1} | set many:true {a = @doc}"
+                ),
                 (stream, "at a[*] | set {b = @doc}"),
                 (stream, "filter $.@doc == 1 | set {a = 0}"),
                 ("a: 7\n", "filter $.@doc == 1 | set {a = a.@doc}"),
             ]
             .map(|(text, query)| set_over(text, query)),
             [
+                "a: 1\n---\n---\na: 3\n",
                 "a: 1\n---\n---\na: 3\n",
                 "a: 7\n---\n---\na: [{b: 3}]\n",
                 stream,

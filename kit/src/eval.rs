@@ -524,17 +524,22 @@ impl<'a> Frame<'a> {
     fn reach(&self, path: &PathExpr, out: &mut Vec<(Value, Option<u32>)>) -> Option<bool> {
         let row = self.row_of(&path.root);
         let (start, segments) = if let Some(segments) = path.after_parent() {
-            (row.parent.clone()?, segments)
+            let parent = row.parent.as_ref()?;
+            let start = row_start(&parent.value, parent.origin.as_ref(), segments)?;
+            (start, segments)
         } else {
+            let segments = path.segments.as_slice();
             let start = match &path.root {
-                Root::Row | Root::Left | Root::Right => row.value.clone(),
+                Root::Row | Root::Left | Root::Right => {
+                    row_start(&row.value, row.origin.as_ref(), segments)?
+                },
                 Root::Param(depth) => self.params.get(usize::try_from(*depth).ok()?)?.clone(),
                 Root::Sides { left, right } => {
-                    side_holding(&self.row.value, left, right, &path.segments)?
+                    side_holding(&self.row.value, left, right, segments)?
                 },
                 Root::Document => source_root(row)?,
             };
-            (start, path.segments.as_slice())
+            (start, segments)
         };
 
         Some(walk(start, segments, Bounds::UNBOUNDED, None, out))
@@ -1357,6 +1362,35 @@ fn wrong_kind(side: (&Expr, &Value), wanted: &'static str, verb: &str) -> Reason
     }
 }
 
+/// The value that a path of `segments` starts from in a row that has `record` and
+/// came from `origin`.
+///
+/// A row keeps its place in its file when a step makes its record anew, and such
+/// a record is in no file. So a path that starts with a field of that place, such
+/// as `@key`, starts from the node of `origin`. A row that stands for many records
+/// has no origin, and the path is missing there.
+fn row_start(record: &Value, origin: Option<&NodeRef>, segments: &[Seg]) -> Option<Value> {
+    let Some(Seg {
+        kind: SegKind::Meta(field),
+        descent: false,
+    }) = segments.first()
+    else {
+        return Some(record.clone());
+    };
+
+    match field {
+        MetaField::Key
+        | MetaField::Index
+        | MetaField::Path
+        | MetaField::Line
+        | MetaField::File
+        | MetaField::Doc => origin.cloned().map(Value::from),
+        MetaField::Type | MetaField::Tag | MetaField::Depth | MetaField::Parent => {
+            Some(record.clone())
+        },
+    }
+}
+
 /// The record a path that starts with no side's name reads from a joined
 /// record, the first of `joined` itself, its `left` side, and its `right`
 /// side that holds the path's first field.
@@ -1797,7 +1831,7 @@ mod tests {
         },
         fixtures::ORDERS,
         plan::lower_text,
-        source::{DocRelation, Relation, Row},
+        source::{DocRelation, Parent, Relation, Row},
         value::Value,
     };
     use std::sync::Arc;
@@ -2609,7 +2643,7 @@ mod tests {
     fn a_parent_reads_from_the_row_alone() {
         let orders = orders();
         let row = Row {
-            parent: Some(orders[1].value.clone()),
+            parent: Some(Parent::from(&orders[1])),
             ..orders[0].clone()
         };
 
