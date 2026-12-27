@@ -2763,7 +2763,8 @@ impl TableState {
     /// buffer at `query_version`.
     ///
     /// A refused run offers the edit of its [`Self::refusal`]. One that ended offers
-    /// the comparison that reads the records its filters skipped.
+    /// to add the records that a null test left out, or else the comparison that reads
+    /// the ones its filters skipped.
     ///
     /// An edit holds the offsets of the text its run read, so it is `None` for
     /// a query typed since. It is `None` too while a run reads, or waits for the
@@ -3950,10 +3951,11 @@ impl TableState {
 
     /// Set [`Self::report`] from the run that [`Self::query_facts`] counts.
     fn make_report(&mut self) {
-        self.report = self.query_facts.as_ref().and_then(|(query, facts)| {
+        self.report = self.query_facts.as_ref().and_then(|(version, facts)| {
             let (_, doc) = self.doc.as_ref()?;
-            let report = RunReport::of(&self.result, facts, self.scans, doc)?;
-            Some((*query, report))
+            let (query, _) = self.planned.as_ref()?;
+            let report = RunReport::of(&self.result, facts, self.scans, doc, query)?;
+            Some((*version, report))
         });
     }
 
@@ -7398,7 +7400,7 @@ mod tests {
         message::{HeadMessage, MessageLine},
         publish, query_label, read_doc, read_values, regions,
         relation::RelationRef,
-        report::RunReport,
+        report::{Missing, RunReport},
         sink_hint, span_in, spelled, splits, status, type_tag, value_seed,
         values::ValueCounts,
     };
@@ -7412,6 +7414,7 @@ mod tests {
             Cancel, Database, DuckError, DuckHost, FakeFs, MemoryDuckHost, RelationInfo,
             duckdb::{ColumnInfo, RelationKind, types::DuckType},
         },
+        kit_syntax,
         structured::SharedDoc,
         test_fixture::{
             render_job_list::{M1, M2},
@@ -8180,6 +8183,79 @@ mod tests {
         );
     }
 
+    /// A null test counts the records that hold nothing at its path beside the null ones of
+    /// the result. The first of two such tests answers, with a repair in parentheses beside
+    /// another clause. A record that holds a value there is none of them, and neither is one
+    /// that another clause left out first.
+    #[test]
+    fn a_report_counts_the_records_that_a_null_test_left_out() {
+        let read = |query| {
+            let missing = reported(query).missing?;
+            let edit = missing.fix.edit?;
+            let counts = [missing.nulls, Some(missing.count)];
+            Some((counts, missing.path, edit.range, edit.text))
+        };
+        let left_out = |counts: [u64; 2], path: &str, range, text: &str| {
+            Some((counts.map(Some), path.to_string(), range, text.to_string()))
+        };
+
+        assert_eq!(
+            [
+                "filter coupon == null",
+                "take 9 | filter null == customer.phone && total > 0 | filter coupon == null",
+                "filter status == null | filter coupon == null",
+                "filter status == \"paid\" && coupon == null",
+                "filter coupon != null",
+                "filter coupon == null || missing coupon",
+            ]
+            .map(read),
+            [
+                left_out([1, 1], "coupon", 7..21, "coupon == null || missing coupon"),
+                left_out(
+                    [0, 3],
+                    "customer.phone",
+                    16..38,
+                    "(customer.phone == null || missing customer.phone)",
+                ),
+                None,
+                None,
+                None,
+                None,
+            ],
+        );
+    }
+
+    /// The records behind a result are null ones where the test read the records, those of a
+    /// nested source too, whatever later steps make of them. A test inside or after a step
+    /// that makes other rows of them leaves no count.
+    #[test]
+    fn only_a_test_of_the_records_counts_the_null_ones() {
+        let cases = [
+            ("filter coupon == null | at items", Some(1)),
+            ("filter coupon == null | group {status} (take 1)", Some(1)),
+            (
+                r#"from (from "orders.json" | filter coupon == null) | take 9"#,
+                Some(1),
+            ),
+            ("at items | filter note == null", None),
+            ("flatten items | filter note == null", None),
+            ("distinct {status} | filter coupon == null", None),
+            ("group {status} (filter coupon == null | take 1)", None),
+            ("group {status} (take 1) | filter coupon == null", None),
+            ("aggregate {n = count this} | filter note == null", None),
+            (
+                "join one:true m = \"more.json\" (order_id == m.order_id) | filter note == null",
+                None,
+            ),
+        ];
+
+        let counted = cases.map(|(query, _)| {
+            let missing = reported(query).missing.expect("records without the path");
+            (query, missing.nulls)
+        });
+        assert_eq!(counted, cases);
+    }
+
     /// A text can show the skipped records of a run over the file itself whose rows are
     /// whole records of it. A `join` makes records of its own, and a run that keeps no
     /// record of another file skipped those of that file.
@@ -8211,25 +8287,165 @@ mod tests {
                 .map(|&(count, text)| (count, text.to_string()))
                 .collect(),
             in_place: false,
-            cast: cast.map(|text| Fix {
-                label: "compare as number".to_string(),
-                edit: Some(TextEdit {
-                    range: 0..0,
-                    text: text.to_string(),
-                }),
-            }),
+            cast: cast.map(|text| fix_of("compare as number", text)),
+            missing: None,
             steps: Vec::new(),
             values: None,
         }
     }
 
+    /// The repair called `label` that writes `text`.
+    fn fix_of(label: &str, text: &str) -> Fix {
+        Fix {
+            label: label.to_string(),
+            edit: Some(TextEdit {
+                range: 0..0,
+                text: text.to_string(),
+            }),
+        }
+    }
+
+    /// A table with no refusal whose last run, of the query's version 0, says `report`.
+    fn reporting(report: RunReport) -> TableState {
+        let mut table = unloaded("t.json", SourceFormat::Json);
+        table.ran = Some((7, 0));
+        table.report = Some((0, report));
+        table
+    }
+
+    /// The words of `line`, without its count and its chip.
+    fn words_of(line: MessageLine) -> String {
+        line.runs.into_iter().map(|(text, _)| text).collect()
+    }
+
     /// The words of each line at the foot of `table`.
     fn foot_of(table: &TableState) -> Vec<String> {
-        table
-            .foot_lines()
-            .into_iter()
-            .map(|line| line.runs.into_iter().map(|(text, _)| text).collect())
-            .collect()
+        table.foot_lines().into_iter().map(words_of).collect()
+    }
+
+    /// The records that a null test of `path` left out, `count` of them beside `nulls` null
+    /// ones, and the repair that writes `text` to keep them.
+    fn missing_of(nulls: Option<u64>, count: u64, path: &str, text: &str) -> Option<Missing> {
+        Some(Missing {
+            nulls,
+            count,
+            path: path.to_string(),
+            fix: fix_of("add it", text),
+        })
+    }
+
+    /// A null test that left records out reads their count in the head's block, after that of
+    /// the null ones, and under it the filter that keeps both, with the key that writes it.
+    #[test]
+    fn a_null_test_counts_the_records_it_left_out_in_the_block() {
+        let table = reporting(RunReport {
+            missing: missing_of(Some(1034), 2200, "a.b", "(a.b == null || missing a.b)"),
+            ..report_of(None, &[], None)
+        });
+        let advice = iter::once((
+            "missing equals nothing; to include them: ".into(),
+            scope::UI_TEXT_MUTED.into(),
+        ))
+        .chain(kit_syntax::runs("filter a.b == null || missing a.b"));
+
+        assert_eq!(
+            table.head_message(),
+            Some(HeadMessage {
+                pad: [6, 8],
+                pitch: 18,
+                lines: vec![
+                    MessageLine::of(vec![
+                        ("1,034".into(), scope::UI_TEXT.into()),
+                        (" matched (null) \u{b7} ".into(), scope::UI_TEXT_DIM.into()),
+                        (
+                            "2,200 records have no a.b at all".into(),
+                            scope::UI_TABLE_CELL_MIXED.into(),
+                        ),
+                        (" and are not null".into(), scope::UI_TEXT_DIM.into()),
+                    ]),
+                    MessageLine {
+                        chip: Some("Space T a add it".to_string()),
+                        ..MessageLine::of(advice.collect())
+                    },
+                ],
+            }),
+        );
+    }
+
+    /// The block of a null test starts at the records it left out where the run has no count
+    /// of the ones it kept. It stands in place of the steps of a query that kept none. After
+    /// an error of the file it stands without its chip, since the key has nothing to write
+    /// then.
+    #[test]
+    fn the_block_of_a_null_test_fits_its_run() {
+        let read = |nulls, change: fn(&mut TableState)| {
+            let mut table = reporting(RunReport {
+                missing: missing_of(nulls, 1, "a", "a == null || missing a"),
+                steps: vec![("take 0".to_string(), Some(0))],
+                ..report_of(Some(5), &[], None)
+            });
+            change(&mut table);
+            let lines = table.head_message().expect("a block").lines;
+            let chips: Vec<_> = lines.iter().map(|line| line.chip.clone()).collect();
+            let words: Vec<_> = lines.into_iter().map(words_of).collect();
+            (words, chips, table.query_fix(0).is_some())
+        };
+        let block = |counted: &str, chip: Option<&str>| {
+            let advice = "missing equals nothing; to include them: filter a == null || missing a";
+            (
+                vec![counted.to_string(), advice.to_string()],
+                vec![None, chip.map(str::to_string)],
+                chip.is_some(),
+            )
+        };
+        let one = "1 record has no a at all and is not null";
+        let offers = Some("Space T a add it");
+
+        assert_eq!(
+            [
+                read(None, |_| {}),
+                read(Some(0), |_| {}),
+                read(None, |table| {
+                    let broken = Diagnostic::new(Code::Source, Span::new(0, 0), "cut short");
+                    table.result.diagnostics.push(broken);
+                }),
+            ],
+            [
+                block(one, offers),
+                block(&format!("0 matched (null) \u{b7} {one}"), offers),
+                block(one, None),
+            ],
+        );
+    }
+
+    /// One key reads one repair on screen. While the head's block offers the records that a
+    /// null test left out, the foot offers no comparison by the same key, though it still
+    /// counts the skipped records and gives the key that shows them.
+    #[test]
+    fn the_fix_key_adds_the_missing_records_first() {
+        let offered = |missing| {
+            let mut table = reporting(RunReport {
+                in_place: true,
+                missing,
+                ..report_of(None, &[(1, "skipped: b is a string")], Some("(as float b)"))
+            });
+            table.shaped = Some((1, 0, 1, false));
+            let written = table.query_fix(0).map(|edit| edit.text);
+            (written, foot_of(&table))
+        };
+        let foot = |keys: &str| vec!["1 skipped: b is a string".to_string(), keys.to_string()];
+        let adds = "a == null || missing a";
+
+        assert_eq!(
+            [offered(missing_of(None, 3, "a", adds)), offered(None)],
+            [
+                (Some(adds.to_string()), foot("Space T k show skipped")),
+                (
+                    Some("(as float b)".to_string()),
+                    foot("Space T k show skipped \u{b7} Space T a compare as number: as float b"),
+                ),
+            ],
+        );
     }
 
     /// The foot of a pane counts each reason in turn after the records that matched,
@@ -8327,8 +8543,7 @@ mod tests {
             ));
 
             let block = table.head_message().expect("a block");
-            let last = block.lines.into_iter().last().expect("a line");
-            last.runs.into_iter().map(|(text, _)| text).collect()
+            words_of(block.lines.into_iter().last().expect("a line"))
         };
 
         assert_eq!(

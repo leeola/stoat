@@ -5270,6 +5270,32 @@ fn the_fix_chord_compares_a_skipped_value_as_a_number() {
     );
 }
 
+/// The fix chord in a null test that left out an order without the key writes the
+/// filter that the head offers, which keeps that order too. Its run leaves the
+/// head nothing to say.
+#[test]
+fn the_fix_chord_adds_the_records_that_lack_the_path() {
+    let (mut h, editor, buffer) = reshaped("filter coupon == null");
+    let fixed = after_keys(&mut h, editor, buffer, "space T a");
+    rerun(&mut h);
+    let table = hosted_table(&h, editor);
+    let shown = table.query_facts().map(|facts| facts.shown);
+
+    assert_eq!(
+        (fixed, shown, table.head_message()),
+        (
+            left_as(
+                ORDERS_JSON,
+                "filter coupon == null || missing coupon",
+                TableFocus::Query,
+                None,
+            ),
+            Some(2),
+            None,
+        ),
+    );
+}
+
 /// The fix chord in a query typed since its last run writes nothing there,
 /// since that run found the fix in other text. The chord reads the cursor's
 /// line of the file instead, which has no fix, and gives the file the keys.

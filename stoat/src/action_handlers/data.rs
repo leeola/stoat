@@ -142,10 +142,11 @@ impl SortWhat {
 /// line is the one the value of the cell under their cursor starts on.
 ///
 /// The line's key fixes the hosted query instead when its last run offers an edit,
-/// for its refusal or for the records that a filter skipped, while the query holds
-/// the keys, which stay there, or when the text has none to write, on a line with
-/// no problem, in a read-only buffer, or in the preview of a file. It writes that
-/// edit as one edit of the query, which the next run reads, and sets no status.
+/// for its refusal or for the records that a filter skipped or a null test left out,
+/// while the query holds the keys, which stay there, or when the text has none to
+/// write, on a line with no problem, in a read-only buffer, or in the preview of a
+/// file. It writes that edit as one edit of the query, which the next run reads, and
+/// sets no status.
 pub(super) fn fix(stoat: &mut Stoat, all: bool) -> UpdateEffect {
     let query_fix = query_fix(stoat).filter(|_| !all);
     if let Some((edit, true)) = query_fix {
@@ -170,8 +171,9 @@ pub(super) fn fix(stoat: &mut Stoat, all: bool) -> UpdateEffect {
 /// The edit that repairs the query hosted behind the focused Structured Text,
 /// with whether the query holds the keys.
 ///
-/// A refused run offers the edit of its refusal. One that ended offers the
-/// comparison that reads the records its filters skipped.
+/// A refused run offers the edit of its refusal. One that ended offers to add the
+/// records that a null test left out, or else the comparison that reads the ones its
+/// filters skipped.
 ///
 /// Answers `None` for a focus that hosts no query, for a query whose last run
 /// offers no edit, and for a query typed since that run. It is `None` too for a

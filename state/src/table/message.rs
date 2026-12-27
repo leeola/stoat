@@ -5,9 +5,10 @@
 //! the run before shaped it, and nothing in it tells the reader what is wrong. An
 //! apply over a file that changed under its preview writes nothing, and the text
 //! does not show that either. A query that keeps no record leaves a text without any, which
-//! does not tell which of its steps to look at. The JsonQueryErrors board words the reason
-//! between the chip row and the text. The words and the scopes they draw in come from here,
-//! so that one painter draws the block of any reason.
+//! does not tell which of its steps to look at. A test for null leaves out the records that
+//! lack its path, and the text of those it kept does not tell that there are others. The
+//! JsonQueryErrors board words the reason between the chip row and the text. The words and
+//! the scopes they draw in come from here, so that one painter draws the block of any reason.
 
 use crate::{
     buffer_registry::BufferRegistry,
@@ -15,7 +16,11 @@ use crate::{
     editor_state::EditorId,
     kit_syntax,
     structured::FIX_CHORD,
-    table::{self, TableId, TableState, report::RunReport, values::ValueCounts},
+    table::{
+        self, TableId, TableState,
+        report::{Missing, RunReport},
+        values::ValueCounts,
+    },
     theme::scope,
 };
 use slotmap::SlotMap;
@@ -39,6 +44,9 @@ const RERUN: [(&str, &str); 4] = [
 /// It spells out `ToggleSkippedRecords`'s binding in the data chord, so a rebinding of it
 /// has to change it here too.
 const SKIPPED_CHORD: &str = "Space T k";
+
+/// The words ahead of the filter that keeps the records without a path beside the null ones.
+const TO_INCLUDE: &str = "missing equals nothing; to include them: ";
 
 /// A run of text and the theme scope whose foreground it draws in.
 pub type Run = (Cow<'static, str>, Cow<'static, str>);
@@ -109,8 +117,12 @@ impl TableState {
     /// A preview whose file changed before the apply reads the line that changed. A
     /// second line gives the keys that run the query again and that drop the preview.
     ///
-    /// A query that kept no record reads its source and its steps, a line each with the
-    /// count of the records it left, down to the first that left none. The line under
+    /// A query whose null test left out the records without its path counts them, after the
+    /// null ones that it kept. A second line reads the filter that keeps both, with the chord
+    /// that writes it as long as the run offers that edit.
+    ///
+    /// Any other query that kept no record reads its source and its steps, a line each with
+    /// the count of the records it left, down to the first that left none. The line under
     /// them says that nothing matches. Where that step is a filter which compares a path,
     /// the line goes on with the values that the records hold there, once the run has
     /// counted them.
@@ -121,7 +133,11 @@ impl TableState {
     /// under the text.
     pub fn head_message(&self) -> Option<HeadMessage> {
         let Some(refusal) = self.refusal() else {
-            return step_block(self.run_report()?);
+            let report = self.run_report()?;
+            return match &report.missing {
+                Some(missing) => missing_block(missing, self.head_fix()),
+                None => step_block(report),
+            };
         };
         if !in_block(refusal.code) {
             return None;
@@ -150,11 +166,19 @@ impl TableState {
     /// The repair of the table's query that its last run offers as an edit, or `None` for a
     /// run with none.
     ///
+    /// A run that ended can have two. The repair that adds the records a null test left out
+    /// comes first, since the block that offers it stands over the comparison at the foot of
+    /// the pane.
+    ///
     /// The query can hold another text than that run read, so [`Self::query_fix`] checks for
     /// that before it answers the edit.
     pub(super) fn head_fix(&self) -> Option<&Fix> {
         let fix = match self.result.diagnostics.is_empty() {
-            true => self.run_report()?.cast.as_ref(),
+            true => {
+                let report = self.run_report()?;
+                let adds = report.missing.as_ref().map(|missing| &missing.fix);
+                adds.or(report.cast.as_ref())
+            },
             false => self.refusal()?.fix.as_ref(),
         };
         fix.filter(|fix| fix.edit.is_some())
@@ -169,6 +193,9 @@ impl TableState {
     /// comparison that reads them. It leaves off after a refused run, since the text keeps
     /// its shape then and the fix key repairs the refusal.
     ///
+    /// The second line leaves the fix key and the comparison out where the block of
+    /// [`Self::head_message`] offers another repair by that key.
+    ///
     /// The lines hold still while the next run is out, as [`Self::run_report`] does.
     pub fn foot_lines(&self) -> Vec<MessageLine> {
         let report = self.run_report();
@@ -178,11 +205,12 @@ impl TableState {
 
         let mut lines = vec![count_line(report)];
         if self.result.diagnostics.is_empty() {
+            let cast = report.cast.as_ref().filter(|_| report.missing.is_none());
             let keys: Vec<Vec<Run>> = self
                 .skips_shown()
                 .map(toggle_runs)
                 .into_iter()
-                .chain(report.cast.as_ref().and_then(cast_runs))
+                .chain(cast.and_then(cast_runs))
                 .collect();
             lines.extend((!keys.is_empty()).then(|| foot_line(&keys)));
         }
@@ -223,7 +251,12 @@ pub fn in_block(code: Code) -> bool {
 /// key makes it.
 pub fn fix_chip(refusal: &Diagnostic) -> Option<String> {
     let fix = refusal.fix.as_ref().filter(|fix| fix.edit.is_some())?;
-    Some(format!("{FIX_CHORD} {}", fix.label))
+    Some(chip_words(fix))
+}
+
+/// The words of the chip that offers `fix`, its key and what it does.
+fn chip_words(fix: &Fix) -> String {
+    format!("{FIX_CHORD} {}", fix.label)
 }
 
 /// The line that says why a query does not parse, by the line and the column that
@@ -251,6 +284,50 @@ fn stale_lines(refusal: &Diagnostic) -> Vec<MessageLine> {
     let keys = RERUN.map(|(text, scope)| (text.into(), scope.into()));
 
     [changed, keys.into()].map(MessageLine::of).into()
+}
+
+/// The block under a query whose null test left the records of `missing` out, or `None` where
+/// no edit adds them.
+///
+/// The first line counts them after the ones that are null at the path, or alone where the
+/// run has no count of those. The second reads the filter that keeps both, and ends in the
+/// chip of `fix`, the repair that the fix key applies.
+fn missing_block(missing: &Missing, fix: Option<&Fix>) -> Option<HeadMessage> {
+    let nulls = missing.nulls.map(|nulls| -> Vec<Run> {
+        vec![
+            (grouped(nulls).into(), scope::UI_TEXT.into()),
+            (" matched (null) \u{b7} ".into(), scope::UI_TEXT_DIM.into()),
+        ]
+    });
+    let (have, close) = match missing.count {
+        1 => ("record has", " and is not null"),
+        _ => ("records have", " and are not null"),
+    };
+    let left_out = format!(
+        "{} {have} no {} at all",
+        grouped(missing.count),
+        missing.path
+    );
+    let counted = nulls.into_iter().flatten().chain([
+        (left_out.into(), scope::UI_TABLE_CELL_MIXED.into()),
+        (close.into(), scope::UI_TEXT_DIM.into()),
+    ]);
+
+    let filter = format!("filter {}", bare_edit(&missing.fix)?);
+    let advice = iter::once((TO_INCLUDE.into(), scope::UI_TEXT_MUTED.into()))
+        .chain(kit_syntax::runs(&filter));
+
+    Some(HeadMessage {
+        pad: [6, 8],
+        pitch: 18,
+        lines: vec![
+            MessageLine::of(counted.collect()),
+            MessageLine {
+                chip: fix.map(chip_words),
+                ..MessageLine::of(advice.collect())
+            },
+        ],
+    })
 }
 
 /// The block under a query that kept no record, a line for each of the [`RunReport::steps`]
@@ -361,15 +438,8 @@ fn toggle_runs(shown: bool) -> Vec<Run> {
 
 /// The words that offer `fix` by its key, such as
 /// `Space T a compare as number: as float total`, or `None` for a fix with no edit.
-///
-/// The parentheses that hold the expression together in the query are left off.
 fn cast_runs(fix: &Fix) -> Option<Vec<Run>> {
-    let written = fix.edit.as_ref()?.text.as_str();
-    let bare = written
-        .strip_prefix('(')
-        .and_then(|rest| rest.strip_suffix(')'))
-        .unwrap_or(written);
-
+    let cast = bare_edit(fix)?;
     let mut runs: Vec<Run> = vec![
         (FIX_CHORD.into(), scope::UI_DATA_STRIP_KEY.into()),
         (
@@ -377,8 +447,20 @@ fn cast_runs(fix: &Fix) -> Option<Vec<Run>> {
             scope::UI_TEXT_MUTED.into(),
         ),
     ];
-    runs.extend(kit_syntax::expr_runs(bare));
+    runs.extend(kit_syntax::expr_runs(cast));
     Some(runs)
+}
+
+/// What the edit of `fix` writes, or `None` for a fix with none.
+///
+/// The parentheses that hold the expression together in the query are left off, since it
+/// stands alone in a line of words.
+fn bare_edit(fix: &Fix) -> Option<&str> {
+    let written = fix.edit.as_ref()?.text.as_str();
+    let bare = written
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'));
+    Some(bare.unwrap_or(written))
 }
 
 /// The line and the column of byte `offset` in `text`, each counted from one and the

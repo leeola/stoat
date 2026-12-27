@@ -227,9 +227,10 @@ struct Piece {
 /// cells a row a line. The chip row of a query that does not parse takes an edge in
 /// `ui.diagnostic.error`'s foreground down its left side.
 ///
-/// A query that kept no record lists its steps in the same block. They leave off in a pane
-/// that they would leave under [`TEXT_ROWS_MIN`] rows of text, so that a short pane keeps
-/// the query, which the reader has to change then.
+/// A query that kept no record lists its steps in the same block, and one whose null test
+/// left records out counts them there. Either leaves off in a pane that it would leave under
+/// [`TEXT_ROWS_MIN`] rows of text, so that a short pane keeps the query, which the reader has
+/// to change then.
 ///
 /// A refusal that [`boxed_note`] words has no such row, and the answer
 /// holds its boxed note. The refusal keeps the row where the box would leave

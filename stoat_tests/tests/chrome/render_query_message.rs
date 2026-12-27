@@ -1,8 +1,9 @@
 //! What a hosted query's head says is wrong with the query, as the JsonQueryErrors board
 //! draws it. A block between the chip row and the file's text says why the query does not
 //! parse, and the token it is about takes a mark in the query itself. The block of a preview
-//! that its file outran gives the keys that end it. Any other refusal reads on a row of the
-//! query box. The foot of the pane counts the records that the query could not judge.
+//! that its file outran gives the keys that end it, and that of a null test counts the records
+//! that lack its path. Any other refusal reads on a row of the query box. The foot of the pane
+//! counts the records that the query could not judge.
 
 use crate::{
     render_data_text::{
@@ -120,6 +121,30 @@ const NONE_CLOSING: [(&str, [u8; 3]); 4] = [
     ("\"gold\"", STRING),
     (" 2", MUTED),
 ];
+
+/// A query that keeps the order of [`ORDERS_JSON`] whose coupon is null. It leaves out the one
+/// with a coupon and the one that has no such key.
+const NULL_COUPON: &str = "filter coupon == null";
+
+/// The words of the line that ends the block under [`NULL_COUPON`], in the board's colors under
+/// ermine_night, and the label of the chip after them.
+const ADD_NO_COUPON: [(&str, [u8; 3]); 14] = [
+    ("missing equals nothing; to include them: ", MUTED),
+    ("filter", MANY_INKS[2]),
+    (" ", MUTED),
+    ("coupon", MANY_INKS[0]),
+    (" ", MUTED),
+    ("==", MANY_INKS[1]),
+    (" ", MUTED),
+    ("null", CONSTANT),
+    (" ", MUTED),
+    ("||", MANY_INKS[1]),
+    (" ", MUTED),
+    ("missing", MANY_INKS[2]),
+    (" ", MUTED),
+    ("coupon", MANY_INKS[0]),
+];
+const ADD_NO_COUPON_FIX: &str = "Space T a add it";
 
 /// The red edge of the chip row under a query of one line, 2 px wide and as tall as the row,
 /// as [`bars_in`] reads it.
@@ -1272,6 +1297,40 @@ fn unfocused_steps_fade_with_their_pane() {
     );
 }
 
+/// A null test reads the orders that have no such key apart from the ones it keeps, whose key is
+/// null, as the JsonQueryErrors board draws them. The line under that holds the filter that keeps
+/// both, in the colors of a query, and ends in the chip of the key that writes it.
+///
+/// The block is 50 px tall.
+#[test]
+fn a_null_test_counts_the_records_that_lack_the_path() {
+    let h = hosted_in_pixels(NULL_COUPON);
+    let editor = focused_editor(&h);
+    let (advice, chip) = fixed_line(&h, 78, &ADD_NO_COUPON, ADD_NO_COUPON_FIX);
+
+    assert_eq!(
+        (
+            [60, 78].map(|top| row_words(&h, top)),
+            bars_in(&h, 54..104),
+            (editor.head_px, editor.head_rows),
+        ),
+        ([no_coupon_line(&h, "1"), advice], vec![chip], (108, 6)),
+    );
+}
+
+/// A null test that keeps no order counts the ones without the key where the steps would say
+/// that nothing matches.
+#[test]
+fn the_missing_line_wins_over_the_step_counts() {
+    let mut h = in_pixels(120, "orders.json", b"[{\"order_id\": 10242}]");
+    host_query(&mut h, &format!("{NULL_COUPON} && order_id == 10242"));
+    let (advice, _) = fixed_line(&h, 78, &ADD_NO_COUPON, ADD_NO_COUPON_FIX);
+
+    let foot = i32::from(focused_editor(&h).head_px);
+    let block: Vec<_> = (54..foot).flat_map(|top| row_words(&h, top)).collect();
+    assert_eq!(block, [no_coupon_line(&h, "0"), advice].concat());
+}
+
 /// The records that a filter cannot judge count at the foot of the pane beside those that it
 /// kept, with the reason. The line under them gives the key that shows them in the text and
 /// the key of the comparison that reads them.
@@ -1558,7 +1617,7 @@ fn a_foot_that_lands_after_its_rows_repaints_the_pane() {
 
 /// The words of a line that stands `top` px down the pane, from 40 px into the head at the Ui
 /// size, then the label of its chip `fix`, as [`row_words`] reads them there, and the box of
-/// the chip as [`bars_in`] reads it.
+/// the chip as [`bars_in`] reads it. A blank word draws nothing.
 fn fixed_line(
     h: &TestHarness,
     top: i32,
@@ -1571,8 +1630,10 @@ fn fixed_line(
     let width = advance(fix.chars().count(), small) as u16 + M1.cols(10);
 
     let label = (left + M1.cols(5) as i16, fix.to_string(), FIX_LABEL);
-    let runs = edge_to_edge(h, 40, words).into_iter().chain([label]);
-    (runs.collect(), (top + 2, 14, left, width, FIX_BOX, 4, 0))
+    let mut line = edge_to_edge(h, 40, words);
+    line.retain(|(_, text, _)| !text.trim().is_empty());
+    line.push(label);
+    (line, (top + 2, 14, left, width, FIX_BOX, 4, 0))
 }
 
 /// [`ASSIGNS`] hosted in a pixel pane that lost the focus to a split under it and fades by
@@ -1611,6 +1672,18 @@ fn step_line(
 /// The row that a cell terminal writes for [`NONE_CLOSING`].
 fn none_closing_row() -> String {
     format!("    {}", NONE_CLOSING.map(|(text, _)| text).concat())
+}
+
+/// The first line of the block under [`NULL_COUPON`] where it keeps `matched` orders and leaves
+/// out one without the key, as [`row_words`] reads it.
+fn no_coupon_line(h: &TestHarness, matched: &str) -> Vec<(i16, String, [u8; 3])> {
+    let words = [
+        (matched, TEXT),
+        (" matched (null) \u{b7} ", TEXT_DIM),
+        ("1 record has no coupon at all", WARNING),
+        (" and is not null", TEXT_DIM),
+    ];
+    edge_to_edge(h, 40, &words)
 }
 
 /// `h` with [`ASSIGNS`] in place of the query whose result it shows, and what that result

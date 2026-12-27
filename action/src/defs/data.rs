@@ -84,8 +84,9 @@ define_action!(
      no such file in Data View each set a status that says so. A query \
      hosted over the file takes the edit that its last run offers instead, \
      while the query holds the keys or when the cursor's line has no fix. A \
-     refused run offers one such as many:true added to a step, and one whose \
-     filter skipped strings offers to compare them as numbers.",
+     refused run offers one such as many:true added to a step. One whose \
+     filter skipped strings offers to compare them as numbers, and one whose \
+     test for null left out records without the key offers to add those first.",
     ActionPriority::Common
 );
 

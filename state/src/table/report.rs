@@ -5,6 +5,10 @@
 //! from it for a reason that the reader may want to repair. The report holds that reason,
 //! and what repairs it.
 //!
+//! A test for null leaves out the records that lack its path, since a missing value equals
+//! nothing. The records it kept do not tell that there are others, so the report counts those
+//! too.
+//!
 //! A result with no record at all does not tell which step of the query to look at, so the
 //! report of such a run also counts what each step left, and the values that the filter which
 //! emptied it could have found.
@@ -14,13 +18,19 @@ use std::{iter, sync::Arc};
 use stoat_kit::{
     diag::Fix,
     doc::Doc,
-    run::NoteKind,
-    syntax::ast::{Lit, Query},
+    run::{Note, NoteKind},
+    syntax::{
+        ast::{Lit, Query, Step, StepKind},
+        parser,
+    },
 };
 
 /// The most of [`RunReport::steps`] that a report holds, so that those of a long query leave
 /// the pane room for the query itself.
 const STEP_ROWS_MAX: usize = 8;
+
+/// The words after the path in the text of a [`NoteKind::MissingNull`] note.
+const IS_MISSING: &str = " is missing";
 
 /// What the last run that ended says beside its rows, which stands while the next run
 /// reads.
@@ -53,6 +63,9 @@ pub struct RunReport {
     /// The repair of the query that has a filter judge records it skipped, for the first
     /// reason that has one.
     pub cast: Option<Fix>,
+    /// The records that a null test left out because they lack its path, for the first test
+    /// that left any out, or `None` where none did.
+    pub missing: Option<Missing>,
     /// The source and then each step of a query that kept no record, in Kit's words, with the
     /// count of the records it left.
     ///
@@ -78,8 +91,8 @@ pub struct RunReport {
 }
 
 impl RunReport {
-    /// The report of the run over `doc`, the table's own document, that gave `result` and
-    /// kept `facts`, or `None` for a run that has not ended.
+    /// The report of the run of `query` over `doc`, the table's own document, that gave
+    /// `result` and kept `facts`, or `None` for a run that has not ended.
     ///
     /// `scans` is the run's [`super::TableState::scans`]. Without it the run counted what is behind
     /// the query's source and not what the source gave, so the source has no count.
@@ -88,6 +101,7 @@ impl RunReport {
         facts: &QueryFacts,
         scans: bool,
         doc: &Arc<Doc>,
+        query: &str,
     ) -> Option<RunReport> {
         let summary = result.summary.as_ref()?;
         let total = summary.total.filter(|_| scans);
@@ -119,10 +133,76 @@ impl RunReport {
                 .filter_map(|note| note.fix.as_ref())
                 .find(|fix| fix.edit.is_some())
                 .cloned(),
+            missing: Missing::first(&summary.notes, query, matched),
             steps: step_rows(&result.steps, total, &summary.step_counts),
             values: None,
         })
     }
+}
+
+/// The records that a test for null left out because they hold nothing at its path.
+///
+/// A missing value equals nothing, so `shipped_at == null` keeps an order whose `shipped_at`
+/// is null and drops one that has no `shipped_at` at all. A reader who looks for the orders
+/// that have not shipped means both.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Missing {
+    /// The records behind the result, which are all null at the path, or `None` where the run
+    /// has no count of them.
+    ///
+    /// A test inside or after a step that makes other rows of the records, such as a `group` or
+    /// an `at`, has none, since the records behind those rows need not be null at the path.
+    pub nulls: Option<u64>,
+    /// The records that came to the test without the path.
+    ///
+    /// Where a `take` follows the test, these are only the ones that the `take` read past, since
+    /// the run reads no further.
+    pub count: u64,
+    /// The path in Kit's words, such as `customer.shipped_at`.
+    pub path: String,
+    /// The repair of the query that keeps them beside the null ones.
+    pub fix: Fix,
+}
+
+impl Missing {
+    /// The records of the first null test in `notes` that left any out, or `None` where none
+    /// did.
+    ///
+    /// The notes are those of a run of `query` that counted `matched` records behind its rows.
+    fn first(notes: &[Note], query: &str, matched: Option<u64>) -> Option<Missing> {
+        let note = notes
+            .iter()
+            .find(|note| note.kind == NoteKind::MissingNull)?;
+
+        Some(Missing {
+            nulls: matched.filter(|_| leaves_records(query, note.step.start)),
+            count: note.count,
+            path: note.text.strip_suffix(IS_MISSING)?.to_string(),
+            fix: note.fix.clone()?,
+        })
+    }
+}
+
+/// Whether the rows that leave the step at byte `at` of `query` are records of its source.
+///
+/// A `group` makes other rows of them, as an `at` does. The steps inside a `group` record their
+/// notes at the place of the `group`, so the test of such a note leaves no records.
+fn leaves_records(query: &str, at: u32) -> bool {
+    let makes_rows = |step: &Step| {
+        matches!(
+            step.kind,
+            StepKind::At(_)
+                | StepKind::Flatten(_)
+                | StepKind::Distinct(_)
+                | StepKind::Group { .. }
+                | StepKind::Aggregate(_)
+                | StepKind::Join { .. }
+        )
+    };
+
+    let steps = parser::parse(query).node.steps;
+    let mut ahead = steps.iter().take_while(|step| step.span.start <= at);
+    !ahead.any(makes_rows)
 }
 
 /// The words of [`RunReport::steps`] for `query` over the file `name`, those of its source
@@ -163,8 +243,13 @@ fn step_rows(
 
 #[cfg(test)]
 mod tests {
-    use super::{step_rows, step_texts};
-    use stoat_kit::syntax::parser;
+    use super::{Missing, step_rows, step_texts};
+    use stoat_kit::{
+        diag::Fix,
+        run::{Note, NoteKind},
+        span::Span,
+        syntax::parser,
+    };
 
     /// The words of `query` over the file `orders.json`.
     fn texts(query: &str) -> Vec<String> {
@@ -251,6 +336,47 @@ mod tests {
                 vec!["0", "4", "5", "6", "7", "8", "9", "10"],
                 vec!["0", "2", "3", "4", "5", "6", "7", "8"],
                 vec!["0", "1", "2", "3", "4", "5", "6", "7"],
+            ],
+        );
+    }
+
+    /// The path is what the note says ahead of its last words. A note of skipped records
+    /// counts none that a null test left out, and of two such tests the first answers.
+    #[test]
+    fn a_missing_note_gives_its_path() {
+        let fix = |path: &str| Fix {
+            label: format!("add {path}"),
+            edit: None,
+        };
+        let note = |kind, opening: &str, path: &str, count| Note {
+            step: Span::new(0, 6),
+            kind,
+            text: format!("{opening}{path} is missing"),
+            count,
+            origins: Vec::new(),
+            fix: Some(fix(path)),
+        };
+        let skipped = note(NoteKind::Skipped, "skipped: ", "total", 3);
+        let missing = |path, count| note(NoteKind::MissingNull, "", path, count);
+        let first = |notes: &[Note]| Missing::first(notes, "filter shipped_at == null", Some(10));
+
+        assert_eq!(
+            [
+                first(&[
+                    skipped.clone(),
+                    missing("shipped_at", 22),
+                    missing("customer.phone", 4),
+                ]),
+                first(&[skipped]),
+            ],
+            [
+                Some(Missing {
+                    nulls: Some(10),
+                    count: 22,
+                    path: "shipped_at".to_string(),
+                    fix: fix("shipped_at"),
+                }),
+                None,
             ],
         );
     }
