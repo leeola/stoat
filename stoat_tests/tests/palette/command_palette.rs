@@ -1,4 +1,4 @@
-use crossterm::event::Event;
+use crossterm::event::{Event, KeyCode};
 use ratatui::{
     buffer::Buffer,
     style::{Color, Modifier},
@@ -3634,6 +3634,19 @@ fn palette_w_bang_routes_to_force_save_buffer() {
         .expect("poisoned")
         .dirty;
     assert!(!dirty, ":w! force-saves despite the disk change");
+}
+
+/// `:w` over a buffer with no path writes nothing and shows no message.
+#[test]
+fn a_command_that_changes_nothing_takes_the_palette_off_the_screen() {
+    let mut h = TestHarness::default();
+    h.type_text(":w");
+    let effect = h.stoat.update(Event::Key(KeyCode::Enter.into()));
+
+    assert_eq!(
+        (effect, h.stoat.command_palette.is_none()),
+        (UpdateEffect::Redraw, true),
+    );
 }
 
 #[test]

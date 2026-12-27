@@ -1405,8 +1405,10 @@ fn apply_outcome(stoat: &mut Stoat, outcome: PaletteOutcome) -> UpdateEffect {
                 .palette_history
                 .push_at(line, Some(ran_at));
             close_palette(stoat);
+            // The screen shows the closed palette until the next frame, so a
+            // command that changes nothing asks for a frame too.
             match (entry.create)(&params) {
-                Ok(action) => super::dispatch(stoat, &*action),
+                Ok(action) => super::dispatch(stoat, &*action).merge(UpdateEffect::Redraw),
                 Err(e) => {
                     tracing::warn!(
                         target: "stoat::command",
