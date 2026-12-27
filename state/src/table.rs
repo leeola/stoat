@@ -2851,8 +2851,9 @@ impl TableState {
     /// A query hosted over a file's text shows it in its head, or in a box under
     /// the text.
     ///
-    /// An `E-source` diagnostic concerns the document rather than the query,
-    /// so the answer is the first of the others.
+    /// An `E-source` diagnostic with a place in the query concerns a source that
+    /// the query reads. One with none concerns the table's own document or a read
+    /// that failed, so the answer is the first of the others.
     ///
     /// It stands until the next run warns, reports its scan, sends rows, or ends.
     pub fn refusal(&self) -> Option<&Diagnostic> {
@@ -6103,12 +6104,14 @@ fn publish(table: &mut TableState, query: &TextBufferSnapshot, diagnostics: &[Di
 
 /// The diagnostics of a run that mark its query.
 ///
-/// An `E-source` diagnostic of a run concerns the document rather than the
-/// query, so it stays out of the marks and the grid shows it.
+/// An `E-source` diagnostic with a place in the query concerns a source that the
+/// query reads, so it marks that source. One with an empty span concerns the
+/// table's own document or a read that failed, so it stays out of the marks and
+/// the grid shows it.
 fn run_marks(diagnostics: &[Diagnostic]) -> impl Iterator<Item = &Diagnostic> {
     diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic.code != Code::Source)
+        .filter(|diagnostic| diagnostic.code != Code::Source || !diagnostic.span.is_empty())
 }
 
 /// Make `diagnostics` the whole of `table`'s query set, each pinned to its

@@ -31,6 +31,14 @@ impl Span {
         }
     }
 
+    /// Whether the span covers no byte of the text.
+    ///
+    /// An `E-source` diagnostic has an empty span when it concerns no part of the
+    /// query.
+    pub fn is_empty(self) -> bool {
+        self.start == self.end
+    }
+
     /// The span as a byte range, for slicing the text.
     pub fn range(self) -> Range<usize> {
         self.start as usize..self.end as usize

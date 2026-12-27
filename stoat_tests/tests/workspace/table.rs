@@ -9006,6 +9006,23 @@ fn an_unknown_name_is_refused() {
     }
 }
 
+/// A file that the query gives and that does not parse marks its name in the
+/// query, and the reason is the table's refusal.
+#[test]
+fn a_source_that_does_not_read_marks_its_name() {
+    let mut h = rooted_sales_table();
+    h.write_file("bad.json", "[{]");
+    sales_query(&mut h, "join \"bad.json\" (==id)");
+    let message = "bad.json: line 1, column 3: missing } for the object on line 1";
+    let table = focused_table(&h);
+    let refusal = table.refusal().map(|refusal| refusal.message.as_str());
+
+    assert_eq!(
+        (query_marks(&h, table), refusal),
+        (vec![(kit_error("E-source", message), 5..15)], Some(message)),
+    );
+}
+
 #[test]
 fn a_qualified_name_joins_a_duckdb_table() {
     let mut h = seeded_sales_table(REPS_SQL);

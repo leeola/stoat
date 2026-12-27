@@ -1503,8 +1503,8 @@ fn pushed(compiled: &Compiled, result: &SqlResult, whole: bool) -> Pushed {
 
 /// The diagnostic of a read of `relation` that failed for `reason`.
 ///
-/// It has the code and the span the editor gives a source that does not
-/// read, so the grid shows it and no query text is marked.
+/// Its span is empty, as that of a table's own document that does not read, so
+/// the grid shows it and no query text is marked.
 fn read_failure(relation: &dyn Relation, reason: &str) -> Diagnostic {
     let message = format!("{}: {reason}", relation.name());
     Diagnostic::new(Code::Source, Span::new(0, 0), message)
