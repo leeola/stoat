@@ -8554,6 +8554,29 @@ fn a_typed_closing_quote_steps_out_of_a_query_string() {
     assert_eq!(query_text(&h), "\"w\" x");
 }
 
+/// An f-string typed in the query reads as typed, since the quote after its `f`
+/// is given a closer that the last quote steps past. A file of another language
+/// beside the table gives a quote after a letter none.
+#[test]
+fn an_f_string_typed_in_a_query_reads_as_typed() {
+    let derive = "derive {label = f\"{region}: {net}, qty {qty ?? \"none\"}\"}";
+    let mut h = sales_table(24);
+    h.type_keys("i");
+    h.type_text(derive);
+    let query = query_text(&h);
+
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    let path = h.write_file("a.py", "");
+    h.open_file(&path);
+    h.type_keys("i");
+    h.type_text("f\"");
+
+    assert_eq!(
+        [query, h.buffer_text_at(&path)],
+        [derive.to_string(), "f\"".to_string()],
+    );
+}
+
 /// A key that moves the focus off the query mid-chord leaves the query in
 /// normal mode, so the chord does not come back with the focus.
 #[test]

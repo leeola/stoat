@@ -39,6 +39,7 @@ use crate::{
     keymap_state::{
         self, ActiveModal, PANE_PICKER_MODE, PRIMARY_MODES, StoatKeymapState, active_modal,
     },
+    kit_syntax,
     lsp::{
         pending::{LabeledPending, Pending, StampedPending},
         requests::{
@@ -7157,6 +7158,9 @@ impl Stoat {
     /// A modal input answers `None`. The search bar and the shell prompt both
     /// resolve as editors, and a prompt completing brackets is a nuisance rather
     /// than a convenience.
+    ///
+    /// A `.kit` file and a table's Query Editor hold Kit, so their table is told
+    /// of its strings.
     fn auto_pairs_for(&self, buffer_id: BufferId) -> Option<AutoPairs> {
         if !self.settings.editor_auto_pairs.unwrap_or(true) {
             return None;
@@ -7165,13 +7169,23 @@ impl Stoat {
             return None;
         }
 
-        let table = self
-            .active_workspace()
+        let ws = self.active_workspace();
+        let table = ws
             .buffers
             .language_for(buffer_id)
             .map(|lang| lang.pairs)
             .unwrap_or(auto_pairs::DEFAULT_PAIRS);
-        Some(AutoPairs::new(table))
+        let pairs = AutoPairs::new(table);
+
+        let mut queries = ws.tables.values().map(|table| table.query_buffer);
+        let kit_file = ws
+            .buffers
+            .path_for(buffer_id)
+            .is_some_and(kit_syntax::is_kit_path);
+        Some(match kit_file || queries.any(|query| query == buffer_id) {
+            true => pairs.with_f_strings(kit_syntax::string_syntax),
+            false => pairs,
+        })
     }
 
     /// Every cursor in `editor_id` as `(selection id, byte offset)`, sorted by

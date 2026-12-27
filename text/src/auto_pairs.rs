@@ -28,6 +28,9 @@ pub const DEFAULT_PAIRS: &[(char, char)] = &[
 pub struct Pair {
     pub open: char,
     pub close: char,
+    /// Whether the text spells f-strings, as [`AutoPairs::with_f_strings`]
+    /// declares.
+    f_strings: bool,
 }
 
 /// A language's pair table, searched by either half of a pair.
@@ -35,7 +38,14 @@ pub struct Pair {
 /// A scan, not a map. Six entries are cheaper to walk than to hash, and this is
 /// read on every typed bracket, quote, and space.
 #[derive(Debug, Clone, Copy)]
-pub struct AutoPairs(&'static [(char, char)]);
+pub struct AutoPairs {
+    table: &'static [(char, char)],
+    string_syntax: Option<StringSyntax>,
+}
+
+/// Finds the characters that are syntax at an offset inside a string, where
+/// every other one is text. An offset outside of a string gives `None`.
+pub type StringSyntax = fn(&Rope, usize) -> Option<&'static str>;
 
 /// What typing one character at a cursor does.
 ///
@@ -63,40 +73,88 @@ impl Pair {
     ///
     /// A bracket before a word traps the word inside it, so the closer is
     /// withheld there. A quote is withheld after a word too, which is what
-    /// leaves the apostrophe in `don't` alone.
+    /// leaves the apostrophe in `don't` alone. The `f` of an f-string is no
+    /// word, so the quote that opens one is given its closer.
     pub fn should_close(&self, rope: &Rope, cursor: usize) -> bool {
         let mut close = char_at(rope, cursor).is_none_or(|ch| !ch.is_alphanumeric());
 
         if self.same() {
-            close &= prev_char(rope, cursor).is_none_or(|ch| !ch.is_alphanumeric());
+            close &= self.opens_f_string(rope, cursor)
+                || prev_char(rope, cursor).is_none_or(|ch| !ch.is_alphanumeric());
         }
 
         close
+    }
+
+    /// True when a quote at `at` opens an f-string, which is a `"` right after
+    /// an `f` that ends no longer word.
+    fn opens_f_string(&self, rope: &Rope, at: usize) -> bool {
+        let mut before = rope.reversed_chars_at(at);
+
+        self.f_strings
+            && self.open == '"'
+            && before.next() == Some('f')
+            && before
+                .next()
+                .is_none_or(|ch| !ch.is_alphanumeric() && ch != '_')
     }
 }
 
 impl AutoPairs {
     pub fn new(pairs: &'static [(char, char)]) -> Self {
-        Self(pairs)
+        Self {
+            table: pairs,
+            string_syntax: None,
+        }
+    }
+
+    /// The same table for a text that spells f-strings, as in `f"{a}-{b}"`.
+    ///
+    /// The `"` after a lone `f` opens a string there, so it is given its closer.
+    /// Without one the quote that ends the f-string reads as an opener wherever
+    /// it follows anything but a word, and leaves a closer too many.
+    ///
+    /// `string_syntax` finds what a string holds. A character typed in one is
+    /// text and gets no partner, unless it is syntax there. The quote that ends
+    /// the string steps past the one already there and never gets a closer.
+    pub fn with_f_strings(self, string_syntax: StringSyntax) -> Self {
+        Self {
+            string_syntax: Some(string_syntax),
+            ..self
+        }
     }
 
     /// The pair `ch` belongs to, as either half of it.
     pub fn get(&self, ch: char) -> Option<Pair> {
-        self.0
+        self.table
             .iter()
             .find(|(open, close)| *open == ch || *close == ch)
-            .map(|&(open, close)| Pair { open, close })
+            .map(|&(open, close)| Pair {
+                open,
+                close,
+                f_strings: self.string_syntax.is_some(),
+            })
+    }
+
+    /// The characters that are syntax at `at`, or `None` where all of them are.
+    fn syntax_at(&self, rope: &Rope, at: usize) -> Option<&'static str> {
+        self.string_syntax.and_then(|find| find(rope, at))
     }
 }
 
 impl Default for AutoPairs {
     fn default() -> Self {
-        Self(DEFAULT_PAIRS)
+        Self::new(DEFAULT_PAIRS)
     }
 }
 
 /// What typing `ch` at `cursor` does, or `None` to type it as written.
 pub fn hook_insert(rope: &Rope, cursor: usize, ch: char, pairs: AutoPairs) -> Option<PairAction> {
+    if let Some(syntax) = pairs.syntax_at(rope, cursor) {
+        let pair = pairs.get(ch).filter(|_| syntax.contains(ch))?;
+        return insert_in_string(rope, cursor, ch, pair);
+    }
+
     if let Some(pair) = pairs.get(ch) {
         if pair.same() {
             return insert_same(rope, cursor, pair);
@@ -142,7 +200,7 @@ pub fn hook_delete(rope: &Rope, cursor: usize, pairs: AutoPairs) -> Option<(usiz
 }
 
 /// The pair whose two halves sit either side of `cursor` with nothing between
-/// them.
+/// them. Characters of a string's text are no halves.
 ///
 /// What "inside a pair" means to everything that acts on it. Backspace removes
 /// both halves from here, and a line break opens a line between them.
@@ -150,8 +208,22 @@ pub fn enclosing_pair(rope: &Rope, cursor: usize, pairs: AutoPairs) -> Option<Pa
     let cur = char_at(rope, cursor)?;
     let prev = prev_char(rope, cursor)?;
     let pair = pairs.get(cur)?;
+    if pair.open != prev || pair.close != cur {
+        return None;
+    }
 
-    (pair.open == prev && pair.close == cur).then_some(pair)
+    let string = pairs.syntax_at(rope, rope.prev_grapheme_boundary(cursor));
+    let opens = string.is_none_or(|syntax| !pair.same() && syntax.contains(prev));
+    opens.then_some(pair)
+}
+
+/// A quote that is syntax inside a string ends it, so it opens nothing there.
+fn insert_in_string(rope: &Rope, cursor: usize, ch: char, pair: Pair) -> Option<PairAction> {
+    if pair.open == ch && !pair.same() {
+        return insert_open(rope, cursor, pair);
+    }
+
+    insert_close(rope, cursor, pair)
 }
 
 fn insert_open(rope: &Rope, cursor: usize, pair: Pair) -> Option<PairAction> {
@@ -186,11 +258,7 @@ fn insert_same(rope: &Rope, cursor: usize, pair: Pair) -> Option<PairAction> {
 /// A space typed inside a freshly written pair gets a second one, so the cursor
 /// keeps its room as `( | )` rather than pushing the closer along.
 fn insert_whitespace(rope: &Rope, cursor: usize, ch: char, pairs: AutoPairs) -> Option<PairAction> {
-    let cur = char_at(rope, cursor)?;
-    let pair = pairs.get(cur)?;
-    if pair.close != cur || pair.open != prev_char(rope, cursor)? {
-        return None;
-    }
+    enclosing_pair(rope, cursor, pairs)?;
 
     insert_same(
         rope,
@@ -198,6 +266,7 @@ fn insert_whitespace(rope: &Rope, cursor: usize, ch: char, pairs: AutoPairs) -> 
         Pair {
             open: ch,
             close: ch,
+            f_strings: false,
         },
     )
 }
@@ -233,7 +302,26 @@ mod tests {
     }
 
     fn close(open: char, close: char) -> Option<PairAction> {
-        Some(PairAction::Close(Pair { open, close }))
+        Some(PairAction::Close(Pair {
+            open,
+            close,
+            f_strings: false,
+        }))
+    }
+
+    /// `text` with `ch` typed at `cursor`.
+    fn typed(text: &str, cursor: usize, ch: char, pairs: AutoPairs) -> String {
+        let written = match hook_insert(&Rope::from(text), cursor, ch, pairs) {
+            Some(PairAction::Close(pair)) => String::from_iter([pair.open, pair.close]),
+            Some(PairAction::Skip { .. }) => String::new(),
+            None => ch.to_string(),
+        };
+        format!("{}{written}{}", &text[..cursor], &text[cursor..])
+    }
+
+    /// The pairs of a text that is one f-string in `'` from its first quote on.
+    fn in_a_string() -> AutoPairs {
+        AutoPairs::default().with_f_strings(|_, at| (at > 0).then_some("'{}"))
     }
 
     fn delete(text: &str, cursor: usize) -> Option<(usize, usize)> {
@@ -268,6 +356,56 @@ mod tests {
         assert_eq!(insert("say ", 4, '"'), close('"', '"'), "after a space");
         assert_eq!(insert("say", 3, '"'), None, "after a letter");
         assert_eq!(insert("", 0, '`'), close('`', '`'), "empty document");
+    }
+
+    #[test]
+    fn a_quote_after_a_lone_f_closes_in_kit_text() {
+        let kit = AutoPairs::default().with_f_strings(|_, _| None);
+        let after = |pairs| {
+            ["f", "{f", "if", "_f", "2f", "x"].map(|text| typed(text, text.len(), '"', pairs))
+        };
+
+        assert_eq!(
+            [after(kit), after(AutoPairs::default())],
+            [
+                ["f\"\"", "{f\"\"", "if\"", "_f\"", "2f\"", "x\""],
+                ["f\"", "{f\"", "if\"", "_f\"", "2f\"", "x\""],
+            ],
+        );
+        assert_eq!(typed("f", 1, '\'', kit), "f'");
+    }
+
+    /// The quote that ends a string gets no closer inside of it either, and the
+    /// braces of an f-string's part pair as they do in code.
+    #[test]
+    fn text_typed_in_a_string_gets_no_partner() {
+        let after = |pairs| {
+            [
+                ("'}'", 2, '"'),
+                ("'}'", 2, '('),
+                ("''", 1, ' '),
+                ("'}", 2, '\''),
+                ("'}'", 2, '\''),
+                ("'}'", 2, '{'),
+            ]
+            .map(|(text, cursor, ch)| typed(text, cursor, ch, pairs))
+        };
+
+        assert_eq!(
+            [after(in_a_string()), after(AutoPairs::default())],
+            [
+                ["'}\"'", "'}('", "' '", "'}'", "'}'", "'}{}'"],
+                ["'}\"\"'", "'}()'", "'  '", "'}''", "'}'", "'}{}'"],
+            ],
+        );
+    }
+
+    #[test]
+    fn backspace_takes_no_pair_that_is_text_of_a_string() {
+        let deleted = [("''", 1), ("'{}'", 2), ("'()'", 2), ("'\\''", 3)]
+            .map(|(text, cursor)| hook_delete(&Rope::from(text), cursor, in_a_string()));
+
+        assert_eq!(deleted, [Some((0, 2)), Some((1, 3)), None, None]);
     }
 
     #[test]

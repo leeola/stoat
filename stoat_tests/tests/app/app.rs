@@ -16553,6 +16553,24 @@ fn a_typed_closing_quote_steps_past_the_paired_one() {
     assert_eq!(h.buffer_text_at(&path), "\"w\" x");
 }
 
+/// A string typed in a `.kit` file reads as typed. The quote after the `f` of an
+/// f-string is given a closer that the last quote steps past, and what stands in
+/// a string is given none.
+#[test]
+fn a_string_typed_in_a_kit_file_reads_as_typed() {
+    let derive = concat!(
+        r#"derive {label = f"{id}: {name}, qty {qty ?? "none"}", "#,
+        r#"owner = f" {name}'s \"{id}\" ({{{qty}}} \"", open = "(", raw = `a\`}"#,
+    );
+    let mut h = stoat::test_harness::TestHarness::default();
+    let path = h.write_file("q.kit", "");
+    h.open_file(&path);
+    h.type_keys("i");
+    h.type_text(derive);
+
+    assert_eq!(h.buffer_text_at(&path), derive);
+}
+
 /// Stepping over a closer moves a one-cell cursor rather than growing its
 /// selection over the closer, whether `a` left the cursor forward or `i` left
 /// it reversed.

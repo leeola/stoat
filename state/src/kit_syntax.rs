@@ -16,7 +16,11 @@ use crate::{
     theme::scope,
 };
 use std::{borrow::Cow, path::Path, sync::Arc};
-use stoat_kit::syntax::highlight::{self, TokenClass};
+use stoat_kit::syntax::{
+    highlight::{self, TokenClass},
+    lexer,
+};
+use stoat_text::{Point, Rope};
 
 /// The longest text, in bytes, that a `.kit` file is colored at, past which it
 /// stays plain.
@@ -75,6 +79,17 @@ pub(crate) fn expr_runs(expr: &str) -> Vec<Run> {
     runs(&format!("{}{expr}", step.concat())).split_off(step.len())
 }
 
+/// The characters that are syntax in the string that `offset` of a Kit text
+/// stands in, or `None` where it stands outside of one.
+///
+/// See also:
+/// - [`lexer::string_syntax`], which tells them from the offset's line.
+pub(crate) fn string_syntax(rope: &Rope, offset: usize) -> Option<&'static str> {
+    let row = rope.offset_to_point(offset).row;
+    let line = rope.slice(rope.point_to_offset(Point::new(row, 0))..offset);
+    lexer::string_syntax(&line.to_string())
+}
+
 /// Whether `path` is a Kit file, by its `kit` extension in any case.
 pub(crate) fn is_kit_path(path: &Path) -> bool {
     path.extension()
@@ -109,11 +124,12 @@ fn scope_of(class: TokenClass) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{expr_runs, is_kit_path, runs, scope_of};
+    use super::{expr_runs, is_kit_path, runs, scope_of, string_syntax};
     use crate::{app, display_map::syntax_theme, table::message::Run, theme::Theme};
     use ratatui::style::{Color, Modifier};
     use std::path::Path;
     use stoat_kit::syntax::highlight::TokenClass;
+    use stoat_text::Rope;
 
     /// Every class draws through a key the syntax theme knows, so no Kit token
     /// goes uncolored for a misspelled key.
@@ -269,6 +285,16 @@ mod tests {
             ["q.kit", "Q.KIT", "dir/q.Kit", "q.kitty", "kit", "q.txt"]
                 .map(|path| is_kit_path(Path::new(path))),
             [true, true, true, false, false, false],
+        );
+    }
+
+    #[test]
+    fn a_string_open_on_one_line_leaves_the_next_line_code() {
+        let text = Rope::from("\"a\nf\"{b}c");
+
+        assert_eq!(
+            [2, 3, 5, 7, 9].map(|offset| string_syntax(&text, offset)),
+            [Some("\""), None, Some("\"{}"), None, Some("\"{}")],
         );
     }
 }

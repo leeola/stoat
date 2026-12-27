@@ -41,6 +41,27 @@ pub fn lex(text: &str) -> Vec<Token> {
     tokens
 }
 
+/// The characters that are syntax in the string that `line` ends inside of, or
+/// `None` where it ends outside of one.
+///
+/// Every other character typed there is text. The quote that ends the string is
+/// syntax, and so are the braces of a part in an f-string. After a `\` nothing
+/// is. A name in backticks counts as a string, and a part counts as outside.
+///
+/// `line` is one line of a query, up to a caret. No string runs past its line,
+/// so the lines before it say nothing about the caret.
+pub fn string_syntax(line: &str) -> Option<&'static str> {
+    let mut lexer = Lexer::new(line);
+    while lexer.token().is_some() {}
+
+    let slashes = line.len() - line.trim_end_matches('\\').len();
+    match lexer.open? {
+        "`" => Some("`"),
+        _ if slashes % 2 == 1 => Some(""),
+        syntax => Some(syntax),
+    }
+}
+
 /// The byte range in `text` of each part of the f-string that `text` spells,
 /// which is the text between the part's `{` and its `}`.
 pub(super) fn fstring_parts(text: &str) -> Vec<Range<usize>> {
@@ -60,6 +81,8 @@ struct Lexer<'a> {
     chars: CharIndices<'a>,
     /// The f-string parts open around the cursor, each inside the last.
     open_parts: u32,
+    /// The characters that are syntax in the string its line cut off, if one is.
+    open: Option<&'static str>,
 }
 
 impl<'a> Lexer<'a> {
@@ -68,6 +91,7 @@ impl<'a> Lexer<'a> {
             text,
             chars: text.char_indices(),
             open_parts: 0,
+            open: None,
         }
     }
 
@@ -104,6 +128,7 @@ impl<'a> Lexer<'a> {
     fn quoted(&mut self) -> TokenKind {
         self.eat_while(|c| c != '`' && c != '\n');
         if self.peek(0) != Some('`') {
+            self.open = Some("`");
             return TokenKind::Error;
         }
         self.bump();
@@ -184,6 +209,7 @@ impl<'a> Lexer<'a> {
                 self.bump();
             }
         }
+        self.open = Some(if quote == '"' { "\"" } else { "'" });
         TokenKind::Error
     }
 
@@ -208,14 +234,17 @@ impl<'a> Lexer<'a> {
                 ('{', _) => {
                     let start = self.pos();
                     self.open_parts += 1;
-                    if self.part() {
-                        parts.push(start..self.pos() - 1);
-                    }
+                    let closed = self.part();
                     self.open_parts -= 1;
+                    if !closed {
+                        return TokenKind::Error;
+                    }
+                    parts.push(start..self.pos() - 1);
                 },
                 _ => {},
             }
         }
+        self.open = Some("\"{}");
         TokenKind::Error
     }
 
@@ -349,7 +378,7 @@ fn is_date_char(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::lex;
+    use super::{lex, string_syntax};
     use crate::syntax::token::TokenKind::{
         self, AndAnd, Arrow, Bang, Coalesce, Colon, Comma, Comment, Concat, Date, Decimal, Dollar,
         Dot, DotDot, Duration, Eof, Eq, EqEq, Error, FStr, FatArrow, Float, Gt, GtEq, Ident, Int,
@@ -485,5 +514,29 @@ mod tests {
             let end = tokens.last().map(|token| (token.kind, token.span.range()));
             assert_eq!(end, Some((Eof, text.len()..text.len())), "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_line_tells_the_syntax_of_the_string_it_ends_in() {
+        let lines = [
+            ("a + f", None),
+            ("\"a\" ", None),
+            ("# it's \"", None),
+            ("\"it's (", Some("\"")),
+            ("'a\"", Some("'")),
+            ("\"a\\", Some("")),
+            ("\"a\\\\", Some("\"")),
+            ("`a\\", Some("`")),
+            ("f\"{{a", Some("\"{}")),
+            ("f\"{a", None),
+            ("f\"{a}'s", Some("\"{}")),
+            ("f\"{'a", Some("'")),
+            ("f\"{f\"a", Some("\"{}")),
+        ];
+
+        assert_eq!(
+            lines.map(|(line, _)| string_syntax(line)),
+            lines.map(|(_, syntax)| syntax),
+        );
     }
 }
