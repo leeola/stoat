@@ -710,7 +710,7 @@ async fn run(
                 }
             }
 
-            // A terminal's answer to the keyboard protocol query, at startup or
+            // Whether a terminal speaks the keyboard protocol, at startup or
             // after an attach. A terminal that attached holds none of the flags
             // pushed into the one that left, so that push needs no pop.
             Some(supported) = keyboard_rx.recv() => {
@@ -833,8 +833,25 @@ async fn run(
 /// the kitty keyboard protocol. Both probes read fd 0, so they run back to back
 /// on the thread that owns stdin at the time.
 fn identify_terminal() -> (Option<StoattyPeer>, Vec<u8>, bool) {
-    let (stoatty, typed) = stoatty_handshake();
-    (stoatty, typed, query_keyboard())
+    identify_with(stoatty_handshake, query_keyboard)
+}
+
+/// What [`identify_terminal`] returns for the answers of its two probes, which a
+/// test replaces with canned ones.
+///
+/// Only a terminal other than a stoatty is asked for the keyboard protocol. A
+/// stoatty speaks it, and a build older than the protocol drops the flags.
+///
+/// The query would give a stoatty a second time limit to miss, as one on a machine
+/// short of memory can. It then sends plain key bytes for the whole session, where
+/// two Escapes that arrive together read as one key.
+fn identify_with(
+    handshake: impl FnOnce() -> (Option<StoattyPeer>, Vec<u8>),
+    query: impl FnOnce() -> bool,
+) -> (Option<StoattyPeer>, Vec<u8>, bool) {
+    let (stoatty, typed) = handshake();
+    let keyboard = stoatty.is_some() || query();
+    (stoatty, typed, keyboard)
 }
 
 /// Announce this editor to the terminal and report whether a stoatty answered.
@@ -972,8 +989,8 @@ struct InputChannels<'a> {
     /// again from here for each terminal that attaches later and for each
     /// repeat ident that a change of the cell size asks for.
     stoatty_tx: &'a UnboundedSender<Option<StoattyPeer>>,
-    /// Whether the terminal answered the kitty keyboard protocol query, sent
-    /// as the handshake's answer is. The query reads fd 0 too, so it runs where
+    /// Whether the terminal speaks the kitty keyboard protocol, sent as the
+    /// handshake's answer is. The query for it reads fd 0 too, so it runs where
     /// the handshake does.
     keyboard_tx: &'a UnboundedSender<bool>,
     /// What fd 0 feeds, which the app moves between the editor, a remote
@@ -1005,9 +1022,9 @@ struct Probes<H, I> {
 ///   exists.
 /// - Active: write every raw byte to the session, and poll the window size, because the raw read
 ///   watches fd 0 alone.
-/// - Handshake: identify the terminal that just attached, ask whether it speaks the kitty keyboard
-///   protocol, report both, then go idle. The probe and the query read fd 0, so they belong on this
-///   thread and nowhere else.
+/// - Handshake: identify the terminal that just attached, learn whether it speaks the kitty
+///   keyboard protocol, report both, then go idle. The probe and the query read fd 0, so they
+///   belong on this thread and nowhere else.
 /// - Reidentify: ask the terminal on fd 0 for its ident again, report a peer that answers, then go
 ///   idle. Its keyboard flags are already pushed, so the keyboard query stays out, and a probe that
 ///   gets no answer reports nothing, so the app keeps what it has.
@@ -2284,6 +2301,35 @@ mod tests {
                 Event::Resize(120, 40),
             ],
             "what was typed at the probe goes first, then the new size",
+        );
+    }
+
+    /// A stoatty's ident answers for its keyboard, so one that is slow to answer
+    /// has a single time limit to meet. Any other terminal is asked.
+    #[test]
+    fn a_stoatty_is_not_asked_for_the_keyboard_protocol() {
+        let identified = |peer: Option<StoattyPeer>, answer: bool| {
+            let mut asked = false;
+            let query = || {
+                asked = true;
+                answer
+            };
+            let answers = identify_with(|| (peer, b"x".to_vec()), query);
+            (answers, asked)
+        };
+
+        let typed = b"x".to_vec();
+        assert_eq!(
+            [
+                identified(Some(PEER), false),
+                identified(None, true),
+                identified(None, false),
+            ],
+            [
+                ((Some(PEER), typed.clone(), true), false),
+                ((None, typed.clone(), true), true),
+                ((None, typed, false), true),
+            ],
         );
     }
 
