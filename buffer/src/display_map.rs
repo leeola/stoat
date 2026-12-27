@@ -2286,6 +2286,18 @@ impl DisplaySnapshot {
             .row
     }
 
+    /// How many lines show above the line on display row `display_row`.
+    ///
+    /// A fold leaves one line of those it closes. While ranges show, their
+    /// lines alone count, in the order they show in. The rows a line wraps
+    /// onto count once, and a block row counts as the line below it.
+    pub fn shown_lines_above(&self, display_row: u32) -> u32 {
+        let wrap_row = self.buffer_rows_above(display_row);
+        self.wrap_snapshot()
+            .to_tab_point(WrapPoint::new(wrap_row, 0))
+            .row()
+    }
+
     /// Real buffer position of `point`, resolved through the fold layer.
     ///
     /// The end of a row that a fold closes resolves to the end of the fold, so

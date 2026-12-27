@@ -9844,6 +9844,43 @@ fn a_relative_step_sends_each_pages_numbers_in_one_frame() {
     );
 }
 
+/// A page counts its relative numbers by the lines that show, in the order they
+/// show in, as the live gutter does. Lines 201 to 203 show above lines 101 to
+/// 150, with a hidden-run row between them, and the cursor is on line 102.
+#[test]
+fn a_page_counts_its_relative_numbers_by_the_lines_that_show() {
+    use stoatty_protocol::command::{Command, FillCommand};
+
+    let (mut h, mut rx) = buffered_relative_pool(
+        stoatty_protocol::PROTOCOL_VERSION,
+        false,
+        rgb_diagnostic_theme(),
+    );
+    h.show_line_ranges(&[(200..203, None), (100..150, Some("hidden"))], None);
+    {
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        stoat::test_harness::editor::place_cursor(editor, 101, 0);
+        // The pool holds a refill until its scroll target moves.
+        editor.scroll_row = 1;
+    }
+    emit_smooth_scroll(&mut h.stoat);
+    h.settle();
+
+    let numbers: Vec<u32> = drain_apc(&mut rx)
+        .into_iter()
+        .skip_while(|c| !matches!(c, Command::Fill(FillCommand { index: 0, .. })))
+        .take_while(|c| !matches!(c, Command::FillEnd))
+        .filter_map(|c| match c {
+            Command::TextRuns(batch) => Some(batch.runs),
+            _ => None,
+        })
+        .flatten()
+        .map(|(_, _, text)| text.parse().expect("a line number"))
+        .collect();
+    let below: Vec<u32> = (1..=17).collect();
+    assert_eq!(numbers, [&[4, 3, 2, 1, 102][..], &below].concat());
+}
+
 /// A rich diff page's decorations batch numbers the buffer column from the
 /// cursor line, beside the base column's own numbers. Each row paints its
 /// buffer number first and then its base number, in a `text_runs` batch that

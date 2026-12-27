@@ -25,7 +25,7 @@ use crate::render::{
     editor::{
         ChipSpot, CursorLine, GutterInk, RowSeverity, chip_style, display_row_severity,
         draw_fallback_line_numbers, gutter_background, gutter_component_lines, gutter_diff_marks,
-        gutter_fold_arrows, gutter_geometry, gutter_width_digits, inked_signs,
+        gutter_fold_arrows, gutter_geometry, gutter_steps, gutter_width_digits, inked_signs,
         measure_gutter_width, paint_chunk_rows, paint_diagnostic_spans, paint_fold_chips,
         paint_hidden_run_rows, paint_line_diagnostics, paint_severity_column, pane_body,
         rich_gutter, severity_rows, value_preview_styles, visible_byte_ranges, wrap_mark_style,
@@ -1090,9 +1090,12 @@ pub(crate) fn spotlight_display_span(
 #[derive(Clone)]
 pub struct PageGutter {
     line_numbers: bool,
-    /// 1-based cursor buffer line for Helix-style relative numbering, or `None`
-    /// to paint absolute numbers. Resolved on the run loop so a pooled page
+    /// The line that Helix-style relative numbering counts from, or `None` to
+    /// paint absolute numbers. Resolved on the run loop so a pooled page
     /// numbers relative to the cursor exactly as the live render does.
+    ///
+    /// A diff page takes the cursor's 1-based buffer line, and any other page
+    /// the count of lines that show above the cursor's.
     current_line: Option<u32>,
     severity: Arc<RowSeverity>,
     pub theme: Arc<stoat_state::theme::Theme>,
@@ -1653,7 +1656,9 @@ fn paint_page_line_gutter(
                 row_marks.as_ref(),
                 &diff_marks,
                 (&rich.diff, &rich.colors),
-                gutter.current_line,
+                gutter
+                    .current_line
+                    .map(|cursor| gutter_steps(snapshot, top_row, cursor)),
                 gutter
                     .cursor_line
                     .map(|(cursor, fill)| (cursor, dim_rgb(fill, rich.bg, dim))),
@@ -1691,7 +1696,9 @@ fn paint_page_line_gutter(
                 &diff_marks,
                 fold_arrows.as_ref(),
                 &signs,
-                gutter.current_line,
+                gutter
+                    .current_line
+                    .map(|cursor| gutter_steps(snapshot, top_row, cursor)),
                 area,
                 &gutter.theme,
                 buf,

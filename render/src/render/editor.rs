@@ -398,9 +398,9 @@ pub fn render_editor_with_overlay(
     // mouse hover cell back to a buffer offset for the diagnostic popover.
     let content_area = inner;
 
-    // Relative numbering measures each line against the cursor's buffer line,
-    // and only for the focused pane outside insert mode. Every other case
-    // paints absolute. Resolved here so the digits track the cursor.
+    // Relative numbering counts each line from the cursor's, and only for the
+    // focused pane outside insert mode. Every other case paints absolute.
+    // Resolved here so the digits track the cursor.
     let current_line =
         (line_numbers == LineNumbers::Relative && is_focused && !insert_mode).then(|| {
             let buffer_snapshot = snapshot.buffer_snapshot();
@@ -411,7 +411,8 @@ pub fn render_editor_with_overlay(
                 buffer_snapshot.resolve_anchor(&sel.tail()),
                 buffer_snapshot.resolve_anchor(&sel.head()),
             );
-            rope.offset_to_point(cursor).row + 1
+            let display = snapshot.buffer_to_display(rope.offset_to_point(cursor));
+            snapshot.shown_lines_above(display.row)
         });
     let line_fill = match editor.data_chrome {
         true => chrome.data_cursor_line,
@@ -2317,17 +2318,28 @@ fn measure_fold_arrow_lane(
     }
 }
 
-/// The number the gutter paints for an absolute 1-based line.
+/// The number the gutter paints for an absolute 1-based line that stands `steps`
+/// lines below the cursor's, or above it where `steps` is negative.
 ///
-/// With `current_line` set (relative numbering active), every line but the
-/// cursor's shows its distance from the cursor line. The cursor line, and the
-/// `None` case of absolute numbering, show the absolute number. Severity keying
-/// stays on the absolute number, so only the painted digits change.
-pub(crate) fn gutter_display_number(absolute: u32, current_line: Option<u32>) -> u32 {
-    match current_line {
-        Some(cur) if absolute != cur => absolute.abs_diff(cur),
+/// With `steps` set (relative numbering active), every line but the cursor's
+/// shows how many lines away it stands. The cursor line, and the `None` case of
+/// absolute numbering, show the absolute number. Severity keying stays on the
+/// absolute number, so only the painted digits change.
+pub(crate) fn gutter_display_number(absolute: u32, steps: Option<i64>) -> u32 {
+    match steps {
+        Some(steps) if steps != 0 => u32::try_from(steps.unsigned_abs()).unwrap_or(u32::MAX),
         _ => absolute,
     }
+}
+
+/// The steps from the cursor's line to the first line of a gutter that starts on
+/// display row `top_row`, for a cursor with `cursor` lines above its own.
+///
+/// Each numbered entry after the first stands one step further down.
+pub(crate) fn gutter_steps(snapshot: &DisplaySnapshot, top_row: u32, cursor: u32) -> i64 {
+    // The rows of a block belong to the line above them.
+    let block = row_kind(snapshot, top_row) == RowKind::Block;
+    i64::from(snapshot.shown_lines_above(top_row)) - i64::from(block) - i64::from(cursor)
 }
 
 /// Map each folded row a diff hunk marks to its [`GutterMark`], for the
@@ -2370,8 +2382,9 @@ pub(crate) fn gutter_diff_marks_from(
 /// A marked line's hunk lane takes its change kind's color from `diff_colors`,
 /// and its state lane the color of the hunk's staged state.
 ///
-/// `current_line` selects relative numbering per [`gutter_display_number`]. The
-/// diagnostic mark stays keyed to the absolute buffer line.
+/// `steps` selects relative numbering per [`gutter_display_number`]. It is the
+/// first line's count, as [`gutter_steps`] finds it. The diagnostic mark stays
+/// keyed to the absolute buffer line.
 ///
 /// `row_marks` holds the marks by display row under `line:column` numbering,
 /// as [`display_row_severity`] finds them, in place of `row_severity`'s marks
@@ -2405,7 +2418,7 @@ pub(crate) fn gutter_component_lines(
     row_marks: Option<&RowSeverity>,
     diff_marks: &BTreeMap<u32, GutterMark>,
     (diff_colors, colors): (&DiffMarkColors, &SeverityColors),
-    current_line: Option<u32>,
+    mut steps: Option<i64>,
     cursor_fill: Option<(CursorLine, [u8; 3])>,
     fold_arrows: Option<&BTreeMap<u32, bool>>,
     signs: &[(u32, char, [u8; 3])],
@@ -2438,8 +2451,10 @@ pub(crate) fn gutter_component_lines(
                 Some(_) => entry_row,
                 None => number - 1,
             };
+            let painted = gutter_display_number(number, steps);
+            steps = steps.map(|steps| steps + 1);
             GutterLine {
-                number: gutter_display_number(number, current_line),
+                number: painted,
                 label: entry.label,
                 height: entry.height,
                 text_rows: entry.text_rows,
@@ -2877,7 +2892,7 @@ fn draw_line_number_gutter(
                 row_marks().as_ref(),
                 &geometry.marks,
                 (&diff_colors, colors),
-                current_line,
+                current_line.map(|cursor| gutter_steps(snapshot, scroll_row, cursor)),
                 cursor_fill,
                 fold_lane.then_some(&geometry.fold_arrows),
                 &signs,
@@ -2909,7 +2924,7 @@ fn draw_line_number_gutter(
             &geometry.marks,
             fold_lane.then_some(&geometry.fold_arrows),
             signs,
-            current_line,
+            current_line.map(|cursor| gutter_steps(snapshot, scroll_row, cursor)),
             inner,
             theme,
             buf,
@@ -3010,7 +3025,7 @@ pub(crate) fn draw_fallback_line_numbers(
     diff_marks: &BTreeMap<u32, GutterMark>,
     fold_arrows: Option<&BTreeMap<u32, bool>>,
     signs: &[(u32, SignKind)],
-    current_line: Option<u32>,
+    mut steps: Option<i64>,
     inner: Rect,
     theme: &Theme,
     buf: &mut Buffer,
@@ -3105,9 +3120,10 @@ pub(crate) fn draw_fallback_line_numbers(
         number.clear();
         match label {
             Some(label) => number.push_str(label.tail(usize::from(width_digits))),
-            None => write!(number, "{}", gutter_display_number(line, current_line))
+            None => write!(number, "{}", gutter_display_number(line, steps))
                 .expect("writing to a String is infallible"),
         }
+        steps = steps.map(|steps| steps + 1);
         let start = inner.x + mark_w + width_digits.saturating_sub(number.len() as u16);
         if start < right {
             let max_width = usize::from(right - start).min(number.len());
@@ -4567,6 +4583,68 @@ mod tests {
                 .map(|line| (line.height, line.text_rows))
                 .collect::<Vec<_>>(),
             [(3, 2)],
+        );
+    }
+
+    /// Under relative numbering each line that shows takes one step, wherever
+    /// the window opens.
+    ///
+    /// Lines 5 to 8 show above lines 1 to 4, with a hidden-run row between them.
+    /// Line 5 wraps onto three rows, a block row stands under line 6, the cursor
+    /// is on line 7, and a fold closes lines 2 to 4.
+    #[test]
+    fn relative_numbers_count_the_lines_that_show() {
+        let text = "one\ntwo\nthree\nfour\na line that wraps\nsix\nseven\neight\n";
+        let fifth = text.find("a line").expect("line 5");
+        let shown = |range: Range<usize>, label: Option<&str>| ShownRange {
+            range,
+            label_above: label.map(Arc::from),
+        };
+        let mut editor = editor_over(text);
+        let map = &mut editor.display_map;
+        map.set_wrap_width(Some(10));
+        map.set_shown_ranges(
+            vec![
+                shown(fifth..text.len(), None),
+                shown(0..fifth, Some("hidden")),
+            ],
+            None,
+        );
+        map.fold(vec![Point::new(1, 1)..Point::new(3, 2)]);
+        // The snapshot takes the ranges in first, since a block placed before
+        // that falls to the first row.
+        map.snapshot();
+        map.insert_blocks(vec![BlockProperties::from_text(
+            BlockPlacement::Below(1),
+            vec![String::new()],
+            BlockStyle::Fixed,
+        )]);
+        let snapshot = map.snapshot();
+
+        let rows = snapshot.line_count();
+        let numbers = |top: u32| -> Vec<u32> {
+            super::gutter_component_lines(
+                &super::gutter_geometry(&snapshot, top, rows - top).0,
+                top,
+                &RowSeverity::default(),
+                None,
+                &Default::default(),
+                (&distinct_mark_colors(), &no_severity()),
+                Some(super::gutter_steps(&snapshot, top, 2)),
+                None,
+                None,
+                &[],
+            )
+            .iter()
+            .flat_map(|line| vec![line.number; usize::from(line.height)])
+            .collect()
+        };
+        let whole = [2, 2, 2, 1, 1, 7, 1, 0, 2, 3];
+        assert_eq!(
+            (0..rows).map(numbers).collect::<Vec<_>>(),
+            (0..whole.len())
+                .map(|top| whole[top..].to_vec())
+                .collect::<Vec<_>>(),
         );
     }
 

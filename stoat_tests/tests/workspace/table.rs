@@ -1734,6 +1734,64 @@ fn a_sorted_result_keeps_its_guides() {
     assert_eq!(guides, lines.into_iter().zip(drawn).collect::<Vec<_>>());
 }
 
+/// Under relative numbering each line's number is the count that takes `j` or
+/// `k` to it from the cursor's line, where a sort moves the records, where a
+/// filter hides one behind a row that counts its lines, and where a fold closes
+/// one.
+#[test]
+fn a_number_is_the_count_that_reaches_its_line() {
+    let record = |n: u32| format!("  {{\n    \"id\": {n}\n  }}");
+    let file = format!("[\n{},\n{},\n{}\n]\n", record(1), record(2), record(3));
+    let cursor_row =
+        |h: &mut TestHarness| editor::cursor_display_positions(&mut h.stoat)[0].0 as usize;
+
+    let numbers = |(query, keys): (&str, &str)| {
+        let (mut h, editor, _) = hosted_over("three.json", &file, query);
+        h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+        h.stoat.settings.editor_line_numbers = Some(LineNumbers::Relative);
+        h.type_keys(keys);
+        let numbers: Vec<String> = text_rows(&mut h, editor)
+            .into_iter()
+            .map(|(number, _)| number)
+            .collect();
+
+        let (home, start) = (
+            editor::focused_cursor_point(&mut h.stoat),
+            cursor_row(&mut h),
+        );
+        let lines = (0..numbers.len()).filter(|&row| row != start && !numbers[row].is_empty());
+        let (targets, reached): (Vec<usize>, Vec<usize>) = lines
+            .map(|row| {
+                let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+                editor::place_cursor(editor, home.row, home.column);
+                let count: Vec<String> = numbers[row].chars().map(String::from).collect();
+                let step = if row < start { "k" } else { "j" };
+                h.type_keys(&format!("{} {step}", count.join(" ")));
+                (row, cursor_row(&mut h))
+            })
+            .unzip();
+        assert_eq!(
+            reached, targets,
+            "the row that each count reaches under {query}"
+        );
+        numbers
+    };
+
+    assert_eq!(
+        [
+            ("sort {-id}", "Escape 2 j"),
+            ("filter id != 2", "Escape 3 j"),
+            ("sort {-id}", "Escape 4 j z a"),
+        ]
+        .map(numbers),
+        [
+            vec!["2", "1", "9", "1", "2", "3", "4", "5", "6", "7", "8"],
+            vec!["3", "2", "1", "4", "", "1", "2", "3", "4"],
+            vec!["4", "3", "2", "1", "5", "1", "2", "3", "4"],
+        ],
+    );
+}
+
 /// An array that closes on its last record's line shows no brackets, so the
 /// row that counts the lines hidden past the last record shown ends the text.
 /// It stands under every row View Format lays that record out on, and `k`

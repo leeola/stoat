@@ -1359,14 +1359,14 @@ fn pooled_page_paints_relative_numbers() {
     let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let snapshot = editor.display_map.snapshot();
 
-    // current_line 3 numbers every line by its distance from line 3, which
-    // keeps its absolute number.
+    // A cursor with two lines above it numbers every line by its distance from
+    // line 3, which keeps its absolute number.
     let gutter = PageGutter::new(
         true,
         Arc::new(RowSeverity::default()),
         Arc::new(theme),
         None,
-        Some(3),
+        Some(2),
     );
     let area = Rect::new(0, 0, 12, 5);
     let mut buf = Buffer::empty(area);

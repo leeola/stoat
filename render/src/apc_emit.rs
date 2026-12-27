@@ -1003,21 +1003,27 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         // emit below holds that refill while the pool's scroll target rests,
         // deferring it until the target next moves.
         //
-        // Relative numbers reference the cursor's buffer line. The wheel
-        // glide's cursor-follow drags that line every row, so a wheel glide
-        // holds the baked line until the settle, which keeps the page versions
-        // stable instead of refreshing the window per dragged row. The settle
-        // emit recomputes the live line and refreshes the window once, as whole
-        // pages or as gutter runs. A page glide lands the cursor before it
-        // arms, so its pages carry the landed line and its settle has nothing
-        // to refresh.
+        // Relative numbers count from the cursor's line, by the lines that show
+        // or, in a diff page, by buffer lines. The wheel glide's cursor-follow
+        // drags that line every row, so a wheel glide holds the baked line
+        // until the settle, which keeps the page versions stable instead of
+        // refreshing the window per dragged row. The settle emit recomputes the
+        // live line and refreshes the window once, as whole pages or as gutter
+        // runs. A page glide lands the cursor before it arms, so its pages
+        // carry the landed line and its settle has nothing to refresh.
         let current_line = if editor.scroll_glide == ScrollGlide::Wheel {
             editor.pool_current_line
         } else {
             let line = (line_numbers == LineNumbers::Relative
                 && !focused_insert
                 && focused_editor == Some(*editor_id))
-            .then(|| crate::render::editor::editor_cursor_position(editor).map(|(line, _)| line))
+            .then(|| match editor.diff_view {
+                true => crate::render::editor::editor_cursor_position(editor).map(|(line, _)| line),
+                false => {
+                    let row = editor_view::cursor_display_row(editor);
+                    Some(editor.display_map.snapshot().shown_lines_above(row))
+                },
+            })
             .flatten();
             editor.pool_current_line = line;
             line
@@ -3863,11 +3869,10 @@ pub fn display_map_stamp(buffer_version: u64, paint_version: PaintVersion) -> u6
 ///
 /// A page stays cached while the surface scrolls, but must repaint when the
 /// syntax-highlight toggle recolors every row, a diagnostics change restyles
-/// the gutter, a gutter-width or wrap-width change reflows the text, the
-/// cursor's buffer line moves under relative numbers that the page paints
-/// into its cells, any of the diff view's dials moves, the theme changes
-/// every color on the page, or the walkthrough spotlight's dim comes on, goes
-/// out, or changes.
+/// the gutter, a gutter-width or wrap-width change reflows the text, the line
+/// moves that relative numbers in the page's cells count from, any of the diff
+/// view's dials moves, the theme changes every color on the page, or the
+/// walkthrough spotlight's dim comes on, goes out, or changes.
 ///
 /// A conflict page draws absolute line numbers, so it takes no `current_line`.
 /// A diff page takes one when its buffer column paints its numbers into cells,

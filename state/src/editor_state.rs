@@ -198,7 +198,12 @@ pub struct EditorState {
     /// offset while a glide is active so it reaches the terminal. Transient, not
     /// persisted.
     pub scroll_glide: ScrollGlide,
-    /// Cursor buffer line last baked into pooled relative-number gutters.
+    /// The cursor's line that the pooled relative-number gutters last counted
+    /// from.
+    ///
+    /// A diff view's pages take its 1-based buffer line. Any other page takes
+    /// the count of lines that show above it, since the lines a fold or a hidden
+    /// run closes take no step of `j` or `k`.
     ///
     /// Under relative numbering the pooled pages' content version folds in the
     /// cursor's line, but a wheel glide's cursor-follow drags that line every

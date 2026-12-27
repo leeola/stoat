@@ -1046,18 +1046,14 @@ pub(crate) fn paint_diff_rows(
                     base_line += hidden_base_lines(snapshot, next_buffer_row..buffer_row)
                         + seam_lines_through(&seams, &mut seam_cursor, next_buffer_row, buffer_row);
                     next_buffer_row = buffer_row + 1;
-                    let number = match numbering {
-                        BufferNumbering::Absolute => buffer_row + 1,
+                    let steps = match numbering {
+                        BufferNumbering::Absolute => None,
                         BufferNumbering::FromLine(line) => {
-                            editor::gutter_display_number(buffer_row + 1, Some(line))
+                            Some(i64::from(buffer_row + 1) - i64::from(line))
                         },
-                        BufferNumbering::FromSteps { origin } => {
-                            match (origin + i64::from(landed)).unsigned_abs() {
-                                0 => buffer_row + 1,
-                                steps => steps as u32,
-                            }
-                        },
+                        BufferNumbering::FromSteps { origin } => Some(origin + i64::from(landed)),
                     };
+                    let number = editor::gutter_display_number(buffer_row + 1, steps);
                     draw_diff_num(
                         &mut rich,
                         buf,
