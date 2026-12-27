@@ -24,6 +24,7 @@ use crate::{
     diag::{Code, Diagnostic},
     doc::json,
     plan::TableName,
+    shape,
     span::Span,
     sql,
     temporal::Temporal,
@@ -151,10 +152,11 @@ impl Schema {
     ///
     /// A record's fields fill the columns of their names, and a name the
     /// record repeats counts once, with its last value, as a field read does.
-    /// Any other value fills the column `this`.
+    /// A named struct is a record here, as it is to the grid. Any other value
+    /// fills the column `this`.
     pub fn add(&mut self, row: &Value) {
         self.rows += 1;
-        if row.kind() != Kind::Record {
+        if shape::held(row).kind() != Kind::Record {
             let column = self.column(THIS);
             self.count(column, row);
             return;
@@ -337,10 +339,10 @@ pub fn create_table(table: &TableName, replace: bool, columns: &[TableColumn]) -
 /// The statement that adds `rows` to `table`, one cell under each of
 /// `columns`.
 ///
-/// A record row fills each column from its field of the column's name, the
-/// last when the name repeats, and any other row fills the column `this`.
-/// `rows` holds at least one row, since a `VALUES` list of none is no
-/// statement.
+/// A record row, a named struct too, fills each column from its field of the
+/// column's name, the last when the name repeats. Any other row fills the
+/// column `this`. `rows` holds at least one row, since a `VALUES` list of none
+/// is no statement.
 pub fn insert<V: Borrow<Value>>(table: &TableName, columns: &[TableColumn], rows: &[V]) -> String {
     let names: Vec<String> = columns
         .iter()
@@ -615,7 +617,7 @@ fn case_pair<'n>(names: impl Iterator<Item = &'n str> + Clone) -> Option<(&'n st
 
 /// The cell of `row` under `column`, as [`insert`] reads it.
 fn cell(row: &Value, column: &TableColumn) -> Option<Value> {
-    if row.kind() == Kind::Record {
+    if shape::held(row).kind() == Kind::Record {
         return row.field(&column.name);
     }
     (*column.name == *THIS).then(|| row.clone())
@@ -710,6 +712,7 @@ mod tests {
         doc::{
             csv::{self, CsvOptions},
             json::{self, Dialect},
+            ron,
         },
         plan::TableName,
         span::Span,
@@ -985,6 +988,41 @@ mod tests {
             ["a BIGINT", "b VARCHAR", "this BIGINT"],
         );
         assert_eq!(derived_from(seeded, &[]), ["z VARCHAR", "a VARCHAR"]);
+    }
+
+    /// A named struct is a record to a table as it is to the grid, also under
+    /// `Some`. A variant that holds no record fills `this`.
+    #[test]
+    fn a_named_struct_fills_the_columns_of_its_fields() {
+        let text = "[Order(id: 1, qty: 2), Some(Order(id: 2, qty: 5)), Gold, Drop(14, 32)]";
+        let doc = ron::read("orders.ron", Arc::from(text));
+        let rows: Vec<Value> = doc.root().children().into_iter().map(Value::Node).collect();
+        let out = TableName {
+            schema: None,
+            name: Arc::from("out"),
+        };
+
+        let mut schema = Schema::default();
+        for row in &rows {
+            schema.add(row);
+        }
+        let columns = schema
+            .finish(Span::new(0, 0))
+            .expect("a table holds the rows");
+
+        assert_eq!(
+            [
+                create_table(&out, false, &columns),
+                insert(&out, &columns, &rows),
+            ],
+            [
+                r#"CREATE TABLE "main"."out" ("id" BIGINT, "qty" BIGINT, "this" VARCHAR)"#,
+                concat!(
+                    r#"INSERT INTO "main"."out" ("id", "qty", "this") VALUES (1, 2, NULL), "#,
+                    "(2, 5, NULL), (NULL, NULL, 'Gold'), (NULL, NULL, 'Drop(14, 32)')",
+                ),
+            ],
+        );
     }
 
     /// The last field of a repeated name is the one that counts, so a string
