@@ -631,6 +631,7 @@ fn a_filter_outside_the_exact_set_stays_native() {
         "filter exists region",
         "filter qty > 2.5",
         "filter qty in [3, null]",
+        "filter qty in [3, 2.5f]",
         "filter region ~= \"^w\"",
         "filter qty < null",
         "filter qty",
@@ -744,6 +745,23 @@ fn a_float_of_many_places_against_a_decimal_stays_native() {
         ("filter id > 0.000000012345678901234567f", 0),
         ("filter id == 0.000000012345678901234567f", 0),
         ("filter id > 0.000000001f", 1),
+    ] {
+        assert_eq!(agree_typed(sql, "wide", query).steps, steps, "{query}");
+    }
+}
+
+/// DuckDB compares a column with every value of an `IN` in one common type,
+/// which a float with a fraction makes a DOUBLE. The first row's `q` and
+/// 9007199254740993 have the same nearest double.
+#[test]
+fn an_in_list_of_an_int_and_a_fractional_float_stays_native() {
+    let sql = "CREATE TABLE wide (q BIGINT); \
+        INSERT INTO wide VALUES (9007199254740992), (3), (NULL)";
+
+    for (query, steps) in [
+        ("filter q in [9007199254740993, 2.5f]", 0),
+        ("filter q in [3, 2.5f]", 0),
+        ("filter q in [9007199254740993, 3]", 1),
     ] {
         assert_eq!(agree_typed(sql, "wide", query).steps, steps, "{query}");
     }

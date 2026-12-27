@@ -590,6 +590,11 @@ impl Select {
     /// Kit's `in` is membership by `==`, so a value that the host reads as a
     /// string leaves it NULL as [`Leaf::unless_text`] says. A missing or null
     /// value is in no list of literals.
+    ///
+    /// Over an integer column, a list that holds a float with a fraction beside
+    /// any other number is refused. DuckDB compares the column with every value
+    /// of an `IN` in one common type, and the DOUBLE of that float would have
+    /// each integer compared by its nearest double.
     fn membership(&self, left: &Expr, right: &Expr) -> Option<String> {
         let (Expr::Path(path), Expr::List(elements)) = (left, right) else {
             return None;
@@ -598,9 +603,23 @@ impl Select {
             return None;
         }
         let leaf = self.resolve(path)?;
-        let literals = elements
+        let values = elements
             .iter()
-            .map(|element| operand(&leaf.ty, &literal(element)?, false))
+            .map(literal)
+            .collect::<Option<Vec<Value>>>()?;
+
+        let has_fraction =
+            |value: &Value| matches!(value, Value::Float(float) if float.fract() != 0.0);
+        if matches!(leaf.ty, SqlType::Int { .. })
+            && values.iter().any(has_fraction)
+            && !values.iter().all(has_fraction)
+        {
+            return None;
+        }
+
+        let literals = values
+            .iter()
+            .map(|value| operand(&leaf.ty, value, false))
             .collect::<Option<Vec<String>>>()?;
         Some(leaf.unless_text(format!(
             "COALESCE({} IN ({}), FALSE)",
@@ -1718,6 +1737,10 @@ mod tests {
             ("qty < 2.5f", "t0.\"qty\" < CAST('2.5' AS DOUBLE)"),
             ("qty in [3, -9]", "COALESCE(t0.\"qty\" IN (3, -9), FALSE)"),
             (
+                "qty in [2.5f, 3.5f]",
+                "COALESCE(t0.\"qty\" IN (CAST('2.5' AS DOUBLE), CAST('3.5' AS DOUBLE)), FALSE)",
+            ),
+            (
                 "name in [\"a\", \"b\"]",
                 "COALESCE(t0.\"name\" COLLATE \"C\" IN ('a', 'b'), FALSE)",
             ),
@@ -1871,6 +1894,9 @@ mod tests {
             "name ~= \"^w\"",
             "qty < null",
             "qty in [3, null]",
+            "qty in [9007199254740993, 2.5f]",
+            "qty in [3, 2.5f]",
+            "qty in [2.5f, 3.0f, 3.00]",
             "qty in []",
             "qty in 1..3",
             "qty in (from reps | select id)",
