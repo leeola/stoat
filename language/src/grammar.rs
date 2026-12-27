@@ -193,19 +193,30 @@ mod tests {
     /// A list may stand in the column of its own key, so a dash there starts
     /// the next item or the next key. The keys are counted, since a key that
     /// goes into the value above it makes no error.
+    ///
+    /// The line below tells a key from an item that lacks the blank behind its
+    /// dash, so the texts have each kind of line that may stand below a key.
     #[test]
     fn yaml_key_with_a_dash_ends_a_list_in_its_column() {
-        let read = [
-            "steps:\n- 4\n-O2: fast\nname: demo\n",
-            "a:\n- 4\n-1.5: 2\n",
-            "a:\n- 4\n---b: 1\n",
-            "m:\n  a:\n  - 4\n  -b: 1\n",
-            "a:\n- 4\n-b:\n- 5\n",
-            "a:\n-b: 1\n",
-            "a:\n- -b: 1\n",
-        ]
-        .map(yaml_keys);
-        assert_eq!(read, [3, 2, 2, 3, 2, 2, 2].map(|keys| (false, keys)));
+        let texts = [
+            ("steps:\n- 4\n-O2: fast\nname: demo\n", 3),
+            ("a:\n- 4\n-1.5: 2\n", 2),
+            ("a:\n- 4\n---b: 1\n", 2),
+            ("m:\n  a:\n  - 4\n  -b: 1\n", 3),
+            ("a:\n-b: 1\n", 2),
+            ("a:\n- -b: 1\n", 2),
+            ("a:\n- 4\n-b:\n- 5\n", 2),
+            ("a:\n- 4\n-b: !t\n- 5\n", 2),
+            ("a:\n- 4\n-b: \"x\n- y\"\n", 2),
+            ("a:\n- 4\n-b: |\n  y: 1\n", 2),
+            ("a:\n- 4\n-b: [\n  {y: 1}]\n", 2),
+            ("a:\n- 4\n-b: x\n  y # z: 1\n", 2),
+            ("a:\n- 4\n-b: 1\nx y: 2\n", 3),
+            ("a:\n- 4\n-b: 1\n-c: 2\n", 3),
+            ("- a:\n  - 4\n  -b: 1\n- c: 2\n", 3),
+        ];
+        let read = texts.map(|(text, _)| yaml_keys(text));
+        assert_eq!(read, texts.map(|(_, keys)| (false, keys)));
     }
 
     /// Each quote mark opens a block. The scanner saves its open blocks into a

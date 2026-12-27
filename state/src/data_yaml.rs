@@ -1614,28 +1614,40 @@ x: 1
         );
     }
 
-    /// An item that lacks the blank behind its dash is an error on its own
-    /// line. It is no key, whose colon a blank follows, so it leaves the list
-    /// open and the keys below it read.
+    /// An item that lacks the blank behind its dash is an error, and the keys
+    /// below its list read.
+    ///
+    /// An item with a colon looks like a key. The line below shows what it is,
+    /// since neither an item nor a key further in can follow a key whose value
+    /// is plain text.
     #[test]
     fn an_item_with_no_blank_behind_its_dash_keeps_the_keys_below_it() {
-        let doc = doc("steps:\n- 4\n-http://x # a: b\nname: demo\n");
-        let errors: Vec<&str> = doc
-            .problems()
-            .iter()
-            .map(|problem| &doc.text()[problem.span.clone()])
-            .collect();
+        let items: [(&str, &[&str]); 4] = [
+            ("-http://x # a: b", &["-http://x # a: b"]),
+            ("-uses: b\n- 5", &["-uses: b\n- 5"]),
+            ("-uses: b\n  with: c", &["-uses: b\n  with: c"]),
+            ("-uses: -1\n\n# n\n  with: c", &["-uses: -1", "with: c"]),
+        ];
 
-        assert_eq!(
-            (errors, scalars(&doc.root())),
-            (
-                vec!["-http://x # a: b"],
-                vec![
-                    "$.steps[0] Int(4)".to_string(),
-                    "$.name Str(\"demo\")".to_string(),
-                ],
-            ),
-        );
+        for (item, errors) in items {
+            let doc = doc(&format!("steps:\n- 4\n{item}\nname: demo\n"));
+            let found: Vec<&str> = doc
+                .problems()
+                .iter()
+                .map(|problem| &doc.text()[problem.span.clone()])
+                .collect();
+
+            assert_eq!(
+                (found.as_slice(), scalars(&doc.root())),
+                (
+                    errors,
+                    vec![
+                        "$.steps[0] Int(4)".to_string(),
+                        "$.name Str(\"demo\")".to_string(),
+                    ],
+                ),
+            );
+        }
     }
 
     /// A flow collection keeps the bytes of its brackets and of the comma

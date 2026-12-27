@@ -848,6 +848,43 @@ static bool scn_pln_key(Scanner *scanner, TSLexer *lexer) {
     return false;
 }
 
+// Whether the text behind a dash in the column of a list is a key, and not an item that lacks the blank behind its
+// dash. An item can have a colon too. The line below tells the two apart, since neither an item nor a key further in
+// can follow a key whose value is plain text.
+static bool scn_dash_key(Scanner *scanner, TSLexer *lexer, int32_t col) {
+    if (!scn_pln_key(scanner, lexer)) {
+        return false;
+    }
+    while (is_wsp(lexer->lookahead)) {
+        adv(scanner, lexer);
+    }
+    // A value that starts with another indicator can go on below.
+    if (is_wht(lexer->lookahead) || (is_c_indicator(lexer->lookahead) && lexer->lookahead != '-')) {
+        return true;
+    }
+
+    // To the next line that holds more than a comment.
+    bool skip = true;
+    while (lexer->lookahead != 0 && (skip || is_wht(lexer->lookahead) || lexer->lookahead == '#')) {
+        if (is_nwl(lexer->lookahead)) {
+            skip = false;
+            adv_nwl(scanner, lexer);
+        } else {
+            skip = skip || lexer->lookahead == '#';
+            adv(scanner, lexer);
+        }
+    }
+
+    if (scanner->cur_col > col) {
+        return !scn_pln_key(scanner, lexer);
+    }
+    if (scanner->cur_col < col || lexer->lookahead != '-') {
+        return true;
+    }
+    adv(scanner, lexer);
+    return !is_wht(lexer->lookahead);
+}
+
 static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     init(scanner);
     mrk_end(scanner, lexer);
@@ -1276,7 +1313,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
             }
             // The text behind this dash makes it no item. As the start of a key it ends a list that stands in the
             // column of its own key. Any other text is an error, and the list stays open for the lines below it.
-            if (is_b_blk_seq_bgn && valid_symbols[BL] && cur_ind == prt_ind && scn_pln_key(scanner, lexer)) {
+            if (is_b_blk_seq_bgn && valid_symbols[BL] && cur_ind == prt_ind && scn_dash_key(scanner, lexer, bgn_col)) {
                 POP_IND();
                 RET_SYM(BL);
             }
