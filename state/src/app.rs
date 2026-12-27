@@ -980,6 +980,27 @@ struct CursorEdit {
     caret: usize,
 }
 
+/// One selection under a delete at every cursor, in offsets that map through
+/// the deletions together.
+#[derive(Clone, Copy)]
+struct CursorDelete {
+    id: usize,
+    start: usize,
+    /// Where the cursor's own cell starts. It is the last cell of a forward
+    /// selection, whose text ahead of the cursor is `start..cursor`.
+    cursor: usize,
+    end: usize,
+    reversed: bool,
+}
+
+impl CursorDelete {
+    /// True when a delete took the cursor's cell, or when the cursor stands at
+    /// the rope end and had none.
+    fn lost_cell(&self) -> bool {
+        self.cursor == self.end
+    }
+}
+
 /// Where the user is, compared before and after a call to log a move.
 ///
 /// See also:
@@ -7821,9 +7842,16 @@ impl Stoat {
     /// Overlapping spans merge before the edit, so two cursors inside one word
     /// remove the shared span once rather than double-deleting it. Both ends of
     /// each selection then map through the deletions, so a selection shrinks
-    /// where a deletion ate into it and otherwise shifts whole. A selection
-    /// whose ends meet lands as a block cursor on the cell after them.
-    /// Selections that collapse onto one another merge when the set is rebuilt.
+    /// where a deletion ate into it and otherwise shifts whole.
+    ///
+    /// A cursor whose own cell went covers the next cell, so the text ahead of
+    /// the cursor in its selection stays ahead of it. Where the deletions leave
+    /// no next cell, a line end is written for the cursor to stand on, as `a`
+    /// writes one, since the cursor would otherwise step back onto that text. A
+    /// cursor with no text ahead of it stands past the last character instead.
+    ///
+    /// Selections that land on one another, or overlap because only deleted
+    /// text kept them apart, merge when the set is rebuilt.
     fn editor_delete_ranges<F>(&mut self, editor_id: EditorId, buffer_id: BufferId, range_for: F)
     where
         F: Fn(&Rope, usize) -> (usize, usize),
@@ -7851,7 +7879,7 @@ impl Stoat {
             buf_snapshot.resolve_anchors_batch(&anchors)
         };
 
-        let per_sel: Vec<(usize, usize, usize, usize, usize, bool)> = editor
+        let per_sel: Vec<(CursorDelete, (usize, usize))> = editor
             .selections
             .all_anchors()
             .iter()
@@ -7866,30 +7894,27 @@ impl Stoat {
                 // to the character it was cutting and never splits one.
                 let start = rope.clip_to_grapheme_boundary(start, Bias::Left);
                 let end = rope.clip_to_grapheme_boundary(end, Bias::Right);
-                let span = (ends[0].min(ends[1]), ends[0].max(ends[1]));
-                (sel.id, start, end, span.0, span.1, sel.reversed)
+                let selection = CursorDelete {
+                    id: sel.id,
+                    start: ends[0].min(ends[1]),
+                    cursor,
+                    end: ends[0].max(ends[1]),
+                    reversed: sel.reversed,
+                };
+                (selection, (start, end))
             })
             .collect();
 
         let ranges: Vec<(usize, usize)> = per_sel
             .iter()
-            .filter(|(_, start, end, ..)| start < end)
-            .map(|&(_, start, end, ..)| (start, end))
+            .map(|&(_, range)| range)
+            .filter(|(start, end)| start < end)
             .collect();
         if ranges.is_empty() {
             return;
         }
 
         let merged = merge_overlapping_spans(ranges);
-
-        {
-            let edits: Vec<(Range<usize>, &str)> = merged
-                .iter()
-                .rev()
-                .map(|(start, end)| (*start..*end, ""))
-                .collect();
-            buffer.write().expect("poisoned").edit_batch(&edits);
-        }
 
         // Bytes deleted by everything before each range, computed once for the
         // whole selection set rather than re-accumulated per selection.
@@ -7901,38 +7926,59 @@ impl Stoat {
         }
         deleted_before.push(running);
 
-        let mapped: Vec<(usize, usize, usize, bool)> = per_sel
+        let mapped: Vec<CursorDelete> = per_sel
             .iter()
-            .map(|&(id, _, _, start, end, reversed)| {
-                (
-                    id,
-                    Self::offset_after_deletions(start, &merged, &deleted_before),
-                    Self::offset_after_deletions(end, &merged, &deleted_before),
-                    reversed,
-                )
+            .map(|&(sel, _)| {
+                let map = |offset| Self::offset_after_deletions(offset, &merged, &deleted_before);
+                CursorDelete {
+                    start: map(sel.start),
+                    cursor: map(sel.cursor),
+                    end: map(sel.end),
+                    ..sel
+                }
             })
             .collect();
+
+        let text_end = rope.len() - running;
+        let opens_line = mapped
+            .iter()
+            .any(|sel| sel.start < sel.cursor && sel.cursor == text_end);
+
+        {
+            let mut edits: Vec<(Range<usize>, &str)> = merged
+                .iter()
+                .rev()
+                .map(|(start, end)| (*start..*end, ""))
+                .collect();
+            // The edits run last to first. Nothing is left after a cursor that
+            // opens a line, so the first edit is the one that reaches the end of
+            // the text.
+            if opens_line {
+                edits[0].1 = "\n";
+            }
+            buffer.write().expect("poisoned").edit_batch(&edits);
+        }
 
         let new_display = editor.display_map.snapshot();
         let new_buf = new_display.buffer_snapshot();
         let forwards = {
-            let starts: Vec<usize> = mapped.iter().map(|&(_, start, ..)| start).collect();
-            stoat_text::next_char_boundaries_batch(new_buf.rope(), &starts)
+            let cursors: Vec<usize> = mapped.iter().map(|sel| sel.cursor).collect();
+            stoat_text::next_char_boundaries_batch(new_buf.rope(), &cursors)
         };
 
-        // Ends that meet are a cursor, which covers the cell after it. At the
-        // rope end there is no such cell, and the boundary is the offset itself.
+        // A cursor that lost its cell covers the one after it. At the rope end
+        // there is no such cell, and the boundary is the offset itself.
         let mut spans: Vec<SpanLanding> = mapped
             .into_iter()
             .zip(forwards)
-            .map(|((id, start, end, reversed), forward)| {
-                let (end, reversed) = match start == end {
+            .map(|(sel, forward)| {
+                let (end, reversed) = match sel.lost_cell() {
                     true => (forward, false),
-                    false => (end, reversed),
+                    false => (sel.end, sel.reversed),
                 };
                 SpanLanding {
-                    id,
-                    start,
+                    id: sel.id,
+                    start: sel.start,
                     end,
                     reversed,
                     goal: SelectionGoal::None,

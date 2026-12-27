@@ -17595,6 +17595,102 @@ fn kill_to_line_end_after_i_leaves_a_block_cursor() {
     );
 }
 
+/// The text and the selections that `keys` leave in a scratch file of `text`.
+fn typed_over(text: &str, keys: &str) -> (String, Vec<(usize, usize, bool)>) {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let path = open_scratch_file(&mut h, text);
+    h.type_keys(keys);
+    (h.buffer_text_at(&path), h.selection_spans())
+}
+
+/// A delete that takes the cursor's own cell leaves the cursor behind the text ahead of it in
+/// its selection, so the next character lands there. Where the delete takes all the text after
+/// the cursor, a line end is left for the cursor to stand on.
+#[test]
+fn a_delete_after_a_keeps_the_cursor_behind_the_text_ahead_of_it() {
+    let typed = [
+        ("abc def\n", "a x delete y"),
+        ("abc def\n", "a x ctrl-d y"),
+        ("abc def\n", "a x alt-d y"),
+        ("abc def\n", "a x ctrl-k y"),
+        ("abc def\n", "e a ( backspace y"),
+        ("ab\n", "l a x delete y"),
+        ("ab", "a ctrl-k y"),
+        ("ab\n", "a delete delete delete y"),
+    ]
+    .map(|(text, keys)| typed_over(text, keys));
+
+    let landed =
+        |text: &str, start: usize, end: usize| (text.to_string(), vec![(start, end, false)]);
+    assert_eq!(
+        typed,
+        [
+            landed("axyc def\n", 0, 4),
+            landed("axyc def\n", 0, 4),
+            landed("axy def\n", 0, 4),
+            landed("axy\n", 0, 4),
+            landed("abcy def\n", 0, 5),
+            landed("abxy\n", 1, 5),
+            landed("ay\n", 0, 3),
+            landed("ay\n", 0, 3),
+        ]
+    );
+}
+
+/// A cursor with no text left ahead of it in its selection stands past the last character once
+/// a delete has taken everything after it. The selection after `A` is the cursor's cell alone,
+/// and Backspace inside a pair takes the opening half along.
+#[test]
+fn a_delete_with_no_text_ahead_leaves_no_line_end() {
+    let typed = [("ab\n", "A delete y"), ("()", "a backspace y")]
+        .map(|(text, keys)| typed_over(text, keys));
+
+    assert_eq!(
+        typed,
+        [
+            ("aby".to_string(), vec![(3, 3, false)]),
+            ("y".to_string(), vec![(1, 1, false)]),
+        ]
+    );
+}
+
+/// Deletes at several cursors leave each selection the text ahead of its cursor, so Escape gives
+/// back the words that `a` reached out of. Selections that only the deleted text kept apart
+/// merge into one.
+///
+/// The last case takes the final line ends with two deletes that touch, one at each cursor.
+/// Only the cursor of the first has text ahead of it.
+#[test]
+fn deletes_after_a_at_several_cursors_keep_the_text_ahead_of_each() {
+    let typed = [
+        (
+            "abcdef\nabcef\nabcf\nabc\n",
+            "% s a b c enter a delete escape",
+        ),
+        ("abc\ndef", "C a ctrl-k y"),
+        ("abc abc\n", "x s a b c enter a delete y"),
+        ("ab\n\n", "C v A delete y"),
+    ]
+    .map(|(text, keys)| typed_over(text, keys));
+
+    let landed = |text: &str, spans: &[(usize, usize)]| {
+        let spans = spans.iter().map(|&(start, end)| (start, end, false));
+        (text.to_string(), spans.collect::<Vec<_>>())
+    };
+    assert_eq!(
+        typed,
+        [
+            landed(
+                "abcef\nabcf\nabc\nabc\n",
+                &[(0, 3), (6, 9), (11, 14), (15, 18)]
+            ),
+            landed("ay\ndy\n", &[(0, 3), (3, 6)]),
+            landed("abcabcy\n", &[(0, 8)]),
+            landed("aby\n", &[(0, 4)]),
+        ]
+    );
+}
+
 #[test]
 fn enter_in_insert_mode_inserts_newline_in_file_buffer() {
     let mut h = stoat::test_harness::TestHarness::default();
