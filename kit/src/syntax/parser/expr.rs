@@ -20,6 +20,19 @@ use std::{mem, ops::Range, str::CharIndices};
 /// parsing it.
 pub(super) const MAX_DEPTH: u32 = 128;
 
+/// The most levels that the operators of an expression nest to the left, past
+/// which the tree leaves the rest of them out.
+///
+/// A chain such as `a + b + c` nests one level per operator. The parser reads it
+/// in a loop, so [`MAX_DEPTH`] does not count those levels, but every walk of the
+/// tree recurses through them. A query runs on a thread with 2 MiB of stack, and
+/// a walk that overflows its stack ends the process.
+///
+/// A release build takes more stack per level than a debug build does. It plans a
+/// chain at this limit, inside joins nested to [`MAX_DEPTH`], in about 1.8 MiB, so
+/// a higher limit can end the process there while the tests still pass.
+const MAX_OPERATORS: u32 = 1000;
+
 /// The binding power of prefix `!`, looser than the comparisons and tighter
 /// than `&&`, so `!a == b` negates the comparison.
 const NOT: u8 = 4;
@@ -43,8 +56,21 @@ impl Parser<'_> {
         }
 
         self.depth += 1;
-        let expr = self.climb(min);
+        let expr = self.operand(|parser| parser.climb(min));
         self.depth -= 1;
+        expr
+    }
+
+    /// Reads with `read` an operand that stands beside what the expression around
+    /// it has read so far.
+    ///
+    /// The operand nests under none of the `operators` read before it, so it counts
+    /// its own from none. An operator that follows nests over both, so the count
+    /// goes on from the higher of the two.
+    fn operand(&mut self, read: impl FnOnce(&mut Self) -> Expr) -> Expr {
+        let before = mem::take(&mut self.operators);
+        let expr = read(self);
+        self.operators = self.operators.max(before);
         expr
     }
 
@@ -59,6 +85,9 @@ impl Parser<'_> {
     /// a query as an operand. An operator that binds tighter than `in` and
     /// follows the query gets a diagnostic, where it would join the right side
     /// of any other test.
+    ///
+    /// Past [`MAX_OPERATORS`] an operator and its right side stay out of the tree.
+    /// They are still read, so the read ends where the expression does.
     fn climb(&mut self, min: u8) -> Expr {
         let mut left = self.prefix(min);
         let mut last = None;
@@ -69,6 +98,10 @@ impl Parser<'_> {
                 break;
             }
             let token = self.bump();
+            if !self.nests(token, 1) {
+                self.leave_out(|parser| parser.right_side(op));
+                continue;
+            }
             if token.kind == TokenKind::Eq {
                 self.diagnose(misplaced_assignment(token.span));
             }
@@ -87,21 +120,49 @@ impl Parser<'_> {
                 self.error(token.span, message);
             }
 
-            // `??` groups to the right, so its right side may hold another `??`.
-            let right_min = if op == BinaryOp::Coalesce {
-                power
-            } else {
-                power + 1
-            };
-            let right = if op == BinaryOp::In && self.opens_query() {
-                self.query_operand()
-            } else {
-                self.expr_at(right_min)
-            };
-            left = binary(op, left, right);
+            left = binary(op, left, self.right_side(op));
             last = Some(power);
         }
         left
+    }
+
+    /// Counts the `levels` that the operator at `token` nests over what stands left
+    /// of it, and returns whether they stay within [`MAX_OPERATORS`].
+    ///
+    /// The first operator past the limit gets a diagnostic, and the ones after it
+    /// none, so a chain gets one however long it is.
+    fn nests(&mut self, token: Token, levels: u32) -> bool {
+        let was_within = self.operators <= MAX_OPERATORS;
+        self.operators += levels;
+
+        let is_within = self.operators <= MAX_OPERATORS;
+        if was_within && !is_within {
+            self.error(token.span, "this expression chains too many operators");
+        }
+        is_within
+    }
+
+    /// Reads past a part of the text that the tree leaves out, without the
+    /// diagnostics it gives.
+    fn leave_out(&mut self, read: impl FnOnce(&mut Self) -> Expr) {
+        let reported = self.diagnostics.len();
+        read(self);
+        self.diagnostics.truncate(reported);
+    }
+
+    /// Reads the right side of `op`.
+    fn right_side(&mut self, op: BinaryOp) -> Expr {
+        if op == BinaryOp::In && self.opens_query() {
+            return self.query_operand();
+        }
+
+        // `??` groups to the right, so its right side may hold another `??`.
+        let min = if op == BinaryOp::Coalesce {
+            power(op)
+        } else {
+            power(op) + 1
+        };
+        self.expr_at(min)
     }
 
     /// Reads the query in parentheses that is the right side of an `in`.
@@ -649,10 +710,7 @@ impl Parser<'_> {
     fn paren(&mut self) -> Expr {
         let open = self.bump();
         self.quiet += 1;
-        let mut inner = self.expr();
-        while self.eat(TokenKind::Pipe) {
-            inner = self.pipe(inner);
-        }
+        let inner = self.operand(Self::piped);
         let close = self.close(open);
         self.quiet -= 1;
 
@@ -660,6 +718,23 @@ impl Parser<'_> {
             span: open.span.to(close),
             kind: ExprKind::Paren(Box::new(inner)),
         }
+    }
+
+    /// Reads an expression and the pipes after it.
+    ///
+    /// Each pipe nests two levels, its call and the [`ExprKind::Paren`] around the
+    /// value that the call takes.
+    fn piped(&mut self) -> Expr {
+        let mut value = self.expr();
+        while self.at(TokenKind::Pipe) {
+            let token = self.bump();
+            if self.nests(token, 2) {
+                value = self.pipe(value);
+            } else {
+                self.leave_out(|parser| parser.pipe(error_at(token.span.start)));
+            }
+        }
+        value
     }
 
     /// Reads the `head args` after a `|` as a call of `head` with `value` as
@@ -1573,6 +1648,63 @@ mod tests {
             [printed(&deepest), printed(&wide)],
             [deepest, wide],
             "parts within the limit and parts side by side should read"
+        );
+    }
+
+    /// The operators nest one level each and the pipes two. Operands side by side nest
+    /// no deeper than the deepest of them.
+    #[test]
+    fn a_long_chain_ends_in_a_diagnostic() {
+        let chain = |op: &str, count: usize| format!("a{}", format!(" {op} a").repeat(count));
+        let piped = |count: usize| format!("(a{})", " | f".repeat(count));
+
+        for text in [
+            chain("&&", 1000),
+            chain("+", 1000),
+            piped(500),
+            vec!["a == a"; 1000].join(" || "),
+            format!("[{0}, {0}, f {1} {1}]", chain("+", 1000), piped(500)),
+        ] {
+            assert_eq!(parse_expr(&text).diagnostics, [], "{:?}", &text[..20]);
+        }
+
+        for (text, op, refused) in [
+            (chain("&&", 1001), "&&", 1001),
+            (chain("+", 3000), "+", 1001),
+            (piped(501), "|", 501),
+            (format!("({0}) && {0}", chain("&&", 600)), "&&", 1001),
+            (format!("{} + {}", piped(300), chain("+", 600)), "+", 401),
+            (format!("f\"{{{0}}}\" + {0}", chain("+", 600)), "+", 1001),
+            (
+                format!("a in (filter {0}) && {0}", chain("&&", 600)),
+                "&&",
+                1001,
+            ),
+            (format!("({}) && a", chain("&&", 1001)), "&&", 1001),
+            (format!("{} && (1 2)", chain("&&", 1001)), "&&", 1001),
+        ] {
+            let (start, op) = text
+                .match_indices(op)
+                .nth(refused - 1)
+                .expect("the operator");
+            let expected = Diagnostic::new(
+                Code::Syntax,
+                Span::new(start, start + op.len()),
+                "this expression chains too many operators",
+            );
+            assert_eq!(
+                parse_expr(&text).diagnostics,
+                [expected],
+                "{:?}",
+                &text[..20]
+            );
+        }
+
+        let record = |count| format!("{{v = {}, w = {}}}", chain("+", count), chain("+", 2));
+        assert_eq!(
+            parse_expr(&record(1500)).node.to_string(),
+            record(1000),
+            "the tree should hold the chain up to the limit and what follows it"
         );
     }
 }

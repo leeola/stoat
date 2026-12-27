@@ -74,7 +74,9 @@ pub fn parse_expr(text: &str) -> Parse<Expr> {
 /// see it, except inside brackets, where `quiet` counts the open ones and a
 /// line break is blank space. A parenthesized query reads its own steps, with
 /// `quiet` at zero. `nested` counts the parenthesized queries around the read,
-/// whose `)` ends a query. `compare_eq` is set while a `filter` reads its test
+/// whose `)` ends a query. `operators` counts the levels that operators nest to
+/// the left in the expression read so far, which `depth` does not see, since a
+/// loop reads them. `compare_eq` is set while a `filter` reads its test
 /// outside `{ }`, where a `=` can only mean `==`. The tokens end in an `Eof`
 /// that reads never move past, so every index a read takes is in bounds.
 struct Parser<'a> {
@@ -84,6 +86,7 @@ struct Parser<'a> {
     quiet: u32,
     depth: u32,
     nested: u32,
+    operators: u32,
     compare_eq: bool,
     diagnostics: Vec<Diagnostic>,
 }
@@ -97,6 +100,7 @@ impl<'a> Parser<'a> {
             quiet: 0,
             depth: 0,
             nested: 0,
+            operators: 0,
             compare_eq: false,
             diagnostics: Vec::new(),
         }

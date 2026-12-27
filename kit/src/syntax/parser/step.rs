@@ -1026,4 +1026,21 @@ mod tests {
 
         assert_eq!(first, Some((Code::Syntax, 773..774)));
     }
+
+    #[test]
+    fn each_step_chains_operators_up_to_the_limit() {
+        let filter = |count: usize| format!("filter a{}", " && a".repeat(count));
+        let steps = format!("{0}\n{0}", filter(1000));
+        clean(&format!("{steps}\njoin s = (from b\n{steps}) (==id)"));
+
+        let long = parse(&format!("{}\ntake 1", filter(1500)));
+        assert_eq!(
+            (keywords(&long.node), places(&long.diagnostics)),
+            (
+                vec![Some("filter"), Some("take")],
+                vec![(Code::Syntax, 5009..5011)]
+            ),
+            "the step after a chain past the limit should read"
+        );
+    }
 }

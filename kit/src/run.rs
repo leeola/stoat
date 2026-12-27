@@ -2321,6 +2321,7 @@ mod tests {
         iter,
         ops::Range,
         sync::{Arc, Mutex},
+        thread,
         time::Duration,
     };
 
@@ -3366,6 +3367,35 @@ mod tests {
             column(&ran(text, json_doc(ORDERS)).0, "order_id"),
             ["10243", "10241"]
         );
+    }
+
+    /// The editor runs a query on a thread that has 2 MiB of stack, and a thread that
+    /// overflows its stack ends the process. The last query nests other queries down to
+    /// their own limit around its chain.
+    #[test]
+    fn a_filter_at_the_operator_limit_fits_the_stack_of_a_run() {
+        let any = vec!["qty == 9"; 1000].join(" || ");
+        let queries = [
+            format!("filter {any}"),
+            format!("filter qty{} > 9000", " + qty".repeat(999)),
+            format!(
+                "filter (product{}) == \"den lamp\"",
+                " | text.lower".repeat(499)
+            ),
+            format!(
+                "filter {}{any}{}",
+                "qty in (from sales | filter ".repeat(62),
+                " | select {qty})".repeat(62)
+            ),
+        ];
+
+        let rows = thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || queries.map(|text| ran(&text, csv_doc(SALES)).1.rows))
+            .expect("a thread starts")
+            .join()
+            .expect("the queries run");
+        assert_eq!(rows, [3, 4, 1, 3]);
     }
 
     #[test]

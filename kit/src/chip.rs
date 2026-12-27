@@ -231,8 +231,8 @@ pub(crate) fn row_alias(query: &Query) -> Option<&str> {
 
 /// The operands of `expr`'s top-level `&&`, in text order.
 pub(crate) fn conjuncts(expr: &Expr) -> Vec<&Expr> {
-    // A chain of `&&` nests left one level per operand, with no bound on its
-    // depth, so the walk keeps its own stack rather than recursing.
+    // A chain of `&&` nests left one level per operand, so the walk keeps its own
+    // stack rather than recursing that deep.
     let mut operands = Vec::new();
     let mut rest = vec![expr];
     while let Some(expr) = rest.pop() {

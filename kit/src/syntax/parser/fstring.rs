@@ -68,6 +68,7 @@ impl Parser<'_> {
             quiet: 1,
             depth: self.depth + 1,
             nested: 0,
+            operators: 0,
             compare_eq: self.compare_eq,
             diagnostics: Vec::new(),
         };
@@ -76,6 +77,7 @@ impl Parser<'_> {
         if rest.kind != TokenKind::Eof {
             part.error(rest.span, "expected `}` after the expression");
         }
+        self.operators = self.operators.max(part.operators);
 
         let readable = part.diagnostics.is_empty();
         for diagnostic in part.diagnostics {
