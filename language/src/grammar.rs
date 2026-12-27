@@ -139,6 +139,14 @@ mod tests {
         p.parse(text, None).unwrap()
     }
 
+    /// Whether the tree has an error, and its count of keys.
+    fn yaml_keys(text: &str) -> (bool, usize) {
+        let tree = yaml_tree(text);
+        let root = tree.root_node();
+        let keys = root.to_sexp().matches("(block_mapping_pair").count();
+        (root.has_error(), keys)
+    }
+
     /// The scanner counts rows and columns by itself. A count that wraps makes an
     /// error or takes a key into the value above it, so the keys are counted too.
     ///
@@ -152,12 +160,7 @@ mod tests {
             format!("- {}: 1\n  b: 1\n", "x".repeat(32_766)),
             format!("a: [\n{}1]\nb: 1\n", " ".repeat(40_000)),
         ]
-        .map(|text| {
-            let tree = yaml_tree(&text);
-            let root = tree.root_node();
-            let keys = root.to_sexp().matches("(block_mapping_pair").count();
-            (root.has_error(), keys)
-        });
+        .map(|text| yaml_keys(&text));
         assert_eq!(read, [(false, 40_000), (false, 2), (false, 2), (false, 2)]);
     }
 
@@ -185,6 +188,24 @@ mod tests {
             yaml_tree(&text).root_node().has_error()
         });
         assert_eq!(errors, [false, true]);
+    }
+
+    /// A list may stand in the column of its own key, so a dash there starts
+    /// the next item or the next key. The keys are counted, since a key that
+    /// goes into the value above it makes no error.
+    #[test]
+    fn yaml_key_with_a_dash_ends_a_list_in_its_column() {
+        let read = [
+            "steps:\n- 4\n-O2: fast\nname: demo\n",
+            "a:\n- 4\n-1.5: 2\n",
+            "a:\n- 4\n---b: 1\n",
+            "m:\n  a:\n  - 4\n  -b: 1\n",
+            "a:\n- 4\n-b:\n- 5\n",
+            "a:\n-b: 1\n",
+            "a:\n- -b: 1\n",
+        ]
+        .map(yaml_keys);
+        assert_eq!(read, [3, 2, 2, 3, 2, 2, 2].map(|keys| (false, keys)));
     }
 
     #[test]

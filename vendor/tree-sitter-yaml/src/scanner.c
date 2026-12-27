@@ -833,6 +833,21 @@ static ScanStatus scn_pln_cnt(Scanner *scanner, TSLexer *lexer, bool (*is_plain_
     return SCN_SUCC;
 }
 
+// Whether a plain key ends on the rest of the line, at a colon with a blank or the line's end behind it. The colons
+// of a comment do not count.
+static bool scn_pln_key(Scanner *scanner, TSLexer *lexer) {
+    while (!is_nwl(lexer->lookahead) && lexer->lookahead != 0) {
+        if (lexer->lookahead == '#' && is_wsp(scanner->cur_chr)) {
+            return false;
+        }
+        adv(scanner, lexer);
+        if (scanner->cur_chr == ':' && is_wht(lexer->lookahead)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     init(scanner);
     mrk_end(scanner, lexer);
@@ -1258,6 +1273,12 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
                         RET_SYM(S_DRS_END);
                     }
                 }
+            }
+            // The text behind this dash makes it no item. As the start of a key it ends a list that stands in the
+            // column of its own key. Any other text is an error, and the list stays open for the lines below it.
+            if (is_b_blk_seq_bgn && valid_symbols[BL] && cur_ind == prt_ind && scn_pln_key(scanner, lexer)) {
+                POP_IND();
+                RET_SYM(BL);
             }
         }
     } else if (lexer->lookahead == '.') {

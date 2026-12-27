@@ -1595,6 +1595,49 @@ x: 1
         );
     }
 
+    /// A list may stand in the column of its own key, so a dash there starts
+    /// the next item or the next key.
+    #[test]
+    fn a_key_with_a_dash_ends_a_list_in_its_column() {
+        let doc = doc("steps:\n- 4\n-O2: fast\nname: demo\n");
+
+        assert_eq!(
+            (doc.error_count(), scalars(&doc.root())),
+            (
+                0,
+                vec![
+                    "$.steps[0] Int(4)".to_string(),
+                    "$.`-O2` Str(\"fast\")".to_string(),
+                    "$.name Str(\"demo\")".to_string(),
+                ],
+            ),
+        );
+    }
+
+    /// An item that lacks the blank behind its dash is an error on its own
+    /// line. It is no key, whose colon a blank follows, so it leaves the list
+    /// open and the keys below it read.
+    #[test]
+    fn an_item_with_no_blank_behind_its_dash_keeps_the_keys_below_it() {
+        let doc = doc("steps:\n- 4\n-http://x # a: b\nname: demo\n");
+        let errors: Vec<&str> = doc
+            .problems()
+            .iter()
+            .map(|problem| &doc.text()[problem.span.clone()])
+            .collect();
+
+        assert_eq!(
+            (errors, scalars(&doc.root())),
+            (
+                vec!["-http://x # a: b"],
+                vec![
+                    "$.steps[0] Int(4)".to_string(),
+                    "$.name Str(\"demo\")".to_string(),
+                ],
+            ),
+        );
+    }
+
     /// A flow collection keeps the bytes of its brackets and of the comma
     /// after each entry but its last, a merge entry's comma among them.
     #[test]
