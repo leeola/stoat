@@ -51,13 +51,14 @@ use stoat::{
         },
         history,
         relation::{self, RelationRef},
+        scan::{HeldScan, Scan, ScanLimits},
         write,
     },
     test_fixture::{
         mouse_event,
         table::{
             FORMATS_RON, FORMATS_YAML, ITEMS_JSON, ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL,
-            catalog_sql,
+            catalog_sql, events_ndjson,
         },
     },
     test_harness::{self, TestHarness, editor},
@@ -5071,7 +5072,7 @@ fn enter_before_the_run_of_a_typed_mode_finds_nothing_to_apply() {
 #[test]
 fn a_streamed_text_previews_over_an_existing_target() {
     let (mut h, editor, buffer) = over_a_target("paid.json");
-    h.stoat.table_stream_bytes = 0;
+    h.stoat.scan_limits.stream_bytes = 0;
     replace_first(&h, buffer, "10243", "10999");
     rerun(&mut h);
 
@@ -6148,6 +6149,29 @@ fn a_query_edit_shows_one_page_again() {
     assert_eq!((held, hosted_table(&h, editor).pages), (2, 1));
 }
 
+/// The scan of a run stands for as long as the run is out, and the run of another
+/// query starts with none.
+#[test]
+fn a_run_starts_without_the_scan_of_the_run_before() {
+    let errors = "filter level == \"error\"";
+    let (mut h, editor, _) = hosted_over("events.ndjson", &events_ndjson(2048), errors);
+    h.stoat.scan_limits = ScanLimits {
+        stream_bytes: 1_000,
+        held: Some(HeldScan {
+            records: 1024,
+            elapsed: Duration::from_secs(8),
+        }),
+        ..ScanLimits::default()
+    };
+    rerun(&mut h);
+
+    let share = |h: &TestHarness| hosted_table(h, editor).scan().map(Scan::percent);
+    let out = share(&h);
+    hold_a_run(&mut h, editor, "filter level == \"debug\"");
+
+    assert_eq!([out, share(&h)], [Some(50), None]);
+}
+
 /// The rows of a streamed run map to no line of the text until the document of
 /// the edited text lands. The shape and the grounds of the run before stay until
 /// then, and the pages a reader asked for hold.
@@ -6155,7 +6179,7 @@ fn a_query_edit_shows_one_page_again() {
 fn a_large_text_keeps_its_shape_until_the_document_of_an_edit_lands() {
     let (mut h, editor, buffer) =
         hosted_over("many.json", &numbered_records(450), "filter n >= 100");
-    h.stoat.table_stream_bytes = 0;
+    h.stoat.scan_limits.stream_bytes = 0;
     h.advance_clock(table::TABLE_RUN_DEBOUNCE);
     {
         let ws = h.stoat.active_workspace_mut();
@@ -6371,7 +6395,7 @@ fn a_run_keeps_the_skipped_records_shown() {
 fn the_skipped_records_of_a_large_text_land_with_its_document() {
     let (mut h, editor, buffer) = reshaped(OVER_FIFTY);
     h.type_keys("space T k");
-    h.stoat.table_stream_bytes = 0;
+    h.stoat.scan_limits.stream_bytes = 0;
     let shown = |h: &TestHarness| {
         let table = hosted_table(h, editor);
         let records = table.run_report().map(|report| report.skipped[0].0);
@@ -11923,7 +11947,7 @@ fn a_query_that_writes_a_file_is_remembered_whole() {
 fn a_streamed_query_is_remembered_once_its_document_is_in() {
     let found = ["450}\n]", "450}\n"].map(|end| {
         let (mut h, editor, buffer) = hosted_over("many.json", &numbered_records(450), "take 1");
-        h.stoat.table_stream_bytes = 0;
+        h.stoat.scan_limits.stream_bytes = 0;
         h.type_keys("Tab");
         h.hold_blocking();
         replace_first(&h, buffer, "449}\n]", end);

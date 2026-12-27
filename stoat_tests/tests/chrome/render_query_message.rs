@@ -1597,7 +1597,7 @@ fn the_foot_of_a_kept_result_keeps_its_strength() {
 #[test]
 fn a_foot_that_lands_after_its_rows_repaints_the_pane() {
     let mut h = hosted_in_cells(80, SKIPS_COUNTED);
-    h.stoat.table_stream_bytes = 0;
+    h.stoat.scan_limits.stream_bytes = 0;
     h.hold_blocking();
     rewrite(&h, "\"59.00\"", "9.00");
     h.settle();

@@ -10,7 +10,8 @@ use crate::{
     data_yaml,
     host::{FakeFs, MemoryDuckHost},
     table::{
-        Job, JobInput, Sources, TableMsg, WORKSPACE_DATABASE, relation::RelationRef, source_format,
+        Job, JobInput, Sources, TableMsg, WORKSPACE_DATABASE, relation::RelationRef,
+        scan::ScanLimits, source_format,
     },
     test_fixture::table::{
         FORMATS_RON, FORMATS_YAML, ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL, catalog_sql,
@@ -137,6 +138,7 @@ impl Workspace {
                 version: 0,
                 matches: false,
                 clock: None,
+                limits: ScanLimits::default(),
             },
             false,
         );

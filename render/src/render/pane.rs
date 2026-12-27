@@ -64,8 +64,9 @@ use stoat_state::{
     search_state::StatusPrompt,
     structured::ParseFacts,
     table::{
-        self, FrameKind, QueryFacts, Scope, TableFocus, TableId, TableState, TableStatus, catalog,
-        message,
+        self, FrameKind, QueryFacts, STREAM_BYTES, Scope, TableFocus, TableId, TableState,
+        TableStatus, catalog, message,
+        scan::{self, Scan},
     },
     term_session::{TermId, TermSession},
     theme::{FULL_CELL_SCALE, PanelRole, TypeRole},
@@ -3888,8 +3889,10 @@ fn structured_format(status: &PaneStatusInfo) -> Option<DataFormat> {
 /// of the modified mark among them.
 ///
 /// The format's word reads in the color the format's extensions take, as
-/// [`stoat_state::file_tag::data_tag`] gives it. An editor that draws its text
-/// in View Format reads `view formatted` after it, in the strip chip's color.
+/// [`stoat_state::file_tag::data_tag`] gives it, and the file's size follows in
+/// that color where the row gives one, such as `ndjson · 2.4 GB`. An editor
+/// that draws its text in View Format reads `view formatted` after it, in the
+/// strip chip's color.
 /// The facts of the last parse follow, muted. A clean parse reads `parsed` and
 /// the document's shape, or
 /// the shape alone where it names a struct, such as `struct Theme`. A parse
@@ -3935,6 +3938,10 @@ fn structured_format(status: &PaneStatusInfo) -> Option<DataFormat> {
 /// While the head of a query that ends in an `into` a file counts the records it
 /// would write, `into · preview` reads in the sink chip's color in place of all of
 /// those words.
+///
+/// While the run of the query reads a large file, the share it has read reads in
+/// the sort chip's color, such as `scanning 46%`. It takes the place of whatever
+/// the words say of the run before, and of the parse's facts as they do.
 fn structured_segments(
     status: &PaneStatusInfo,
     bar_style: Style,
@@ -3944,7 +3951,11 @@ fn structured_segments(
         return (Vec::new(), None);
     };
     let word = tinted(bar_style, theme, stoat_state::file_tag::data_tag(format));
-    let mut segments = vec![(format!(" {} ", format.label()), word)];
+    let label = match status.size {
+        Some(size) => format!(" {} \u{b7} {} ", format.label(), scan::decimal_size(size)),
+        None => format!(" {} ", format.label()),
+    };
+    let mut segments = vec![(label, word)];
     if status.view_format {
         let state = tinted(
             bar_style,
@@ -3955,6 +3966,14 @@ fn structured_segments(
     }
     let muted = muted_tint(bar_style, theme);
     match &status.query {
+        _ if let Some(percent) = status.scan => {
+            let ink = tinted(
+                bar_style,
+                theme,
+                stoat_state::theme::scope::UI_TABLE_CHIP_SORT,
+            );
+            segments.push((format!(" scanning {percent}% "), ink));
+        },
         Some(QueryFacts { into: Some(_), .. }) => {
             let ink = tinted(
                 bar_style,
@@ -4036,7 +4055,7 @@ fn structured_segments(
     let edits = status
         .save_delta
         .filter(|&(edits, _)| status.dirty && edits > 0);
-    let queried = status.query.is_some();
+    let queried = status.query.is_some() || status.scan.is_some();
     match (facts.errors, edits) {
         (0, Some((edits, bytes))) => segments.push((
             format!(
@@ -5309,8 +5328,9 @@ fn pane_status_info(
 /// the file's, the name and the unsaved mark are those of the file. The path is
 /// absent there, since the values shown stand at no path of that file.
 ///
-/// Over the text of an `into` the format and the presentation are the file's as
-/// well. The text's own are those of the file to come, and a CSV text has none.
+/// Over the text of an `into` the format, the size and the presentation are the
+/// file's as well. The text's own are those of the file to come, and a CSV text has
+/// none.
 fn editor_status_info(
     editor_id: EditorId,
     workspace_root: &Path,
@@ -5359,10 +5379,14 @@ fn editor_status_info(
             )
         })
         .unwrap_or_default();
-    let dirty = match origin.and_then(|file| buffers.get(file)) {
-        Some(file) => file.read().is_ok_and(|file| file.dirty),
-        None => dirty,
+    let (dirty, file_len) = match origin.and_then(|file| buffers.get(file)) {
+        Some(file) => file.read().map_or((false, 0), |file| {
+            let len = file.rope().len();
+            (file.dirty, len)
+        }),
+        None => (dirty, text_len),
     };
+    let scan = hosted.and_then(TableState::scan).map(Scan::percent);
 
     let query = hosted.and_then(TableState::query_facts).filter(|facts| {
         let shaped = facts.filtered || facts.sorted || facts.edits.is_some();
@@ -5426,6 +5450,8 @@ fn editor_status_info(
         parse: editor.parse.clone(),
         query,
         scope,
+        size: shown_size(read_only, file_len, scan.is_some()),
+        scan,
         view_format: editor.view_formatted(),
         save_delta: editor
             .save_delta
@@ -5439,6 +5465,17 @@ fn editor_status_info(
         path,
         lines,
     }
+}
+
+/// The size that the status row reads after the format word of a file whose text is
+/// `len` bytes long, or `None` for a small file that no run `scans`.
+///
+/// A file reads its size where a reader waits for the runs over it, which are those
+/// that read it as a stream. The result of a query reads none, since its row gives the
+/// result's own format and the size would be taken for that of the result.
+fn shown_size(read_only: Option<ReadOnly>, len: usize, scans: bool) -> Option<u64> {
+    let large = scans || len > STREAM_BYTES;
+    (large && read_only != Some(ReadOnly::Derived)).then_some(len as u64)
 }
 
 /// What the status bar reads off `table`, its source's name and the table's
@@ -5643,6 +5680,13 @@ struct PaneStatusInfo {
     /// Once an edit takes the step out of the query, its keyword stands in
     /// for the chip until the next run ends.
     scope: Option<(String, String)>,
+    /// The size in bytes of a large file's text, as [`shown_size`] gives it, which the
+    /// bar reads after the format word of Structured Text in Data View.
+    size: Option<u64>,
+    /// The percent of its source that the run of the query hosted over the text has
+    /// read, while that run reports a scan. The bar reads it in place of
+    /// [`Self::query`] and of [`Self::parse`]'s facts.
+    scan: Option<u64>,
     /// Whether the editor draws its text in View Format, which the bar says
     /// after the format word of Structured Text in Data View.
     view_format: bool,
@@ -5769,7 +5813,7 @@ mod tests {
         DiffMetrics, OverlayRise, TextRise, byte_size, conflict_chip_text, data_chip_panel,
         diff_base_lead, focused_staged_label, head_reserve, kind_tag_panel, merge_facts,
         metrics_half, muted_tint, paint_status_fallback, read_only_note, repo_segments,
-        resolve_rich_segments, split_halves, split_of, split_thirds, status_filename,
+        resolve_rich_segments, shown_size, split_halves, split_of, split_thirds, status_filename,
         status_message_style, tab_mark,
     };
     use crate::render::pixel_rows::RowMetrics;
@@ -6644,6 +6688,21 @@ mod tests {
         assert_eq!(
             [512, 41_600, 190_464, 1_572_864, 3_221_225_472].map(byte_size),
             ["512 B", "41 KiB", "186 KiB", "1.5 MiB", "3.0 GiB"],
+        );
+    }
+
+    /// A text of over 50 MB reads its size at all times, and a smaller one while a
+    /// run scans it. The result of a query reads none.
+    #[test]
+    fn a_large_or_a_scanned_file_reads_its_size() {
+        assert_eq!(
+            [
+                shown_size(None, 50_000_000, false),
+                shown_size(None, 50_000_001, false),
+                shown_size(Some(ReadOnly::Compressed), 63_488, true),
+                shown_size(Some(ReadOnly::Derived), 50_000_001, true),
+            ],
+            [None, Some(50_000_001), Some(63_488), None],
         );
     }
 

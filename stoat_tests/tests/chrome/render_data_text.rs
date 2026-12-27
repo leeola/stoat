@@ -6121,7 +6121,7 @@ fn status_row_runs(h: &TestHarness) -> Vec<(String, [u8; 3])> {
 }
 
 /// The runs `runs` as [`status_tail`] reads them.
-fn inked(runs: &[(&str, [u8; 3])]) -> Vec<(String, [u8; 3])> {
+pub(crate) fn inked(runs: &[(&str, [u8; 3])]) -> Vec<(String, [u8; 3])> {
     runs.iter()
         .map(|&(text, color)| (text.to_string(), color))
         .collect()

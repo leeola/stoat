@@ -24,6 +24,7 @@ mod render_hints;
 mod render_pane;
 mod render_query_finder;
 mod render_query_message;
+mod render_scan;
 mod render_screen;
 mod render_table;
 mod render_term_pane;

@@ -69,7 +69,7 @@ use crate::{
     ssh,
     surface::Surface,
     symbol_finder::SymbolFinder,
-    table::{self, TableState, catalog::TableDrop, derived},
+    table::{self, TableState, catalog::TableDrop, derived, scan::ScanLimits},
     term_session::{TermId, ViewLocation},
     theme::PanelRole,
     theme_colors::{self, ResolvedChrome},
@@ -2085,13 +2085,15 @@ pub struct Stoat {
     /// a slow one.
     ///
     /// Tests install `None`, or a clock of their own, so what a run sends never
-    /// depends on the real time.
+    /// depends on the real time. A run with no clock reports no scan unless
+    /// [`Self::scan_limits`] holds it at one.
     pub table_clock: Option<fn() -> std::time::Duration>,
-    /// The text size in bytes past which a table's run reads its file as a
-    /// stream, so rows come while it reads, rather than whole before it starts.
+    /// The size past which a table's run reads its file as a stream and reports
+    /// how far it has read.
     ///
-    /// Tests set a small one, so a text of a few bytes streams.
-    pub table_stream_bytes: usize,
+    /// Tests and fixtures set limits of their own, so a text of a few bytes streams
+    /// and a run stays out in the middle of its scan.
+    pub scan_limits: ScanLimits,
     /// Environment-variable lookups go through this trait so tests can
     /// install [`crate::host::FakeEnv`] without leaking real env state.
     pub env_host: Arc<dyn EnvHost>,
@@ -3086,7 +3088,7 @@ impl Stoat {
             git_host: Arc::new(LocalGit::new()),
             duck_host: Arc::new(LocalDuck::new()),
             table_clock: Some(table::monotonic),
-            table_stream_bytes: table::STREAM_BYTES,
+            scan_limits: ScanLimits::default(),
             env_host,
             home,
             lsp_registry: crate::lsp::registry::LspRegistry::new(),

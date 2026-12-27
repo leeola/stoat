@@ -40,6 +40,7 @@ use crate::{
         detail::DetailRow,
         relation::RelationRef,
         report::RunReport,
+        scan::{Scan, ScanLimits, ScanReport},
         skips::Skip,
         values::ValueCounts,
     },
@@ -109,6 +110,7 @@ mod hosted;
 pub mod message;
 pub mod relation;
 pub mod report;
+pub mod scan;
 mod scoped;
 mod skips;
 mod values;
@@ -198,11 +200,11 @@ pub const JOIN_ROWS: u16 = 3;
 /// filter takes hold a moment after the last key rather than once per key.
 pub const TABLE_RUN_DEBOUNCE: Duration = Duration::from_millis(150);
 
-/// The [`Stoat::table_stream_bytes`] that the program runs with.
+/// The [`ScanLimits::stream_bytes`] that the program runs with.
 ///
 /// A streamed run needs a whole read after it, so a smaller text would be read
 /// twice and gain nothing that a reader sees.
-pub(crate) const STREAM_BYTES: usize = 50_000_000;
+pub const STREAM_BYTES: usize = 50_000_000;
 
 /// The records a table's tree walks, past which its last row counts the rest.
 ///
@@ -1935,6 +1937,9 @@ pub struct TableState {
     /// [`Self::chips`], and [`Self::tested_paths`] were read at.
     query_read: Option<(u64, Layout)>,
     pending: Option<PendingRun>,
+    /// How far the run that is out has read, or `None` for one that has reported no
+    /// scan and once the run has ended.
+    scan: Option<Scan>,
     /// The write of the query's `into` that [`write::apply`] started, until
     /// its end lands.
     ///
@@ -2044,6 +2049,7 @@ impl TableState {
             debounce: Pending::default(),
             query_read: None,
             pending: None,
+            scan: None,
             write: None,
             export: None,
         }
@@ -2816,6 +2822,7 @@ impl TableState {
 
         self.result.diagnostics = diagnostics;
         self.result.running = false;
+        self.scan = None;
         self.unwritable = None;
     }
 
@@ -2845,6 +2852,18 @@ impl TableState {
     pub fn run_report(&self) -> Option<&RunReport> {
         let (query, report) = self.report.as_ref()?;
         self.outlasts_clears(*query).then_some(report)
+    }
+
+    /// How far the table's run has read, or `None` for a run over a small source, one
+    /// that has not been out for long, and once the run has ended.
+    ///
+    /// The rows that [`Self::result`] holds are those that the run kept up to there.
+    /// Until the run has kept one they are the rows of the run before.
+    ///
+    /// See also:
+    /// - [`Stoat::scan_limits`] for the size of a source whose run reports.
+    pub fn scan(&self) -> Option<&Scan> {
+        self.scan.as_ref()
     }
 
     /// Whether the text that the query is hosted over shows the records that the last
@@ -3554,7 +3573,7 @@ impl TableState {
     /// reader had to guess what the text means. The run waits while that
     /// parse is out or waits for the text to hold still.
     ///
-    /// A text over [`Stoat::table_stream_bytes`] that the table holds no document
+    /// A text over [`ScanLimits::stream_bytes`] that the table holds no document
     /// of runs as a stream, and its document follows the run. Where such a text
     /// [`splits`], the run does not wait for the store's parse, and
     /// [`Self::adopt_stored`] takes the store's document once both have ended. A
@@ -3571,7 +3590,7 @@ impl TableState {
             redraw,
             structured,
             clock,
-            stream_bytes,
+            limits,
             ..
         } = context;
         let versions = versions_of(source, query);
@@ -3597,7 +3616,7 @@ impl TableState {
         let large = match (&self.source, source) {
             (TableSource::File { format, .. }, Some(source)) => {
                 let source = source.read().expect("buffer poisoned");
-                source.rope().len() > *stream_bytes && splits(*format, source.rope())
+                source.rope().len() > limits.stream_bytes && splits(*format, source.rope())
             },
             _ => false,
         };
@@ -3628,7 +3647,7 @@ impl TableState {
                     .filter(|(read, _)| *read == source_version)
                     .map(|(_, doc)| Arc::clone(doc));
                 JobInput::File {
-                    streams: doc.is_none() && rope.len() > *stream_bytes,
+                    streams: doc.is_none() && rope.len() > limits.stream_bytes,
                     stored,
                     rope,
                     name: self.name.clone(),
@@ -3651,12 +3670,14 @@ impl TableState {
             version: source_version,
             matches: self.source.structured(),
             clock: *clock,
+            limits: *limits,
         };
         self.started = Some(executor.now());
         self.pending = Some(PendingRun::start(executor, job, redraw));
         self.ran = Some(versions);
         self.streamed = None;
         self.result.running = true;
+        self.scan = None;
         true
     }
 
@@ -3809,6 +3830,7 @@ impl TableState {
             },
             TableMsg::Event(Event::Done(summary)) => self.finish(summary),
             TableMsg::Event(Event::Progress(_)) => {},
+            TableMsg::Scanning(scan) => self.scan = Some(scan),
             TableMsg::Event(Event::Warning(warning)) => {
                 self.clear_marks();
                 self.result.warnings.push(warning);
@@ -3824,6 +3846,7 @@ impl TableState {
         self.clear_once();
         self.result.summary = Some(summary);
         self.result.running = false;
+        self.scan = None;
         self.unwritable = None;
         if self.streamed.is_none() {
             self.count_facts();
@@ -4603,6 +4626,9 @@ enum TableMsg {
     /// The run ended, and its `into` cannot write the target it previews, for the
     /// reason the diagnostic gives.
     Unwritable(Summary, Diagnostic),
+    /// How far the run has read, sent after the rows it has kept so far. A run over a
+    /// small source sends none.
+    Scanning(Scan),
     Event(Event),
 }
 
@@ -4618,9 +4644,10 @@ struct Job {
     /// Whether the rows carry the values that made the filters true, which the
     /// text of a structured file grounds.
     matches: bool,
-    /// The clock its run times its steps with, which a test leaves `None` so its
-    /// messages never depend on the time.
+    /// The clock its run times its steps and the reports of its scan with, which a
+    /// test leaves `None` so its messages never depend on the time.
     clock: Option<fn() -> Duration>,
+    limits: ScanLimits,
 }
 
 /// The source a job reads, taken from its table as the run starts.
@@ -4632,7 +4659,7 @@ enum JobInput {
         format: SourceFormat,
         doc: Option<Arc<Doc>>,
         /// Whether the job reads the text as a stream, set for a text over
-        /// [`Stoat::table_stream_bytes`] that the job holds no document of.
+        /// [`ScanLimits::stream_bytes`] that the job holds no document of.
         streams: bool,
         /// Whether the structured store is parsing the same text. Its parse
         /// brings the whole document after a streamed run, so the job reads none.
@@ -4664,6 +4691,10 @@ impl Job {
     /// A run that a filter left without a record goes on after its end, to count the values at
     /// the path that the filter compared. One that streams its file counts none, since it would
     /// read the file a second time.
+    ///
+    /// A run over a source that is [`ScanLimits::sizable`] gathers the rows it keeps until the
+    /// next report of its scan, and sends them ahead of the report. With [`ScanLimits::held`]
+    /// it reads no further than its first report and sends no end.
     fn run(self, sink: &Sink) {
         if sink.cancelled() {
             return;
@@ -4675,6 +4706,7 @@ impl Job {
             version,
             matches,
             clock,
+            limits,
         } = self;
         let yaml = sources.yaml.clone();
         let stored = matches!(input, JobInput::File { stored: true, .. });
@@ -4798,84 +4830,108 @@ impl Job {
         let mut kept = false;
         let mut done = false;
         let mut compared = None;
-        let options = RunOptions { matches, clock };
-        for event in run::run(&plan, options) {
-            let mut refusal = None;
-            match &event {
-                Event::Rows(rows) => kept |= !rows.is_empty(),
-                // The table reads no progress. A run that keeps no row for long
-                // has nothing else to send, so it asks here whether the table
-                // still wants it.
-                Event::Progress(_) => {
-                    if sink.cancelled() {
-                        return;
+
+        let now = || clock.map_or(Duration::ZERO, |clock| clock());
+        let mut report = limits
+            .sizable(plan.relation().as_ref())
+            .map(|total| ScanReport::new(total, limits.held, now()));
+        let mut waiting = Vec::new();
+
+        let mut run = run::run(&plan, RunOptions { matches, clock });
+        while let Some(event) = run.next() {
+            // A run that keeps no row for long has nothing to send, so it asks here
+            // whether the table still wants it.
+            if sink.cancelled() {
+                return;
+            }
+            if let Event::Rows(rows) = &event {
+                kept |= !rows.is_empty();
+            }
+
+            let event = match (event, &mut report) {
+                (event @ (Event::Rows(_) | Event::Progress(_)), Some(report)) => {
+                    if let Event::Rows(rows) = event {
+                        waiting.extend(rows);
+                    }
+                    if let Some(scan) = report.at(now(), run.progress()) {
+                        let wanted =
+                            sink.send_rows(&mut waiting) && sink.send(TableMsg::Scanning(scan));
+                        if !wanted || limits.held.is_some() {
+                            return;
+                        }
                     }
                     continue;
                 },
-                Event::Done(summary) => {
-                    done = true;
-                    if !kept {
-                        let header = plan.relation().columns();
-                        let columns = shape::header_columns(&plan.fields(&header));
-                        if !sink.send(TableMsg::Header(columns)) {
-                            return;
-                        }
+                (Event::Progress(_), None) => continue,
+                (event, _) => event,
+            };
+            if !sink.send_rows(&mut waiting) {
+                return;
+            }
+
+            let mut refusal = None;
+            if let Event::Done(summary) = &event {
+                done = true;
+                if !kept {
+                    let header = plan.relation().columns();
+                    let columns = shape::header_columns(&plan.fields(&header));
+                    if !sink.send(TableMsg::Header(columns)) {
+                        return;
+                    }
+                }
+
+                let whole_records = plan.regrouped().is_none()
+                    && summary.parents.is_none()
+                    && summary.write.is_none()
+                    && summary.output.is_none();
+                if structured && whole_records {
+                    let skips = skips::skips(&plan, &summary.notes, || sink.cancelled());
+                    if !skips.is_empty() && !sink.send(TableMsg::Skips(skips)) {
+                        return;
+                    }
+                }
+
+                refusal = summary.output.as_ref().and_then(|output| {
+                    let target = export::target(&catalog.sources.root, &output.path);
+                    output.needs_mode(catalog.sources.fs.exists(&target))
+                });
+
+                if let Some(name) = &file
+                    && !kept
+                    && summary.write.is_none()
+                    && !plan.steps.is_empty()
+                    && !takes_none(&plan)
+                {
+                    if !sink.send(TableMsg::Steps(report::step_texts(&parse.node, name))) {
+                        return;
+                    }
+                    if refusal.is_none() {
+                        compared = values::query(&query, &plan, &summary.step_counts);
+                    }
+                }
+
+                if let Some(write) = &summary.write
+                    && let Some(own) = &catalog.own
+                    && *write.source == *own.name()
+                {
+                    if !sink.send(TableMsg::Gaps(hosted::gaps(own, write, &plan))) {
+                        return;
                     }
 
-                    let whole_records = plan.regrouped().is_none()
-                        && summary.parents.is_none()
-                        && summary.write.is_none()
-                        && summary.output.is_none();
-                    if structured && whole_records {
-                        let skips = skips::skips(&plan, &summary.notes, || sink.cancelled());
-                        if !skips.is_empty() && !sink.send(TableMsg::Skips(skips)) {
-                            return;
-                        }
+                    let yaml = catalog.sources.yaml.as_deref();
+                    let moves = match yaml {
+                        Some(yaml) => aliases::moves(own, &write.text_edits(), yaml),
+                        None => Vec::new(),
+                    };
+                    if !moves.is_empty() && !sink.send(TableMsg::Moves(moves)) {
+                        return;
                     }
 
-                    refusal = summary.output.as_ref().and_then(|output| {
-                        let target = export::target(&catalog.sources.root, &output.path);
-                        output.needs_mode(catalog.sources.fs.exists(&target))
-                    });
-
-                    if let Some(name) = &file
-                        && !kept
-                        && summary.write.is_none()
-                        && !plan.steps.is_empty()
-                        && !takes_none(&plan)
-                    {
-                        if !sink.send(TableMsg::Steps(report::step_texts(&parse.node, name))) {
-                            return;
-                        }
-                        if refusal.is_none() {
-                            compared = values::query(&query, &plan, &summary.step_counts);
-                        }
+                    let parts = written::parts(own, write, yaml);
+                    if !parts.is_empty() && !sink.send(TableMsg::Parts(parts)) {
+                        return;
                     }
-
-                    if let Some(write) = &summary.write
-                        && let Some(own) = &catalog.own
-                        && *write.source == *own.name()
-                    {
-                        if !sink.send(TableMsg::Gaps(hosted::gaps(own, write, &plan))) {
-                            return;
-                        }
-
-                        let yaml = catalog.sources.yaml.as_deref();
-                        let moves = match yaml {
-                            Some(yaml) => aliases::moves(own, &write.text_edits(), yaml),
-                            None => Vec::new(),
-                        };
-                        if !moves.is_empty() && !sink.send(TableMsg::Moves(moves)) {
-                            return;
-                        }
-
-                        let parts = written::parts(own, write, yaml);
-                        if !parts.is_empty() && !sink.send(TableMsg::Parts(parts)) {
-                            return;
-                        }
-                    }
-                },
-                Event::Pushed(_) | Event::Warning(_) | Event::Error(_) => {},
+                }
             }
 
             let message = match (event, refusal) {
@@ -5015,8 +5071,8 @@ pub(crate) struct RunContext<'a> {
     structured: &'a StructuredDocs,
     /// [`Stoat::table_clock`].
     clock: Option<fn() -> Duration>,
-    /// [`Stoat::table_stream_bytes`].
-    stream_bytes: usize,
+    /// [`Stoat::scan_limits`].
+    limits: ScanLimits,
 }
 
 impl RunContext<'_> {
@@ -5082,6 +5138,12 @@ impl Sink {
         }
         self.redraw.notify_one();
         true
+    }
+
+    /// Sends the rows of `waiting` as one message and leaves it empty, answering as
+    /// [`Self::send`] does. With no row to send it answers true.
+    fn send_rows(&self, waiting: &mut Vec<Row>) -> bool {
+        waiting.is_empty() || self.send(TableMsg::Event(Event::Rows(mem::take(waiting))))
     }
 
     /// Sends the refusal of a source that cannot be read, which the grid
@@ -5708,7 +5770,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         fs_host,
         duck_host,
         table_clock,
-        table_stream_bytes,
+        scan_limits,
         language_registry,
         ..
     } = stoat;
@@ -5758,7 +5820,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         yaml: data_yaml::grammar(language_registry),
         structured: &ws.structured,
         clock: *table_clock,
-        stream_bytes: *table_stream_bytes,
+        limits: *scan_limits,
     };
     for table in ws
         .tables
@@ -7410,6 +7472,7 @@ mod tests {
         publish, query_label, read_doc, read_values, regions,
         relation::RelationRef,
         report::{Missing, RunReport},
+        scan::{HeldScan, Scan, ScanLimits},
         sink_hint, span_in, spelled, splits, status, type_tag, value_seed,
         values::ValueCounts,
     };
@@ -7427,7 +7490,7 @@ mod tests {
         structured::SharedDoc,
         test_fixture::{
             render_job_list::{M1, M2},
-            table::ORDERS_JSON,
+            table::{ORDERS_JSON, events_ndjson},
         },
         theme::scope,
     };
@@ -7435,13 +7498,13 @@ mod tests {
     use lsp_types::DiagnosticSeverity;
     use ratatui::layout::Rect;
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         collections::BTreeSet,
         iter,
         path::{Path, PathBuf},
         sync::{
             Arc, RwLock,
-            atomic::{AtomicBool, AtomicUsize, Ordering},
+            atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         },
         time::{Duration, Instant, UNIX_EPOCH},
     };
@@ -7456,7 +7519,7 @@ mod tests {
         export::{FileFormat, FileOutput},
         mutate::WriteSet,
         plan::{IntoMode, TableName},
-        run::{Event, Note, NoteKind as RunNoteKind, PendingInto, Pushed, Summary},
+        run::{Event, Note, NoteKind as RunNoteKind, PendingInto, Progress, Pushed, Summary},
         shape::{self, TreeRoot},
         source::{Catalog as _, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
         span::Span,
@@ -7474,6 +7537,9 @@ mod tests {
     mod examples;
 
     const SALES: &str = "order_id,qty\n10241,6\n10242,9\n";
+
+    /// A filter that keeps two of each 1,024 records of [`events_ndjson`].
+    const ERRORS: &str = "filter level == \"error\"";
 
     /// Why a name that reaches the database a locked [`counting`] host holds
     /// cannot read.
@@ -7516,6 +7582,7 @@ mod tests {
             version: 0,
             matches: false,
             clock: None,
+            limits: ScanLimits::default(),
         }
     }
 
@@ -7535,6 +7602,17 @@ mod tests {
             *stored = true;
         }
         job
+    }
+
+    /// `job` that takes a text of more than 1,000 bytes for a large one, and that stops to
+    /// read it as `held` says.
+    fn sizable(job: Job, held: Option<HeldScan>) -> Job {
+        let limits = ScanLimits {
+            stream_bytes: 1_000,
+            held,
+            ..ScanLimits::default()
+        };
+        Job { limits, ..job }
     }
 
     /// `job` in a workspace whose root holds the file `big.csv`.
@@ -7616,6 +7694,12 @@ mod tests {
                 TableMsg::Values(values) => format!("values {} {}", values.path, values.distinct),
                 TableMsg::Unwritable(summary, refusal) => {
                     format!("unwritable {} {}", summary.rows, refusal.code.as_str())
+                },
+                TableMsg::Scanning(scan) => {
+                    let Progress {
+                        records, matched, ..
+                    } = scan.progress;
+                    format!("scan {records} of {}% with {matched}", scan.percent())
                 },
                 TableMsg::Event(Event::Pushed(pushed)) => format!("pushed {}", pushed.steps),
                 TableMsg::Event(Event::Rows(rows)) => format!("rows {}", rows.len()),
@@ -9044,6 +9128,158 @@ mod tests {
         assert_eq!(
             reads_nodes.map(|query| streamed(SALES, SourceFormat::Csv, query)),
             reads_nodes.map(whole),
+        );
+    }
+
+    /// A run that keeps every record sends a batch of them ahead of the count of their
+    /// bytes, and it goes on until that count has come to its last record.
+    #[test]
+    fn a_sizable_run_sends_its_rows_then_its_scan() {
+        let text = events_ndjson(2048);
+        let held = HeldScan {
+            records: 1024,
+            elapsed: Duration::from_secs(8),
+        };
+        let stopped = |job| sent(sizable(job, Some(held)), false);
+
+        assert_eq!(
+            [
+                stopped(job(&text, SourceFormat::Ndjson, ERRORS)),
+                stopped(job(&text, SourceFormat::Ndjson, "")),
+                stopped(streamed_job(&text, SourceFormat::Ndjson, ERRORS)),
+            ],
+            [
+                [
+                    "loaded 2048",
+                    "planned raw",
+                    "rows 2",
+                    "scan 1024 of 50% with 2"
+                ],
+                [
+                    "loaded 2048",
+                    "planned raw",
+                    "rows 1024",
+                    "scan 1024 of 50% with 1024",
+                ],
+                [
+                    "streamed",
+                    "planned raw",
+                    "rows 2",
+                    "scan 1024 of 50% with 2"
+                ],
+            ],
+        );
+    }
+
+    #[test]
+    fn a_small_run_sends_no_scan() {
+        let job = job(&events_ndjson(2048), SourceFormat::Ndjson, ERRORS);
+        assert_eq!(
+            sent(job, false),
+            ["loaded 2048", "planned raw", "rows 2", "rows 2", "done 4"],
+        );
+    }
+
+    /// The clock moves on by 0.1 ms at each read, so 1,024 records take longer than the
+    /// time to the next report.
+    #[test]
+    fn a_sizable_run_reports_by_its_clock_up_to_its_end() {
+        fn ticking() -> Duration {
+            static READS: AtomicU64 = AtomicU64::new(0);
+            Duration::from_micros(100 * READS.fetch_add(1, Ordering::Relaxed))
+        }
+
+        let timed = |clock| {
+            let job = job(&events_ndjson(2048), SourceFormat::Ndjson, ERRORS);
+            sent(sizable(Job { clock, ..job }, None), false)
+        };
+        assert_eq!(
+            [timed(Some(ticking)), timed(None)],
+            [
+                vec![
+                    "loaded 2048",
+                    "planned raw",
+                    "rows 2",
+                    "scan 1024 of 50% with 2",
+                    "rows 2",
+                    "scan 2048 of 99% with 4",
+                    "done 4",
+                ],
+                vec!["loaded 2048", "planned raw", "rows 4", "done 4"],
+            ],
+        );
+    }
+
+    /// The first read of the clock cancels the job, which has sent its plan by then. The
+    /// first run keeps no row, and the second gathers those it keeps.
+    #[test]
+    fn a_cancelled_run_ends_at_its_next_event() {
+        thread_local! {
+            static CANCEL: Arc<AtomicBool> = Arc::default();
+            static READS: Cell<usize> = const { Cell::new(0) };
+        }
+        fn cancelling() -> Duration {
+            CANCEL.with(|cancel| cancel.store(true, Ordering::Relaxed));
+            READS.set(READS.get() + 1);
+            Duration::ZERO
+        }
+
+        let reads = |job: Job| {
+            CANCEL.with(|cancel| cancel.store(false, Ordering::Relaxed));
+            READS.set(0);
+            let clock = Some(cancelling as fn() -> Duration);
+            let (tx, _rx) = mpsc::unbounded_channel();
+            Job { clock, ..job }.run(&Sink {
+                tx,
+                cancel: CANCEL.with(Arc::clone),
+                redraw: Arc::default(),
+            });
+            READS.get()
+        };
+        let over = |count| {
+            let job = |query| job(&events_ndjson(count), SourceFormat::Ndjson, query);
+            [
+                reads(job("filter n < 0")),
+                reads(sizable(job(ERRORS), None)),
+            ]
+        };
+
+        let short = over(2048);
+        assert!(!short.contains(&0), "each run should read its clock");
+        assert_eq!(over(8192), short, "a longer text should cost no more reads");
+    }
+
+    /// A scan stands from its first report until the run ends, is refused, or fails.
+    #[test]
+    fn a_scan_ends_with_its_run() {
+        let scan = Scan {
+            progress: Progress {
+                records: 1024,
+                bytes: 31_744,
+                matched: 2,
+            },
+            total: 63_488,
+            elapsed: Duration::from_secs(8),
+        };
+        let failure = || Diagnostic::new(Code::NumberMix, Span::new(0, 0), "a reason");
+        let after = |rest: Option<TableMsg>| {
+            let (mut table, tx) = fed();
+            feed(
+                &mut table,
+                &tx,
+                iter::once(TableMsg::Scanning(scan)).chain(rest),
+            );
+            table.scan().copied()
+        };
+
+        assert_eq!(
+            [
+                after(None),
+                after(Some(done())),
+                after(Some(TableMsg::Refused(vec![failure()]))),
+                after(Some(TableMsg::Event(Event::Error(failure())))),
+            ],
+            [Some(scan), None, None, None],
         );
     }
 

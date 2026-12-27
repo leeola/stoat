@@ -1,0 +1,303 @@
+//! How far a run over a large source has read, and when it says so.
+//!
+//! A run over a small source ends before a reader looks for it. One over a file of
+//! gigabytes stays out for many seconds, and without a word a pane would look stuck.
+//! Such a run reports its scan at a steady beat, behind the rows that it has kept up to
+//! there.
+
+use crate::table::STREAM_BYTES;
+use std::time::Duration;
+use stoat_kit::{run::Progress, source::Relation};
+
+/// How long a run goes on before its first report, so that one which ends sooner never
+/// shows a scan that is gone at once.
+const SCAN_DELAY: Duration = Duration::from_millis(200);
+
+/// The time from one report of a run to the next.
+///
+/// Each report takes a turn of the run loop and a repaint, and so do the rows that go out
+/// with it.
+const SCAN_EVERY: Duration = Duration::from_millis(100);
+
+/// The [`ScanLimits::records`] that the program runs with.
+const SCAN_RECORDS: u64 = 100_000;
+
+/// The size past which a table's run reads its file as a stream and reports its scan.
+#[derive(Clone, Copy, Debug)]
+pub struct ScanLimits {
+    /// The size of a file's text in bytes past which a run reads it as a stream, so that
+    /// rows come while it reads, rather than whole before it starts.
+    ///
+    /// A run over such a text reports its scan, whether it streams the text or finds it
+    /// parsed. Tests set a small limit, so a text of a few bytes streams.
+    pub stream_bytes: usize,
+    /// The count of records past which a run over a shorter text reports its scan too.
+    pub records: u64,
+    /// Where each run that reports its scan stops, or `None` for runs that read on to
+    /// their end.
+    pub held: Option<HeldScan>,
+}
+
+impl ScanLimits {
+    /// The size in bytes of the text that `relation` reads, or `None` for a source whose
+    /// run reports no scan, since it holds no text or a small one.
+    pub(super) fn sizable(&self, relation: &dyn Relation) -> Option<u64> {
+        let total = relation.bytes()?;
+        let long = total > self.stream_bytes as u64;
+        let many = || relation.count().is_some_and(|count| count > self.records);
+        (long || many()).then_some(total)
+    }
+}
+
+impl Default for ScanLimits {
+    fn default() -> ScanLimits {
+        ScanLimits {
+            stream_bytes: STREAM_BYTES,
+            records: SCAN_RECORDS,
+            held: None,
+        }
+    }
+}
+
+/// Where a run stops to read and stays out, with the time it says it took.
+///
+/// A test and a fixture show a scan in the middle by it, which a run that reads on would
+/// pass at the speed of the machine.
+#[derive(Clone, Copy, Debug)]
+pub struct HeldScan {
+    /// The records to read before the stop, which comes at the next tick of the source.
+    pub records: u64,
+    pub elapsed: Duration,
+}
+
+/// How far a run that is still out has read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Scan {
+    pub progress: Progress,
+    /// The size in bytes of the text that the run reads, which [`Progress::bytes`] counts
+    /// up to.
+    pub total: u64,
+    /// The time since the run started.
+    pub elapsed: Duration,
+}
+
+impl Scan {
+    /// The share of the text that the run has read, rounded to a whole percent.
+    ///
+    /// It is 99 at most. The rows of a `sort` still come once the text is read, and a full
+    /// share would say that the run has ended.
+    pub fn percent(&self) -> u64 {
+        let percent = (self.progress.bytes * 100 + self.total / 2).checked_div(self.total);
+        percent.unwrap_or(0).min(99)
+    }
+}
+
+/// When a run over a sizable source reports its scan.
+pub(super) struct ScanReport {
+    total: u64,
+    held: Option<HeldScan>,
+    started: Duration,
+    /// The time that the next report waits for.
+    due: Duration,
+    /// The [`Progress::bytes`] that a held run had read short of its stop.
+    short: u64,
+}
+
+impl ScanReport {
+    /// The reports of a run over a text of `total` bytes that starts at `now`.
+    pub(super) fn new(total: u64, held: Option<HeldScan>, now: Duration) -> ScanReport {
+        ScanReport {
+            total,
+            held,
+            started: now,
+            due: now + SCAN_DELAY,
+            short: 0,
+        }
+    }
+
+    /// The scan to report at `now` of a run that has come as far as `progress`, or `None`
+    /// while the next report is not due.
+    ///
+    /// A held run reports at its stop alone, whatever the time.
+    pub(super) fn at(&mut self, now: Duration, progress: Progress) -> Option<Scan> {
+        let elapsed = match self.held {
+            Some(held) if progress.records < held.records => {
+                self.short = progress.bytes;
+                return None;
+            },
+            // The bytes read move at a tick alone. The rows ahead of the tick can fill a
+            // batch, whose scan would hold the records of the stop and too few bytes.
+            Some(_) if progress.bytes == self.short => return None,
+            Some(held) => held.elapsed,
+            None if now < self.due => return None,
+            None => {
+                self.due = now + SCAN_EVERY;
+                now.saturating_sub(self.started)
+            },
+        };
+
+        Some(Scan {
+            progress,
+            total: self.total,
+            elapsed,
+        })
+    }
+}
+
+/// `bytes` in the largest of the units GB, MB and KB, each a power of 1000, that it fills,
+/// to one decimal place, such as `2.4 GB`.
+///
+/// Fewer than 1000 bytes read as a whole number, such as `999 B`.
+pub fn decimal_size(bytes: u64) -> String {
+    // A size that one decimal place would round up to 1000 reads in the next unit.
+    let (unit, word) = match bytes {
+        0..1_000 => return format!("{bytes} B"),
+        1_000..999_950 => (1e3, "KB"),
+        999_950..999_950_000 => (1e6, "MB"),
+        _ => (1e9, "GB"),
+    };
+    format!("{:.1} {word}", bytes as f64 / unit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HeldScan, Scan, ScanLimits, ScanReport, decimal_size};
+    use std::{sync::Arc, time::Duration};
+    use stoat_kit::{
+        doc::json::{self, Dialect},
+        run::Progress,
+        source::{DocRelation, EmptyRelation, Relation},
+    };
+
+    /// A run that has read `records` records of 31 bytes and kept two.
+    fn read(records: u64) -> Progress {
+        Progress {
+            records,
+            bytes: records * 31,
+            matched: 2,
+        }
+    }
+
+    #[test]
+    fn a_scan_reports_after_200_ms_then_every_100_ms() {
+        let start = Duration::from_secs(5);
+        let mut report = ScanReport::new(63_488, None, start);
+        let elapsed = [0, 199, 200, 250, 299, 300, 450].map(|ms| {
+            let scan = report.at(start + Duration::from_millis(ms), read(1));
+            scan.map(|scan| scan.elapsed.as_millis())
+        });
+
+        assert_eq!(
+            elapsed,
+            [None, None, Some(200), None, None, Some(300), Some(450)],
+        );
+    }
+
+    #[test]
+    fn a_held_scan_reports_at_its_records_with_its_own_time() {
+        let elapsed = Duration::from_secs(8);
+        let held = HeldScan {
+            records: 1024,
+            elapsed,
+        };
+        let mut report = ScanReport::new(63_488, Some(held), Duration::ZERO);
+        let scans = [(900, 512), (1, 1024)]
+            .map(|(ms, records)| report.at(Duration::from_millis(ms), read(records)));
+
+        let stop = Scan {
+            progress: read(1024),
+            total: 63_488,
+            elapsed,
+        };
+        assert_eq!(scans, [None, Some(stop)]);
+    }
+
+    /// The bytes read stand at those of the tick before until the next one, also after
+    /// the last record ahead of the stop has come.
+    #[test]
+    fn a_held_scan_waits_for_the_bytes_of_its_last_record() {
+        let held = HeldScan {
+            records: 2048,
+            elapsed: Duration::ZERO,
+        };
+        let mut report = ScanReport::new(63_488, Some(held), Duration::ZERO);
+        let events = [
+            (1024, 0),
+            (1024, 1024),
+            (1536, 1024),
+            (2048, 1024),
+            (2048, 2048),
+        ];
+        let bytes = events.map(|(records, ticked)| {
+            let progress = Progress {
+                records,
+                ..read(ticked)
+            };
+            report
+                .at(Duration::ZERO, progress)
+                .map(|scan| scan.progress.bytes)
+        });
+
+        assert_eq!(bytes, [None, None, None, None, Some(2048 * 31)]);
+    }
+
+    #[test]
+    fn a_share_rounds_and_never_reads_as_whole() {
+        let percent = |bytes, total| {
+            Scan {
+                progress: Progress { bytes, ..read(1) },
+                total,
+                elapsed: Duration::ZERO,
+            }
+            .percent()
+        };
+
+        assert_eq!(
+            [
+                percent(0, 200),
+                percent(1, 200),
+                percent(92, 201),
+                percent(200, 200),
+                percent(0, 0),
+            ],
+            [0, 1, 46, 99, 0],
+        );
+    }
+
+    #[test]
+    fn a_long_text_and_one_of_many_records_are_sizable() {
+        let text = "{\"n\": 1}\n{\"n\": 2}\n{\"n\": 3}\n";
+        let doc: Arc<dyn Relation> = Arc::new(DocRelation(json::read(
+            "n.ndjson",
+            Arc::from(text),
+            Dialect::Ndjson,
+        )));
+        let sizable = |relation: &dyn Relation, stream_bytes, records| {
+            let limits = ScanLimits {
+                stream_bytes,
+                records,
+                held: None,
+            };
+            limits.sizable(relation)
+        };
+
+        let size = text.len();
+        assert_eq!(
+            [
+                sizable(&*doc, size - 1, 3),
+                sizable(&*doc, size, 2),
+                sizable(&*doc, size, 3),
+                sizable(&EmptyRelation::new("this"), 0, 0),
+            ],
+            [Some(size as u64), Some(size as u64), None, None],
+        );
+    }
+
+    #[test]
+    fn sizes_read_in_powers_of_1000() {
+        assert_eq!(
+            [999, 63_488, 999_949, 999_950, 999_950_000, 2_400_000_000].map(decimal_size),
+            ["999 B", "63.5 KB", "999.9 KB", "1.0 MB", "1.0 GB", "2.4 GB"],
+        );
+    }
+}

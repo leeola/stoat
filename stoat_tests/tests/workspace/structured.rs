@@ -43,7 +43,7 @@ fn open(h: &mut TestHarness, name: &str, text: &str) -> BufferId {
 ///
 /// The parse of the file and the run of the table wait in the pool.
 fn open_large_table(h: &mut TestHarness, text: &str, query: &str) -> BufferId {
-    h.stoat.table_stream_bytes = 0;
+    h.stoat.scan_limits.stream_bytes = 0;
     h.hold_blocking();
     let buffer = open(h, "a.json", text);
     action_handlers::dispatch(&mut h.stoat, &TableView);

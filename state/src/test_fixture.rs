@@ -1168,6 +1168,23 @@ notify:
         panic!("{query:?} ends without Done");
     }
 
+    /// `count` events of an NDJSON log, one a line of 31 bytes, whose `n` counts up
+    /// from 10,000.
+    ///
+    /// The `level` is `error` for the first of each 512 events and `debug` for the
+    /// rest, so a filter on it keeps few rows of a long scan.
+    pub fn events_ndjson(count: usize) -> String {
+        let line = |i: usize| {
+            let level = if i.is_multiple_of(512) {
+                "error"
+            } else {
+                "debug"
+            };
+            format!("{{\"n\": {}, \"level\": \"{level}\"}}\n", 10_000 + i)
+        };
+        (0..count).map(line).collect()
+    }
+
     /// A database whose catalog lists two schemas, as the TableDb board's
     /// does.
     ///
