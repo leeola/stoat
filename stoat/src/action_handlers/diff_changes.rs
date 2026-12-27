@@ -1108,9 +1108,14 @@ fn excerpts_past(state: &DiffChangesState, down: bool) -> Vec<usize> {
 /// `down`, as that many calls of [`movement::move_vertical`] move it, each
 /// cursor keeping its goal column.
 fn walk_cursors(editor: &mut EditorState, steps: u32, down: bool) {
+    let travel = match down {
+        true => Bias::Right,
+        false => Bias::Left,
+    };
     let snapshot = editor.display_map.snapshot();
     let buffer = snapshot.buffer_snapshot();
     let rope = buffer.rope();
+
     cursor_motion::move_cursors(&mut editor.selections, buffer, false, |read| {
         let cursor = cursor_offset(rope, read.tail, read.head);
         let at = snapshot.buffer_to_display(rope.offset_to_point(cursor));
@@ -1118,7 +1123,9 @@ fn walk_cursors(editor: &mut EditorState, steps: u32, down: bool) {
             SelectionGoal::Column(column) => column,
             SelectionGoal::None => at.column,
         };
-        let point = walk_landing(&snapshot, at.row, goal, steps, down)?;
+        let (_, row) = walk_rows(&snapshot, at.row, steps, down);
+        let landed = cursor_motion::clip_to_goal(&snapshot, row, goal, travel);
+        let point = snapshot.display_to_buffer(landed)?;
         Some((rope.point_to_offset(point), SelectionGoal::Column(goal)))
     });
 }
@@ -1167,73 +1174,21 @@ fn cross_rows(
     }
 }
 
-/// Where `steps` steps of the row walk toward `down` leave a cursor at display
-/// row `row` with goal column `goal`, or `None` where no step moves it.
-///
-/// A step lands with the column [`cursor_motion::clip_to_goal`] gives on the row it
-/// aimed at, so a step over a removed base row lands at the near edge of the
-/// row past it. A step at the excerpt's edge aims past it, clamped to the
-/// excerpt, and leaves the cursor where that clip puts it, or where the last
-/// step left it.
-fn walk_landing(
-    snapshot: &DisplaySnapshot,
-    row: u32,
-    goal: u32,
-    steps: u32,
-    down: bool,
-) -> Option<Point> {
-    let travel = match down {
-        true => Bias::Right,
-        false => Bias::Left,
-    };
-    let land = |target| {
-        snapshot.display_to_buffer(cursor_motion::clip_to_goal(snapshot, target, goal, travel))
-    };
-    let (taken, at, aimed) = walk_rows(snapshot, row, steps, down);
-    let moved = aimed.and_then(land);
-    if taken == steps {
-        return moved;
-    }
-    let edge = match down {
-        true => (at + 1).min(snapshot.max_point().row),
-        false => at.saturating_sub(1),
-    };
-    land(edge).or(moved)
-}
-
 /// The steps of the row walk from display row `row` toward `down` that reach
-/// another row, at most `steps`, the row they reach, and the row the last of
-/// them aimed at.
+/// another row, at most `steps`, and the row they reach.
 ///
-/// A step reaches the next row toward `down` that maps to a buffer position,
-/// as a text row and the top fold's placeholder do. It aims at the row beside
-/// its start, and [`cursor_motion::clip_to_goal`] carries an aim at a removed base
-/// row, which maps to none, on to that next row. The steps fall short at the
-/// excerpt's edge.
-fn walk_rows(
-    snapshot: &DisplaySnapshot,
-    row: u32,
-    steps: u32,
-    down: bool,
-) -> (u32, u32, Option<u32>) {
-    let last = snapshot.max_point().row;
-    let (mut at, mut taken, mut aimed) = (row, 0, None);
-    while taken < steps {
-        let next = match down {
-            true => (at + 1..=last).find(|&row| lands(snapshot, row)),
-            false => (0..at).rev().find(|&row| lands(snapshot, row)),
-        };
-        let Some(next) = next else {
-            break;
-        };
-        aimed = Some(match down {
-            true => at + 1,
-            false => at - 1,
-        });
-        at = next;
-        taken += 1;
-    }
-    (taken, at, aimed)
+/// The steps fall short at the excerpt's edge. A removed base row takes none,
+/// see [`DisplaySnapshot::text_row_past`].
+fn walk_rows(snapshot: &DisplaySnapshot, row: u32, steps: u32, down: bool) -> (u32, u32) {
+    let steps = match down {
+        true => i64::from(steps),
+        false => -i64::from(steps),
+    };
+    let reached = snapshot.text_row_past(row, steps);
+    let taken = snapshot
+        .buffer_rows_above(reached)
+        .abs_diff(snapshot.buffer_rows_above(row));
+    (taken, reached)
 }
 
 /// The outermost display row of an excerpt that a cursor lands on, the first

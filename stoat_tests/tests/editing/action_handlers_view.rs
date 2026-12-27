@@ -925,28 +925,22 @@ fn set_cursor_row_anchors_display_row_past_a_block() {
     );
 }
 
-/// A downward step onto a block row carries on downward, landing on the
-/// buffer row below the block rather than the one above it.
-///
-/// A block row holds no text, so a position on it resolves to the nearest
-/// row that does. Searching left from a row a `j` just reached walks back to
-/// the row the motion started from, which leaves the cursor where it was.
-/// The direction of travel is what picks the far side of the block.
+/// A removed line draws under line 0 and holds no text of the buffer, so a
+/// step passes over it to the line on its far side, in the column it left.
 #[test]
-fn a_downward_step_onto_a_block_row_lands_below_it() {
+fn a_step_over_a_removed_line_keeps_its_count_and_column() {
     let mut h = TestHarness::with_size(40, 12);
     open_with_deleted_block(&mut h);
-    {
+    let mut land = |from: u32, delta: i32| {
         let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
-        place_cursor(editor, 0, 0);
-    }
-
-    movement::move_vertical(&mut h.stoat, 1, false);
+        place_cursor(editor, from, 3);
+        movement::move_vertical(&mut h.stoat, delta, false);
+        focused_cursor_point(&mut h.stoat)
+    };
 
     assert_eq!(
-        focused_cursor_point(&mut h.stoat),
-        Point::new(1, 0),
-        "j crosses the block to the buffer row under it",
+        [land(0, 1), land(1, -1), land(0, 5), land(5, -5)],
+        [1, 0, 5, 0].map(|row| Point::new(row, 3)),
     );
 }
 
@@ -2334,6 +2328,28 @@ fn moving_down_skips_a_hidden_run_row() {
         ),
         (Point::new(8, 0), Some(3)),
         "the second j steps over the label row onto the range under it"
+    );
+}
+
+/// A hidden-run row takes no step of a count, and neither a step across one
+/// nor a step toward one at the edge moves the cursor off its column.
+#[test]
+fn a_count_passes_over_hidden_run_rows() {
+    let land = |keys: &str| {
+        let (mut h, _) = twelve_lines();
+        h.show_line_ranges(
+            &[(1..3, None), (8..10, Some("lines 9-10"))],
+            Some("the rest"),
+        );
+        let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+        place_cursor(editor, 1, 2);
+        h.type_keys(keys);
+        focused_cursor_point(&mut h.stoat)
+    };
+
+    assert_eq!(
+        ["2 j", "3 j", "9 j", "2 j k", "9 j 2 k", "9 j j"].map(land),
+        [8, 9, 9, 2, 2, 9].map(|row| Point::new(row, 2)),
     );
 }
 

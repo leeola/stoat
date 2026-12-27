@@ -4419,6 +4419,39 @@ fn a_wrap_snapshot_shows_at_least_the_rows_beneath_it() {
     }
 }
 
+/// A step counts the rows that hold text, so it passes over the rows of a
+/// block, takes each row of a wrapped line, and stops at the first and the
+/// last of them.
+///
+/// A `Replace` block hides rows of text, which leaves a step no row to land
+/// on, so only the documents without one take part.
+#[test]
+fn a_step_counts_the_rows_that_hold_text() {
+    let mut blocks_crossed = 0;
+    for seed in 0..256 {
+        let snapshot = sampler::random_display_map(seed).snapshot();
+        let rows: Vec<u32> = (0..snapshot.line_count())
+            .filter(|&row| matches!(snapshot.classify_row(row), BlockRowKind::BufferRow { .. }))
+            .collect();
+        if rows.len() as u32 != snapshot.wrap_snapshot().line_count() {
+            continue;
+        }
+        blocks_crossed += snapshot.line_count() - rows.len() as u32;
+
+        let count = rows.len() as i64;
+        for (at, &row) in rows.iter().enumerate() {
+            let reached: Vec<u32> = (-count..=count)
+                .map(|steps| snapshot.text_row_past(row, steps))
+                .collect();
+            let expected: Vec<u32> = (-count..=count)
+                .map(|steps| rows[(at as i64 + steps).clamp(0, count - 1) as usize])
+                .collect();
+            assert_eq!(reached, expected, "seed {seed}: steps from row {row}");
+        }
+    }
+    assert!(blocks_crossed > 100, "the sweep should cross blocks");
+}
+
 /// Seven rows of one short word each.
 const SEVEN: &str = "zero\none\ntwo\nthree\nfour\nfive\nsix";
 

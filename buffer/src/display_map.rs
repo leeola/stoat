@@ -2266,6 +2266,26 @@ impl DisplaySnapshot {
         self.block_snapshot.buffer_rows_above(display_row)
     }
 
+    /// The display row that `steps` steps from row of text to row of text reach
+    /// from display row `row`, upward when `steps` is negative.
+    ///
+    /// The rows of a block hold no text of the buffer, as a removed line of a
+    /// diff and the label of a hidden run, so a step passes over them. A
+    /// soft-wrapped line takes a step for each row it breaks over. A count too
+    /// large stops at the first or the last row of text.
+    ///
+    /// The rows that a [`BlockPlacement::Replace`] block hides still take their
+    /// steps, and a step onto one reaches the block.
+    pub fn text_row_past(&self, row: u32, steps: i64) -> u32 {
+        let last = self.wrap_snapshot().line_count().saturating_sub(1);
+        let wrap_row = i64::from(self.buffer_rows_above(row))
+            .saturating_add(steps)
+            .clamp(0, i64::from(last)) as u32;
+        self.block_snapshot
+            .wrap_to_block(WrapPoint::new(wrap_row, 0))
+            .row
+    }
+
     /// Real buffer position of `point`, resolved through the fold layer.
     ///
     /// The end of a row that a fold closes resolves to the end of the fold, so

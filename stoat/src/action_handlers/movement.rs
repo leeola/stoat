@@ -299,8 +299,10 @@ pub(super) fn move_horizontal(stoat: &mut Stoat, delta: i32, extend: bool) -> Up
 /// The rows a vertical motion counts.
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(super) enum VerticalStep {
-    /// Rows on the screen, so a soft-wrapped line takes as many presses to
-    /// cross as it takes rows to draw. Backs `j` and `k`.
+    /// Rows of text on the screen, so a soft-wrapped line takes as many presses
+    /// to cross as it takes rows to draw. A row that holds no text, as a
+    /// removed line of a diff and the label of a hidden run, takes none. Backs
+    /// `j` and `k`.
     ScreenRow,
     /// Rows in the text, so a soft-wrapped line is one press however it draws.
     /// The unbound counterpart, for a user who binds it.
@@ -341,8 +343,6 @@ fn move_vertical_by(
     // middle of a buffer owns its own newline, so this never catches one.
     let empty_final_row = (max_point.column == 0 && max_row > 0).then_some(max_row);
 
-    let max_display_row = display_snapshot.max_point().row;
-
     // Where a cursor at `head`/`tail` carrying `goal` lands, with the goal
     // column it takes along. Both arms land on the same cell. Extending decides
     // whether the anchor is left behind, never where the cursor ends up.
@@ -361,9 +361,7 @@ fn move_vertical_by(
         // line's first screen row. The goal column stays a screen column either
         // way, so the two steps differ only in how far a wrap carries them.
         let new_row = match step {
-            VerticalStep::ScreenRow => (cursor_display.row as i64)
-                .saturating_add(delta)
-                .clamp(0, max_display_row as i64) as u32,
+            VerticalStep::ScreenRow => display_snapshot.text_row_past(cursor_display.row, delta),
             VerticalStep::TextLine => {
                 let line = (cursor_pt.row as i64)
                     .saturating_add(delta)
@@ -371,10 +369,10 @@ fn move_vertical_by(
                 display_snapshot.buffer_to_display(Point::new(line, 0)).row
             },
         };
-        // The clamp above is what keeps an overshooting count on the edge row
-        // rather than past the buffer. A step that reaches the row it started
-        // on still lands, collapsing a wide selection the way `h` at the buffer
-        // start does.
+        // Both steps hold an overshooting count to the edge row rather than
+        // past the buffer. A step that reaches the row it started on still
+        // lands, collapsing a wide selection the way `h` at the buffer start
+        // does.
         let clipped = clip_to_goal(&display_snapshot, new_row, goal_col, travel);
         let buffer_pt = display_snapshot.display_to_buffer(clipped)?;
         if extend && Some(buffer_pt.row) == empty_final_row {
