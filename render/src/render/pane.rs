@@ -5484,6 +5484,9 @@ fn shown_size(read_only: Option<ReadOnly>, len: usize, scans: bool) -> Option<u6
 /// What the status bar reads off `table`, its source's name and the table's
 /// [`TableStatus`].
 ///
+/// A written cell edits the source's text and saves nothing, so the name carries
+/// the unsaved mark that it has over that text.
+///
 /// A compressed source also reads the file's size on disk and its text's size,
 /// which the table's facts end with as [`read_only_note`] words them. The status
 /// leaves the read-only kind unset, since the table's kind already says `gzip`.
@@ -5491,16 +5494,16 @@ fn shown_size(read_only: Option<ReadOnly>, len: usize, scans: bool) -> Option<u6
 /// A data file's table reads as its Data View whatever presentation its buffer
 /// holds, since the grid is what the pane draws. A Structured Text file's
 /// flip to Text closes only a focused table view of it. A database's table
-/// reads no buffer, so it carries no size and no Data View.
+/// reads no buffer, so it carries no mark, no size and no Data View.
 fn table_status_info(table: &TableState, buffers: &BufferRegistry) -> PaneStatusInfo {
     let buffer = table.source.buffer();
     let compressed =
         buffer.and_then(|buffer| buffers.read_only(buffer)) == Some(ReadOnly::Compressed);
-    let text_len = buffer
+    let (dirty, text_len) = buffer
         .and_then(|buffer| buffers.get(buffer))
         .as_ref()
         .and_then(|buffer| buffer.read().ok())
-        .map_or(0, |buffer| buffer.rope().len());
+        .map_or((false, 0), |buffer| (buffer.dirty, buffer.rope().len()));
     let status = table::status(table, compressed);
     let data = buffer
         .and_then(|buffer| buffers.path_for(buffer))
@@ -5513,6 +5516,7 @@ fn table_status_info(table: &TableState, buffers: &BufferRegistry) -> PaneStatus
             .and_then(|buffer| buffers.disk_len(buffer))
             .filter(|_| compressed),
         text_len,
+        dirty,
         table: Some(status),
         data,
         ..Default::default()

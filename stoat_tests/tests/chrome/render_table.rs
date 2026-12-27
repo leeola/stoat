@@ -44,7 +44,7 @@ use stoat::{
     theme::{Theme, TypeRole, scope},
     theme_colors::{dim_rgb, style_rgb},
 };
-use stoat_action::{FloatToggle, SplitDown, SplitRight, TableView};
+use stoat_action::{FloatToggle, SaveBuffer, SplitDown, SplitRight, TableView};
 use stoat_config::{DataOpen, LineNumbers, TabBarMode};
 use stoat_widgets::text_run;
 use stoatty_protocol::{
@@ -2211,6 +2211,28 @@ fn the_status_row_shows_the_source() {
              \u{b7} header row ",
             " 1 / 10 \u{b7} order_id",
         ],
+    );
+}
+
+/// A cell written since the file's last save marks the source's name, and the
+/// save takes the mark off.
+#[test]
+fn the_status_row_marks_an_unsaved_source() {
+    let mut h = shown_as_table(TestHarness::with_size(120, 24), "sales.csv", SALES_CSV);
+    h.type_keys("Enter 7 Enter");
+    h.settle();
+    h.snapshot();
+    let unsaved = status_runs(&h);
+    action_handlers::dispatch(&mut h.stoat, &SaveBuffer);
+    h.settle();
+    h.snapshot();
+
+    assert_eq!(
+        [unsaved, status_runs(&h)].map(|runs| runs[0].clone()),
+        ["sales.csv [+]", "sales.csv"].map(|name| format!(
+            " NOR  (unnamed)  data view \u{b7} table  {name}  raw csv  7 cols \u{b7} comma \
+             \u{b7} header row "
+        )),
     );
 }
 
