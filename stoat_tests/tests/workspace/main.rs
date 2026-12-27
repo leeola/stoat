@@ -17,6 +17,7 @@ mod lsp_edit_apply;
 mod quit_all_confirm;
 mod session_log;
 mod session_report;
+mod streaming;
 mod structured;
 mod table;
 mod view_format;

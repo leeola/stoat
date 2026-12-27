@@ -1350,9 +1350,10 @@ fn write_preview(stoat: &mut Stoat, buffer: BufferId, write: &WriteSet) -> Updat
 /// shows, keeping the keys in the query and writing nothing, or else leave the
 /// query as [`focus_grid`] does.
 ///
-/// A preview shows from the run that made it until another run ends with rows, so
-/// it stands while a run is out and after one that is refused or stopped. A query
-/// that has lost the step by then is left too, as one without a preview is.
+/// A preview shows from the run that made it until another run ends with rows, or shows
+/// matches before its end. So it stands while any other run is out, and after one that is
+/// refused or stopped. A query that has lost the step by then is left too, as one without a
+/// preview is.
 pub(super) fn discard_writes(stoat: &mut Stoat) -> UpdateEffect {
     let ws = stoat.active_workspace();
     let facts = table::query_table_id(ws)

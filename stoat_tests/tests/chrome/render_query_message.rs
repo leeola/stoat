@@ -15,6 +15,7 @@ use crate::{
         host_query, hosted_in_cells, hosted_in_pixels, hosted_in_pixels_of, in_pixels, inks,
         pane_px, pane_rows, placed, row_words, unbatched, under_text,
     },
+    render_scan,
     render_table::themed,
 };
 use ratatui::{
@@ -951,7 +952,7 @@ fn a_query_that_does_not_parse_dims_the_result_it_keeps() {
 
 /// A cell terminal dims the cells of a kept result. The blank query keeps the whole text, so
 /// the first query over a file dims that. The table of a kept `flatten` dims as a text does,
-/// with the fills of its cursor.
+/// with the fills of its cursor. The matches of a run that had not ended are a result too.
 #[test]
 fn every_kind_of_result_dims_while_it_is_kept() {
     let table = |stoatty| {
@@ -961,12 +962,19 @@ fn every_kind_of_result_dims_while_it_is_kept() {
         h.stoat.stoatty = stoatty;
         h
     };
+    let streaming = {
+        let mut h = render_scan::events();
+        render_scan::scan(&mut h, render_scan::ERRORS, 1024);
+        h.type_keys("Tab");
+        h
+    };
 
     let hosts = [
         hosted_in_cells(100, PAID),
         hosted_in_pixels(""),
         table(true),
         table(false),
+        streaming,
     ];
     for h in hosts {
         let (mut h, dimmed) = kept(h);

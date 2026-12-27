@@ -2524,6 +2524,49 @@ fn a_label_over_the_first_range_shows_in_a_view_at_the_top() {
     );
 }
 
+/// Ranges that go on under the last one that shows move no row in view, so the view stays
+/// where the reader has it, also while it glides there. Any other change holds the cursor's
+/// row in its place.
+#[test]
+fn ranges_added_under_the_last_one_leave_the_view() {
+    let shown = |ranges: &[(Range<u32>, Option<&str>)]| {
+        let (mut h, _) = twelve_lines();
+        h.show_line_ranges(&[(0..4, Some("lead")), (5..6, None)], Some("tail"));
+        let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+        editor.scroll_row = 3;
+        editor.scroll_frac = 0.5;
+        editor.scroll_glide = ScrollGlide::Wheel;
+        editor.held_screen_row = None;
+
+        let snapshot = editor.display_map.buffer_snapshot();
+        let at = |row| snapshot.rope().point_to_offset(Point::new(row, 0));
+        let ranges = ranges.iter().map(|(rows, label)| ShownRange {
+            range: at(rows.start)..at(rows.end),
+            label_above: label.map(Arc::from),
+        });
+        editor.set_shown_ranges(ranges.collect(), Some("tail".into()));
+        let glide = editor.scroll_glide;
+        (editor.scroll_frac, glide, editor.held_screen_row)
+    };
+
+    let [lead, label] = ["lead", "label"].map(Some);
+    let (kept, landed) = (
+        (0.5, ScrollGlide::Wheel, None),
+        (0.0, ScrollGlide::None, Some(0)),
+    );
+    assert_eq!(
+        [
+            shown(&[(0..4, lead), (5..6, None), (8..10, label)]),
+            shown(&[(0..4, lead), (5..6, None)]),
+            shown(&[(0..4, lead)]),
+            shown(&[(0..3, lead), (5..6, None)]),
+            shown(&[(0..4, lead), (5..7, None)]),
+            shown(&[(0..4, None), (5..6, None)]),
+        ],
+        [kept, kept, landed, landed, landed, landed],
+    );
+}
+
 #[test]
 fn write_saves_the_whole_buffer_under_shown_ranges() {
     let (mut h, path) = reordered_twelve();

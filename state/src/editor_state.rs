@@ -771,6 +771,9 @@ impl EditorState {
     /// A label above the first range does not push a view at the top of the text
     /// down by its own row, so the label stays in view.
     ///
+    /// Ranges that only go on under the last one that shows move no row the reader sees, so
+    /// the view stays as it is, also with a glide on its way.
+    ///
     /// See also:
     /// - [`DisplayMap::set_shown_ranges`] for how the ranges join and follow edits.
     /// - [`Self::confine_selections`] for where each selection lands.
@@ -783,12 +786,17 @@ impl EditorState {
             return false;
         }
 
+        let shown = self.display_map.snapshot();
         let screen_row = self.cursor_screen_row();
         let leads = self.scroll_row == 0
             && ranges
                 .first()
                 .is_some_and(|range| range.label_above.is_some());
         self.display_map.set_shown_ranges(ranges, tail_label);
+        if goes_on_under(&shown, &self.display_map.snapshot()) {
+            self.drop_shown_caches();
+            return true;
+        }
         self.settle_shown_change(screen_row);
 
         if leads && editor_view::cursor_display_row(self) == screen_row + 1 {
@@ -833,15 +841,21 @@ impl EditorState {
     /// again, holding the primary cursor on `screen_row` for the next paint.
     ///
     /// The scroll lands as a swap, so no glide or wheel fraction carries over
-    /// onto rows the change moved. The two caches would miss on the next paint
-    /// anyway, since both keys carry the display map's settings generation.
-    /// Clearing them frees their builds of the replaced rows.
+    /// onto rows the change moved.
     fn settle_shown_change(&mut self, screen_row: u32) {
         self.confine_selections(None);
         self.held_screen_row = Some(screen_row);
         self.scroll_frac = 0.0;
         self.scroll_glide = ScrollGlide::None;
         self.pool_swap = true;
+        self.drop_shown_caches();
+    }
+
+    /// Free the builds of the rows that a shown-range change replaced.
+    ///
+    /// The two caches would miss on the next paint anyway, since both keys carry the
+    /// display map's settings generation.
+    fn drop_shown_caches(&mut self) {
         self.highlight_endpoint_cache = None;
         self.gutter_geometry_cache = None;
     }
@@ -924,6 +938,23 @@ impl EditorState {
         state.pending_landing = snap.pending_landing;
         state
     }
+}
+
+/// Whether each range that `before` shows stands in `after` too, on the display rows that it
+/// had, so that whatever else `after` shows is under the last of them.
+fn goes_on_under(before: &DisplaySnapshot, after: &DisplaySnapshot) -> bool {
+    let count = before.shown_slot_count();
+    if after.shown_slot_count() < count {
+        return false;
+    }
+
+    let last_row = |snapshot: &DisplaySnapshot| {
+        let start = snapshot.shown_slot_range(count - 1).start;
+        let point = snapshot.buffer_snapshot().rope().offset_to_point(start);
+        snapshot.buffer_to_display(point).row
+    };
+    let stands = |slot| before.shown_slot_range(slot) == after.shown_slot_range(slot);
+    (0..count).all(stands) && last_row(before) == last_row(after)
 }
 
 /// The text of the primary selection of `editor`, or `None` for a collapsed

@@ -149,7 +149,7 @@ fn focused_view(h: &TestHarness) -> View {
     panes.pane(panes.focus()).view.clone()
 }
 
-fn focused_editor(h: &TestHarness) -> EditorId {
+pub(crate) fn focused_editor(h: &TestHarness) -> EditorId {
     match focused_view(h) {
         View::Editor(editor) => editor,
         view => panic!("the focused pane shows {view:?}"),
@@ -6911,7 +6911,7 @@ fn hosted_query(text: &str) -> (TestHarness, EditorId, BufferId) {
 }
 
 /// A query that keeps two of each 1,024 records of [`events_ndjson`].
-const ERRORS: &str = "filter level == \"error\"";
+pub(crate) const ERRORS: &str = "filter level == \"error\"";
 
 /// A [`hosted_over`] of 2,048 events, over which the run of `query` stays out as
 /// [`hold_scans`] has it.
@@ -6924,7 +6924,7 @@ fn scanning(query: &str) -> (TestHarness, EditorId, BufferId) {
 
 /// Has each later run of `h` over a text of more than 1,000 bytes stay out once it has read
 /// 1,024 records, with its scan bar up.
-fn hold_scans(h: &mut TestHarness) {
+pub(crate) fn hold_scans(h: &mut TestHarness) {
     h.stoat.scan_limits = ScanLimits {
         stream_bytes: 1_000,
         held: Some(HeldScan {
@@ -7029,7 +7029,7 @@ pub(crate) fn rerun(h: &mut TestHarness) {
 
 /// Writes `query` over the query hosted behind `editor`'s text and lands its
 /// run.
-fn run_query(h: &mut TestHarness, editor: EditorId, query: &str) {
+pub(crate) fn run_query(h: &mut TestHarness, editor: EditorId, query: &str) {
     write_query(h, editor, query);
     rerun(h);
 }
@@ -7354,7 +7354,7 @@ pub(crate) fn write_query(h: &TestHarness, editor: EditorId, query: &str) {
 
 /// An array of `count` records, one a line, between brackets on lines of their
 /// own.
-fn numbered_records(count: usize) -> String {
+pub(crate) fn numbered_records(count: usize) -> String {
     let records: Vec<String> = (0..count).map(|n| format!("  {{\"n\": {n}}}")).collect();
     format!("[\n{}\n]\n", records.join(",\n"))
 }
@@ -7479,7 +7479,7 @@ fn folds_drawn(h: &mut TestHarness, editor: EditorId) -> usize {
 
 /// How many pages of its query's result `editor`'s text shows, and how many
 /// ranges of the text they take.
-fn pages_shown(h: &mut TestHarness, editor: EditorId) -> (u32, usize) {
+pub(crate) fn pages_shown(h: &mut TestHarness, editor: EditorId) -> (u32, usize) {
     let pages = hosted_table(h, editor).pages;
     let ws = h.stoat.active_workspace_mut();
     let snapshot = ws.editors[editor].display_map.snapshot();
@@ -7495,7 +7495,7 @@ pub(crate) fn shows_ranges(h: &mut TestHarness, editor: EditorId) -> bool {
 }
 
 /// Replaces the first `from` in `buffer`'s text with `to`.
-fn replace_first(h: &TestHarness, buffer: BufferId, from: &str, to: &str) {
+pub(crate) fn replace_first(h: &TestHarness, buffer: BufferId, from: &str, to: &str) {
     let ws = h.stoat.active_workspace();
     let text = ws.buffers.get(buffer).expect("the file");
     let mut text = text.write().expect("poisoned");

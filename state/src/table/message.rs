@@ -146,8 +146,9 @@ impl TableState {
     ///
     /// The block stands for as long as [`Self::refusal`] answers the run's refusal,
     /// [`Self::run_report`] the report of the run, or [`table::TableResult::warnings`] what it
-    /// warned of, so it holds still until the next run has something to say or is stopped. Any
-    /// other refusal has a place of its own, in the head's query box or in a box under the text.
+    /// warned of, so it holds still until the next run has something to say, shows a match in
+    /// the text, or is stopped. Any other refusal has a place of its own, in the head's query
+    /// box or in a box under the text.
     pub fn head_message(&self) -> Option<HeadMessage> {
         let Some(refusal) = self.refusal() else {
             return match self.subject()? {
@@ -281,7 +282,8 @@ impl TableState {
 /// typed over a file holds that.
 ///
 /// A query that parses holds nothing, also where its run was refused. Nor does a query over
-/// a file that no run has ended on, since the text under it is no result.
+/// a file that no run has ended on, since the text under it is no result, but for the matches
+/// that a run had found there before its end.
 pub fn holds_result(
     tables: &SlotMap<TableId, TableState>,
     buffers: &BufferRegistry,
@@ -289,7 +291,8 @@ pub fn holds_result(
 ) -> bool {
     table::hosted_head(tables, buffers, editor).is_some_and(|id| {
         let table = &tables[id];
-        table.parse_refusal().is_some() && table.query_facts().is_some()
+        let result = table.query_facts().is_some() || table.shows_partial();
+        table.parse_refusal().is_some() && result
     })
 }
 

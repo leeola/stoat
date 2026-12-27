@@ -113,6 +113,7 @@ pub mod report;
 pub mod scan;
 mod scoped;
 mod skips;
+mod streaming;
 mod values;
 pub mod write;
 mod written;
@@ -242,6 +243,14 @@ pub const NOTICE_KEYS: [(&str, &str); 2] = [("Space T i", "import as table"), ("
 /// file's own delimiter is known only once its text is read. A TSV file's is
 /// then always a tab.
 type DocKey = (PathBuf, Option<(Option<u8>, bool)>);
+
+/// What tells one shape of the text that a query is hosted over from the next.
+///
+/// It holds the versions of the source and the query that the run read, the pages that
+/// show, and whether the records that the run skipped show too. The last part is the scanned
+/// bytes of a run that has not ended, with whether the reader stopped it, or `None` for the
+/// shape of a run that has ended.
+type ShapeKey = (u64, u64, u32, bool, Option<(u64, bool)>);
 
 new_key_type! {
     /// Identifies a table view's [`TableState`] in
@@ -1788,8 +1797,8 @@ pub struct TableState {
     /// The path of the target that the last run's `into` previews and cannot write, as
     /// the query writes it, or `None` for a run with no such target.
     ///
-    /// It stands until another run ends, as [`Self::query_facts`] does, so what a pane
-    /// says of the target holds still while a run is out.
+    /// It stands as long as [`Self::query_facts`] does, so what a pane says of the target
+    /// holds still while a run is out that has shown nothing.
     unwritable: Option<Arc<str>>,
     /// Whether the records the last run kept, or the values an `at` took from
     /// them, share a line of the file, so the text the query is hosted over
@@ -1933,10 +1942,9 @@ pub struct TableState {
     /// It is counted as the refusal lands. The refusal stands while the next run is
     /// out, and [`Self::ran_query`] holds the text of that run by then.
     refused_at: Option<(usize, usize)>,
-    /// The versions of the run whose shape the text the query is hosted over
-    /// shows, with the pages it shows and whether it shows the records that the run
-    /// skipped, or `None` while the text shows whole.
-    shaped: Option<(u64, u64, u32, bool)>,
+    /// The shape that the last run gave the text the query is hosted over, or `None` while
+    /// the text shows whole.
+    shaped: Option<ShapeKey>,
     /// The text the last run streamed, until the table adopts a whole document
     /// of it or refuses it.
     ///
@@ -2925,6 +2933,10 @@ impl TableState {
     /// while the last run that ended read the query before the clear. The
     /// blank query's own run kept every record, and its facts stand while a
     /// run of a query typed since is out.
+    ///
+    /// A run over a large file can show its first matches in the text while it is out. The
+    /// facts of the run before then count nothing on the screen, so this answers `None` until
+    /// the next run ends.
     pub fn query_facts(&self) -> Option<QueryFacts> {
         let (query, facts) = self.query_facts?;
         self.outlasts_clears(query).then_some(facts)
@@ -2934,7 +2946,8 @@ impl TableState {
     /// over a file's document ends.
     ///
     /// It stands while a run is out and after a run that is refused before its
-    /// end. A clear takes it back, as it does [`Self::query_facts`]. So does a stop by
+    /// end. A clear takes it back, as it does [`Self::query_facts`], and so do the first
+    /// matches that a later run shows in the text. So does a stop by
     /// [`Self::cancel_run`], since the report says nothing of the stopped run.
     pub fn run_report(&self) -> Option<&RunReport> {
         let (query, report) = self.report.as_ref()?;
@@ -2986,6 +2999,14 @@ impl TableState {
         let shapes = self.shaped.is_some() && !self.flat;
         let places = shapes && self.run_report().is_some_and(|report| report.in_place);
         places.then_some(self.show_skipped)
+    }
+
+    /// Whether the text that the query is hosted over shows what a run had found before its
+    /// end.
+    ///
+    /// It does so while the run is out, once the reader has stopped it, and after a refusal.
+    fn shows_partial(&self) -> bool {
+        matches!(self.shaped, Some((.., Some(_))))
     }
 
     /// Whether no clear of the query came after `version` of it.
@@ -8749,7 +8770,7 @@ mod tests {
                 missing,
                 ..report_of(None, &[(1, "skipped: b is a string")], Some("(as float b)"))
             });
-            table.shaped = Some((1, 0, 1, false));
+            table.shaped = Some((1, 0, 1, false, None));
             let written = table.query_fix(0).map(|edit| edit.text);
             (written, foot_of(&table))
         };
@@ -9047,7 +9068,7 @@ mod tests {
                     ..report
                 },
             ));
-            table.shaped = Some((1, 0, 1, false));
+            table.shaped = Some((1, 0, 1, false, None));
             change(&mut table);
             (table.skips_shown(), foot_of(&table).split_off(1))
         };
@@ -9868,7 +9889,7 @@ mod tests {
     fn a_streamed_runs_rows_move_onto_the_whole_document() {
         let text = "{\"n\": \"a\"}\n{\"n\": 2}\n{\"n\": 3}\n";
         let (mut table, tx) = fed_over(unloaded("t.ndjson", SourceFormat::Ndjson));
-        table.shaped = Some((6, 0, 2, false));
+        table.shaped = Some((6, 0, 2, false, None));
         let job = streamed_job(text, SourceFormat::Ndjson, "filter n > 1");
         feed(&mut table, &tx, received(job, false));
         assert_eq!(
@@ -9885,7 +9906,7 @@ mod tests {
                 true,
                 Some(2),
                 4,
-                Some((6, 0, 2, false)),
+                Some((6, 0, 2, false, None)),
                 true
             ),
         );

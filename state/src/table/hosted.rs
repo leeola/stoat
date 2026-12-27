@@ -14,6 +14,9 @@
 //! them counts the records that follow, and the fold key on the last row of
 //! the text shows 200 more.
 //!
+//! A run over a large file stays out for a while. Until it ends the text shows the
+//! records that it has found so far, as [`table::streaming`] lays them out.
+//!
 //! An `at` keeps values from inside the records, and the text shows only the
 //! lines of those. Each stands under a hatched row that reads its path and the
 //! id of its record, such as `$[0].items[1]` and `order 10241`, in place of the
@@ -63,8 +66,8 @@ use crate::{
     pane::View,
     structured::{self, LIST_PAGE},
     table::{
-        self, GridSpot, QueryFacts, Scope, TableFocus, TableId, TableResult, TableState, aliases,
-        scoped, skips::Skip,
+        self, GridSpot, QueryFacts, Scope, ShapeKey, TableFocus, TableId, TableResult, TableState,
+        aliases, scoped, skips::Skip, streaming,
     },
     workspace::Workspace,
 };
@@ -104,22 +107,22 @@ const NOTE_CHARS: usize = 40;
 const UNMATCHED: &str = "not matched";
 
 /// What a run's rows show of the text they came from.
-struct Shape {
+pub(super) struct Shape {
     /// The parts of the text that show, in the order they show, each with the
     /// label of the hidden run drawn above it.
-    ranges: Vec<ShownRange>,
+    pub(super) ranges: Vec<ShownRange>,
     /// The label of the hidden run drawn under the last part.
-    tail: Option<Arc<str>>,
+    pub(super) tail: Option<Arc<str>>,
     /// The records that show, in the order they show.
-    records: Vec<NodeRef>,
+    pub(super) records: Vec<NodeRef>,
     /// The records among those that a filter skipped, each with what its note says, in
     /// the order of the text.
-    skips: Vec<Skip>,
+    pub(super) skips: Vec<Skip>,
     /// How many records of the result follow the ones that show.
-    more: usize,
+    pub(super) more: usize,
     /// The byte of the root's opening bracket, where its line shows over
     /// records that stand in the root.
-    opening: Option<usize>,
+    pub(super) opening: Option<usize>,
 }
 
 /// Why a run's rows leave the text they came from whole.
@@ -206,6 +209,9 @@ struct Preview {
 /// of the file or whose values share a line. [`TableState::flat`] tells the
 /// last case apart. The rows of a query that regroups the records show in the
 /// text's place, where [`table::derived::sync`] puts them.
+///
+/// A run that reports how far it has read reshapes the text before its end too,
+/// with each report, as [`streaming::reshape`] does.
 ///
 /// Under View Format the lines a reshape shows draw laid out in the frame it
 /// lands.
@@ -415,7 +421,8 @@ fn unmet_reason(plan: &Plan, record: &NodeRef) -> Option<String> {
 ///
 /// The text is whole under a query that ends in an `into` a file. The pane shows
 /// what that file would hold in its place, and neither the lines the query keeps
-/// nor the rows of its `flatten`.
+/// nor the rows of its `flatten`. The matches that a later run finds before its end
+/// take the text back.
 ///
 /// A blank query drops the warnings of its last run. The steps of that run go at once
 /// too, and a warning that they had kept out of the head would otherwise show over an
@@ -436,12 +443,13 @@ fn sync_editor(
         return false;
     };
     let blank = tables[id].query_blank(buffers);
+    let scanned = tables[id].scan.is_some();
     let output = tables[id]
         .query_facts()
         .is_some_and(|facts| facts.into.is_some());
     let shows = table::hosted_head(tables, buffers, editor_id) == Some(id)
         && !blank
-        && !output
+        && (scanned || !output)
         && presents_data(editor, buffers, open);
     let table = &mut tables[id];
     if blank && let Some(query) = buffers.get(table.query_buffer) {
@@ -453,7 +461,13 @@ fn sync_editor(
     }
 
     let source = table.source.buffer().and_then(|buffer| buffers.get(buffer));
-    reshape(table, editor, source.as_ref())
+    let Some(source) = source else {
+        return false;
+    };
+    match scanned {
+        true => streaming::reshape(table, editor, &source),
+        false => reshape(table, editor, &source),
+    }
 }
 
 /// Whether `editor` shows its file in Data View, as the strip over its pane
@@ -488,7 +502,7 @@ pub(super) fn text_busy(table: &TableState, editor: &EditorState) -> bool {
 ///
 /// A table that has shaped nothing keeps its [`TableState::more`], which counts
 /// the records past the pages of an output while one shows.
-fn clear(table: &mut TableState, editor: &mut EditorState) -> bool {
+pub(super) fn clear(table: &mut TableState, editor: &mut EditorState) -> bool {
     if table.shaped.take().is_none() {
         return false;
     }
@@ -505,7 +519,7 @@ fn clear(table: &mut TableState, editor: &mut EditorState) -> bool {
 ///
 /// An editor open over a cell of the rows gives the keys back, and the next
 /// [`table::pump_tables`] closes an editor without them.
-fn uncover(table: &mut TableState) {
+pub(super) fn uncover(table: &mut TableState) {
     table.flattened = false;
     if table.focus == TableFocus::Cell {
         table.focus = TableFocus::Grid;
@@ -524,9 +538,8 @@ fn uncover(table: &mut TableState) {
 /// shapes nothing. So a query typed after a clear leaves the text whole until
 /// a run of its own ends.
 ///
-/// The rows of a streamed run stand for no line until the table adopts the
-/// whole document of the text, so the shape from before the run stays until
-/// then.
+/// The rows of a streamed run stand for no line of a whole document until the table
+/// adopts one of the text, so what [`streaming::reshape`] shows of them stays until then.
 ///
 /// A run that ends in a `set` over the text it read gives its preview in
 /// place of the shape, as [`preview`] lays it out, and its values draw as the
@@ -540,21 +553,12 @@ fn uncover(table: &mut TableState) {
 ///
 /// A query can move on while its run is out. The run's marks then give no test
 /// of the values it found, since they can fail the one that the query reads.
-fn reshape(
-    table: &mut TableState,
-    editor: &mut EditorState,
-    buffer: Option<&SharedBuffer>,
-) -> bool {
-    let Some(buffer) = buffer else {
-        return false;
-    };
+fn reshape(table: &mut TableState, editor: &mut EditorState, buffer: &SharedBuffer) -> bool {
     let present = buffer.read().expect("buffer poisoned").version();
     let result = &table.result;
-    let typed = |query| table.blanked.is_none_or(|blank| query > blank);
-    let Some((source, query)) = table
-        .ran
-        .filter(|&(source, query)| table.run_ended() && source == present && typed(query))
-    else {
+    // FIXME: A run refused over a partial shape leaves its lead reading streaming until the
+    // next run.
+    let Some((source, query)) = shaping_run(table, present).filter(|_| table.run_ended()) else {
         return false;
     };
     if table.shaped.map(|(_, read, ..)| read) != Some(query) {
@@ -565,7 +569,7 @@ fn reshape(
         true => result.skips.as_slice(),
         false => &[],
     };
-    let shaped = (source, query, table.pages, !skips.is_empty());
+    let shaped = (source, query, table.pages, !skips.is_empty(), None);
     if table.shaped == Some(shaped) {
         return false;
     }
@@ -616,18 +620,14 @@ fn reshape(
     table.more = shape.as_ref().map_or(0, |(shape, _)| shape.more);
     match shape {
         Ok((shape, facts)) if !shape.ranges.is_empty() => {
-            let tested_paths = match table.query_read {
-                Some((read, _)) if read == query => table.tested_paths.as_slice(),
-                _ => &[],
-            };
             let layer = {
                 let buffer = buffer.read().expect("buffer poisoned");
                 marks(
                     &shape,
                     &result.rows,
-                    &table.chips,
-                    tested_paths,
-                    &facts,
+                    tested_paths(table, query),
+                    opening_note(&shape, &table.chips, &facts),
+                    facts.scope != Some(Scope::At),
                     &buffer.snapshot,
                     shaped,
                 )
@@ -656,6 +656,27 @@ fn reshape(
     table.spot = GridSpot::Cell;
     table.clamp_cursor();
     true
+}
+
+/// The versions of the source and the query that `table`'s last run read, or `None` for a
+/// run that shapes no text.
+///
+/// That is a run over another text than the buffer's at version `present`, and one of a
+/// query that the reader has cleared since.
+pub(super) fn shaping_run(table: &TableState, present: u64) -> Option<(u64, u64)> {
+    let typed = |query| table.blanked.is_none_or(|blank| query > blank);
+    table
+        .ran
+        .filter(|&(source, query)| source == present && typed(query))
+}
+
+/// The paths that the filters of `table`'s run over version `query` of the query tested,
+/// or none once the reader has typed on, since the table's paths follow each key.
+pub(super) fn tested_paths(table: &TableState, query: u64) -> &[TestedPath] {
+    match table.query_read {
+        Some((read, _)) if read == query => &table.tested_paths,
+        _ => &[],
+    }
 }
 
 /// The preview of the `set` that `table`'s last run ended in, at most `cap`
@@ -890,11 +911,7 @@ pub(super) fn cut(text: &str) -> Cow<'_, str> {
 /// The notes take the place of the document's notes and warnings on their
 /// rows, and the signs mark written lines. The stamp moves with `shaped`, the
 /// run and the pages the preview shows, and with the notes and the signs.
-fn preview_marks(
-    preview: &Preview,
-    snapshot: &TextBufferSnapshot,
-    shaped: (u64, u64, u32, bool),
-) -> MarkLayer {
+fn preview_marks(preview: &Preview, snapshot: &TextBufferSnapshot, shaped: ShapeKey) -> MarkLayer {
     let mut hasher = DefaultHasher::new();
     (shaped, &preview.notes, &preview.signs).hash(&mut hasher);
 
@@ -1221,7 +1238,12 @@ fn bracket_lines(doc: &Arc<Doc>) -> Option<[Part; 2]> {
 ///
 /// The label counts the lines, or reads `count` in place of that, and gives
 /// the lines' numbers, then `reason`.
-fn run_label(first: u32, last: u32, reason: &str, count: Option<usize>) -> Option<Arc<str>> {
+pub(super) fn run_label(
+    first: u32,
+    last: u32,
+    reason: &str,
+    count: Option<usize>,
+) -> Option<Arc<str>> {
     let hidden = last.checked_sub(first)? as usize + 1;
     let lines = line_numbers(first, last);
     let count = count.unwrap_or(hidden);
@@ -1298,7 +1320,7 @@ fn more_edits(more: usize) -> Past {
 }
 
 /// The first and the last line of `doc`'s text that hold `bytes`, each from 1.
-fn lines_of(doc: &Doc, bytes: &Range<usize>) -> (u32, u32) {
+pub(super) fn lines_of(doc: &Doc, bytes: &Range<usize>) -> (u32, u32) {
     let end = bytes.end.max(bytes.start + 1) - 1;
     (doc.position(bytes.start).0, doc.position(end).0)
 }
@@ -1313,19 +1335,18 @@ fn opening_byte(record: &NodeRef) -> usize {
         .map_or(record.entry_span().start, |open| open.start)
 }
 
-/// The marks the query lays over `shape`, a shape of its last run's rows, whose
-/// records `facts` counts, anchored in `snapshot`, the text the records were
-/// read from.
+/// The marks the query lays over `shape`, a shape of its last run's rows,
+/// anchored in `snapshot`, the text the records were read from.
 ///
-/// The array's opening line, where it shows, notes the kept records of the
-/// file's and the first key of the query's sort, as [`array_note`] words
-/// them. Each shown record but the root notes its path on its opening line,
-/// such as `$[2]`, since the root's own note reads its type. An item of an `at`
-/// notes none, since the head over it reads the path. These notes are quiet.
+/// The byte of `opening` has the note beside it, as [`opening_note`] gives them for the
+/// array's opening line. Where `paths` says so, each shown record but the root notes its
+/// path on its opening line, such as `$[2]`, since the root's own note reads its type. An
+/// item of an `at` takes none, since the head over it reads the path. These notes are
+/// quiet.
 ///
 /// Each value of a shown record that a filter found true stands on a tested
-/// ground, as [`hits`] reads them from `rows`, the rows of the run. Its line has
-/// a tested note where [`hit_note`] words one by `tested_paths`.
+/// ground, as [`hits`] reads them from `rows`, which hold the rows of each shown record.
+/// Its line has a tested note where [`hit_note`] words one by `tested_paths`.
 ///
 /// The value that stopped a filter over a shown record stands on an error's ground,
 /// and its line notes the reason. The opening line of the record notes a reason that
@@ -1334,26 +1355,23 @@ fn opening_byte(record: &NodeRef) -> usize {
 /// The notes take the place of the document's quiet notes on their rows. The
 /// layer's stamp moves with `shaped`, the run and the pages the shape shows, and
 /// with the notes and the grounds.
-fn marks(
+pub(super) fn marks(
     shape: &Shape,
     rows: &[Row],
-    chips: &[Chip],
     tested_paths: &[TestedPath],
-    facts: &QueryFacts,
+    opening: Option<(usize, String)>,
+    paths: bool,
     snapshot: &TextBufferSnapshot,
-    shaped: (u64, u64, u32, bool),
+    shaped: ShapeKey,
 ) -> MarkLayer {
     let hits = hits(shape, rows);
     let grounds = grounds(&hits, &shape.skips, &snapshot.visible_text);
 
-    let opening = shape
-        .opening
-        .map(|open| (open, NoteKind::Quiet, array_note(chips, facts)));
-    let headed = facts.scope == Some(Scope::At);
+    let opening = opening.map(|(at, text)| (at, NoteKind::Quiet, text));
     let paths = shape
         .records
         .iter()
-        .filter(|record| !headed && record.parent().is_some())
+        .filter(|record| paths && record.parent().is_some())
         .map(|record| (opening_byte(record), NoteKind::Quiet, record.path()));
     let tests = hits.iter().filter_map(|(record, hit)| {
         let text = hit_note(record, hit, tested_paths)?;
@@ -1395,6 +1413,13 @@ fn marks(
         replaces: Some(NoteKind::Quiet),
         ..MarkLayer::default()
     }
+}
+
+/// The byte of the root's opening bracket with its note, as [`array_note`] words it from
+/// `chips` and `facts`, or `None` where the bracket's line does not show in `shape`.
+fn opening_note(shape: &Shape, chips: &[Chip], facts: &QueryFacts) -> Option<(usize, String)> {
+    let open = shape.opening?;
+    Some((open, array_note(chips, facts)))
 }
 
 /// The note on a reshaped array's opening line, which counts the records the
@@ -1495,10 +1520,9 @@ pub(super) fn item_around(record: &NodeRef, node: &NodeRef) -> Option<NodeRef> {
 /// Each value that made a shown record of `shape` match, with its record, once
 /// per value, in the order of the text.
 ///
-/// `rows` are all the rows of the run, and `shape` shows a page of their
-/// records. A value that several filters found true comes with the hit of the
-/// first. A value that a filter read outside the record, as through `$`, is
-/// left out, since it has no path in the record.
+/// `rows` can hold more records than the ones that `shape` shows. A value that several
+/// filters found true comes with the hit of the first. A value that a filter read outside
+/// the record, as through `$`, is left out, since it has no path in the record.
 fn hits<'a>(shape: &'a Shape, rows: &'a [Row]) -> Vec<(&'a NodeRef, &'a Hit)> {
     let records: HashMap<NodeId, &NodeRef> = shape
         .records
@@ -1554,8 +1578,8 @@ fn grounds(
 #[cfg(test)]
 mod tests {
     use super::{
-        Preview, Scoped, Shape, Whole, gaps, hit_note, hits, lines_of, marks, matched, preview,
-        shape, shares_line, unmet_reason,
+        Preview, Scoped, Shape, Whole, gaps, hit_note, hits, lines_of, marks, matched,
+        opening_note, preview, shape, shares_line, unmet_reason,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -1804,11 +1828,11 @@ mod tests {
         let layer = marks(
             shape,
             rows,
-            &chips,
             &tested_paths,
-            &facts,
+            opening_note(shape, &chips, &facts),
+            scope != Some(Scope::At),
             &snapshot,
-            (0, 0, 1, false),
+            (0, 0, 1, false, None),
         );
 
         let line = |at| doc.position(snapshot.resolve_anchor(at)).0;

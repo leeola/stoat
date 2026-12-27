@@ -34,7 +34,7 @@ const STEP_ROWS_MAX: usize = 8;
 const IS_MISSING: &str = " is missing";
 
 /// What the last run that ended says beside its rows, which stands while the next run
-/// reads.
+/// reads, until that run shows a match in the text.
 ///
 /// See also:
 /// - [`TableState::run_report()`](super::TableState::run_report) for the report of a table's last

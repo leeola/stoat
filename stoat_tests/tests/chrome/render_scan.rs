@@ -43,7 +43,7 @@ const TRACK: [u8; 3] = [0x26, 0x2a, 0x32];
 const EXTENSION: [u8; 3] = [0x6c, 0xc7, 0xd6];
 
 /// A query that keeps two of each 1,024 [`events`].
-const ERRORS: &str = "filter level == \"error\"";
+pub(crate) const ERRORS: &str = "filter level == \"error\"";
 
 /// [`ERRORS`] with a step that gives no row before the scan ends, and the runs of the box
 /// that says so.
@@ -62,13 +62,13 @@ const SIZES: &str = "31.7 / 63.5 KB";
 const HALFWAY: &str = "50% \u{b7} 1,024 lines \u{b7} 2 matches \u{b7} ~8 s left";
 
 /// 2,048 events shown in a window 200 cells wide.
-fn events() -> TestHarness {
+pub(crate) fn events() -> TestHarness {
     in_pixels(200, "events.ndjson", events_ndjson(2048).as_bytes())
 }
 
 /// Hosts `query` over `h`'s focused text, whose run stays out once it has read `records`
 /// of them and says that it has read for 8 seconds.
-fn scan(h: &mut TestHarness, query: &str, records: u64) {
+pub(crate) fn scan(h: &mut TestHarness, query: &str, records: u64) {
     h.stoat.scan_limits = ScanLimits {
         stream_bytes: 1_000,
         held: Some(HeldScan {
@@ -632,15 +632,15 @@ fn the_share_leads_the_unsaved_edits() {
     );
 }
 
-/// The result of the run before stands in place of the file's text while the next run is out.
-/// Its format word is its own, so the file's size is left out. The text that an `into` would
-/// write reads the file's format and its size.
+/// The result of the run before stands in place of the file's text while the run of a `sort`
+/// is out. Its format word is its own, so the file's size is left out. The text that an
+/// `into` would write reads the file's format and its size.
 #[test]
 fn a_query_text_reads_the_size_beside_the_files_own_format() {
     let shown = |query| {
         let mut h = events();
         host_query(&mut h, query);
-        scan(&mut h, ERRORS, 1024);
+        scan(&mut h, "sort {n}", 1024);
         status_tail(&h)[..2].to_vec()
     };
 

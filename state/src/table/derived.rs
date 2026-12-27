@@ -226,8 +226,9 @@ impl Paging {
 /// without a fault, also while the file exists and the `into` has no mode to write
 /// over it. One whose own steps regroup the records shows its result, and any other
 /// the file's text. The pane keeps what it shows while a later run is out, and after
-/// one that is refused. After a jump into the file it shows the file's text, until
-/// the query takes the keys or changes.
+/// one that is refused. The file's text comes back once a run that is out shows a match in
+/// it. After a jump into the file the pane shows the file's text, until the query takes the
+/// keys or changes.
 ///
 /// The text of a result or an output belongs to its query, so an edit typed into
 /// it is taken back here.
@@ -362,8 +363,9 @@ pub fn result_of(ws: &Workspace, editor: EditorId) -> Option<(TableId, EditorId)
 /// output in place of the text.
 ///
 /// The facts are those of the last run that ended with rows, so they hold while a
-/// run is out or refused, and a clear of the query takes them away. A text whose
-/// buffer was closed is none to show.
+/// run is out or refused. A clear of the query takes them away, and so does the first match
+/// that a run which is out shows in the text. A text whose buffer was closed is none to
+/// show.
 fn replaces_text(
     ws: &Workspace,
     open: &BTreeMap<String, DataOpen>,
