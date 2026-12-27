@@ -2403,11 +2403,22 @@ impl TableState {
     }
 
     /// The path of the value under the tree's cursor behind a `$`, such as
-    /// `$[1].status`, or `None` under the grid layout and on the root row.
+    /// `$[1].status`, or `None` under the grid layout and on a row that shows
+    /// no value.
+    ///
+    /// A row that a document read goes by its path in the document, since `$` in
+    /// a query reads that document and a filter or a sort shows its records at
+    /// other places. A value that a step computed goes by its key in the record.
+    /// A row that no document read, as a group, goes by its place in the result.
     pub fn tree_path(&self) -> Option<String> {
-        self.tree_row()
-            .filter(|row| !row.path.is_empty())
-            .map(|row| format!("${}", row.path))
+        let path = self
+            .tree_row()
+            .map(|row| row.path.as_str())
+            .filter(|path| !path.is_empty())?;
+        Some(match self.tree_place() {
+            Some((node, len)) => format!("{}{}", node.path(), &path[len..]),
+            None => format!("${path}"),
+        })
     }
 
     /// Open the tree row under the cursor, or move to its first child when it
@@ -4571,50 +4582,96 @@ impl TableState {
     /// The node of the source's document that the tree row under the cursor
     /// shows, or that the nearest row above it shows, since a value a step
     /// computed has no node.
-    ///
-    /// The tree keeps no node of its rows, so the walk takes the row's value
-    /// down from its result row's, one container at a time. The grid's cell
-    /// is no stand-in, since a row with no column of its own lands on the
-    /// first column under it, and for a record inside a list that column is
-    /// the list's.
     fn tree_node(&self) -> Option<NodeRef> {
         let (_, doc) = self.doc.as_ref()?;
-        let mut chain: Vec<usize> =
-            iter::successors(Some(self.tree_cursor), |&at| self.tree_parent(at)).collect();
-        chain.reverse();
-        // The last row of a long tree counts the records past the limit and
-        // shows no value, which leaves its path empty.
-        let top = self
-            .tree
-            .get(*chain.first()?)
-            .filter(|row| !row.path.is_empty())?;
-        let row = self.result.rows.get(top.record)?;
+        let (row, len) = self.tree_record()?;
+        self.tree_values(row, len)
+            .filter_map(|(value, _)| value.origin().cloned())
+            .last()
+            .or_else(|| row.origin.clone())
+            .filter(|node| Arc::ptr_eq(node.doc(), doc))
+    }
 
-        // Under a lone record the top row is a value of the record, so the
-        // walk steps into it from the record. Under the other roots the top
-        // row is the record.
-        let skip = match self.tree_root {
+    /// The node that gives the tree row under the cursor its place in the
+    /// document `$` reads, with the length of the start of the row's path that
+    /// the node's own path stands for.
+    ///
+    /// `$` reads the document of the result row's origin. A value of another
+    /// document therefore takes its place from the record, as one that a step
+    /// computed does. `None` for a row that no document read, as a group.
+    fn tree_place(&self) -> Option<(NodeRef, usize)> {
+        let (row, len) = self.tree_record()?;
+        let origin = row.origin.as_ref()?;
+
+        // A document writes the paths inside a node as the tree does, so the
+        // first node on the way gives every row under it its place. The status
+        // row asks on each paint, and a step into a long list copies the list.
+        let held = self
+            .tree_values(row, len)
+            .find_map(|(value, len)| Some((value.origin()?.clone(), len)))
+            .filter(|(node, _)| Arc::ptr_eq(node.doc(), origin.doc()));
+        Some(held.unwrap_or_else(|| (origin.clone(), len)))
+    }
+
+    /// The result row that the tree row under the cursor stands in, with the
+    /// length of the path of the tree row that shows the whole record.
+    ///
+    /// The length is 0 for a lone record, which the root row shows. The last row
+    /// of a long tree counts the records past the limit and shows no value, so
+    /// it answers `None`.
+    fn tree_record(&self) -> Option<(&Row, usize)> {
+        let shown = self.tree_row().filter(|row| !row.path.is_empty())?;
+        let len = match self.tree_root {
+            TreeRoot::Record => 0,
+            TreeRoot::List | TreeRoot::Stream => step_ends(&shown.path).next()?,
+        };
+        Some((self.result.rows.get(shown.record)?, len))
+    }
+
+    /// The values from that of `row`, the result row of the tree row under the
+    /// cursor, down to the one that the tree row shows, each with the length of
+    /// its tree path. The first has the length `len`.
+    ///
+    /// The tree keeps no value of its rows, so each step takes the next value
+    /// out of the one before, once the caller asks for it. The grid's cell is no
+    /// stand-in, since a row with no column of its own lands on the first column
+    /// under it, and for a record inside a list that column is the list's.
+    fn tree_values(&self, row: &Row, len: usize) -> impl Iterator<Item = (Value, usize)> {
+        // Under a lone record the rows at depth 0 are the values of the record,
+        // so the walk steps into it from the record. Under the other roots the
+        // row at depth 0 is the record.
+        let mut depth = match self.tree_root {
             TreeRoot::Record => 0,
             TreeRoot::List | TreeRoot::Stream => 1,
         };
-        let parents = iter::once(None).chain(chain.iter().copied().map(Some));
-        let mut value = row.value.clone();
-        let mut node = value.origin().or(row.origin.as_ref()).cloned();
-        for (parent, &at) in parents.zip(&chain).skip(skip) {
+        iter::successors(Some((row.value.clone(), len)), move |(value, _)| {
+            let at = self.tree_ancestor(depth)?;
+            let first = match depth.checked_sub(1) {
+                Some(container) => self.tree_ancestor(container)? + 1,
+                None => 0,
+            };
+
             // A container's rows follow it in the order of its values, each
             // value's own rows after it, so the rows of the value's depth
             // since its container, or since the first row for a value of the
             // record, count the values before it.
-            let depth = self.tree[at].depth;
-            let start = parent.map_or(0, |parent| parent + 1);
-            let place = self.tree[start..at]
+            let place = self.tree[first..at]
                 .iter()
                 .filter(|row| row.depth == depth)
                 .count();
-            value = shape::tree_child(&value, place)?;
-            node = value.origin().cloned().or(node);
+            depth += 1;
+            Some((shape::tree_child(value, place)?, self.tree[at].path.len()))
+        })
+    }
+
+    /// The tree row at `depth` that is the one under the cursor or holds it, or
+    /// `None` for a depth past that row's own.
+    fn tree_ancestor(&self, depth: u16) -> Option<usize> {
+        let rows = self.tree.get(..=self.tree_cursor)?;
+        if rows.last()?.depth < depth {
+            return None;
         }
-        node.filter(|node| Arc::ptr_eq(node.doc(), doc))
+        rows.iter().rposition(|row| row.depth == depth)
     }
 }
 
@@ -6404,7 +6461,9 @@ fn query_label(frame: FrameKind) -> &'static str {
 /// `duckdb table` or `duckdb view` by the relation its last run read, and
 /// `duckdb` before a run reads one. Counts group their thousands with commas,
 /// and the place counts rows from 1. Under the tree layout the place is the
-/// cursor row's path behind a `$`, such as `$[1].status`.
+/// [`TableState::tree_path`] of the cursor's row, such as `$[1].status`. A row
+/// that a document read goes by its path in the document there, and any other
+/// row by its place in the result.
 ///
 /// A structured source's facts go on to count the keys its result's records
 /// hold and the uneven ones, from [`shape::profile`], while the result is a
@@ -12164,6 +12223,51 @@ mod tests {
         assert_eq!(
             nodes,
             ["$[0]", "$[0].id", "$[0]"].map(|path| Some(path.to_string())),
+        );
+    }
+
+    /// The path of each row of `table`'s tree, walked again over its rows.
+    fn tree_places(mut table: TableState) -> Vec<Option<String>> {
+        table.refresh_tree();
+        (0..table.tree.len())
+            .map(|row| {
+                table.tree_cursor = row;
+                table.tree_path()
+            })
+            .collect()
+    }
+
+    /// A value that a lone record holds from its own document goes by its place
+    /// there. A value that a step computed and one of another document go by the
+    /// key they have in the record, since `$` reads neither.
+    #[test]
+    fn a_lone_record_s_computed_rows_go_by_their_keys_in_it() {
+        let [mut table, other] = [r#"{"a": {"b": 1}}"#, r#"{"a": {"c": 2}}"#].map(json_table);
+        let held = |table: &TableState| table.result.rows[0].value.field("a").expect("a field");
+        table.result.rows[0].value = Value::Record(Arc::new(Record::new(vec![
+            (Arc::from("renamed"), held(&table)),
+            (Arc::from("total"), Value::Int(3)),
+            (Arc::from("joined"), held(&other)),
+        ])));
+        table.tree_expanded = [".renamed", ".joined"].map(String::from).into();
+
+        assert_eq!(
+            tree_places(table),
+            ["$.a", "$.a.b", "$.total", "$.joined", "$.joined.c"]
+                .map(|path| Some(path.to_string())),
+        );
+    }
+
+    /// The documents of a YAML stream go by their places in the file, whatever
+    /// order a query gives them.
+    #[test]
+    fn a_reordered_yaml_stream_s_rows_go_by_their_documents() {
+        let mut table = doc_table("ci.yaml", SourceFormat::Yaml, "a: 1\n---\na: 2\n");
+        table.result.rows.reverse();
+
+        assert_eq!(
+            tree_places(table),
+            ["$[1]", "$[1].a", "$[0]", "$[0].a"].map(|path| Some(path.to_string())),
         );
     }
 

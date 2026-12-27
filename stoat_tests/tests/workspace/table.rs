@@ -68,8 +68,8 @@ use stoat::{
 };
 use stoat_action::{
     Action, ApplyQueryWrites, CancelQueryRun, CloseBuffer, CloseOtherBuffers, ClosePane, CloseTab,
-    Conflict, CycleDataView, DiffChanges, DrillBack, DrillIntoRecords, FloatToggle, FocusLeft,
-    GotoLastAccessed, NewTab, OpenCommits, QueryHistoryPrev, ReloadBuffer, SaveBuffer,
+    Conflict, CopyDataPath, CycleDataView, DiffChanges, DrillBack, DrillIntoRecords, FloatToggle,
+    FocusLeft, GotoLastAccessed, NewTab, OpenCommits, QueryHistoryPrev, ReloadBuffer, SaveBuffer,
     SendPaneNextWindow, ShowDataView, ShowText, SplitRight, TableCatalogDrop, TableDown,
     TableDropAccept, TableEditQuery, TableFocusCatalog, TableFocusGrid, TableFocusQuery,
     TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery, TableView, Terminal,
@@ -11178,6 +11178,52 @@ fn l_opens_a_container_and_h_closes_it() {
             (14, "[0]"),
         ]
         .map(|(rows, path)| (rows, path.to_string())),
+    );
+}
+
+/// A path copied in the tree says where the file holds the row's value, so `$`
+/// in a query reads the value there. The status row's place is the same path.
+///
+/// A value that a step computed goes by the place of its record, and a row that
+/// the file does not hold, as a group, by its place in the result.
+#[test]
+fn a_tree_rows_path_is_its_place_in_the_document() {
+    let doubled = "filter customer.tier == \"gold\"\nderive {double = order_id * 2}";
+    let renamed = "filter customer.tier == \"gold\"\nselect {order_id, name = customer.name}";
+    let counted = "group {customer.tier} (aggregate {n = count this})";
+    let places = [
+        (doubled, "[1]"),
+        (doubled, "[1].order_id"),
+        (doubled, "[1].double"),
+        (renamed, "[1].name"),
+        ("at items", "[2].sku"),
+        (counted, "[1].n"),
+    ]
+    .map(|(query, path)| {
+        let mut h = shown_table("orders.json", ORDERS_JSON, 24);
+        set_query(&h, query);
+        rerun(&mut h);
+
+        let row = tree_paths(&h).iter().position(|shown| shown == path);
+        h.type_keys(&vec!["j"; row.expect("a tree row")].join(" "));
+        action_handlers::dispatch(&mut h.stoat, &CopyDataPath);
+        (
+            h.fake_clipboard().writes(),
+            table::status(focused_table(&h), false).place,
+        )
+    });
+
+    assert_eq!(
+        places,
+        [
+            "$[2]",
+            "$[2].order_id",
+            "$[2].double",
+            "$[2].customer.name",
+            "$[1].items[0].sku",
+            "$[1].n",
+        ]
+        .map(|place| (vec![place.to_string()], Some(place.to_string()))),
     );
 }
 

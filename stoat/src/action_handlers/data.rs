@@ -357,10 +357,11 @@ pub(super) fn apply(stoat: &mut Stoat, buffer: BufferId, edits: &[TextEdit]) {
 /// Copy the path of the value under the focused cursor to the system
 /// clipboard.
 ///
-/// Structured Text in Data View copies the path its status row reads, and a
-/// tree copies its cursor row's path, each behind a `$`. The status then
-/// reads `copied` and the path. Any other focus, and a file whose first parse
-/// is still out, copies nothing and sets a status that says so.
+/// Structured Text in Data View and a tree each copy the path that their status
+/// row reads, behind a `$`. In a tree a row that a document read goes by its
+/// path in the document, and any other row by its place in the result. The
+/// status then reads `copied` and the path. Any other focus, and a file whose
+/// first parse is still out, copies nothing and sets a status that says so.
 ///
 /// A query hosted behind the focused text gives the keys back to the text
 /// first, so the copy reads the path under the text's cursor, or under the
