@@ -16,6 +16,7 @@
 
 use crate::{
     host::{DuckError, DuckHost, LocalDuck},
+    table::scan::ScanLimits,
     walkthrough::Walkthrough,
 };
 use flate2::{Compression, write::GzEncoder};
@@ -30,6 +31,7 @@ use stoat_state::test_fixture::table::{
 };
 
 mod json_query_errors;
+mod json_query_large;
 mod walkthrough;
 
 pub mod harness;
@@ -1050,6 +1052,10 @@ pub enum FixtureError {
 ///   the JsonQueryErrors board. Three totals are strings, which a comparison with a number skips.
 ///   Three orders have a null `shipped_at` and three have none, which a test for null tells apart.
 ///   The 18 paid ones are of three tiers, so a filter that asks them for a fourth keeps none.
+/// - `json-query-large`: one commit of `events.ndjson`, 4,452 events of a log one to a line, for
+///   the scan that the JsonQueryLarge board draws. One of each 512 is an error, and every other
+///   error is one of the `billing` service. In a session under the fixture's [`scan_limits`], each
+///   run over the file stops at 46% of it and stays there, so the scan stands still.
 /// - `duck-table`: one commit of the `data-view` fixture's `data/sales.csv`, then an untracked
 ///   `stoat.duckdb` whose `main.sales` table holds the csv's 59 orders in typed columns, with the
 ///   comment `imported from data/sales.csv`. The database opens as a relation's table view. SQL
@@ -1138,6 +1144,7 @@ pub fn materialize(name: &str, dest: &Path) -> Result<(), FixtureError> {
         "json-query-group" => materialize_json_query_group(dest),
         "json-query-into" => materialize_json_query_into(dest),
         "json-query-errors" => json_query_errors::materialize(dest),
+        "json-query-large" => json_query_large::materialize(dest),
         "duck-table" => materialize_duck_table(dest),
         "duck-nested" => materialize_duck_nested(dest),
         "duck-catalog" => materialize_duck_catalog(dest),
@@ -1182,6 +1189,18 @@ pub fn default_inputs(name: &str) -> Option<String> {
     };
 
     Some(walkthrough::stepping_inputs(&tour))
+}
+
+/// The limits that a session over a fixture sets as its [`crate::Stoat::scan_limits`], for one
+/// that shows a scan in the middle, or `None` for every other.
+///
+/// A fixture's files are small, so under the limits of the program a run ends before a reader
+/// looks for its scan.
+pub fn scan_limits(name: &str) -> Option<ScanLimits> {
+    match name {
+        "json-query-large" => Some(json_query_large::limits()),
+        _ => None,
+    }
 }
 
 fn materialize_basic_diff(dest: &Path) -> Result<(), FixtureError> {

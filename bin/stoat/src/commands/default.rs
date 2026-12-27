@@ -14,6 +14,7 @@ use stoat::{
     host::{EnvHost, FsHost, LocalClipboard, LocalEnv, LocalFs, LocalFsWatcher},
     input_parse::{self, InputStep},
     lsp::hosts,
+    table::scan::ScanLimits,
 };
 use stoat_cli::{CommonArgs, FixtureArgs, FixtureSub};
 use stoat_scheduler::{Executor, TokioScheduler};
@@ -503,14 +504,14 @@ fn run_tui(
     // Materialize a requested fixture and switch into it before resolving the
     // cwd below, so the git root, LSP root, and file positionals all land
     // inside the fixture. The temp dir is kept (leaked) for the session.
-    if let Some(name) = fixture {
+    if let Some(name) = &fixture {
         #[cfg(feature = "fixture")]
         {
             let dir = tempfile::Builder::new()
                 .prefix("stoat-fixture-")
                 .tempdir()
                 .whatever_context("create fixture temp dir")?;
-            stoat::fixture::materialize(&name, dir.path())
+            stoat::fixture::materialize(name, dir.path())
                 .with_whatever_context(|_| format!("materialize fixture `{name}`"))?;
             // Canonicalize because macOS /tmp is a symlink to /private/tmp, and
             // an uncanonicalized cwd breaks path-comparing consumers.
@@ -567,6 +568,9 @@ fn run_tui(
             user_themes,
             env_theme,
         );
+        if let Some(limits) = fixture.as_deref().and_then(fixture_scan_limits) {
+            stoat.scan_limits = limits;
+        }
         stoat.set_apc_tx(apc_tx.clone());
         stoat.set_window_apc_tx(window_apc_tx);
         stoat.set_passthrough_link(stoat::ssh::PassthroughLink {
@@ -820,6 +824,23 @@ fn fixture_inputs(_name: &str) -> Option<String> {
 #[cfg(feature = "fixture")]
 fn fixture_inputs(name: &str) -> Option<String> {
     stoat::fixture::default_inputs(name)
+}
+
+/// The scan limits that the session of the named fixture runs under, or `None` for a
+/// fixture that shows no scan.
+///
+/// A build without the `fixture` feature rejects `--fixture` before its session starts, so
+/// this half answers `None` for every name.
+#[cfg(not(feature = "fixture"))]
+fn fixture_scan_limits(_name: &str) -> Option<ScanLimits> {
+    None
+}
+
+/// The scan limits that the session of the named fixture runs under, or `None` for a
+/// fixture that shows no scan.
+#[cfg(feature = "fixture")]
+fn fixture_scan_limits(name: &str) -> Option<ScanLimits> {
+    stoat::fixture::scan_limits(name)
 }
 
 /// Delay before the first driven key, so the workspace, UI thread, and

@@ -93,6 +93,10 @@ pub const FIXTURES: &[(&str, &str)] = &[
         "24 orders, some with string totals or no shipped_at, for the errors of a JSON query",
     ),
     (
+        "json-query-large",
+        "4,452 NDJSON events whose queries stay out at 46%, for the scan bar",
+    ),
+    (
         "duck-table",
         "a sales csv and a stoat.duckdb that holds it as a table",
     ),

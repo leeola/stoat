@@ -52,6 +52,7 @@ const HOVER: [u8; 3] = [0x2c, 0x30, 0x39];
 const OVERLAY: [u8; 3] = [0x25, 0x28, 0x30];
 const RAISED: [u8; 3] = [0x1e, 0x21, 0x27];
 const HATCH: [u8; 3] = [0x1b, 0x1d, 0x22];
+const BAR_TRACK: [u8; 3] = [0x26, 0x2a, 0x32];
 const FOLD_BUTTON: [u8; 3] = [0x1f, 0x2a, 0x3d];
 const TEXT: [u8; 3] = [0xdf, 0xe2, 0xe8];
 const TEXT_DIM: [u8; 3] = [0xa3, 0xa9, 0xb5];
@@ -7599,6 +7600,161 @@ fn a_flatten_stands_as_a_table() {
     expect_checks(&shot, &mut home, &checks, "flatten_table");
 }
 
+/// A query over a large file says how far its scan is, over the matches it has
+/// found so far, as the board JsonQueryLarge draws them.
+///
+/// The keys type `filter level == "error"` on the Query Editor's one line and
+/// leave its insert mode. The fixture holds the scan at 46% of the file, past
+/// the first four errors.
+///
+/// The chip row takes the pixel rows 63 to 92, between the rule under the query
+/// and its own at pixel row 93. The scan's bar is 180 px wide from x 628 and
+/// 6 px tall, on the pixel rows 75 to 80. The part that is read takes the 82 px
+/// up to x 709 in the accent, and the track the rest. The row ends in `Esc`, in
+/// the info color from x 1271, and `cancel`.
+///
+/// The text starts at pixel row 98 with a hatched row, whose green `streaming`
+/// starts at x 93. The four matches take the pixel rows from 116, 152, 188, and
+/// 224 on. A hatched row under each stands for the records hidden after it. No
+/// line with its note reaches x 1000 there, so past it a hatch alone takes its
+/// color.
+///
+/// The tab reads `events.ndjson` in its 126 px, the extension in the info color
+/// from 59 px in. The status row reads `scanning 46%` in the accent from x 565.
+#[test]
+fn a_scan_draws_its_bar_and_its_matches() {
+    let mut home = support::scratch_home();
+    let shot = scan_frame(home.path(), "filter level == \"error\"", |shot| {
+        pixels_of(shot, (1220, 100, 130, 1), HATCH) > 0
+    });
+
+    expect_hatch(
+        &shot,
+        &mut home,
+        (9, 98, 80, 18),
+        (BASE, HATCH),
+        "streaming_row",
+    );
+
+    let bar = |y, color| fill_runs(&shot, (9, y, 1350), color);
+    let rules: Vec<u32> = (59..98)
+        .filter(|&y| longest_run(&shot, (9, y, 1350), DIVIDER) == 1350)
+        .collect();
+    let text_rows = |(x, width), color| -> Vec<u32> {
+        (98..860)
+            .step_by(18)
+            .filter(|&y| pixels_of(&shot, (x, y, width, 18), color) > 0)
+            .collect()
+    };
+    let tab = (0..shot.width)
+        .find(|&x| pixel(&shot, x, 16) == TAB_WASH)
+        .expect("the tab bar holds a tab");
+
+    let checks = [
+        (
+            "the bar's read part, then its track",
+            (bar(78, ACCENT), bar(78, BAR_TRACK)) == (vec![(629, 81)], vec![(710, 98)]),
+        ),
+        (
+            "the bar's six pixel rows",
+            [74, 75, 80, 81].map(|y| bar(y, ACCENT).len()) == [0, 1, 1, 0],
+        ),
+        ("the chip row between its rules", rules == [62, 93]),
+        (
+            "the info color on the chip row's `Esc` alone",
+            rects_inked(
+                &shot,
+                [(9, 63, 1262, 30), (1271, 63, 23, 30), (1294, 63, 65, 30)],
+                INFO,
+            ) == [false, true, false],
+        ),
+        (
+            "green ink at the first row's start alone",
+            rects_inked(&shot, [(90, 98, 90, 18), (180, 98, 1179, 18)], SUCCESS) == [true, false],
+        ),
+        (
+            "the tested ground on the matches' rows alone",
+            text_rows((9, 1350), GROUND_TESTED) == [116, 152, 188, 224],
+        ),
+        (
+            "the hatch on the first row and under each match",
+            text_rows((1000, 359), HATCH) == [98, 134, 170, 206, 242],
+        ),
+        (
+            "the info color on the tab's extension alone",
+            rects_inked(&shot, [(tab, 5, 59, 22), (tab + 59, 5, 67, 22)], INFO) == [false, true],
+        ),
+        (
+            "the accent on the status row's scan alone",
+            rects_inked(&shot, [(50, 876, 510, 24), (560, 876, 110, 24)], ACCENT) == [false, true],
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "scan_bar");
+}
+
+/// A sort over a scan says that it holds the rows back, in a box over the text
+/// it leaves as it was, as the board JsonQueryLarge draws it.
+///
+/// The keys type `filter level == "error" | sort {-ts} | take 200` on the Query
+/// Editor's one line and leave its insert mode.
+///
+/// The box stands 12 px under the chip row's rule and 8 px inside the pane, on
+/// the pixel rows 106 to 143. Its one line takes the pixel rows 116 to 133 and
+/// starts with `sort holds rows` in the accent, up to x 151.
+///
+/// The text follows 8 px under the box, from pixel row 152 on, where the gutter's
+/// rule at x 69 starts. No record hides, so no row is hatched. A hatch would
+/// cross the pane, past the longest note of the file, which ends at x 1196.
+#[test]
+fn a_sort_over_a_scan_draws_its_box() {
+    let mut home = support::scratch_home();
+    let shot = scan_frame(
+        home.path(),
+        "filter level == \"error\" | sort {-ts} | take 200",
+        |shot| pixels_of(shot, (1220, 110, 130, 1), TABLE_QUERY) > 0,
+    );
+
+    expect_color_box(
+        &shot,
+        &mut home,
+        TABLE_QUERY,
+        94..152,
+        (17, 106, 1350, 143),
+        "scan_box",
+    );
+
+    let around = [
+        (9, 94, 1350, 12),
+        (9, 106, 8, 38),
+        (1351, 106, 8, 38),
+        (9, 144, 1350, 8),
+    ];
+    let checks = [
+        (
+            "the box's fill over its line",
+            pixels_of(&shot, (17, 112, 1334, 4), TABLE_QUERY) == 1334 * 4,
+        ),
+        (
+            "the base around the box",
+            around.map(|rect| pixels_of(&shot, rect, BASE))
+                == [1350 * 12, 8 * 38, 8 * 38, 1350 * 8],
+        ),
+        (
+            "the accent at the line's start alone",
+            rects_inked(&shot, [(17, 116, 153, 18), (170, 116, 1181, 18)], ACCENT) == [true, false],
+        ),
+        (
+            "the text from pixel row 152",
+            (94..876).find(|&y| pixel(&shot, 69, y) == DIVIDER) == Some(152),
+        ),
+        (
+            "no hatch past the text's notes",
+            pixels_of(&shot, (1250, 152, 109, 700), HATCH) == 0,
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "held_scan");
+}
+
 /// The Value Menu hangs its popout from the value under the cursor and stands
 /// the value on the picked ground, as the board StructQueryMenu draws them.
 ///
@@ -8216,6 +8372,24 @@ fn errors_frame(
     session.snapshot().expect("a snapshot")
 }
 
+/// The frame the `json-query-large` scene settles on with `events.ndjson` open
+/// as Structured Text, once `query` is typed and `landed` holds of the frame.
+///
+/// The Query Editor opens on a blank query, which runs too, and its scan draws
+/// the same bar. So `landed` asks for a mark under the chip row that the typed
+/// query's run alone draws. The mark stands past x 1196, where the longest note
+/// of the file ends, since the edge of a letter can hold any color between its
+/// ink and its ground.
+///
+/// The one `<Esc>` leaves the insert mode, and a second would stop the scan. The
+/// session ends before this returns, as in [`settled_frame`].
+fn scan_frame(home: &Path, query: &str, landed: impl Fn(&Snapshot) -> bool) -> Snapshot {
+    let mut session = spawn_settled(home, "json-query-large", "events.ndjson");
+    play(&mut session, &format!("<Space>Tqi{query}<Esc>"));
+    wait_for(&mut session, "the scan of the typed query", landed);
+    session.snapshot().expect("a snapshot")
+}
+
 /// The frame the `json-query-errors` scene settles on with `orders.json` open
 /// as Structured Text, once a filter of the totals over 50 has run and
 /// `space T k` shows the records it skipped.
@@ -8278,6 +8452,15 @@ fn lines_inked<const N: usize>(
     color: [u8; 3],
 ) -> [bool; N] {
     tops.map(|y| pixels_where(shot, (9, y, 1350, height), |pixel| near(pixel, color)) > 0)
+}
+
+/// Whether each of `rects` in `shot` holds ink of `color`.
+fn rects_inked<const N: usize>(
+    shot: &Snapshot,
+    rects: [PixelRect; N],
+    color: [u8; 3],
+) -> [bool; N] {
+    rects.map(|rect| pixels_where(shot, rect, |pixel| near(pixel, color)) > 0)
 }
 
 /// A session of the `fixture` scene with `file` open as Structured Text, once
