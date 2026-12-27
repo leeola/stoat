@@ -2214,6 +2214,27 @@ fn the_status_row_shows_the_source() {
     );
 }
 
+/// An edit that leaves the file unreadable keeps the rows of the text before it,
+/// so the status row reads why the file does not read in place of that text's
+/// facts. They come back once the file reads again.
+#[test]
+fn the_status_row_says_why_an_edited_source_does_not_read() {
+    let mut h = shown_as_table(TestHarness::with_size(140, 24), "orders.json", ORDERS_JSON);
+    let read = status_runs(&h);
+    let edited = ["[{]", ORDERS_JSON].map(|text| {
+        rewrite_source(&h, text);
+        rerun(&mut h);
+        status_runs(&h)
+    });
+    let unread = [
+        " NOR  (unnamed)  data view \u{b7} table  orders.json [+]  raw json  orders.json: line 1, \
+         column 3: missing } for the object on line 1 ",
+        " $[0]",
+    ];
+
+    assert_eq!(edited, [unread.map(str::to_string).to_vec(), read]);
+}
+
 /// A cell written since the file's last save marks the source's name, and the
 /// save takes the mark off.
 #[test]
@@ -2771,8 +2792,19 @@ fn ran_query(h: &mut TestHarness, text: &str) {
     rerun(h);
 }
 
+/// Makes `text` the whole text of the file that the focused table reads.
+fn rewrite_source(h: &TestHarness, text: &str) {
+    let ws = h.stoat.active_workspace();
+    let table = ws.focused_table().expect("a table");
+    let source = table.source.buffer().and_then(|file| ws.buffers.get(file));
+    let source = source.expect("a file table");
+    let mut source = source.write().expect("poisoned");
+    let len = source.rope().len();
+    source.edit(0..len, text);
+}
+
 /// Waits out the focused table's run debounce and paints a frame, as after an
-/// edit of its query.
+/// edit of its query or its file.
 fn rerun(h: &mut TestHarness) {
     h.settle();
     h.advance_clock(TABLE_RUN_DEBOUNCE);

@@ -1096,6 +1096,9 @@ pub struct TableStatus {
     /// for JSON or NDJSON, its root for RON, its documents for YAML, and its
     /// columns, rows, and comment for a relation.
     /// Empty before the source's first read.
+    ///
+    /// When the source does not read and the rows of an earlier run stay, this says
+    /// why it does not read.
     pub facts: String,
     /// The cursor's row out of the rows and its column's name for a file, or
     /// its column's name and its row for a relation. [`None`] with no rows.
@@ -2860,6 +2863,21 @@ impl TableState {
         run_marks(&self.result.diagnostics).next()
     }
 
+    /// Why the table's source does not read, while the rows of an earlier run stay.
+    ///
+    /// The grid shows the reason only in place of rows. Beside kept rows [`status`]
+    /// reads it, since nothing else tells that they are not those of the source as it
+    /// stands.
+    ///
+    /// The reason that an engine gives can take several lines. The first says what is
+    /// wrong, and a status row has room for no more.
+    fn unread_source(&self) -> Option<&str> {
+        if self.result.rows.is_empty() || self.refusal().is_some() {
+            return None;
+        }
+        self.result.diagnostics.first()?.message.lines().next()
+    }
+
     /// The edit of the query's text that repairs the table's last run, for a query
     /// buffer at `query_version`.
     ///
@@ -2900,7 +2918,7 @@ impl TableState {
     /// with one.
     ///
     /// A refusal that has none of the [`run_marks`] concerns the source, and the
-    /// table shows it only in place of rows. A stream can send rows ahead of the
+    /// grid shows it only in place of rows. A stream can send rows ahead of the
     /// fault in its source, so they go, and the next run-loop turn returns the
     /// pages they held to the kernel.
     fn refuse_all(&mut self, query: Option<&SharedBuffer>, diagnostics: Vec<Diagnostic>) {
@@ -6106,8 +6124,8 @@ fn publish(table: &mut TableState, query: &TextBufferSnapshot, diagnostics: &[Di
 ///
 /// An `E-source` diagnostic with a place in the query concerns a source that the
 /// query reads, so it marks that source. One with an empty span concerns the
-/// table's own document or a read that failed, so it stays out of the marks and
-/// the grid shows it.
+/// table's own document or a read that failed, so it stays out of the marks. The
+/// grid shows it in place of rows, and [`status`] reads it beside kept ones.
 fn run_marks(diagnostics: &[Diagnostic]) -> impl Iterator<Item = &Diagnostic> {
     diagnostics
         .iter()
@@ -6511,6 +6529,11 @@ fn query_label(frame: FrameKind) -> &'static str {
 /// too. On the row numbers it reads the row alone, and on a detail row the row
 /// and the detail row's path, such as `row 2 · customer.tier`.
 ///
+/// An edit can leave a file that does not read, and a relation's read can fail,
+/// while the rows of an earlier run stay. The facts are then the reason, such as
+/// `orders.json: line 1, column 3: missing } for the object on line 1`, until a run
+/// reads the source again.
+///
 /// A view that holds a catalog speaks of its database in place of its
 /// relation. Its kind reads the database's file name outside a query frame,
 /// and its facts count the database's tables and views and the catalog's raw
@@ -6586,6 +6609,9 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
     }
     for (name, target) in &table.resolved {
         facts.push_str(&format!(" \u{b7} {name} \u{2192} {target}"));
+    }
+    if let Some(unread) = table.unread_source() {
+        facts = unread.to_string();
     }
 
     TableStatus {
@@ -9849,7 +9875,7 @@ mod tests {
         );
     }
 
-    /// The table shows why its source is refused only in place of rows. Any
+    /// The grid shows why its source is refused only in place of rows. Any
     /// other error marks the query, and a run that streamed nothing leaves the
     /// rows of the run before, so both keep the rows.
     #[test]
@@ -10866,6 +10892,36 @@ mod tests {
                     place,
                     frame: FrameKind::Query,
                 },
+            ],
+        );
+    }
+
+    /// Beside the rows of an earlier run the facts are the first line of why the
+    /// source does not read. With no rows the grid shows that line, and an error of
+    /// the query is no word on the source, so both leave the facts.
+    #[test]
+    fn status_reads_why_its_source_does_not_read_beside_kept_rows() {
+        let reason = "main.v: Invalid Input Error: CSV Error on Line: 3\nOriginal Line: 1,\"";
+        let facts = |code, span, rows: &str| {
+            let mut table = doc_table("sales.csv", SourceFormat::Csv, SALES);
+            table.result.rows = csv_rows(rows);
+            table.result.diagnostics = vec![Diagnostic::new(code, span, reason)];
+            status(&table, false).facts
+        };
+        let (nowhere, shape) = (Span::new(0, 0), "2 cols \u{b7} comma \u{b7} header row");
+
+        assert_eq!(
+            [
+                facts(Code::Source, nowhere, SALES),
+                facts(Code::Source, nowhere, "order_id,qty\n"),
+                facts(Code::Source, Span::new(5, 9), SALES),
+                facts(Code::Type, nowhere, SALES),
+            ],
+            [
+                "main.v: Invalid Input Error: CSV Error on Line: 3",
+                shape,
+                shape,
+                shape,
             ],
         );
     }
