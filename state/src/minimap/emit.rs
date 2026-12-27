@@ -44,7 +44,7 @@ use std::{
     sync::Arc,
 };
 use stoat_config::MinimapMode;
-use stoat_language::{SymbolDef, extract_symbols};
+use stoat_language::{SymbolDef, extract_symbols, grammar_yields_symbols};
 use stoat_text::{Bias, Rope};
 
 /// Assign a `content_id` to each visible split-editor buffer that a minimap
@@ -670,9 +670,14 @@ const ITEM_MIN_LINES: u32 = 5;
 ///
 /// An item that another item holds is not top-level, so an impl's methods
 /// take no rule of their own. Empty for a buffer with no parse or whose
-/// language has no outline query.
+/// language has no items, as JSON has none.
 fn minimap_item_lines(buffers: &BufferRegistry, buffer_id: BufferId) -> Vec<u32> {
-    let Some(language) = buffers.language_for(buffer_id) else {
+    // The outline query walks the whole tree also where nothing in it can be an item. The run
+    // loop would wait for that, over a second for 11 MB of JSON.
+    let Some(language) = buffers
+        .language_for(buffer_id)
+        .filter(|language| grammar_yields_symbols(&language.grammar))
+    else {
         return Vec::new();
     };
     let (Some(query), Some(syntax)) = (language.outline_query(), buffers.syntax(buffer_id)) else {
