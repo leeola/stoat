@@ -221,7 +221,7 @@ pub fn tested_paths(text: &str, query: &Query) -> Vec<TestedPath> {
 /// A query with a `join` has none either. The columns of its result have the
 /// names of the two sides, so `s.qty` is a column's own name there, also in the
 /// steps before the `join`.
-pub(crate) fn row_alias(query: &Query) -> Option<&str> {
+pub fn row_alias(query: &Query) -> Option<&str> {
     if query.first_join().is_some() {
         return None;
     }

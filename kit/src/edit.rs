@@ -131,8 +131,28 @@ pub fn literal(value: &Value) -> String {
     }
 }
 
+/// The text by which a step reads the column named `column`, in a query whose
+/// source has the alias `alias`.
+///
+/// The alias reads the whole record, so a first key that spells it goes in
+/// backticks, which always read a field.
+///
+/// See also:
+/// - [`chip::row_alias`] for the alias of a query.
+pub fn column_text(column: &str, alias: Option<&str>) -> String {
+    let end = column.find(['.', '[']).unwrap_or(column.len());
+    let (first, rest) = column.split_at(end);
+    match alias == Some(first) {
+        true => format!("`{first}`{rest}"),
+        false => column.to_string(),
+    }
+}
+
 /// The `filter` step that keeps the records whose `column` holds `value`, or
 /// those whose `column` holds another value when `negate` is set.
+///
+/// `column` is the text that the step reads the column by, which
+/// [`column_text`] gives for a column's name.
 ///
 /// A missing cell holds no value to compare, so it keeps the records that lack
 /// the path, or those that have it when `negate` is set.
@@ -152,13 +172,16 @@ pub fn filter_step(column: &str, negate: bool, value: Option<&Value>) -> String 
 /// column has that name already, such as `customer_tier` for `customer.tier`.
 /// A candidate Kit reads only in backticks or as a reserved word names no
 /// column, so a path with no candidate left has no step.
-pub fn derive_step(path: &[Arc<str>], taken: &[&str]) -> Option<String> {
+///
+/// `alias` is that of the query's source, by which [`column_text`] spells the path.
+pub fn derive_step(path: &[Arc<str>], taken: &[&str], alias: Option<&str>) -> Option<String> {
     let joined = path.join("_");
     let candidates = [path.last()?.as_ref(), joined.as_str()];
     let name = candidates
         .into_iter()
         .find(|name| shape::name(&[Arc::from(*name)]) == *name && !taken.contains(name))?;
-    Some(format!("derive {{{name} = {}}}", shape::name(path)))
+    let value = column_text(&shape::name(path), alias);
+    Some(format!("derive {{{name} = {value}}}"))
 }
 
 /// The edit that turns the sort on `column` one step, from no key to
@@ -170,7 +193,8 @@ pub fn derive_step(path: &[Arc<str>], taken: &[&str]) -> Option<String> {
 /// with it when it is the step's only key.
 pub fn toggle_sort(text: &str, query: &Query, column: &str) -> TextEdit {
     let Some((step, tuple, at)) = find_key(query, column) else {
-        return add_key(text, query, &sort_key(query, column));
+        let key = column_text(column, chip::row_alias(query));
+        return add_key(text, query, &key);
     };
     let item = &tuple.items[at];
     match minus(item) {
@@ -188,7 +212,7 @@ pub fn toggle_sort(text: &str, query: &Query, column: &str) -> TextEdit {
 /// changes nothing. A new key joins the last step as [`toggle_sort`] adds one.
 pub fn sort_by(text: &str, query: &Query, column: &str, descending: bool) -> TextEdit {
     let Some((_, tuple, at)) = find_key(query, column) else {
-        let key = sort_key(query, column);
+        let key = column_text(column, chip::row_alias(query));
         let key = match descending {
             true => format!("-{key}"),
             false => key,
@@ -555,19 +579,6 @@ fn sort_column(item: &Item, alias: Option<&str>) -> Option<String> {
     }
 }
 
-/// The text of a key that orders `query` by `column`, a column's name.
-///
-/// The source's alias reads the whole record, so a first key that spells it goes
-/// in backticks, which always read a field.
-fn sort_key(query: &Query, column: &str) -> String {
-    let end = column.find(['.', '[']).unwrap_or(column.len());
-    let (first, rest) = column.split_at(end);
-    match chip::row_alias(query) == Some(first) {
-        true => format!("`{first}`{rest}"),
-        false => column.to_string(),
-    }
-}
-
 /// The text of a descending sort key's `-` up to the path after it, which
 /// leaves the key ascending once removed, or [`None`] for an ascending key.
 fn minus(item: &Item) -> Option<Range<usize>> {
@@ -799,7 +810,7 @@ mod tests {
 
     /// A derive step names its column by the path's last segment, then by its
     /// segments joined by `_`, and has no step once both are taken or neither
-    /// reads as a plain name.
+    /// reads as a plain name. It reads a path that the source's alias hides.
     #[test]
     fn a_derive_step_names_its_column_by_the_last_free_name() {
         let path = |segments: [&str; 2]| segments.map(Arc::from);
@@ -807,11 +818,12 @@ mod tests {
 
         assert_eq!(
             [
-                derive_step(&tier, &[]),
-                derive_step(&tier, &["tier"]),
-                derive_step(&tier, &["tier", "customer_tier"]),
-                derive_step(&path(["meta", "wrap it"]), &[]),
-                derive_step(&path(["count", "min"]), &[]),
+                derive_step(&tier, &[], Some("tier")),
+                derive_step(&tier, &["tier"], None),
+                derive_step(&tier, &["tier", "customer_tier"], None),
+                derive_step(&path(["meta", "wrap it"]), &[], None),
+                derive_step(&path(["count", "min"]), &[], Some("count")),
+                derive_step(&path(["s", "x"]), &[], Some("s")),
             ],
             [
                 Some("derive {tier = customer.tier}".to_string()),
@@ -819,6 +831,7 @@ mod tests {
                 None,
                 None,
                 Some("derive {count_min = `count`.min}".to_string()),
+                Some("derive {x = `s`.x}".to_string()),
             ],
         );
     }

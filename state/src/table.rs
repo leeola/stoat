@@ -1427,6 +1427,9 @@ pub struct ValueMenu {
     ///
     /// Every clause reads it, so one pick works over every record of the file.
     pub path: String,
+    /// The text by which the clauses read [`Self::path`], which
+    /// [`edit::column_text`] gives.
+    column_text: String,
     /// The value's path from the document's root, such as
     /// `$[0].customer.tier`, which [`ValueEntry::CopyPath`] copies.
     pub full_path: String,
@@ -1445,7 +1448,9 @@ impl ValueMenu {
     /// A scalar lists every row. The filters and the sort take scalars alone,
     /// so any other value lists only [`ValueEntry::Select`] and
     /// [`ValueEntry::CopyPath`].
-    pub fn of(node: &NodeRef) -> Option<Self> {
+    ///
+    /// `alias` is that of the source of the query that takes the clauses.
+    pub fn of(node: &NodeRef, alias: Option<&str>) -> Option<Self> {
         let path = node.record_path()?;
         let literal = node
             .scalar()
@@ -1464,6 +1469,7 @@ impl ValueMenu {
         Some(Self {
             node: node.id(),
             span: node.span(),
+            column_text: edit::column_text(&path, alias),
             path,
             full_path: node.path(),
             literal,
@@ -1478,7 +1484,7 @@ impl ValueMenu {
     /// A value inside a list filters by `has` over its widened path, since
     /// `==` with a list never matches one value.
     pub fn clause(&self, entry: ValueEntry) -> Option<String> {
-        let path = &self.path;
+        let path = &self.column_text;
         // A `[*]` between backticks is part of a key's name.
         let spread = path.split('`').step_by(2).any(|part| part.contains("[*]"));
 
@@ -1675,6 +1681,9 @@ pub struct TableState {
     /// The chips of the query's text, which the chip strip draws. The pump
     /// lists them again after each edit of the query.
     pub chips: Vec<Chip>,
+    /// The alias of the query's source, read with [`Self::chips`], by which
+    /// [`edit::column_text`] spells a column for a step of the query.
+    pub alias: Option<String>,
     /// The paths the query's filters read, listed with [`Self::chips`], which
     /// word the notes of a hosted run's hits.
     pub(crate) tested_paths: Vec<TestedPath>,
@@ -1982,7 +1991,7 @@ pub struct TableState {
     /// The timer a change waits out before its run starts.
     debounce: Pending<()>,
     /// The query buffer version and the chip layout that the query's colors,
-    /// [`Self::chips`], and [`Self::tested_paths`] were read at.
+    /// [`Self::chips`], [`Self::alias`], and [`Self::tested_paths`] were read at.
     query_read: Option<(u64, Layout)>,
     /// The last run that started, until its job has sent all of it.
     ///
@@ -2039,6 +2048,7 @@ impl TableState {
             query_editor,
             query_buffer,
             chips: Vec::new(),
+            alias: None,
             tested_paths: Vec::new(),
             result: TableResult::default(),
             cursor: (0, 0),
@@ -3351,7 +3361,7 @@ impl TableState {
     /// whose last key is `count`, so the key and the tally never share a name.
     pub fn menu_step(&self, entry: MenuEntry) -> Option<String> {
         let (column, value) = self.menu_subject()?;
-        let name = &column.name;
+        let name = &edit::column_text(&column.name, self.alias.as_deref());
         let step = match entry {
             MenuEntry::Equal => edit::filter_step(name, false, value.as_ref()),
             MenuEntry::NotEqual => edit::filter_step(name, true, value.as_ref()),
@@ -3666,8 +3676,8 @@ impl TableState {
 
     /// Reads the `query` buffer's text once its version or the layout that its
     /// chips count by moved since the last read, coloring it by Kit's classes
-    /// and listing its chips and the paths its filters read, and answers whether
-    /// it read.
+    /// and listing its chips, the alias of its source, and the paths its filters
+    /// read, and answers whether it read.
     ///
     /// The query buffer has no language, so the parse pipeline leaves its token
     /// channel to the table. The read runs ahead of the debounce, so the colors
@@ -3703,6 +3713,7 @@ impl TableState {
             header_marks(&self.chips, &column.name) != header_marks(&chips, &column.name)
         });
         self.chips = chips;
+        self.alias = chip::row_alias(&parsed).map(str::to_string);
         self.tested_paths = chip::tested_paths(&text, &parsed);
         if remarked {
             self.fit_widths();

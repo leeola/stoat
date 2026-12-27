@@ -5644,6 +5644,33 @@ fn the_letter_s_writes_a_sort() {
     );
 }
 
+/// Each clause reads the value's path where the source's alias has the name of its first
+/// key. The sort finds the key that it wrote, so a second pick adds no other one.
+#[test]
+fn the_value_menu_reads_a_path_that_an_alias_hides() {
+    let from = "from customer = \"orders.json\"";
+    let (mut h, editor, _) = hosted_query(from);
+    h.type_keys("Escape");
+    put_cursor(&mut h, orders_offset("\"gold\""));
+    h.type_keys("space v");
+    let rows = menu_rows(&h, editor);
+    h.type_keys("s space v s");
+
+    assert_eq!(
+        (rows, buffer_text(&h, hosted_table(&h, editor).query_buffer)),
+        (
+            vec![
+                menu_row('f', "filter ==", "filter `customer`.tier == \"gold\""),
+                menu_row('F', "filter !=", "filter `customer`.tier != \"gold\""),
+                menu_row('s', "sort by", "sort {`customer`.tier}"),
+                menu_row('k', "select key", "select {`customer`.tier}"),
+                menu_row('y', "copy path", "$[0].customer.tier"),
+            ],
+            format!("{from}\nsort {{`customer`.tier}}"),
+        ),
+    );
+}
+
 /// `y` on the menu copies the value's path from the document's root and
 /// leaves the query as it stands.
 #[test]
@@ -11598,6 +11625,65 @@ fn keys_reach_the_column_an_alias_reads() {
     );
 }
 
+/// The filter key on a column that the source's alias hides reads the column, so the
+/// record under the cursor stays. The bare name reads the `x` of the record, which the
+/// other one holds.
+#[test]
+fn f_reads_a_column_that_an_alias_hides() {
+    let records = r#"[{"s": {"x": 1}, "x": 5, "n": 7}, {"s": {"x": 2}, "x": 1, "n": 8}]"#;
+    let mut h = shown_table("nested.json", records, 24);
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+    h.type_keys("t");
+    sales_query(&mut h, "from s = \"nested.json\"");
+    cursor_on(&mut h, 0, "s.x");
+    write(&mut h, "f");
+
+    assert_eq!(
+        (query_text(&h), cells(&h, "n")),
+        (
+            "from s = \"nested.json\"\nfilter `s`.x == 1".to_string(),
+            "7".to_string()
+        ),
+    );
+}
+
+/// Each step that the Column Menu offers on a column that the source's alias hides reads
+/// the column, and Enter writes the step that its entry says.
+#[test]
+fn the_column_menu_reads_a_column_that_an_alias_hides() {
+    let mut h = rooted_sales_table();
+    sales_query(&mut h, "from rep = \"sales.csv\"");
+    cursor_on(&mut h, 0, "rep");
+    h.type_keys("m");
+    let table = focused_table(&h);
+    let entries = &table.menu.as_ref().expect("the menu").entries;
+    let steps: Vec<String> = entries
+        .iter()
+        .filter_map(|&entry| table.menu_step(entry))
+        .collect();
+    write(&mut h, "j j j j j j Enter");
+
+    let group = "group {`rep`} (aggregate {count = count this})";
+    assert_eq!(
+        (steps, query_text(&h), cells(&h, "count")),
+        (
+            [
+                "filter `rep` == \"ada\"",
+                "filter `rep` != \"ada\"",
+                "filter text.contains \"\" `rep`",
+                "filter `rep` in []",
+                "sort {`rep`}",
+                "sort {-`rep`}",
+                group,
+            ]
+            .map(String::from)
+            .to_vec(),
+            format!("from rep = \"sales.csv\"\n{group}"),
+            "3 3 1 1 1 1".to_string(),
+        ),
+    );
+}
+
 /// `u` takes back one write from the grid at a time, and `U` puts the last one
 /// back. With nothing left to redo, a redo changes nothing to redraw.
 #[test]
@@ -15201,6 +15287,23 @@ fn plus_on_a_json_key_derives_its_path() {
         (
             "derive {source = meta.source}".to_string(),
             vec!["web".to_string(); 3]
+        ),
+    );
+}
+
+/// `+` on a field of a STRUCT that the source's alias hides reads the STRUCT.
+#[test]
+fn plus_reads_a_struct_that_an_alias_hides() {
+    let mut h = orders_table();
+    sales_query(&mut h, "from customer = main.orders");
+    h.type_keys("j h l j j j");
+    write(&mut h, "+");
+
+    assert_eq!(
+        (query_text(&h), texts(&h, "tier")),
+        (
+            "from customer = main.orders\nderive {tier = `customer`.tier}".to_string(),
+            vec!["gold".to_string(); 3]
         ),
     );
 }

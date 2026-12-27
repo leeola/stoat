@@ -763,7 +763,8 @@ pub(super) fn add_column(stoat: &mut Stoat) -> UpdateEffect {
         .collect();
     write_query(stoat, |text, query| {
         let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
-        let step = edit::derive_step(&path, &taken).ok_or("no free name for this path")?;
+        let step = edit::derive_step(&path, &taken, chip::row_alias(query))
+            .ok_or("no free name for this path")?;
         Ok(edit::add_step(text, query, &step))
     })
 }
@@ -781,7 +782,8 @@ pub(super) fn sort(stoat: &mut Stoat) -> UpdateEffect {
 /// `negate` is set.
 pub(super) fn filter(stoat: &mut Stoat, negate: bool) -> UpdateEffect {
     write_at_cursor(stoat, |text, query, column, value| {
-        let step = edit::filter_step(column, negate, value);
+        let column = edit::column_text(column, chip::row_alias(query));
+        let step = edit::filter_step(&column, negate, value);
         Ok(edit::add_step(text, query, &step))
     })
 }
@@ -1216,7 +1218,9 @@ fn value_menu(stoat: &mut Stoat) -> Result<(EditorId, ValueMenu), &'static str> 
     let doc = structured::standing_doc(ws, buffer).ok_or(PARSING)?;
 
     let offset = stoat.newest_cursor_offset(editor).ok_or(NO_DATA_VIEW)?;
-    let menu = ValueMenu::of(&doc.node_at(offset)).ok_or(NO_RECORD)?;
+    let ws = stoat.active_workspace();
+    let alias = table::hosted(ws, editor).and_then(|id| ws.tables[id].alias.as_deref());
+    let menu = ValueMenu::of(&doc.node_at(offset), alias).ok_or(NO_RECORD)?;
     Ok((editor, menu))
 }
 
