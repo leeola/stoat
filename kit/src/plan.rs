@@ -1514,23 +1514,29 @@ impl Lowerer<'_> {
     ///
     /// A record of the result holds the keys and then the fields the steps
     /// give, where a key hides a field of its name. The query writes out the
-    /// fields of an `aggregate` that ends the steps, so one that a key would
-    /// hide is refused.
+    /// fields of an `aggregate`, so one that a key would hide is refused, also
+    /// when a `filter`, a `sort` or a `take` follows, which keep the fields. The
+    /// fields of a `select` or a `derive` are not checked, since a query may
+    /// repeat a key among them on purpose.
     fn group(&mut self, by: &[Item], query: &Query) -> Op {
         let keys = self.key_fields(by);
         let steps = self.group_steps(query);
 
-        let folded = match (query.steps.last(), steps.last()) {
-            (
-                Some(Step {
-                    kind: StepKind::Aggregate(tuple),
-                    ..
-                }),
-                Some(PlanStep {
-                    op: Op::Aggregate(fields),
-                    ..
-                }),
-            ) => named(&tuple.items, fields),
+        let written = query.steps.iter().map(|step| &step.kind).rfind(|kind| {
+            !matches!(
+                kind,
+                StepKind::Filter(_) | StepKind::Sort(_) | StepKind::Take(_)
+            )
+        });
+        let lowered = steps
+            .iter()
+            .map(|step| &step.op)
+            .rfind(|op| !matches!(op, Op::Filter(_) | Op::Sort(_) | Op::Take { .. }));
+
+        let folded = match (written, lowered) {
+            (Some(StepKind::Aggregate(tuple)), Some(Op::Aggregate(fields))) => {
+                named(&tuple.items, fields)
+            },
             _ => named(&[], &[]),
         };
         self.distinct_names(named(by, &keys).chain(folded));
@@ -4779,8 +4785,8 @@ mod tests {
 
     /// Each later item is refused with the first of its name, and so is a path
     /// through a field that another item gives whole. The keys of a group and
-    /// the fields of the `aggregate` that ends it stand in one record, and a
-    /// `derive` replaces a field of the record.
+    /// the fields of its `aggregate` stand in one record, also when a step that
+    /// keeps the fields follows, and a `derive` replaces a field of the record.
     #[test]
     fn two_outputs_of_one_name_are_refused() {
         let refusal = |first: &str, later: &str, name: &str| {
@@ -4823,6 +4829,14 @@ mod tests {
             ("distinct {r.name, name}", "name"),
             ("group {k} (aggregate {k = count this})", "k = count this"),
             (
+                "group {k} (aggregate {k = count this} | sort {k} | take 1)",
+                "k = count this",
+            ),
+            (
+                "group {k} (aggregate {k = count this} | filter k > 1)",
+                "k = count this",
+            ),
+            (
                 "group {k} (aggregate {n = count this, n = sum qty})",
                 "n = sum qty",
             ),
@@ -4838,6 +4852,8 @@ mod tests {
 
         for text in [
             "group {r.name, r.team} (take 1)",
+            "group {k} (select {k, qty})",
+            "group {k} (aggregate {k = count this} | select {n = k})",
             "derive {qty = qty * 2}",
             "select {a = qty, b = qty}",
             "select {customer.name, customer.tier}",
