@@ -2794,7 +2794,10 @@ fn right_side(source: &Source) -> Arc<str> {
 
 /// Whether a `join`'s `options` allow each left record one match, by the last
 /// `one` among them.
-fn one_match(options: &[Opt]) -> bool {
+///
+/// Each row of such a `join` is one of its left records. Any other `join` makes
+/// a row of each pair that matches, so a left record can have several.
+pub fn one_match(options: &[Opt]) -> bool {
     options
         .iter()
         .rfind(|option| option.name.name == "one")

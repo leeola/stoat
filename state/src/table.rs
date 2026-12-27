@@ -4028,10 +4028,7 @@ impl TableState {
     /// The [`QueryFacts::derived`] of the run that ended in `summary`.
     fn derived_facts(&self, summary: &Summary) -> Option<DerivedFacts> {
         let Regrouped { step, keyword } = self.planned.as_ref()?.1?;
-        let from = match step.checked_sub(1) {
-            Some(before) => summary.step_counts.get(before).copied().flatten(),
-            None => self.scans.then_some(summary.scanned),
-        };
+        let from = reached(summary, step, self.scans);
 
         // The rows that one group gave share what is behind them. A step that a
         // SQL engine ran has no count. It gives one row a group, with nothing
@@ -5929,6 +5926,18 @@ pub(crate) fn fit_axis(cursor: usize, first: usize, count: usize, shown: u16) ->
         return cursor;
     }
     first.max((cursor + 1).saturating_sub(usize::from(shown).max(1)))
+}
+
+/// How many rows reached the step at place `step` of a run that ended in
+/// `summary`, or `None` where the run has no count of them.
+///
+/// `scans` is the run's [`TableState::scans`]. Without it the run counted what
+/// is behind the query's source and not what the source gave to its first step.
+fn reached(summary: &Summary, step: usize, scans: bool) -> Option<u64> {
+    match step.checked_sub(1) {
+        Some(before) => summary.step_counts.get(before).copied().flatten(),
+        None => scans.then_some(summary.scanned),
+    }
 }
 
 /// Whether `row` came from record `record` of `doc`.
@@ -8123,12 +8132,42 @@ mod tests {
     /// where a nested source makes items of them. The groups of a nested source count as
     /// records, unless it makes them of items, which leaves no count. A `group` over a
     /// nested source has none either.
+    ///
+    /// Where several steps make rows of their own, the count is that of the records which
+    /// reached the first. A `join` with `one:true` is no such step. Where the first makes
+    /// items of the records and a later one reads them, there is no count.
     #[test]
     fn a_report_counts_the_records_behind_its_rows() {
         let cases = [
             ("filter total > 50", Some(2)),
             ("filter total > 50 | at items", Some(2)),
             ("filter total > 50 | group {status} (take 1)", Some(2)),
+            (
+                "filter total > 50 | group {status} (take 1) | distinct {total}",
+                Some(2),
+            ),
+            (
+                "filter total > 50 | group {status} (take 1) | at items",
+                Some(2),
+            ),
+            (
+                "filter total > 50 | distinct {status} | aggregate {n = count this}",
+                Some(2),
+            ),
+            ("aggregate {n = count this} | distinct {n}", Some(3)),
+            (
+                "join m = \"more.json\" (status == m.status) | aggregate {n = count this}",
+                Some(3),
+            ),
+            (
+                "join one:true m = \"more.json\" (total == m.order_id) | distinct",
+                Some(0),
+            ),
+            ("filter total > 50 | at items | group {sku} (take 1)", None),
+            (
+                "filter total > 50 | flatten items | aggregate {n = count this}",
+                None,
+            ),
             (r#"from (from "orders.json" | at items)"#, Some(3)),
             (
                 r#"from (from "orders.json" | group {status} (take 1))"#,
@@ -8227,11 +8266,16 @@ mod tests {
 
     /// The records behind a result are null ones where the test read the records, those of a
     /// nested source too, whatever later steps make of them. A test inside or after a step
-    /// that makes other rows of them leaves no count.
+    /// that makes other rows of them leaves no count, and neither does a later step that
+    /// reads their items.
     #[test]
     fn only_a_test_of_the_records_counts_the_null_ones() {
         let cases = [
             ("filter coupon == null | at items", Some(1)),
+            (
+                "filter coupon == null | at items | group {sku} (take 1)",
+                None,
+            ),
             ("filter coupon == null | group {status} (take 1)", Some(1)),
             (
                 r#"from (from "orders.json" | filter coupon == null) | take 9"#,
@@ -8244,8 +8288,12 @@ mod tests {
             ("group {status} (take 1) | filter coupon == null", None),
             ("aggregate {n = count this} | filter note == null", None),
             (
-                "join one:true m = \"more.json\" (order_id == m.order_id) | filter note == null",
+                "join m = \"more.json\" (order_id == m.order_id) | filter note == null",
                 None,
+            ),
+            (
+                "join one:true m = \"more.json\" (order_id == m.order_id) | filter note == null",
+                Some(0),
             ),
         ];
 

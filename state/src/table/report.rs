@@ -13,12 +13,13 @@
 //! report of such a run also counts what each step left, and the values that the filter which
 //! emptied it could have found.
 
-use super::{QueryFacts, TableResult, skips::Skip, values::ValueCounts};
+use crate::table::{self, QueryFacts, TableResult, skips::Skip, values::ValueCounts};
 use std::{iter, sync::Arc};
 use stoat_kit::{
     diag::Fix,
     doc::Doc,
-    run::{Note, NoteKind},
+    plan,
+    run::{Note, NoteKind, Summary},
     syntax::{
         ast::{Lit, Query, Step, StepKind},
         parser,
@@ -45,6 +46,11 @@ pub struct RunReport {
     /// Neither the groups of a `group` nor the items of a `flatten` are records, so this
     /// is no count of the rows there. The groups of a nested query count as records, since
     /// the query reads them as its own.
+    ///
+    /// Behind the rows of a `distinct`, a `group`, an `aggregate`, or a `join` are the records
+    /// that reached it, or that reached the first of several. One that reads the items of an
+    /// `at` or a `flatten` has no count, since the run counts the items and not the records that
+    /// hold them.
     pub matched: Option<u64>,
     /// The records that a filter could not judge, counted by the reason, those of an earlier
     /// step first.
@@ -105,8 +111,9 @@ impl RunReport {
     ) -> Option<RunReport> {
         let summary = result.summary.as_ref()?;
         let total = summary.total.filter(|_| scans);
+        let steps = parser::parse(query).node.steps;
         let matched = match (facts.derived, facts.parents) {
-            (Some(derived), _) => derived.from,
+            (Some(_), _) => records_behind(&steps, summary, scans),
             // A row made of no value in a file has no record behind it that the run counts.
             (None, Some(0)) if summary.rows > 0 => None,
             (None, Some(records)) => Some(records),
@@ -133,7 +140,7 @@ impl RunReport {
                 .filter_map(|note| note.fix.as_ref())
                 .find(|fix| fix.edit.is_some())
                 .cloned(),
-            missing: Missing::first(&summary.notes, query, matched),
+            missing: Missing::first(&summary.notes, &steps, matched),
             steps: step_rows(&result.steps, total, &summary.step_counts),
             values: None,
         })
@@ -168,14 +175,14 @@ impl Missing {
     /// The records of the first null test in `notes` that left any out, or `None` where none
     /// did.
     ///
-    /// The notes are those of a run of `query` that counted `matched` records behind its rows.
-    fn first(notes: &[Note], query: &str, matched: Option<u64>) -> Option<Missing> {
+    /// The notes are those of a run of `steps` that counted `matched` records behind its rows.
+    fn first(notes: &[Note], steps: &[Step], matched: Option<u64>) -> Option<Missing> {
         let note = notes
             .iter()
             .find(|note| note.kind == NoteKind::MissingNull)?;
 
         Some(Missing {
-            nulls: matched.filter(|_| leaves_records(query, note.step.start)),
+            nulls: matched.filter(|_| leaves_records(steps, note.step.start)),
             count: note.count,
             path: note.text.strip_suffix(IS_MISSING)?.to_string(),
             fix: note.fix.clone()?,
@@ -183,26 +190,45 @@ impl Missing {
     }
 }
 
-/// Whether the rows that leave the step at byte `at` of `query` are records of its source.
+/// The records behind the rows of a derived result, such as the groups of a `group`, or `None`
+/// where the run of `steps` that ended in `summary` has no count of them.
 ///
-/// A `group` makes other rows of them, as an `at` does. The steps inside a `group` record their
-/// notes at the place of the `group`, so the test of such a note leaves no records.
-fn leaves_records(query: &str, at: u32) -> bool {
-    let makes_rows = |step: &Step| {
-        matches!(
-            step.kind,
-            StepKind::At(_)
-                | StepKind::Flatten(_)
-                | StepKind::Distinct(_)
-                | StepKind::Group { .. }
-                | StepKind::Aggregate(_)
-                | StepKind::Join { .. }
-        )
-    };
+/// They are the ones that reached the first step to make rows of its own. Where that step is an
+/// `at` or a `flatten`, a later one reads items, and the run does not count the records that
+/// hold those.
+///
+/// `scans` is the run's [`super::TableState::scans`].
+fn records_behind(steps: &[Step], summary: &Summary, scans: bool) -> Option<u64> {
+    let first = steps.iter().position(makes_rows)?;
+    match steps[first].kind {
+        StepKind::At(_) | StepKind::Flatten(_) => None,
+        _ => table::reached(summary, first, scans),
+    }
+}
 
-    let steps = parser::parse(query).node.steps;
+/// Whether the rows that leave the one of `steps` at byte `at` of the query are records of the
+/// query's source.
+///
+/// The steps inside a `group` record their notes at the place of the `group`, so the test of
+/// such a note leaves no records.
+fn leaves_records(steps: &[Step], at: u32) -> bool {
     let mut ahead = steps.iter().take_while(|step| step.span.start <= at);
     !ahead.any(makes_rows)
+}
+
+/// Whether `step` makes rows of its own, which are other than the records that reach it.
+///
+/// A `join` with `one:true` makes none, since each of its rows is one record of its left side.
+fn makes_rows(step: &Step) -> bool {
+    match &step.kind {
+        StepKind::At(_)
+        | StepKind::Flatten(_)
+        | StepKind::Distinct(_)
+        | StepKind::Group { .. }
+        | StepKind::Aggregate(_) => true,
+        StepKind::Join { .. } => !plan::one_match(&step.options),
+        _ => false,
+    }
 }
 
 /// The words of [`RunReport::steps`] for `query` over the file `name`, those of its source
@@ -358,7 +384,8 @@ mod tests {
         };
         let skipped = note(NoteKind::Skipped, "skipped: ", "total", 3);
         let missing = |path, count| note(NoteKind::MissingNull, "", path, count);
-        let first = |notes: &[Note]| Missing::first(notes, "filter shipped_at == null", Some(10));
+        let steps = parser::parse("filter shipped_at == null").node.steps;
+        let first = |notes: &[Note]| Missing::first(notes, &steps, Some(10));
 
         assert_eq!(
             [
