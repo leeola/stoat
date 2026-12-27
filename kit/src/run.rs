@@ -60,8 +60,8 @@ type GroupKey = Vec<Option<Value>>;
 type Ledger = Rc<RefCell<Vec<Tally>>>;
 
 /// The first failure of a run, a source that did not read, a decimal that met a
-/// float, a second match of a `join one:true`, or the failure of a query after
-/// `in`, which ends the run.
+/// float, a second match of a `join one:true`, a key of a `group` that would hide
+/// another field, or the failure of a query after `in`, which ends the run.
 type Fault = Rc<RefCell<Option<Diagnostic>>>;
 
 /// What the run handed a SQL engine, which the statement of the plan's own
@@ -1084,6 +1084,11 @@ impl Merged {
 /// left record that a `join one:true` matches twice, with an error of
 /// [`Code::JoinMany`] at the join.
 ///
+/// A record that a `group` keeps can hold a field with the name of a key that is
+/// not that field, as an order with an `id` does under `group {customer.id}`. The
+/// key would hide the field, so the record ends the stream the same way, with an
+/// error of [`Code::NameCollision`] at the key.
+///
 /// A query after `in` runs whole at the first value tested against it, with no
 /// event while it reads, and one that fails ends the stream with its own error.
 /// The values it gives serve every row, and every other run of `plan` too, so a
@@ -1636,9 +1641,13 @@ fn stage<'a>(op: &'a Op, notes: &StepNotes) -> Stage<'a> {
         }),
         Op::Flatten(path) => Box::new(move |rows, _| each(rows, move |row| flatten(row, path))),
         Op::Distinct(keys) => Box::new(move |rows, notes| distinct::distinct(rows, keys, notes)),
-        Op::Group { keys, steps } => {
+        Op::Group {
+            keys,
+            steps,
+            collisions,
+        } => {
             let steps: Rc<[Stage<'a>]> = steps.iter().map(|step| stage(&step.op, notes)).collect();
-            Box::new(move |rows, notes| grouped(rows, keys, Rc::clone(&steps), notes))
+            Box::new(move |rows, notes| grouped(rows, keys, Rc::clone(&steps), collisions, notes))
         },
         Op::Aggregate(fields) => Box::new(move |rows, notes| aggregated(rows, fields, notes)),
         Op::Join {
@@ -2063,10 +2072,13 @@ fn pair(names: (&Arc<str>, &Arc<str>), left: Option<&Row>, right: Option<&Row>, 
 
 /// A stage that reads all of `rows`, then runs `steps` over each group of the
 /// rows that agree on `keys`, in the order each group's first row came.
+///
+/// `collisions` are those of the [`Op::Group`].
 fn grouped<'a>(
     rows: Rows<'a>,
     keys: &'a [Field],
     steps: Rc<[Stage<'a>]>,
+    collisions: &'a [Option<Diagnostic>],
     notes: StepNotes,
 ) -> Rows<'a> {
     buffered(
@@ -2080,22 +2092,42 @@ fn grouped<'a>(
                     merged.add(row);
                 }
                 let behind = merged.behind();
+                let fault = Rc::clone(&notes.fault);
 
                 let rows = steps
                     .iter()
                     .fold(flow(members), |rows, step| step(rows, notes.again()));
-                mapped(rows, move |row| keyed(keys, &behind, row))
+                mapped(rows, move |row| {
+                    refuse_collision(keys, collisions, &row, &fault);
+                    keyed(keys, &behind, row)
+                })
             }))
         },
     )
 }
 
+/// Ends the run at the first of `keys` that would hide another field of `row`, which
+/// a group's steps gave, unless an earlier failure in `fault` ends it.
+///
+/// `collisions` has the error of each key, or `None` for one that hides nothing.
+fn refuse_collision(keys: &[Field], collisions: &[Option<Diagnostic>], row: &Row, fault: &Fault) {
+    let refusal = keys.iter().zip(collisions).find_map(|(key, collision)| {
+        let collision = collision.as_ref()?;
+        row.value.field(&key.name).is_some().then_some(collision)
+    });
+    if let Some(refusal) = refusal {
+        fault.borrow_mut().get_or_insert_with(|| refusal.clone());
+    }
+}
+
 /// The row a group's steps gave, led by the fields of the group's key.
 ///
 /// A key that is missing is left out, and a field of the row named as a key
-/// gives way to the key. The row has no origin, since it stands for a group.
-/// What is `behind` the group takes the place of what one of its steps put
-/// behind the row.
+/// gives way to the key. That is the field the key reads, since
+/// [`refuse_collision`] ends the run before a key hides any other.
+///
+/// The row has no origin, since it stands for a group. What is `behind` the
+/// group takes the place of what one of its steps put behind the row.
 fn keyed(keys: &[Field], behind: &Arc<Behind>, row: Row) -> Row {
     let lead = keys
         .iter()
@@ -4372,6 +4404,118 @@ mod tests {
         );
     }
 
+    /// A key has the last name of the path it reads, which another field of a kept
+    /// record can have too. The fix gives the key every name of the path, and the
+    /// rows then hold both fields. A key that is the record's own field hides
+    /// nothing.
+    #[test]
+    fn a_group_key_named_as_a_kept_field_ends_the_run() {
+        let doc = json_doc(
+            r#"[{"id": 1, "customer": {"tier": "gold", "id": 7}, "total": 5},
+                {"id": 2, "customer": {"tier": "gold", "id": 7}, "total": 9},
+                {"id": 3, "customer": {"tier": "silver", "id": 8}, "total": 4}]"#,
+        );
+        assert_eq!(
+            refused(
+                "group {customer.id} (sort {-total} | take 1)",
+                Arc::clone(&doc)
+            ),
+            Diagnostic::new(
+                Code::NameCollision,
+                Span::new(7, 18),
+                "the key `customer.id` takes the name `id`, which a record of its group holds \
+                 as a field \u{b7} name the key, such as `customer_id = customer.id`",
+            )
+            .with_fix(
+                "name the key",
+                Some(TextEdit {
+                    range: 7..7,
+                    text: "customer_id = ".to_string(),
+                }),
+            ),
+        );
+
+        let kept = |text: &str, name: &str| column(&ran(text, Arc::clone(&doc)).0, name);
+        let named = "group {customer_id = customer.id} (sort {-total} | take 1)";
+        assert_eq!(
+            ["customer_id", "id", "total"].map(|name| kept(named, name)),
+            [["7", "8"], ["2", "3"], ["9", "4"]],
+        );
+        assert_eq!(
+            [
+                kept("group {id} (take 1)", "id"),
+                kept("group {id = id} (take 1)", "id"),
+                kept("group {customer.tier} (take 1)", "tier"),
+            ],
+            [
+                vec!["1", "2", "3"],
+                vec!["1", "2", "3"],
+                vec!["gold", "silver"]
+            ],
+        );
+    }
+
+    /// The reader has to choose the name of a key that has one of its own, that is
+    /// computed, that reads a joined record, or whose names join to none that reads
+    /// bare.
+    #[test]
+    fn a_group_key_with_no_obvious_name_has_no_fix() {
+        for (records, text, key, name) in [
+            (
+                r#"[{"customer": {"id": 7}}]"#,
+                "group {customer = customer.id} (take 1)",
+                "customer = customer.id",
+                "customer",
+            ),
+            (
+                r#"[{"n": 1, "k": 2}]"#,
+                "group {m = n, n = n + 1, k = n} (take 1)",
+                "n = n + 1",
+                "n",
+            ),
+            (
+                r#"[{"a b": 1, "c": {"a b": 2}}]"#,
+                "group {c.`a b`} (take 1)",
+                "c.`a b`",
+                "a b",
+            ),
+            (
+                r#"[{"id": 1, "c": {"id": 2}}]"#,
+                "join r = t (==id)\nderive {id = 3}\ngroup {c.id} (take 1)",
+                "c.id",
+                "id",
+            ),
+        ] {
+            let start = text.find(key).expect("the text has the key");
+            let message = format!(
+                "the key `{key}` takes the name `{name}`, which a record of its group holds as \
+                 a field \u{b7} give the key another name with `name = ...`"
+            );
+            assert_eq!(
+                refused(text, json_doc(records)),
+                Diagnostic::new(
+                    Code::NameCollision,
+                    Span::new(start, start + key.len()),
+                    message
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    /// A joined record holds what a `derive` adds beside its two sides, and a key of
+    /// that name is the record's own field.
+    #[test]
+    fn a_group_key_that_reads_the_joined_records_own_field_runs() {
+        let text = "from s = sales\njoin r = reps (s.rep == r.id)\nderive {name = r.name}\n\
+                    group {name} (take 1)";
+
+        assert_eq!(
+            column(&ran_in(text, &sales_and_reps()).0, "name"),
+            ["Ada", "Rue", "Mo", "Sol", "Lin", "Kai"],
+        );
+    }
+
     /// Operators and functions work over folds as over any value, and an
     /// operator's note counts once. An average is a decimal when every number
     /// it takes is one, and a float otherwise.
@@ -6326,7 +6470,8 @@ mod tests {
     }
 
     /// The error marks the first step where the two met, whatever the rest of
-    /// its condition decides. The batches sent before it stay sent.
+    /// its condition decides, and comes ahead of a group's key that hides a field of
+    /// the same record. The batches sent before it stay sent.
     #[test]
     fn a_decimal_field_against_a_float_ends_the_run() {
         let doc = json_doc(r#"[{"p": 1.5}, {"p": 2.5}]"#);
@@ -6337,6 +6482,7 @@ mod tests {
             "take 2\nfilter p + 1e0 > 2 || p == 1.5\ntake 1",
             "derive {q = p - 1e0}\nfilter p < 2e0",
             "group {p} (derive {q = p / 2e0})",
+            "group {p = 1} (derive {q = p / 2e0})",
             "set many:true {p = p + 1e0}",
             "set many:true {p = p + 1e0, p = 1}",
             "set many:true {q = p + 1e0, q = 1}",
@@ -8144,6 +8290,7 @@ mod tests {
                 unread(vec![step(Op::Group {
                     keys: vec![],
                     steps: vec![take(), step(Op::Unsupported("delete"))],
+                    collisions: vec![],
                 })]),
                 nested(unread(vec![step(Op::Unsupported("delete"))]), vec![take()]),
             ]
@@ -8176,6 +8323,7 @@ mod tests {
                 unread(vec![step(Op::Group {
                     keys: vec![],
                     steps: vec![into()],
+                    collisions: vec![],
                 })]),
                 nested(unread(vec![into()]), vec![take()]),
                 nested(unread(vec![into()]), vec![into()]),

@@ -91,7 +91,8 @@ pub enum Code {
     NumberMix,
     /// `E-spread-compare`: a path that reads a list is compared with one value.
     SpreadCompare,
-    /// `E-name-collision`: two output fields of a step have the same name.
+    /// `E-name-collision`: two output fields of a step have the same name, or a
+    /// group's key has the name of another field of a record the group keeps.
     NameCollision,
     /// `W-descent-scan`: an unbounded `**` runs over a large source or JSON
     /// column.

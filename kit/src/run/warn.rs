@@ -161,7 +161,7 @@ fn unbounded(steps: &[PlanStep], grouped: bool, whole: &mut Whole) -> Option<(Sp
                 let open = bounds.depth.1 == Bounds::UNBOUNDED.depth.1;
                 (open && path_descends(path, whole)).then_some((step.span, true))
             },
-            Op::Group { keys, steps } if !fields_descend(keys, whole) => {
+            Op::Group { keys, steps, .. } if !fields_descend(keys, whole) => {
                 unbounded(steps, true, whole)
             },
             op => op_descends(op, whole).then_some((step.span, false)),

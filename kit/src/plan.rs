@@ -10,7 +10,7 @@ use crate::{
     chip,
     diag::{Code, Diagnostic, Severity},
     doc::json::MAX_DEPTH,
-    edit::TextEdit,
+    edit::{self, TextEdit},
     eval,
     export::FileFormat,
     reference, run, shape,
@@ -276,6 +276,10 @@ pub enum Op {
     Group {
         keys: Vec<Field>,
         steps: Vec<PlanStep>,
+        /// For each key, the error that ends the run when a record the steps
+        /// give holds a field of the key's name, or `None` for a key that reads
+        /// the record's own field of that name.
+        collisions: Vec<Option<Diagnostic>>,
     },
     /// Folds every record into one record of these fields.
     Aggregate(Vec<Field>),
@@ -1518,6 +1522,9 @@ impl Lowerer<'_> {
     /// when a `filter`, a `sort` or a `take` follows, which keep the fields. The
     /// fields of a `select` or a `derive` are not checked, since a query may
     /// repeat a key among them on purpose.
+    ///
+    /// A field that only the data shows is refused at the run, by the key's
+    /// entry of `collisions`.
     fn group(&mut self, by: &[Item], query: &Query) -> Op {
         let keys = self.key_fields(by);
         let steps = self.group_steps(query);
@@ -1540,7 +1547,17 @@ impl Lowerer<'_> {
             _ => named(&[], &[]),
         };
         self.distinct_names(named(by, &keys).chain(folded));
-        Op::Group { keys, steps }
+
+        let collisions = by
+            .iter()
+            .zip(&keys)
+            .map(|(item, key)| key_collision(item, key))
+            .collect();
+        Op::Group {
+            keys,
+            steps,
+            collisions,
+        }
     }
 
     /// The steps of a `group`, which run over each group's records, so its
@@ -2251,6 +2268,50 @@ fn named<'a>(items: &'a [Item], fields: &'a [Field]) -> impl Iterator<Item = (&'
     fields.iter().map(|field| &*field.name).zip(items)
 }
 
+/// The error that ends a run in which a record of a group holds a field of the
+/// name of `key`, the key of the group that `item` lowered to.
+///
+/// It is `None` for a key that reads the record's own field of that name, which
+/// hides nothing.
+///
+/// A key with no name of its own takes the last name of the path it reads, such as
+/// `id` for `customer.id`. The fix gives it all of them, such as `customer_id`,
+/// where the path reads the row itself and its names join to one that Kit reads
+/// bare.
+fn key_collision(item: &Item, key: &Field) -> Option<Diagnostic> {
+    let path = match &key.expr {
+        Expr::Path(path) if matches!(path.root, Root::Row | Root::Sides { .. }) => Some(path),
+        _ => None,
+    };
+    let read = path.and_then(plain_keys).unwrap_or_default();
+    if read == slice::from_ref(&key.name) {
+        return None;
+    }
+
+    let alias = path
+        .filter(|path| item.name.is_none() && path.root == Root::Row)
+        .map(|_| read.join("_"))
+        .filter(|alias| shape::name(&[Arc::from(alias.as_str())]) == *alias);
+    let advice = match &alias {
+        Some(alias) => format!("name the key, such as `{alias} = {item}`"),
+        None => "give the key another name with `name = ...`".to_string(),
+    };
+
+    let message = format!(
+        "the key `{item}` takes the name `{}`, which a record of its group holds as a field \
+         \u{b7} {advice}",
+        key.name
+    );
+    let refusal = Diagnostic::new(Code::NameCollision, item.span, message);
+    Some(match alias {
+        Some(alias) => {
+            let named = edit::insert(item.span.start as usize, format!("{alias} = "));
+            refusal.with_fix("name the key", Some(named))
+        },
+        None => refusal,
+    })
+}
+
 /// The path of each column of a row after `steps`, for rows whose columns
 /// stand at the paths `source`.
 fn fields_after(steps: &[PlanStep], source: Vec<Vec<Arc<str>>>) -> Vec<Vec<Arc<str>>> {
@@ -2267,7 +2328,7 @@ fn fields_after(steps: &[PlanStep], source: Vec<Vec<Arc<str>>>) -> Vec<Vec<Arc<s
                 left, right_name, ..
             } => fields = vec![vec![Arc::clone(left)], vec![Arc::clone(right_name)]],
             Op::Derive(derived) => fields.extend(column_paths(derived)),
-            Op::Group { keys, steps } => {
+            Op::Group { keys, steps, .. } => {
                 let own = fields_after(steps, fields);
                 fields = column_paths(keys);
                 fields.extend(

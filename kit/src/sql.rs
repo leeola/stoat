@@ -330,7 +330,7 @@ impl Select {
                 self.limit = Some((*skip, *count));
                 true
             },
-            Op::Group { keys, steps }
+            Op::Group { keys, steps, .. }
                 if self.foldable() && self.join.is_none() && !self.ties.is_empty() =>
             {
                 let Some((terms, cells)) = self.grouped(keys, steps) else {
