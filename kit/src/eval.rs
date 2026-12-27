@@ -231,8 +231,11 @@ impl Fold {
     ///
     /// A missing value and a null are passed over with no reason. `sum` and
     /// `average` skip any other value that is no number, for a reason such as
-    /// `revenue is a string`. `min` and `max` skip a value of another kind than
-    /// the first they took, where every kind of number is one kind.
+    /// `revenue is a string`.
+    ///
+    /// `min` and `max` skip a value of another kind than the first they took, where
+    /// every kind of number is one kind. They also skip a temporal that does not
+    /// compare with the one they hold, such as a date where they hold a timestamp.
     pub(crate) fn take(&mut self, arg: &Expr, value: Option<Value>) -> Option<String> {
         let value = value.filter(|value| value.kind() != Kind::Null)?;
         match self.func {
@@ -249,9 +252,11 @@ impl Fold {
                     .and_then(number);
             },
             Builtin::Min | Builtin::Max => {
-                let kind = value.kind();
-                let alike = |taken: Kind| taken == kind || (taken.is_number() && kind.is_number());
-                if self.best.as_ref().is_some_and(|best| !alike(best.kind())) {
+                let alike = |best: &Value| match (best.kind(), value.kind()) {
+                    (Kind::Date, Kind::Date) => best.compare(&value).is_some(),
+                    (a, b) => a == b || (a.is_number() && b.is_number()),
+                };
+                if self.best.as_ref().is_some_and(|best| !alike(best)) {
                     return Some(untaken(arg, &value, "order"));
                 }
 

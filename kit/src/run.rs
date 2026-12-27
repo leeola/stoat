@@ -4449,26 +4449,44 @@ mod tests {
     /// The first value that `min` or `max` takes decides the kind of every
     /// other, with each kind of number the same, and a value of another kind is
     /// skipped for a reason. A row that both skip counts once.
+    ///
+    /// A temporal that does not compare with the one they hold is skipped as well.
+    /// A length of zero compares with every other length.
     #[test]
     fn min_and_max_skip_a_value_of_another_kind() {
         let both = "aggregate {lo = min v, hi = max v}";
         let least = "aggregate {lo = min v}";
         let computed = "aggregate {hi = max (v ?? 0)}";
-        let folded = |text: &str, records: &str| {
-            let (rows, summary) = ran(text, json_doc(records));
+        let lengths =
+            "aggregate {hi = max (case [v > 1 => 5days, v > 0 => 0days, true => 3months])}";
+        let folded_in = |text: &str, doc| {
+            let (rows, summary) = ran(text, doc);
             (shown(&rows).concat(), summary.notes)
         };
+        let folded = |text: &str, records: &str| folded_in(text, json_doc(records));
 
         assert_eq!(
             [
                 folded(both, r#"[{"v": 3}, {"v": "x"}, {"v": 1.5}, {"v": null}]"#),
                 folded(least, r#"[{"v": "b"}, {"v": 2}, {"v": "a"}]"#),
                 folded(computed, r#"[{"v": 1.5}, {"v": 2e0}, {"v": "x"}]"#),
+                folded_in(both, csv_doc("v\n2026-12-04T10:00:00\n2026-12-05\n")),
+                folded(lengths, r#"[{"v": 0}, {"v": 1}, {"v": 2}]"#),
             ],
             [
                 (both, "- {lo = 1.5, hi = 3}", "skipped: v is a string"),
                 (least, "- {lo = a}", "skipped: v is an int"),
                 (computed, "- {hi = 2e0}", "skipped: string does not order"),
+                (
+                    both,
+                    "- {lo = 2026-12-04T10:00:00, hi = 2026-12-04T10:00:00}",
+                    "skipped: v is a date",
+                ),
+                (
+                    lengths,
+                    "- {hi = 3months}",
+                    "skipped: fixed duration does not order",
+                ),
             ]
             .map(|(text, row, reason)| (row.to_string(), vec![note(text, text, reason, 1)])),
         );
