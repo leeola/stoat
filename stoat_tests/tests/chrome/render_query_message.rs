@@ -10,10 +10,10 @@ use crate::{
     render_data_text::{
         CHORD, DIAGNOSTIC_ERROR, ERROR_GROUND, FIX_BOX, FIX_LABEL, HeadBar, MANY_INKS, MULTI,
         MUTED, PAID, PUNCT, QUERY_SURFACE, RAW_CORNER, SHIPPED, STRIP_RULE, SURFACE, TESTED_GROUND,
-        UNNAMED, WARNING, WHOLE_END, advance, bars_in, box_bars, edge_to_edge, ends_row,
-        first_page, focused_area, focused_editor, focused_pool, head_bars, history_in_cells,
-        host_query, hosted_in_cells, hosted_in_pixels, hosted_in_pixels_of, in_pixels, inks,
-        pane_px, pane_rows, placed, row_words, unbatched, under_text,
+        UNNAMED, WARNING, WHOLE_END, advance, bars_in, box_bars, chip_row_end, edge_to_edge,
+        ends_row, first_page, focused_area, focused_editor, focused_pool, head_bars,
+        history_in_cells, host_query, hosted_in_cells, hosted_in_pixels, hosted_in_pixels_of,
+        in_pixels, inks, pane_px, pane_rows, placed, row_words, unbatched, under_text,
     },
     render_scan,
     render_table::themed,
@@ -668,28 +668,65 @@ fn a_preview_that_enter_answers_keeps_its_key() {
 fn an_unreadable_file_repaints_the_chip_row() {
     let mut h = after(ORDERS_JSON, &[PAID_COPY]);
     rewrite(&h, "\n]", "\n");
-    h.settle();
-
-    // The run waits for the parse of the text, so the pool holds again once that ends.
-    h.hold_blocking();
-    h.advance_clock(TABLE_RUN_DEBOUNCE);
-    h.run_held_blocking();
-    h.hold_blocking();
-    h.type_keys("i");
-    h.type_text("x");
-    h.type_keys("Escape");
-    h.snapshot();
-    h.snapshot();
+    outgrow_run(&mut h);
     let running = keys(&h);
-
-    h.run_held_blocking();
-    h.settle();
-    h.snapshot();
+    end_run(&mut h);
 
     assert_eq!(
         [running, keys(&h)],
         ["Enter write \u{b7} Esc discard", "Esc discard"],
         "the row should lose `Enter` as the run ends",
+    );
+}
+
+/// A run over a file that does not read keeps nothing of it, so the chip row ends in the reason
+/// in place of the count of an earlier run. The words hold while the next run is out, and move
+/// with the fault as it ends, also once the query's text moved past that run. The count comes
+/// back with a text that reads.
+#[test]
+fn an_unreadable_file_says_so_at_the_end_of_the_chip_row() {
+    let end = |h: &TestHarness| {
+        let ws = h.stoat.active_workspace();
+        let id = table::query_table_id(ws).expect("a hosted query");
+        (ws.tables[id].result.running, chip_row_end(h))
+    };
+    let mut h = unreadable(after(ORDERS_JSON, &[PAID]));
+    let mut ends = vec![end(&h)];
+    for (was, now) in [("[", "\n["), ("}\n", "}\n]")] {
+        rewrite(&h, was, now);
+        outgrow_run(&mut h);
+        ends.push(end(&h));
+        end_run(&mut h);
+        ends.push(end(&h));
+    }
+
+    let missing = |line: u32, from: u32| {
+        format!("\u{25cf} line {line}, column 1: missing ] for the array on line {from}")
+    };
+    assert_eq!(
+        ends,
+        [
+            (false, missing(9, 1)),
+            (true, missing(9, 1)),
+            (false, missing(10, 2)),
+            (true, missing(10, 2)),
+            (false, "2 of 3 records \u{2502} view only".to_string()),
+        ],
+        "each frame should read whether a run is out, and the end of the chip row",
+    );
+}
+
+/// In pixels the reason draws in the color of a refusal, as the last words of the chip row. A
+/// blank query that has the keys asks nothing of the file, so its chip row keeps the count.
+#[test]
+fn the_reason_of_an_unreadable_file_draws_as_a_refusal() {
+    let filtered = row_words(&unreadable(hosted_in_pixels(PAID)), 31).pop();
+    let blank = chip_row_end(&unreadable(after(ORDERS_JSON, &[""])));
+    let reason = "\u{25cf} line 9, column 1: missing ] for the array on line 1";
+
+    assert_eq!(
+        (filtered.map(|(_, text, color)| (text, color)), &*blank),
+        (Some((reason.to_string(), DIAGNOSTIC_ERROR)), WHOLE_END),
     );
 }
 
@@ -1851,6 +1888,32 @@ fn unreadable(mut h: TestHarness) -> TestHarness {
     h.settle();
     h.snapshot();
     h
+}
+
+/// Starts the run of the query with the keys over an edited file, types a blank after the query
+/// while the run is out, and paints frames until one repeats. The run stays out until
+/// [`end_run`].
+fn outgrow_run(h: &mut TestHarness) {
+    h.settle();
+
+    // The run waits for the parse of the text, so the pool holds again once that ends.
+    h.hold_blocking();
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.run_held_blocking();
+    h.hold_blocking();
+
+    h.type_keys("A");
+    h.type_text(" ");
+    h.type_keys("Escape");
+    h.snapshot();
+    h.snapshot();
+}
+
+/// Ends the run that [`outgrow_run`] holds out, and paints a frame.
+fn end_run(h: &mut TestHarness) {
+    h.run_held_blocking();
+    h.settle();
+    h.snapshot();
 }
 
 /// The file `orders.json` that holds `text`, once each of `queries` ran over it in turn, as

@@ -237,10 +237,10 @@ struct Piece {
 /// off the box and the chip row. Every other terminal draws the query on a
 /// row per line and its chips on the row after them, with no px.
 ///
-/// The chip row's right side counts what the table's last run kept, or says how
-/// far a run that is out has read, by [`end_pieces`], and the chips stop short of
-/// it. Under a theme that sets no `ui.table.scan` the words say it alone, with no
-/// scan bar.
+/// The chip row's right side counts what the table's last run kept, or says why the
+/// file does not read or how far a run that is out has read, by [`end_pieces`], and the
+/// chips stop short of it. Under a theme that sets no `ui.table.scan` a run that is out
+/// says it in words alone, with no scan bar.
 ///
 /// A note under the query's lines reads why its last run was refused, by
 /// [`refusal_line`], or else what a `set` through an `at` or a `flatten` writes,
@@ -295,7 +295,11 @@ pub(crate) fn paint(
         ghosts.pop();
     }
     let lines = ghosts.last().map_or(own, |ghost| ghost.number);
-    let mut pieces = end_pieces(table, writable(table, ctx.buffers));
+    let mut pieces = end_pieces(
+        table,
+        writable(table, ctx.buffers),
+        table.query_blank(ctx.buffers),
+    );
     if frame.theme.try_get(scope::UI_TABLE_SCAN).is_none() {
         pieces.retain(|piece| piece.bar.is_none());
     }
@@ -506,14 +510,14 @@ fn ghost_lines(table: &TableState, buffers: &BufferRegistry) -> Vec<GhostLine> {
 ///
 /// The head reads the table's focus, name, chips, pending write, corner label,
 /// diagnostics, refusal with its fix, the block under its chip row, the target that
-/// its `into` cannot write, whether its last run ended in an error, and the facts of
-/// its last run, with whether that run's records share lines and whether the file is
-/// [`writable`]. It reads the [`TableState::scan`] of a run that is out, which moves
-/// alone while the run keeps no record. It reads the query editor's text, highlights,
-/// scroll, and selections, and whether the terminal draws the query's cursor. The
-/// pane's [`message::Foot`] reads the lines that count the skipped records. None of
-/// those moves the pane's own editor, so a caret move in the query or a run that lands
-/// would otherwise replay a stale head.
+/// its `into` cannot write, why its file does not read, and the facts of its last run,
+/// with whether that run's records share lines and whether the file is [`writable`]. It
+/// reads the [`TableState::scan`] of a run that is out, which moves alone while the run
+/// keeps no record. It reads the query editor's text, highlights, scroll, and
+/// selections, and whether the terminal draws the query's cursor. The pane's
+/// [`message::Foot`] reads the lines that count the skipped records. None of those moves
+/// the pane's own editor, so a caret move in the query or a run that lands would
+/// otherwise replay a stale head.
 ///
 /// The corner label of a drilled table stands for the drill's keyword too, which
 /// words the way back to the result.
@@ -547,8 +551,8 @@ pub(crate) fn head_key(
             (refusal.code, refusal.message.as_str(), chip)
         })
         .hash(&mut hasher);
-    // An error of the file is no refusal, so it keys on its own too.
-    table.result.diagnostics.is_empty().hash(&mut hasher);
+    // An error of the file is no refusal, so its words key on their own too.
+    table.unread_source().hash(&mut hasher);
     table.head_message().hash(&mut hasher);
     table.foot_lines().hash(&mut hasher);
     table.unwritable_output().hash(&mut hasher);
@@ -594,6 +598,10 @@ pub(crate) fn writable(table: &TableState, buffers: &BufferRegistry) -> bool {
 /// A run that is out and reports its [`TableState::scan`] closes the row by
 /// [`scan_pieces`] in place of all of these, since they count what the run before
 /// it kept. So does one that the reader stopped, until the next run starts.
+///
+/// A file that does not read closes the row with [`unread_piece`] in place of the
+/// count, which is one of the file as an earlier run read it. The preview of a `set` or
+/// of an `into` keeps its own pieces, and a `blank` query asks nothing of the file.
 ///
 /// A run whose rows are records of the file counts them in `ui.text`, out of
 /// the file's records in `ui.text.muted`, then a rule in `ui.data.strip.gap`
@@ -647,11 +655,19 @@ pub(crate) fn writable(table: &TableState, buffers: &BufferRegistry) -> bool {
 /// whose [`table::QueryFacts::applies`] is false, or one over a file that is not
 /// `writable`. An `into` whose target needs a mode keeps the key, which says there
 /// what the target needs.
-fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
+fn end_pieces(table: &TableState, writable: bool, blank: bool) -> Vec<Piece> {
     if let Some(scan) = table.scan() {
         return scan_pieces(scan, table.scan_noun());
     }
-    let Some(facts) = table.query_facts() else {
+    let facts = table.query_facts();
+    let previews = facts.is_some_and(|facts| facts.into.is_some() || facts.edits.is_some());
+    if !blank
+        && !previews
+        && let Some(reason) = table.unread_source()
+    {
+        return vec![unread_piece(&table.name, reason)];
+    }
+    let Some(facts) = facts else {
         return Vec::new();
     };
     let runs = |runs: &[(&'static str, &'static str)]| Piece {
@@ -808,6 +824,25 @@ fn scan_pieces(scan: &Scan, noun: &str) -> Vec<Piece> {
         key,
         act,
     ]
+}
+
+/// The piece that says for what `reason` the file called `name` does not read, in
+/// `ui.diagnostic.error`.
+///
+/// It reads U+25CF and the reason, such as `line 3, column 7: missing value`. The name
+/// that opens the reason leaves off, since the text under the chip row is that file's.
+fn unread_piece(name: &str, reason: &str) -> Piece {
+    let words = reason
+        .strip_prefix(name)
+        .and_then(|rest| rest.strip_prefix(": "))
+        .unwrap_or(reason);
+    Piece {
+        runs: vec![(
+            format!("\u{25cf} {words}").into(),
+            scope::UI_DIAGNOSTIC_ERROR,
+        )],
+        ..Piece::default()
+    }
 }
 
 /// The words that follow the count of the `shown` rows of a run with `facts`,

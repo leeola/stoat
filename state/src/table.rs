@@ -2863,16 +2863,21 @@ impl TableState {
         run_marks(&self.result.diagnostics).next()
     }
 
-    /// Why the table's source does not read, while the rows of an earlier run stay.
+    /// Why the table's source did not read in its last run, or `None` for a run that
+    /// read it and for one whose [`Self::refusal`] marks the query.
     ///
     /// The grid shows the reason only in place of rows. Beside kept rows [`status`]
-    /// reads it, since nothing else tells that they are not those of the source as it
-    /// stands.
+    /// reads it, since nothing else tells that the rows are not those of the source as
+    /// it stands. A query hosted over a file's text reads it in its head for the same
+    /// reason.
     ///
-    /// The reason that an engine gives can take several lines. The first says what is
-    /// wrong, and a status row has room for no more.
-    fn unread_source(&self) -> Option<&str> {
-        if self.result.rows.is_empty() || self.refusal().is_some() {
+    /// The reason that an engine gives can take several lines. The answer is the first,
+    /// which says what is wrong, since each of those places is one row tall.
+    ///
+    /// It stands until the next run warns, reports its scan, sends rows, or ends, as a
+    /// [`Self::refusal`] does.
+    pub fn unread_source(&self) -> Option<&str> {
+        if self.refusal().is_some() {
             return None;
         }
         self.result.diagnostics.first()?.message.lines().next()
@@ -6125,7 +6130,8 @@ fn publish(table: &mut TableState, query: &TextBufferSnapshot, diagnostics: &[Di
 /// An `E-source` diagnostic with a place in the query concerns a source that the
 /// query reads, so it marks that source. One with an empty span concerns the
 /// table's own document or a read that failed, so it stays out of the marks. The
-/// grid shows it in place of rows, and [`status`] reads it beside kept ones.
+/// grid shows it in place of rows, [`status`] reads it beside kept ones, and a query
+/// hosted over a file's text reads it in its head.
 fn run_marks(diagnostics: &[Diagnostic]) -> impl Iterator<Item = &Diagnostic> {
     diagnostics
         .iter()
@@ -6610,7 +6616,9 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
     for (name, target) in &table.resolved {
         facts.push_str(&format!(" \u{b7} {name} \u{2192} {target}"));
     }
-    if let Some(unread) = table.unread_source() {
+    if !table.result.rows.is_empty()
+        && let Some(unread) = table.unread_source()
+    {
         facts = unread.to_string();
     }
 
