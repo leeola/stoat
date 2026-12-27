@@ -20,16 +20,20 @@ use crate::{
 };
 use std::{fmt::Display, mem, sync::Arc};
 
-/// The most digits a DECIMAL column or literal holds for a comparison of it
-/// to keep Kit's meaning.
+/// The most digits a DECIMAL column holds for a comparison of it with a float
+/// literal to keep Kit's meaning.
 ///
 /// Kit compares a decimal with a float by the decimal's nearest double. Two
 /// decimals of this many digits or fewer convert to distinct doubles in their
-/// order, so the doubles compare as the engine compares the decimals.
-// FIXME: A wider DECIMAL runs in the native engine against an int or a decimal
-// too, and as a sort or group key, though both engines compare those exactly
-// while a DECIMAL of 38 digits holds both sides.
-const EXACT_DECIMAL_DIGITS: usize = 15;
+/// order, so the doubles compare as the engine compares the decimals. An int
+/// or a decimal literal has no such limit, since Kit compares it exactly.
+const EXACT_DECIMAL_DIGITS: u8 = 15;
+
+/// The most digits a DECIMAL holds for the host to read each of its values as
+/// a decimal.
+///
+/// The host reads a value of a wider one as a decimal or a float by its size.
+const HELD_DECIMAL_DIGITS: u8 = 28;
 
 /// The most digits a DECIMAL column holds for DuckDB's sum of it to be Kit's.
 ///
@@ -40,7 +44,10 @@ const EXACT_DECIMAL_DIGITS: usize = 15;
 const SUMMED_DECIMAL_DIGITS: u8 = 18;
 
 /// The most digits a DECIMAL holds in DuckDB.
-const WIDEST_DECIMAL_DIGITS: usize = 38;
+const WIDEST_DECIMAL_DIGITS: u8 = 38;
+
+/// The digits of a BIGINT as DuckDB counts them beside a DECIMAL.
+const BIGINT_DIGITS: u8 = 19;
 
 /// The fields of a result row in order, each by name with how the statement
 /// computes it.
@@ -591,10 +598,15 @@ impl Select {
     /// string leaves it NULL as [`Leaf::unless_text`] says. A missing or null
     /// value is in no list of literals.
     ///
-    /// Over an integer column, a list that holds a float with a fraction beside
-    /// any other number is refused. DuckDB compares the column with every value
-    /// of an `IN` in one common type, and the DOUBLE of that float would have
-    /// each integer compared by its nearest double.
+    /// DuckDB compares the column with every value of an `IN` in one common
+    /// type, so a list can be refused though the path's type takes each of its
+    /// literals. For a DECIMAL column that type is a DECIMAL, which has to hold
+    /// every literal beside the column.
+    ///
+    /// Over an integer column, a list that holds a decimal with a fraction is
+    /// refused. So is one that holds a float with a fraction beside any other
+    /// number, since the DOUBLE of that float would have each integer compared
+    /// by its nearest double.
     fn membership(&self, left: &Expr, right: &Expr) -> Option<String> {
         let (Expr::Path(path), Expr::List(elements)) = (left, right) else {
             return None;
@@ -607,20 +619,36 @@ impl Select {
             .iter()
             .map(literal)
             .collect::<Option<Vec<Value>>>()?;
-
-        let has_fraction =
-            |value: &Value| matches!(value, Value::Float(float) if float.fract() != 0.0);
-        if matches!(leaf.ty, SqlType::Int { .. })
-            && values.iter().any(has_fraction)
-            && !values.iter().all(has_fraction)
-        {
-            return None;
-        }
-
         let literals = values
             .iter()
             .map(|value| operand(&leaf.ty, value, false))
             .collect::<Option<Vec<String>>>()?;
+
+        let takes_list = match leaf.ty {
+            SqlType::Int { .. } => {
+                let whole = |value: &Value| match value {
+                    Value::Decimal(decimal) => decimal.is_integer(),
+                    Value::Float(float) => float.fract() == 0.0,
+                    _ => true,
+                };
+                values.iter().all(whole)
+                    || values
+                        .iter()
+                        .all(|value| matches!(value, Value::Float(_)) && !whole(value))
+            },
+            SqlType::Decimal { width, scale } => {
+                let common = literals
+                    .iter()
+                    .map(|text| decimal_of(text))
+                    .fold((width, scale), common_decimal);
+                common.0 <= WIDEST_DECIMAL_DIGITS
+            },
+            _ => true,
+        };
+        if !takes_list {
+            return None;
+        }
+
         Some(leaf.unless_text(format!(
             "COALESCE({} IN ({}), FALSE)",
             leaf.compared(),
@@ -664,7 +692,7 @@ impl Select {
             // orders the same and keeps the column's stored values.
             SqlType::Float => format!("{} + 0", leaf.sql),
             SqlType::Bool | SqlType::Int { .. } | SqlType::Text => leaf.compared(),
-            SqlType::Decimal { width, .. } if exact_width(width) => leaf.compared(),
+            SqlType::Decimal { width, .. } if held(width) => leaf.compared(),
             _ => return None,
         };
 
@@ -771,7 +799,7 @@ impl Select {
             | SqlType::Time
             | SqlType::Timestamp
             | SqlType::TimestampTz => Some(leaf),
-            SqlType::Decimal { width, .. } if exact_width(width) => Some(leaf),
+            SqlType::Decimal { width, .. } if held(width) => Some(leaf),
             SqlType::Text => Some(Leaf {
                 sql: leaf.compared(),
                 collated: true,
@@ -861,9 +889,7 @@ impl Select {
                 SqlType::Float,
             ),
             (Builtin::Min | Builtin::Max, SqlType::Int { .. } | SqlType::Text) => extreme(),
-            (Builtin::Min | Builtin::Max, SqlType::Decimal { width, .. })
-                if exact_width(*width) =>
-            {
+            (Builtin::Min | Builtin::Max, SqlType::Decimal { width, .. }) if held(*width) => {
                 extreme()
             },
             _ => return None,
@@ -1258,7 +1284,9 @@ fn operand(ty: &SqlType, value: &Value, ordered: bool) -> Option<String> {
         },
         (SqlType::Int { .. }, _) => int_operand(value),
         (SqlType::Float, _) => float_operand(value),
-        (SqlType::Decimal { width, .. }, _) if exact_width(*width) => decimal_operand(value),
+        (&SqlType::Decimal { width, scale }, _) if held(width) => {
+            decimal_operand((width, scale), value)
+        },
         // DuckDB takes a statement as C text, which holds no NUL byte.
         (SqlType::Text, Value::Str(text)) if !text.contains('\0') => Some(quote_text(text)),
         (_, Value::Temporal(temporal)) if !ordered => temporal_operand(ty, temporal),
@@ -1270,17 +1298,21 @@ fn operand(ty: &SqlType, value: &Value, ordered: bool) -> Option<String> {
 ///
 /// An integral number is its integer digits, since Kit compares it as an
 /// integer. A float with a fraction is that double, and both engines compare
-/// it with each integer's nearest double. A decimal with a fraction is
-/// refused.
+/// it with each integer's nearest double.
+///
+/// A decimal with a fraction is its text, which both engines compare with each
+/// integer exactly. It is refused when no DECIMAL has room for it beside a
+/// BIGINT, the widest type of such a column, as [`fits`] says.
 fn int_operand(value: &Value) -> Option<String> {
-    // FIXME: A filter of an integer column by a decimal with a fraction runs in
-    // the native engine, though both engines compare the two exactly while a
-    // DECIMAL of 38 digits holds both.
     match value {
         Value::Int(int) => Some(int.to_string()),
         Value::Decimal(decimal) if decimal.is_integer() => {
             let int = i64::try_from(decimal.mantissa() / 10i128.pow(decimal.scale())).ok()?;
             Some(int.to_string())
+        },
+        Value::Decimal(decimal) => {
+            let text = decimal.to_string();
+            fits((BIGINT_DIGITS, 0), decimal_of(&text)).then_some(text)
         },
         Value::Float(float) if float.is_finite() && float.fract() == 0.0 => {
             (float.abs() < 2f64.powi(63)).then(|| (*float as i64).to_string())
@@ -1300,24 +1332,28 @@ fn float_operand(value: &Value) -> Option<String> {
     }
 }
 
-/// A number as a DECIMAL column of [`EXACT_DECIMAL_DIGITS`] digits or fewer
-/// compares with it, as the decimal its text reads as.
+/// A number as a DECIMAL column compares with it, as the decimal its text reads
+/// as. `column` is the width and the scale of the column.
 ///
-/// Kit compares the column's values exactly with an int or a decimal, and by
-/// their nearest doubles with a float. Those doubles order as the decimals do,
-/// and a float's shortest text is the one short decimal nearest it whenever one
-/// is, so the engine's exact decimal comparison gives the same answer.
+/// Kit compares the column's values exactly with an int or a decimal, as the
+/// engine does, so such a number is refused only when no DECIMAL has room for
+/// it beside the column, as [`fits`] says.
 ///
-/// The engine compares two DECIMALs in a common type with the integer digits
-/// and the places of both, cut to [`WIDEST_DECIMAL_DIGITS`], and a value too
-/// wide for that type fails the statement. A float whose digits and the
-/// column's together pass that width is refused.
-fn decimal_operand(value: &Value) -> Option<String> {
+/// Kit compares them with a float by their nearest doubles. Over a column of
+/// [`EXACT_DECIMAL_DIGITS`] digits or fewer those doubles order as the decimals
+/// do, and a float's shortest text is the one short decimal nearest it whenever
+/// one is, so the engine's exact comparison gives the same answer. Two decimals
+/// of more digits can share a double, and the engine tells them apart, so a
+/// wider column takes no float. A float is refused too when its digits and that
+/// limit together pass [`WIDEST_DECIMAL_DIGITS`], past which a DECIMAL may have
+/// no room for it beside the column.
+fn decimal_operand(column: (u8, u8), value: &Value) -> Option<String> {
     match value {
         Value::Int(_) | Value::Decimal(_) => {
             let text = value.to_string();
-            (digits(&text) <= EXACT_DECIMAL_DIGITS).then_some(text)
+            fits(column, decimal_of(&text)).then_some(text)
         },
+        Value::Float(_) if column.0 > EXACT_DECIMAL_DIGITS => None,
         Value::Float(float) if *float == 0.0 || (1e-9..=1e15).contains(&float.abs()) => {
             let text = float.to_string();
             (digits(&text) + EXACT_DECIMAL_DIGITS <= WIDEST_DECIMAL_DIGITS).then_some(text)
@@ -1402,22 +1438,59 @@ fn alike(a: &SqlType, b: &SqlType) -> bool {
         (SqlType::Int { .. }, SqlType::Int { .. })
         | (SqlType::Text, SqlType::Text)
         | (SqlType::Bool, SqlType::Bool) => true,
-        (SqlType::Decimal { width: a, .. }, SqlType::Decimal { width: b, .. }) => {
-            exact_width(*a) && exact_width(*b)
-        },
+        (
+            &SqlType::Decimal {
+                width: a,
+                scale: a_scale,
+            },
+            &SqlType::Decimal {
+                width: b,
+                scale: b_scale,
+            },
+        ) => held(a) && held(b) && fits((a, a_scale), (b, b_scale)),
         _ => false,
     }
 }
 
-/// Whether a DECIMAL of `width` digits compares with any number as Kit
-/// compares it.
-fn exact_width(width: u8) -> bool {
-    usize::from(width) <= EXACT_DECIMAL_DIGITS
+/// Whether the host reads every value of a DECIMAL of `width` digits as a
+/// decimal, which both engines compare exactly with an int or a decimal, and
+/// sort, group and fold alike.
+fn held(width: u8) -> bool {
+    width <= HELD_DECIMAL_DIGITS
+}
+
+/// Whether the engine compares two DECIMALs, each its width and its scale, in
+/// one that holds every value of both.
+///
+/// The engine cuts the [`common_decimal`] of the two to
+/// [`WIDEST_DECIMAL_DIGITS`] by its integer digits, and a value that needs more
+/// of them fails the statement.
+fn fits(a: (u8, u8), b: (u8, u8)) -> bool {
+    common_decimal(a, b).0 <= WIDEST_DECIMAL_DIGITS
+}
+
+/// The width and the scale of the narrowest DECIMAL that holds every value of
+/// two DECIMALs, each its width and its scale.
+///
+/// It has the integer digits of the one with more of them, and the scale of the
+/// one with more places.
+fn common_decimal(a: (u8, u8), b: (u8, u8)) -> (u8, u8) {
+    let whole = (a.0 - a.1).max(b.0 - b.1);
+    let scale = a.1.max(b.1);
+    (whole + scale, scale)
+}
+
+/// The width and the scale of the DECIMAL that the engine reads a number's
+/// `text` as, which count every digit it spells, the zero before a point
+/// included.
+fn decimal_of(text: &str) -> (u8, u8) {
+    let places = text.split_once('.').map_or("", |(_, places)| places);
+    (digits(text), digits(places))
 }
 
 /// The count of digits in a number's text.
-fn digits(text: &str) -> usize {
-    text.bytes().filter(u8::is_ascii_digit).count()
+fn digits(text: &str) -> u8 {
+    text.bytes().filter(u8::is_ascii_digit).count() as u8
 }
 
 /// Whether a year lies from 1 to 9999, the years a literal spells as DuckDB
@@ -1735,6 +1808,11 @@ mod tests {
             ("qty == 3.00", "t0.\"qty\" IS NOT DISTINCT FROM 3"),
             ("qty != 3.0f", "t0.\"qty\" IS DISTINCT FROM 3"),
             ("qty < 2.5f", "t0.\"qty\" < CAST('2.5' AS DOUBLE)"),
+            ("qty > 2.5", "t0.\"qty\" > 2.5"),
+            (
+                "qty > 0.0000000000000000001",
+                "t0.\"qty\" > 0.0000000000000000001",
+            ),
             ("qty in [3, -9]", "COALESCE(t0.\"qty\" IN (3, -9), FALSE)"),
             (
                 "qty in [2.5f, 3.5f]",
@@ -1766,8 +1844,20 @@ mod tests {
                 "t0.\"price\" IS NOT DISTINCT FROM 999999999999999",
             ),
             (
+                "price == 1000000000000000",
+                "t0.\"price\" IS NOT DISTINCT FROM 1000000000000000",
+            ),
+            (
                 "price == 1234567890.12345",
                 "t0.\"price\" IS NOT DISTINCT FROM 1234567890.12345",
+            ),
+            (
+                "price == 1.000000000000001",
+                "t0.\"price\" IS NOT DISTINCT FROM 1.000000000000001",
+            ),
+            (
+                "price in [1.5, 0.0000000000000000001]",
+                "COALESCE(t0.\"price\" IN (1.5, 0.0000000000000000001), FALSE)",
             ),
             (
                 "price == 0.000000001f",
@@ -1787,11 +1877,17 @@ mod tests {
                 "t0.\"price\" > 0.0000001234567890123456",
             ),
             ("cents == 1", "t0.\"cents\" IS NOT DISTINCT FROM 1"),
+            ("cents > 0.5f", "t0.\"cents\" > 0.5"),
+            ("big > 1", "t0.\"big\" > 1"),
             ("price == 0.0f", "t0.\"price\" IS NOT DISTINCT FROM 0"),
             ("price > -1.25", "t0.\"price\" > -1.25"),
             (
                 "price != cents",
                 "t0.\"price\" IS DISTINCT FROM t0.\"cents\"",
+            ),
+            (
+                "price == big",
+                "t0.\"price\" IS NOT DISTINCT FROM t0.\"big\"",
             ),
             (
                 "flag == flag",
@@ -1897,21 +1993,23 @@ mod tests {
             "qty in [9007199254740993, 2.5f]",
             "qty in [3, 2.5f]",
             "qty in [2.5f, 3.0f, 3.00]",
+            "qty in [3, 2.5]",
             "qty in []",
             "qty in 1..3",
             "qty in (from reps | select id)",
-            "qty > 2.5",
+            "qty > 0.00000000000000000001",
             "qty == 9223372036854775808.0f",
             "d > 1.5",
             "d == 9007199254740993",
             "d == d",
             "qty == price",
-            "price == 1000000000000000",
             "price == 0.0000000001f",
             "price > 0.00000012345678901234568f",
             "price < 10000000000000000.0f",
-            "price == 1.000000000000001",
-            "big > 1",
+            "price in [10000000000000000000.5, 0.0000000000000000001]",
+            "big > 0.0000000000000000000000000001",
+            "big == 0.5f",
+            "big > 0.5f",
             "name == 10seconds",
             "name != @2026-01-02",
             "at == @10:30:15.0000005",
@@ -1924,7 +2022,6 @@ mod tests {
             "tz == @0000-06-01T10:00Z",
             "tz == @2026-10-31T10:30:00.0000005Z",
             "tz == @2026-10-31T10:30",
-            "price == big",
             "qty == 9223372036854775808.0",
             "d > 1e400",
             "qty < 1e400",
@@ -1970,6 +2067,29 @@ mod tests {
         );
     }
 
+    /// The engine compares two DECIMALs in one of at most 38 digits, which has
+    /// to hold the integer digits of both beside the places of both.
+    #[test]
+    fn two_decimal_columns_compare_while_one_decimal_holds_both() {
+        let filter_beside = |scale| {
+            let decimals = SqlTable {
+                columns: columns_of(&[
+                    (
+                        "whole",
+                        SqlType::Decimal {
+                            width: 28,
+                            scale: 0,
+                        },
+                    ),
+                    ("places", SqlType::Decimal { width: 28, scale }),
+                ]),
+                ..table()
+            };
+            compiled_over(&decimals, "filter whole == places").0
+        };
+        assert_eq!([10, 11].map(filter_beside), [1, 0]);
+    }
+
     /// Each key puts its NULL last in both directions, a text orders by its
     /// bytes, and the row numbers order the rows whose keys tie.
     #[test]
@@ -1989,6 +2109,7 @@ mod tests {
                 "t0.\"price\" DESC NULLS LAST, t0.\"cents\" ASC NULLS LAST, t0.\"units\" ASC \
                  NULLS LAST",
             ),
+            ("sort {-big}", "t0.\"big\" DESC NULLS LAST"),
             (
                 "sort {s.tier, -s.pts}",
                 "struct_extract(t0.\"s\", 'tier') COLLATE \"C\" ASC NULLS LAST, \
@@ -2069,7 +2190,6 @@ mod tests {
             "sort {at}",
             "sort {ts}",
             "sort {tz}",
-            "sort {big}",
             "sort {blob}",
             "sort {s}",
             "sort {qty + 1}",
@@ -2451,6 +2571,7 @@ mod tests {
                 "group {price} (aggregate {}) | take 1",
                 "group {name} (aggregate {m = average units, low = min name}) | sort {m, -low}",
                 "group {day, at, ts, tz} (aggregate {n = count this})",
+                "group {big} (aggregate {n = count this})",
             ]
             .map(compiled),
             [
@@ -2500,6 +2621,13 @@ mod tests {
                          t0.\"tz\" ORDER BY min(t0.rowid)"
                     )
                 ),
+                (
+                    1,
+                    format!(
+                        "SELECT t0.\"big\" AS c0, count(*) AS c1 {FROM_T} GROUP BY t0.\"big\" \
+                         ORDER BY min(t0.rowid)"
+                    )
+                ),
             ],
         );
     }
@@ -2509,7 +2637,6 @@ mod tests {
         let read = compiled("").1;
         for query in [
             "group {d} (aggregate {n = count this})",
-            "group {big} (aggregate {n = count this})",
             "group {s} (aggregate {n = count this})",
             "group {t = s.tier} (aggregate {n = count this})",
             "group {k = units + 1} (aggregate {n = count this})",
@@ -2643,6 +2770,7 @@ mod tests {
             ("max units", Some("max(t0.\"units\")")),
             ("max name", Some("max(t0.\"name\" COLLATE \"C\")")),
             ("min cents", Some("min(t0.\"cents\")")),
+            ("max big", Some("max(t0.\"big\")")),
             ("count day", None),
             ("count blob", None),
             ("count nope", None),
@@ -2657,7 +2785,6 @@ mod tests {
             ("average price", None),
             ("average d", None),
             ("min d", None),
-            ("max big", None),
             ("max day", None),
             ("min flag", None),
             ("min s", None),

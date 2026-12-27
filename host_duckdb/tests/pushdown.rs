@@ -80,9 +80,9 @@ const LOSSES: &str = "CREATE TABLE losses (id INTEGER, qty BIGINT, units INTEGER
 /// A table of numbers and times that a CSV cannot type.
 ///
 /// It holds a DOUBLE with NaN, both infinities, and both zeros, a FLOAT, a
-/// DECIMAL too wide to compare in DuckDB, a HUGEINT past `i64`, and a
-/// TIMESTAMP with an infinity. The negative zero is a quoted text, since
-/// DuckDB reads `-0.0` as a DECIMAL zero, which has no sign.
+/// DECIMAL of 20 digits, a HUGEINT past `i64`, and a TIMESTAMP with an
+/// infinity. The negative zero is a quoted text, since DuckDB reads `-0.0` as
+/// a DECIMAL zero, which has no sign.
 const NUMBERS: &str = "CREATE TABLE numbers (id INTEGER, d DOUBLE, f FLOAT, \
     big DECIMAL(20,2), h HUGEINT, t TIMESTAMP); INSERT INTO numbers VALUES \
     (1, 1.5, 1.5, 1.50, 1, '2026-01-02 10:00:00'), \
@@ -572,6 +572,7 @@ fn each_pushed_filter_agrees_with_the_native_engine() {
         "filter qty == null",
         "filter qty != null",
         "filter qty in [3, 9]",
+        "filter qty > 2.5",
         "filter qty > 2.5f",
         "filter qty == 3.0f",
         "filter 3 < qty",
@@ -583,6 +584,7 @@ fn each_pushed_filter_agrees_with_the_native_engine() {
         "filter revenue >= 2",
         "filter revenue < -0.5",
         "filter revenue < -0.5f",
+        "filter revenue in [1.5, 0.0000000000000000001]",
         "filter revenue != null",
         "filter region == \"west\"",
         "filter region != \"west\"",
@@ -629,9 +631,10 @@ fn a_filter_outside_the_exact_set_stays_native() {
         "filter qty + 1 > 3",
         "filter text.lower region == \"west\"",
         "filter exists region",
-        "filter qty > 2.5",
         "filter qty in [3, null]",
         "filter qty in [3, 2.5f]",
+        "filter qty in [3, 2.5]",
+        "filter revenue in [10000000000000000000.5, 0.0000000000000000001]",
         "filter region ~= \"^w\"",
         "filter qty < null",
         "filter qty",
@@ -700,9 +703,9 @@ fn negative_numbers_agree() {
 }
 
 /// A DOUBLE's NaN, infinities, and zeros compare in DuckDB as Kit compares
-/// them, while a FLOAT, a wide DECIMAL, a HUGEINT, and an order of
-/// timestamps stay native. An order of a DOUBLE against a decimal stays native
-/// too.
+/// them, and so does a DECIMAL of 20 digits with an int or a decimal, while a
+/// FLOAT, a HUGEINT, an order of timestamps, and a float beside that DECIMAL
+/// stay native. An order of a DOUBLE against a decimal stays native too.
 #[test]
 fn float_and_wide_number_filters_agree() {
     let pushed = |query: &str| {
@@ -718,13 +721,17 @@ fn float_and_wide_number_filters_agree() {
         "filter d == 2",
         "filter d == 0",
         "filter d == null",
+        "filter big > 1",
+        "filter big == 12345678901234567.25",
+        "filter big > 12345678901234567.24",
         "filter t == @2026-01-02T10:00:00",
     ] {
         assert_eq!(pushed(query), (1, true), "{query}");
     }
     for query in [
         "filter f > 1",
-        "filter big > 1",
+        "filter big > 0.5f",
+        "filter big > 0.0000000000000000000000000001",
         "filter h == 1",
         "filter t > @2026-01-01T00:00:00",
         "filter d > 1.5",
@@ -745,6 +752,32 @@ fn a_float_of_many_places_against_a_decimal_stays_native() {
         ("filter id > 0.000000012345678901234567f", 0),
         ("filter id == 0.000000012345678901234567f", 0),
         ("filter id > 0.000000001f", 1),
+    ] {
+        assert_eq!(agree_typed(sql, "wide", query).steps, steps, "{query}");
+    }
+}
+
+/// DuckDB compares two DECIMALs in one of at most 38 digits, and a value that
+/// needs more fails the statement. The first row fills `a` with 28 integer
+/// digits, `b` with 28 places, and `q` with 19 integer digits.
+#[test]
+fn decimals_that_no_decimal_holds_together_stay_native() {
+    let sql = "CREATE TABLE wide (a DECIMAL(28,0), b DECIMAL(28,28), q BIGINT); \
+        INSERT INTO wide VALUES (9999999999999999999999999999, \
+        0.9999999999999999999999999999, 9223372036854775807), (0, 0, 0), (NULL, NULL, NULL)";
+
+    for (query, steps) in [
+        ("filter a > 0.0000000001", 1),
+        ("filter a > 0.00000000001", 0),
+        ("filter a in [0, 0.0000000001]", 1),
+        ("filter a in [0, 0.00000000001]", 0),
+        ("filter b < 9999999999", 1),
+        ("filter b < 10000000000", 0),
+        ("filter q > 0.0000000000000000001", 1),
+        ("filter q > 0.00000000000000000001", 0),
+        ("filter a == b", 0),
+        ("from l = wide | join r = wide (l.a == r.b)", 0),
+        ("from l = wide | join r = wide (l.b == r.b)", 1),
     ] {
         assert_eq!(agree_typed(sql, "wide", query).steps, steps, "{query}");
     }
@@ -903,10 +936,10 @@ fn float_and_struct_sorts_agree() {
         let pushed = agree_typed(sql, table, query);
         (pushed.steps, pushed.whole)
     };
-    for query in ["sort {d}", "sort {-d}"] {
+    for query in ["sort {d}", "sort {-d}", "sort {big}"] {
         assert_eq!(pushed(NUMBERS, "numbers", query), (1, true), "{query}");
     }
-    for query in ["sort {f}", "sort {big}", "sort {h}", "sort {t}"] {
+    for query in ["sort {f}", "sort {h}", "sort {t}"] {
         assert_eq!(pushed(NUMBERS, "numbers", query), (0, false), "{query}");
     }
     for query in ["sort {who.tier}", "sort {-who.pts}"] {
@@ -1099,6 +1132,16 @@ fn each_pushed_group_agrees_with_the_native_engine() {
             "{query}"
         );
     }
+}
+
+#[test]
+fn a_wide_decimal_groups_and_folds_in_duckdb() {
+    let pushed = agree_typed(
+        NUMBERS,
+        "numbers",
+        "group {big} (aggregate {n = count this, low = min big})",
+    );
+    assert_eq!((pushed.steps, pushed.whole), (1, true));
 }
 
 /// An aggregate of the whole input is one row, whose folds of no row are a
