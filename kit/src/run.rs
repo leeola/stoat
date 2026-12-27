@@ -2301,9 +2301,11 @@ mod tests {
             token::TokenKind,
         },
         edit::{self, TextEdit},
+        export,
         fixtures::{CI, ORDERS, OneDoc, REPS, SALES},
         mutate::{Selected, Write, WriteSet},
         plan::{self, IntoMode, Op, Plan, PlanSource, PlanStep, RowOrder, Sink, TableName},
+        sink::{self, Schema},
         source::{
             self, Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption,
             SqlColumn, SqlError, SqlRelation, SqlResult, SqlTable, SqlType,
@@ -3604,6 +3606,44 @@ mod tests {
                     "$[1] {order_id = 10242, date = 2026-10-12, region = west, product = ermine mug, qty = 9, revenue = 126.00, rep = rue, big = true, qty = 18}",
                 ],
                 vec!["$[0] {this = 1, d = 2}", "$[1] {this = 2, d = 4}"],
+            ],
+        );
+    }
+
+    /// A `derive` of a field that the record has repeats its name. DuckDB refuses a
+    /// JSON file that repeats a key, and reads the first of its values in a JSON cell.
+    /// A name in another case is another name.
+    #[test]
+    fn a_written_record_has_each_name_once() {
+        let order = r#"[{"qty": 2, "id": 1}]"#;
+        let doubled = "derive {qty = qty * 2, Qty = 5}";
+        let copied = format!("{doubled}\nset {{copy = this}}");
+
+        let (rows, _) = ran(doubled, json_doc(order));
+        let cell = {
+            let query = format!("{doubled}\nselect {{copy = this}}");
+            let (rows, _) = ran(&query, json_doc(order));
+            let mut schema = Schema::default();
+            schema.add(&rows[0].value);
+            let columns = schema.finish(Span::new(0, 0)).expect("a table holds it");
+            sink::literal(rows[0].value.field("copy").as_ref(), &columns[0].ty)
+        };
+
+        assert_eq!(
+            [
+                export::json_output(&rows).text(),
+                json_applied(order, &copied),
+                ron_applied(
+                    "Shop(orders: [Order(qty: 2, id: 1)])",
+                    &format!("at orders\n{copied}"),
+                ),
+                cell,
+            ],
+            [
+                "[\n  { \"qty\": 4, \"id\": 1, \"Qty\": 5 }\n]\n",
+                r#"[{"qty": 2, "id": 1, "copy": {"qty": 4, "id": 1, "Qty": 5}}]"#,
+                "Shop(orders: [Order(qty: 2, id: 1, copy: Order(qty: 4, id: 1, Qty: 5))])",
+                r#"'{"qty":4,"id":1,"Qty":5}'"#,
             ],
         );
     }

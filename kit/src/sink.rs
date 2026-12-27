@@ -23,6 +23,7 @@
 use crate::{
     diag::{Code, Diagnostic},
     doc::json,
+    mutate,
     plan::TableName,
     shape,
     span::Span,
@@ -650,6 +651,9 @@ fn create(replace: bool) -> &'static str {
 /// refuses. A float that is not finite is `null`, a temporal is its text in a
 /// string, and a tagged value is its payload, or its tag in a string when it
 /// has none.
+///
+/// A record holds each name once, since DuckDB reads the first value of a key
+/// that repeats, where Kit reads the last.
 fn write_json(f: &mut Formatter<'_>, value: &Value) -> fmt::Result {
     if let Some(node) = value.origin()
         && node.kind().is_number()
@@ -684,7 +688,7 @@ fn write_json(f: &mut Formatter<'_>, value: &Value) -> fmt::Result {
         },
         Kind::Record => {
             f.write_char('{')?;
-            for (at, (name, child)) in value.entries().iter().enumerate() {
+            for (at, (name, child)) in mutate::own_entries(value).iter().enumerate() {
                 if at > 0 {
                     f.write_char(',')?;
                 }
