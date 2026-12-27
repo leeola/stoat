@@ -1019,8 +1019,8 @@ pub struct TableResult {
     /// The words of the source and of each step of a query over a file that kept no
     /// record, which [`RunReport::steps`] sets beside their counts.
     ///
-    /// Empty for a run that kept a record, for a query with no step, and for one that
-    /// ends in a `set`.
+    /// Empty for a run that kept a record, for a query with no step, for one that ends
+    /// in a `set`, and for one with a `take 0`.
     pub(crate) steps: Vec<String>,
     /// Why the last run could not read its document or run its query, or why its `into`
     /// cannot write the target it previews.
@@ -1809,7 +1809,8 @@ pub struct TableState {
     /// is out.
     planned: Option<(Arc<str>, Option<Regrouped>)>,
     /// Whether the steps of the last planned run's query read a relation's scan,
-    /// so that [`Summary::scanned`] counts the records which reach the first.
+    /// so that [`Summary::scanned`] counts the records which reach the first and
+    /// [`Summary::total`] those that the query's source holds.
     ///
     /// A nested query's scan counts them before that query's steps, and a SQL
     /// engine's statement after the steps that it ran.
@@ -3944,7 +3945,8 @@ impl TableState {
     fn make_report(&mut self) {
         self.report = self.query_facts.as_ref().and_then(|(query, facts)| {
             let (_, doc) = self.doc.as_ref()?;
-            Some((*query, RunReport::of(&self.result, facts, doc)?))
+            let report = RunReport::of(&self.result, facts, self.scans, doc)?;
+            Some((*query, report))
         });
     }
 
@@ -4821,6 +4823,7 @@ impl Job {
                         && !kept
                         && summary.write.is_none()
                         && !plan.steps.is_empty()
+                        && !takes_none(&plan)
                         && !sink.send(TableMsg::Steps(report::step_texts(&parse.node, name)))
                     {
                         return;
@@ -7235,6 +7238,16 @@ fn may_need_whole(query: &str) -> bool {
     query.contains('$') || matches!(last, Some(StepKind::Set(_)))
 }
 
+/// Whether one of the steps of `plan` is a `take 0`.
+///
+/// The run reads nothing from the steps ahead of such a step, so each of them counts 0
+/// whatever it would have left.
+fn takes_none(plan: &Plan) -> bool {
+    plan.steps
+        .iter()
+        .any(|step| matches!(step.op, Op::Take { count: 0, .. }))
+}
+
 /// The first place where the reader of `doc` had to guess what its text
 /// means, as `line L, column C: message`.
 ///
@@ -7613,6 +7626,12 @@ mod tests {
         let (mut table, tx) = fed_over(unloaded("orders.json", SourceFormat::Json));
         feed(&mut table, &tx, received(job, false));
         table.run_report().expect("a run that ended").clone()
+    }
+
+    /// The counts of [`RunReport::steps`] in the report of `query`, as [`reported`] runs it.
+    fn step_counts(query: &str) -> Vec<Option<u64>> {
+        let steps = reported(query).steps.into_iter();
+        steps.map(|(_, count)| count).collect()
     }
 
     fn csv_rows(text: &str) -> Vec<Row> {
@@ -10050,23 +10069,65 @@ mod tests {
     /// them. Neither a query that keeps a record nor the blank one lists anything.
     #[test]
     fn a_report_counts_what_each_step_left() {
-        let steps = |query| {
-            let steps = reported(query).steps.into_iter();
-            steps.map(|(_, count)| count).collect::<Vec<_>>()
-        };
-
         assert_eq!(
             [
-                steps("filter status == \"paid\" | filter customer.tier == \"none\" | take 5"),
-                steps("at items | filter qty > 100"),
-                steps("filter status == \"paid\""),
-                steps(""),
-            ],
+                "filter status == \"paid\" | filter customer.tier == \"none\" | take 5",
+                "at items | filter qty > 100",
+                "filter status == \"paid\"",
+                "",
+            ]
+            .map(step_counts),
             [
                 vec![Some(3), Some(2), Some(0)],
                 vec![None, Some(6), Some(0)],
                 Vec::new(),
                 Vec::new(),
+            ],
+        );
+    }
+
+    /// The file behind a nested query holds three records, also where that query gave the steps
+    /// two of them. Nothing counts those.
+    #[test]
+    fn a_nested_source_has_no_count() {
+        assert_eq!(
+            [
+                "from \"orders.json\" | filter total > 100",
+                "from (from \"orders.json\" | filter status == \"paid\") | filter total > 100",
+                "let paid = (from \"orders.json\" | filter status == \"paid\")\n\
+                 from paid | filter total > 100",
+            ]
+            .map(step_counts),
+            [
+                vec![Some(3), Some(0)],
+                vec![None, Some(0)],
+                vec![None, Some(0)],
+            ],
+        );
+    }
+
+    /// A run reads nothing through a `take 0`, so the steps ahead of it all count 0 and the
+    /// counts say nothing of them. One inside a `group` has the steps ahead of that read whole.
+    #[test]
+    fn a_take_of_no_rows_sends_no_steps() {
+        let sent = |query| sent(job(SALES, SourceFormat::Csv, query), false);
+
+        assert_eq!(
+            [
+                sent("filter qty > 1\ntake 0"),
+                sent("filter qty > 1\ntake 0\nsort {qty}"),
+                sent("filter qty > 1\ngroup {qty} (take 0)"),
+            ],
+            [
+                vec!["loaded 2", "planned raw", "header order_id qty", "done 0"],
+                vec!["loaded 2", "planned raw", "header order_id qty", "done 0"],
+                vec![
+                    "loaded 2",
+                    "planned query",
+                    "header qty order_id",
+                    "steps 3",
+                    "done 0",
+                ],
             ],
         );
     }

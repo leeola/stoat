@@ -60,22 +60,29 @@ pub struct RunReport {
     ///
     /// A step ahead of a `take` counts only the records that the `take` read from it, since the
     /// run reads no further. A count is `None` where the run has none, such as that of the
-    /// source under an `at` or that of a step which a SQL statement ran.
+    /// source under an `at` or that of a step which a SQL statement ran. Nothing counts the
+    /// records that a nested query gives either, so a source that is one has none.
     ///
     /// It is empty for a query that kept a record, for one with no step, and for one that ends
-    /// in a `set`.
+    /// in a `set`. It is empty for one with a `take 0` too, which reads nothing from the steps
+    /// ahead of it, so that each of them counts 0 whatever it would have left.
     pub steps: Vec<(String, Option<u64>)>,
 }
 
 impl RunReport {
     /// The report of the run over `doc`, the table's own document, that gave `result` and
     /// kept `facts`, or `None` for a run that has not ended.
+    ///
+    /// `scans` is the run's [`super::TableState::scans`]. Without it the run counted what is behind
+    /// the query's source and not what the source gave, so the source has no count.
     pub(super) fn of(
         result: &TableResult,
         facts: &QueryFacts,
+        scans: bool,
         doc: &Arc<Doc>,
     ) -> Option<RunReport> {
         let summary = result.summary.as_ref()?;
+        let total = summary.total.filter(|_| scans);
         let matched = match (facts.derived, facts.parents) {
             (Some(derived), _) => derived.from,
             // A row made of no value in a file has no record behind it that the run counts.
@@ -104,7 +111,7 @@ impl RunReport {
                 .filter_map(|note| note.fix.as_ref())
                 .find(|fix| fix.edit.is_some())
                 .cloned(),
-            steps: step_rows(&result.steps, summary.total, &summary.step_counts),
+            steps: step_rows(&result.steps, total, &summary.step_counts),
         })
     }
 }
