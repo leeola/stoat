@@ -416,6 +416,10 @@ fn unmet_reason(plan: &Plan, record: &NodeRef) -> Option<String> {
 /// The text is whole under a query that ends in an `into` a file. The pane shows
 /// what that file would hold in its place, and neither the lines the query keeps
 /// nor the rows of its `flatten`.
+///
+/// A blank query drops the warnings of its last run. The steps of that run go at once
+/// too, and a warning that they had kept out of the head would otherwise show over an
+/// empty query.
 fn sync_editor(
     ws: &mut Workspace,
     open: &BTreeMap<String, DataOpen>,
@@ -442,6 +446,7 @@ fn sync_editor(
     let table = &mut tables[id];
     if blank && let Some(query) = buffers.get(table.query_buffer) {
         table.blanked = Some(query.read().expect("buffer poisoned").version());
+        table.result.warnings.clear();
     }
     if !shows {
         return clear(table, editor);

@@ -6,9 +6,13 @@
 //! apply over a file that changed under its preview writes nothing, and the text
 //! does not show that either. A query that keeps no record leaves a text without any, which
 //! does not tell which of its steps to look at. A test for null leaves out the records that
-//! lack its path, and the text of those it kept does not tell that there are others. The
-//! JsonQueryErrors board words the reason between the chip row and the text. The words and
-//! the scopes they draw in come from here, so that one painter draws the block of any reason.
+//! lack its path, and the text of those it kept does not tell that there are others. A step
+//! that reads all of a large file gives the right rows, and those do not tell which step makes
+//! the reader wait.
+//!
+//! The JsonQueryErrors and the JsonQueryLarge boards put the reason between the chip row and
+//! the text. The words and the scopes they draw in come from here, so that one painter draws
+//! the block of any reason.
 
 use crate::{
     buffer_registry::BufferRegistry,
@@ -106,6 +110,13 @@ impl HeadMessage {
     }
 }
 
+/// What the block says of a run that was not refused.
+enum Subject<'a> {
+    Missing(&'a Missing),
+    Steps(&'a RunReport),
+    Warning(&'a Diagnostic),
+}
+
 impl TableState {
     /// The block that the head of the table's hosted query shows for its last run,
     /// or `None` for a run that it has nothing to say of there.
@@ -127,16 +138,22 @@ impl TableState {
     /// the line goes on with the values that the records hold there, once the run has
     /// counted them.
     ///
-    /// The block stands for as long as [`Self::refusal`] answers the run's refusal, or
-    /// [`Self::run_report`] the report of the run, so it holds still while the next run is
-    /// out. Any other refusal has a place of its own, in the head's query box or in a box
-    /// under the text.
+    /// A run that warns of a step which reads all of a large file, or which takes most of the
+    /// run's time, reads the first of its warnings in one line. The chord that applies the fix
+    /// ends it. Where the chord has no edit to apply, the words of the fix end the message
+    /// instead. The counts of the same run take its place, while the counts of a run before
+    /// give way to it.
+    ///
+    /// The block stands for as long as [`Self::refusal`] answers the run's refusal,
+    /// [`Self::run_report`] the report of the run, or [`table::TableResult::warnings`] what it
+    /// warned of, so it holds still until the next run has something to say. Any other refusal
+    /// has a place of its own, in the head's query box or in a box under the text.
     pub fn head_message(&self) -> Option<HeadMessage> {
         let Some(refusal) = self.refusal() else {
-            let report = self.run_report()?;
-            return match &report.missing {
-                Some(missing) => missing_block(missing, self.head_fix()),
-                None => step_block(report),
+            return match self.subject()? {
+                Subject::Missing(missing) => missing_block(missing, self.head_fix()),
+                Subject::Steps(report) => Some(step_block(report)),
+                Subject::Warning(warning) => Some(warning_block(warning, self.warned_fix())),
             };
         };
         if !in_block(refusal.code) {
@@ -163,25 +180,61 @@ impl TableState {
             .filter(|refusal| refusal.code == Code::Syntax)
     }
 
+    /// What the block says while no refusal stands, or `None` where it has nothing to say.
+    ///
+    /// The counts of a run come ahead of what it warned of, since they tell of its rows. A
+    /// run warns before it counts, so while the counts are of a run before, the warning is the
+    /// newer of the two and comes first.
+    fn subject(&self) -> Option<Subject<'_>> {
+        let warned = self.result.warnings.first().map(Subject::Warning);
+        let counted = self.run_report().and_then(|report| match &report.missing {
+            Some(missing) => Some(Subject::Missing(missing)),
+            None => (!report.steps.is_empty()).then_some(Subject::Steps(report)),
+        });
+
+        match self.report_outrun {
+            true => warned.or(counted),
+            false => counted.or(warned),
+        }
+    }
+
     /// The repair of the table's query that its last run offers as an edit, or `None` for a
     /// run with none.
     ///
-    /// A run that ended can have two. The repair that adds the records a null test left out
-    /// comes first, since the block that offers it stands over the comparison at the foot of
-    /// the pane.
+    /// A run that was not refused can have several, and one key applies them. The one that
+    /// belongs to the block of [`Self::head_message`] comes first, since the block stands over
+    /// the comparison at the foot of the pane.
     ///
     /// The query can hold another text than that run read, so [`Self::query_fix`] checks for
     /// that before it answers the edit.
     pub(super) fn head_fix(&self) -> Option<&Fix> {
-        let fix = match self.result.diagnostics.is_empty() {
-            true => {
-                let report = self.run_report()?;
-                let adds = report.missing.as_ref().map(|missing| &missing.fix);
-                adds.or(report.cast.as_ref())
-            },
-            false => self.refusal()?.fix.as_ref(),
+        if !self.result.diagnostics.is_empty() {
+            return self.refusal()?.fix.as_ref().filter(writes);
+        }
+
+        let shown = match self.subject() {
+            Some(Subject::Missing(missing)) => Some(&missing.fix),
+            Some(Subject::Warning(warning)) => warning.fix.as_ref(),
+            Some(Subject::Steps(_)) | None => None,
         };
-        fix.filter(|fix| fix.edit.is_some())
+        let cast = self.run_report().and_then(|report| report.cast.as_ref());
+        shown.filter(writes).or(cast.filter(writes))
+    }
+
+    /// The repair of what the block of [`Self::head_message`] warns of, or `None` for a block
+    /// of anything else, for a refused run, and for a warning that no edit repairs.
+    ///
+    /// A run warns ahead of its rows, so the repair stands while the run is out. An edit holds
+    /// the offsets of the text that its run read, so there is none until the run that is out
+    /// has dropped the warnings of the run before.
+    pub(super) fn warned_fix(&self) -> Option<&Fix> {
+        let own = self.pending.as_ref().is_none_or(|pending| pending.cleared);
+        match self.subject()? {
+            Subject::Warning(warning) if own && self.result.diagnostics.is_empty() => {
+                warning.fix.as_ref().filter(writes)
+            },
+            _ => None,
+        }
     }
 
     /// The lines at the foot of the pane that hosts the table's query, which count the
@@ -205,7 +258,9 @@ impl TableState {
 
         let mut lines = vec![count_line(report)];
         if self.result.diagnostics.is_empty() {
-            let cast = report.cast.as_ref().filter(|_| report.missing.is_none());
+            let cast = self
+                .head_fix()
+                .filter(|&fix| report.cast.as_ref() == Some(fix));
             let keys: Vec<Vec<Run>> = self
                 .skips_shown()
                 .map(toggle_runs)
@@ -250,8 +305,12 @@ pub fn in_block(code: Code) -> bool {
 /// A fix without an edit leaves a choice to the reader, such as a name for an alias, so no
 /// key makes it.
 pub fn fix_chip(refusal: &Diagnostic) -> Option<String> {
-    let fix = refusal.fix.as_ref().filter(|fix| fix.edit.is_some())?;
-    Some(chip_words(fix))
+    refusal.fix.as_ref().filter(writes).map(chip_words)
+}
+
+/// Whether the fix key can apply `fix`, which takes an edit.
+fn writes(fix: &&Fix) -> bool {
+    fix.edit.is_some()
 }
 
 /// The words of the chip that offers `fix`, its key and what it does.
@@ -330,16 +389,38 @@ fn missing_block(missing: &Missing, fix: Option<&Fix>) -> Option<HeadMessage> {
     })
 }
 
+/// The block over what a run warned of, a line that ends in the chip of `fix`, the repair of
+/// `warning` that the fix key applies.
+///
+/// Where the key applies none, the words of the warning's own fix end the message, since the
+/// reader then has to make that repair by hand.
+fn warning_block(warning: &Diagnostic, fix: Option<&Fix>) -> HeadMessage {
+    let code = format!("\u{25cf} {}", warning.code.as_str());
+    let message = match (fix, &warning.fix) {
+        (None, Some(by_hand)) => {
+            format!(" \u{b7} {} \u{b7} {}", warning.message, by_hand.label)
+        },
+        _ => format!(" \u{b7} {}", warning.message),
+    };
+
+    HeadMessage {
+        pad: [4, 6],
+        pitch: 18,
+        lines: vec![MessageLine {
+            chip: fix.map(chip_words),
+            ..MessageLine::of(vec![
+                (code.into(), scope::UI_DIAGNOSTIC_WARNING.into()),
+                (message.into(), scope::UI_TEXT_DIM.into()),
+            ])
+        }],
+    }
+}
+
 /// The block under a query that kept no record, a line for each of the [`RunReport::steps`]
-/// of its `report`, and one that says so and goes on with the [`RunReport::values`]. A run
-/// with no steps has no block.
+/// of its `report`, and one that says so and goes on with the [`RunReport::values`].
 ///
 /// A count of 0 draws as an error does, since its step is the one that emptied the result.
-fn step_block(report: &RunReport) -> Option<HeadMessage> {
-    if report.steps.is_empty() {
-        return None;
-    }
-
+fn step_block(report: &RunReport) -> HeadMessage {
     let closing: Vec<Run> = iter::once(("no matches".into(), scope::UI_TEXT_MUTED.into()))
         .chain(report.values.iter().flat_map(value_runs))
         .collect();
@@ -354,11 +435,11 @@ fn step_block(report: &RunReport) -> Option<HeadMessage> {
         ..MessageLine::of(vec![(text.clone().into(), scope::UI_TEXT_DIM.into())])
     });
 
-    Some(HeadMessage {
+    HeadMessage {
         pad: [6, 8],
         pitch: 20,
         lines: counted.chain([MessageLine::of(closing)]).collect(),
-    })
+    }
 }
 
 /// The words that go on from `no matches` with `values`, such as

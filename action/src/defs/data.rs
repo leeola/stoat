@@ -86,7 +86,9 @@ define_action!(
      while the query holds the keys or when the cursor's line has no fix. A \
      refused run offers one such as many:true added to a step. One whose \
      filter skipped strings offers to compare them as numbers, and one whose \
-     test for null left out records without the key offers to add those first.",
+     test for null left out records without the key offers to add those first. \
+     One that reads every level of a large file offers a bound of its depth, \
+     also while it is still reading.",
     ActionPriority::Common
 );
 

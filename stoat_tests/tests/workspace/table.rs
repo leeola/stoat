@@ -78,6 +78,7 @@ use stoat_action::{
 use stoat_config::{DataOpen, LineNumbers, WrapMode};
 use stoat_kit::{
     diag::{Code, Diagnostic as KitDiagnostic},
+    edit::TextEdit,
     shape::{self, RowTag, TreeRoot},
     span::Span,
 };
@@ -1153,6 +1154,9 @@ const VOIDED: &str = "filter status == \"refunded\" | set {status = \"void\", to
 /// [`SHIPPED`] without its `many:true`, which a run refuses with `E-multi`,
 /// since two orders are paid.
 const MULTI: &str = "filter status == \"paid\" | set {status = \"shipped\"}";
+
+/// A query that takes the values at `sku` from the first three levels of each order.
+const BOUNDED: &str = "at depth:1..3 **.sku";
 
 /// The lines View Format lays the paid orders of [`ORDERS_JSON`] out in, a key
 /// a line, with their notes, around the row that counts the refunded order's
@@ -5297,6 +5301,69 @@ fn the_fix_chord_adds_the_records_that_lack_the_path() {
     );
 }
 
+/// The fix chord in a query that reads every level of the records writes the depth that the
+/// head offers, and keeps the keys in the query.
+#[test]
+fn the_fix_chord_bounds_a_descent() {
+    let (mut h, editor, buffer) = warned_of_a_descent("at **.sku");
+
+    assert_eq!(
+        after_keys(&mut h, editor, buffer, "space T a"),
+        left_as(ORDERS_JSON, BOUNDED, TableFocus::Query, None),
+    );
+}
+
+/// The fix chord bounds a descent while its run still reads, since the reader who waits for
+/// that run is the one who needs the bound.
+#[test]
+fn the_fix_chord_bounds_a_descent_while_the_run_is_out() {
+    let (mut h, editor, buffer) = warned_of_a_descent("at **.sku");
+    hosted_table_mut(&mut h, editor).result.running = true;
+
+    assert_eq!(
+        after_keys(&mut h, editor, buffer, "space T a"),
+        left_as(ORDERS_JSON, BOUNDED, TableFocus::Query, None),
+    );
+}
+
+/// The fix chord writes nothing into a query whose run has sent nothing yet, since the
+/// warning that still stands is of the query before and its fix has the offsets of that text.
+/// The chord reads the cursor's line of the file instead, which has no fix.
+#[test]
+fn the_fix_chord_waits_for_the_warning_of_the_run_that_is_out() {
+    let (mut h, editor, buffer) = warned_of_a_descent("at **.sku");
+    hold_a_run(&mut h, editor, "at **.qty");
+
+    assert_eq!(
+        after_keys(&mut h, editor, buffer, "space T a"),
+        left_as(
+            ORDERS_JSON,
+            "at **.qty",
+            TableFocus::Grid,
+            Some("no fix on this line"),
+        ),
+    );
+}
+
+/// A cleared query leaves its head nothing to say at once. A warning goes with it, whether the
+/// head showed it or the steps of a query that kept no record stood in its place.
+#[test]
+fn a_clear_of_the_query_takes_back_its_warning() {
+    let said = ["at **.sku", "at **.sku\nfilter this == \"void\""].map(|query| {
+        let (mut h, editor, _) = warned_of_a_descent(query);
+        let lines = |h: &TestHarness| {
+            let block = hosted_table(h, editor).head_message();
+            block.map(|block| block.lines.len())
+        };
+        let warned = lines(&h);
+        write_query(&h, editor, "");
+        h.settle();
+        [warned, lines(&h)]
+    });
+
+    assert_eq!(said, [[Some(1), None], [Some(4), None]]);
+}
+
 /// The fix chord in a query typed since its last run writes nothing there,
 /// since that run found the fix in other text. The chord reads the cursor's
 /// line of the file instead, which has no fix, and gives the file the keys.
@@ -6801,6 +6868,13 @@ pub(crate) fn hosted_table(h: &TestHarness, editor: EditorId) -> &TableState {
     &ws.tables[id]
 }
 
+/// [`hosted_table`], for a test that puts what a run sent into it.
+fn hosted_table_mut(h: &mut TestHarness, editor: EditorId) -> &mut TableState {
+    let ws = h.stoat.active_workspace_mut();
+    let id = table::hosted(ws, editor).expect("a hosted table");
+    &mut ws.tables[id]
+}
+
 /// The text of a file and of the query hosted over it, the hosted table's
 /// focus, and the status, as a key leaves them.
 type Left = (String, String, TableFocus, Option<String>);
@@ -6875,6 +6949,23 @@ pub(crate) fn left_as(file: &str, query: &str, focus: TableFocus, status: Option
 /// [`reshaped_over`] of [`ORDERS_JSON`].
 fn reshaped(query: &str) -> (TestHarness, EditorId, BufferId) {
     reshaped_over(ORDERS_JSON, query)
+}
+
+/// [`reshaped`] of `query`, which starts with the `at` of [`BOUNDED`] without its depth, once
+/// its run has warned that it reads every level. A real run warns of that only over a file of
+/// many records.
+fn warned_of_a_descent(query: &str) -> (TestHarness, EditorId, BufferId) {
+    let (mut h, editor, buffer) = reshaped(query);
+    let bound = TextEdit {
+        range: 2..2,
+        text: " depth:1..3".to_string(),
+    };
+    let warning = KitDiagnostic::new(Code::DescentScan, Span::new(0, 9), "every level is read")
+        .with_fix("add depth:1..3", Some(bound));
+
+    let warnings = &mut hosted_table_mut(&mut h, editor).result.warnings;
+    warnings.push(warning);
+    (h, editor, buffer)
 }
 
 /// [`hosted_over`] of `file` as `orders.json` in a window wide enough for the

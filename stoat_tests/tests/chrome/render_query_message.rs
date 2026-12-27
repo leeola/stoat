@@ -2,8 +2,9 @@
 //! draws it. A block between the chip row and the file's text says why the query does not
 //! parse, and the token it is about takes a mark in the query itself. The block of a preview
 //! that its file outran gives the keys that end it, and that of a null test counts the records
-//! that lack its path. Any other refusal reads on a row of the query box. The foot of the pane
-//! counts the records that the query could not judge.
+//! that lack its path. The block of a query that is slow over a large file says which step makes
+//! it so, as the JsonQueryLarge board asks. Any other refusal reads on a row of the query box.
+//! The foot of the pane counts the records that the query could not judge.
 
 use crate::{
     render_data_text::{
@@ -37,6 +38,11 @@ use stoat::{
 };
 use stoat_action::OpenFileFinder;
 use stoat_config::Settings;
+use stoat_kit::{
+    diag::{Code, Diagnostic},
+    edit::TextEdit,
+    span::Span,
+};
 use stoatty_protocol::command::{BarCommand, Command, TextRunCommand};
 use tokio::sync::mpsc;
 
@@ -145,6 +151,18 @@ const ADD_NO_COUPON: [(&str, [u8; 3]); 14] = [
     ("coupon", MANY_INKS[0]),
 ];
 const ADD_NO_COUPON_FIX: &str = "Space T a add it";
+
+/// A query that descends through every level of each order, the words of the block that warns of
+/// it over a file of 200,000 records, and the label of the chip after them.
+const DESCENT: &str = "at **.sku";
+const DESCENT_WORDS: [(&str, [u8; 3]); 2] = [
+    ("\u{25cf} W-descent-scan", WARNING),
+    (
+        " \u{b7} unbounded ** reads every level of 200,000 records",
+        TEXT_DIM,
+    ),
+];
+const DESCENT_FIX: &str = "Space T a add depth:1..3";
 
 /// The red edge of the chip row under a query of one line, 2 px wide and as tall as the row,
 /// as [`bars_in`] reads it.
@@ -1331,6 +1349,55 @@ fn the_missing_line_wins_over_the_step_counts() {
     assert_eq!(block, [no_coupon_line(&h, "0"), advice].concat());
 }
 
+/// What a run warns of reads on a 28 px row under the chip row. The code draws in the color of a
+/// warning and the message in that of the block's other words, 4 px into the row. The chip of
+/// the key that applies the fix follows them.
+#[test]
+fn a_warning_reads_on_a_28_px_row_with_its_fix_chip() {
+    let h = warned(DESCENT, descent(true));
+    let editor = focused_editor(&h);
+    let (words, chip) = fixed_line(&h, 58, &DESCENT_WORDS, DESCENT_FIX);
+
+    assert_eq!(
+        (
+            row_words(&h, 58),
+            bars_in(&h, 54..82),
+            (editor.head_px, editor.head_rows),
+        ),
+        (words, vec![chip], (86, 5)),
+    );
+}
+
+/// A fix that no key applies ends the message in its own words, and the row has no chip.
+#[test]
+fn a_fix_with_no_edit_has_no_chip() {
+    let h = warned(DESCENT, descent(false));
+    let [code, (message, ink)] = DESCENT_WORDS;
+    let message = format!("{message} \u{b7} add depth:1..3");
+
+    assert_eq!(
+        (row_words(&h, 58), bars_in(&h, 54..82)),
+        (edge_to_edge(&h, 40, &[code, (&message, ink)]), vec![]),
+    );
+}
+
+/// Nothing in the query repairs a step that is slow, so the row of one reads its share of the
+/// time alone.
+#[test]
+fn a_slow_step_reads_without_a_fix() {
+    let took = Diagnostic::new(Code::SlowStep, Span::new(0, 13), "sort took 83% of 3.0 s");
+    let h = warned("sort {-total}", took);
+    let words = [
+        ("\u{25cf} W-slow-step", WARNING),
+        (" \u{b7} sort took 83% of 3.0 s", TEXT_DIM),
+    ];
+
+    assert_eq!(
+        (row_words(&h, 58), bars_in(&h, 54..82)),
+        (edge_to_edge(&h, 40, &words), vec![]),
+    );
+}
+
 /// The records that a filter cannot judge count at the foot of the pane beside those that it
 /// kept, with the reason. The line under them gives the key that shows them in the text and
 /// the key of the comparison that reads them.
@@ -1684,6 +1751,28 @@ fn no_coupon_line(h: &TestHarness, matched: &str) -> Vec<(i16, String, [u8; 3])>
         (" and is not null", TEXT_DIM),
     ];
     edge_to_edge(h, 40, &words)
+}
+
+/// `query` over [`ORDERS_JSON`] as [`hosted_in_pixels`] shows it, once its run has sent
+/// `warning`, which a real run sends only over a file of many records.
+fn warned(query: &str, warning: Diagnostic) -> TestHarness {
+    let mut h = hosted_in_pixels(query);
+    let ws = h.stoat.active_workspace_mut();
+    let id = table::query_table_id(ws).expect("a hosted query");
+    ws.tables[id].result.warnings.push(warning);
+    h.snapshot();
+    h
+}
+
+/// What a run of [`DESCENT`] over 200,000 records warns of. Its fix has an edit where `writes`.
+fn descent(writes: bool) -> Diagnostic {
+    let bound = TextEdit {
+        range: 2..2,
+        text: " depth:1..3".to_string(),
+    };
+    let message = "unbounded ** reads every level of 200,000 records";
+    Diagnostic::new(Code::DescentScan, Span::new(0, 9), message)
+        .with_fix("add depth:1..3", writes.then_some(bound))
 }
 
 /// `h` with [`ASSIGNS`] in place of the query whose result it shows, and what that result

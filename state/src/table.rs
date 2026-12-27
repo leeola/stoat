@@ -1058,6 +1058,12 @@ pub struct TableResult {
     ///
     /// A run can warn before it has rows, and until they come its warnings stand
     /// beside the rows of the run before.
+    ///
+    /// The head of a hosted query says the first of them, so a clear of that query
+    /// drops them ahead of the next run.
+    ///
+    /// See also:
+    /// - [`TableState::head_message()`] for how the head words it.
     pub warnings: Vec<Diagnostic>,
     /// Whether a run is reading or running.
     pub running: bool,
@@ -1772,6 +1778,12 @@ pub struct TableState {
     /// It comes from the run that [`Self::query_facts`] counts, so the two are set and
     /// absent together.
     report: Option<(u64, RunReport)>,
+    /// Whether [`Self::report`] is of a run before the one that sent what
+    /// [`TableResult::warnings`] holds.
+    ///
+    /// A run drops the warnings of the run before as it first sends something, but it
+    /// replaces the report only as it ends, so the two are of different runs until then.
+    report_outrun: bool,
     /// The path of the target that the last run's `into` previews and cannot write, as
     /// the query writes it, or `None` for a run with no such target.
     ///
@@ -2030,6 +2042,7 @@ impl TableState {
             took: None,
             query_facts: None,
             report: None,
+            report_outrun: false,
             unwritable: None,
             flat: false,
             flattened: false,
@@ -2793,24 +2806,26 @@ impl TableState {
     /// buffer at `query_version`.
     ///
     /// A refused run offers the edit of its [`Self::refusal`]. One that ended offers
-    /// to add the records that a null test left out, or else the comparison that reads
-    /// the ones its filters skipped.
+    /// to add the records that a null test left out, or else the fix of what it warned
+    /// of, or else the comparison that reads the records its filters skipped.
     ///
     /// An edit holds the offsets of the text its run read, so it is `None` for
-    /// a query typed since. It is `None` too while a run reads, or waits for the
-    /// whole document of a text that it streamed, since the fix is then that of
-    /// the run before.
+    /// a query typed since. A run that reads, or that waits for the whole document of
+    /// a text that it streamed, offers the fix of its own warning alone, since any
+    /// other is that of the run before.
     pub fn query_fix(&self, query_version: u64) -> Option<TextEdit> {
         let read = |version: Option<u64>| version == Some(query_version);
-        if self.result.running || !read(self.ran.map(|(_, query)| query)) {
+        if !read(self.ran.map(|(_, query)| query)) {
             return None;
         }
 
+        let refused = !self.result.diagnostics.is_empty();
         let reported = read(self.report.as_ref().map(|&(query, _)| query));
-        if self.result.diagnostics.is_empty() && !reported {
-            return None;
-        }
-        self.head_fix()?.edit.clone()
+        let fix = match !self.result.running && (refused || reported) {
+            true => self.head_fix(),
+            false => self.warned_fix(),
+        };
+        fix?.edit.clone()
     }
 
     /// Refuse the table's last run with `diagnostic`, as a run that sends it
@@ -4015,6 +4030,7 @@ impl TableState {
             let report = RunReport::of(&self.result, facts, self.scans, doc, query)?;
             Some((*version, report))
         });
+        self.report_outrun = false;
     }
 
     /// The facts of [`Self::result`] once its run has ended, or `None` for a
@@ -4212,6 +4228,7 @@ impl TableState {
             && !pending.cleared
         {
             pending.cleared = true;
+            self.report_outrun = true;
             self.result.diagnostics.clear();
             self.result.warnings.clear();
             self.query_problems.clear();
@@ -8621,6 +8638,137 @@ mod tests {
                     Some("(as float b)".to_string()),
                     foot("Space T k show skipped \u{b7} Space T a compare as number: as float b"),
                 ),
+            ],
+        );
+    }
+
+    /// The warning of a descent through every level, whose fix has an edit where `writes`.
+    fn descent(writes: bool) -> Diagnostic {
+        let Fix { label, edit } = fix_of("add depth:1..3", " depth:1..3");
+        warning("every level is read").with_fix(label, edit.filter(|_| writes))
+    }
+
+    /// What a run warns of stands in the block from then on, and gives way to the records that
+    /// the run's null test left out once the run has counted them. A streamed run counts them
+    /// as it adopts its whole document. The block holds still from the start of a run until
+    /// the run sends something, also where the run before was cut short.
+    #[test]
+    fn a_warning_yields_to_the_missing_block_of_its_own_run() {
+        let (text, query) = ("{\"n\": null}\n{\"m\": 3}\n", "filter n == null");
+        let height = |table: &TableState| table.head_message().map(|block| block.px());
+        let whole = received(job(text, SourceFormat::Ndjson, query), false);
+        let mut streamed = received(streamed_job(text, SourceFormat::Ndjson, query), false);
+        let adopted = streamed.split_off(streamed.len() - 1);
+        let mut table = unloaded("t.ndjson", SourceFormat::Ndjson);
+        let mut heights = Vec::new();
+
+        for parts in [vec![whole], vec![], vec![streamed, adopted]] {
+            let (mut run, tx) = fed_over(table);
+            let warns = vec![TableMsg::Event(Event::Warning(descent(true)))];
+            let mut seen = vec![height(&run)];
+            for messages in iter::once(warns).chain(parts) {
+                feed(&mut run, &tx, messages);
+                seen.push(height(&run));
+            }
+
+            heights.push(seen);
+            table = run;
+        }
+
+        let [warned, counted] = [Some(28), Some(50)];
+        assert_eq!(
+            heights,
+            [
+                vec![None, warned, counted],
+                vec![counted, warned],
+                vec![warned, warned, warned, counted],
+            ],
+        );
+    }
+
+    /// The first warning of a run stands in the block, also once the run warns of a second. Its
+    /// chip stands for as long as the key writes its fix, from the warning on and past the end
+    /// of the run. The words of the fix end the message in place of the chip until the next run
+    /// has sent something, and after an error of the file.
+    #[test]
+    fn a_warning_offers_its_fix_as_the_warning_of_the_last_run() {
+        let warns = || TableMsg::Event(Event::Warning(descent(true)));
+        let read = |table: &TableState| {
+            let lines = table.head_message().expect("a block").lines;
+            let chips: Vec<_> = lines.iter().map(|line| line.chip.clone()).collect();
+            let words: Vec<_> = lines.into_iter().map(words_of).collect();
+            (words, chips, table.query_fix(0))
+        };
+
+        let (mut table, tx) = fed();
+        feed(&mut table, &tx, [warns()]);
+        let mut shown = vec![read(&table)];
+        let slow = Diagnostic::new(Code::SlowStep, Span::new(0, 9), "at took 90% of 3.0 s");
+        feed(
+            &mut table,
+            &tx,
+            [TableMsg::Event(Event::Warning(slow)), done()],
+        );
+        shown.push(read(&table));
+
+        let (mut table, tx) = fed_over(table);
+        shown.push(read(&table));
+        feed(&mut table, &tx, [warns()]);
+        shown.push(read(&table));
+        let broken = Diagnostic::new(Code::Source, Span::new(0, 0), "cut short");
+        feed(&mut table, &tx, [TableMsg::Refused(vec![broken])]);
+        shown.push(read(&table));
+
+        let message = "\u{25cf} W-descent-scan \u{b7} every level is read";
+        let offered = || {
+            let chip = Some("Space T a add depth:1..3".to_string());
+            let edit = fix_of("", " depth:1..3").edit;
+            (vec![message.to_string()], vec![chip], edit)
+        };
+        let named = || {
+            let words = format!("{message} \u{b7} add depth:1..3");
+            (vec![words], vec![None], None)
+        };
+        assert_eq!(shown, [offered(), offered(), named(), offered(), named()]);
+    }
+
+    /// The fix of a warning takes the key from the comparison at the foot, which then leaves
+    /// off there. The comparison keeps the key where no edit makes the fix, and where the steps
+    /// of a query that kept no record stand in place of the warning. While a run is out the key
+    /// writes the fix of a warning alone.
+    #[test]
+    fn the_fix_key_writes_what_the_block_warns_of_first() {
+        let offered = |writes, steps: &[&str], running| {
+            let mut table = reporting(RunReport {
+                steps: steps
+                    .iter()
+                    .map(|step| (step.to_string(), Some(0)))
+                    .collect(),
+                ..report_of(None, &[(1, "skipped: b is a string")], Some("(as float b)"))
+            });
+            table.result.warnings = vec![descent(writes)];
+            table.result.running = running;
+
+            let written = table.query_fix(0).map(|edit| edit.text);
+            (written, foot_of(&table).split_off(1))
+        };
+        let writes = |text: &str| Some(text.to_string());
+        let foot = || vec!["Space T a compare as number: as float b".to_string()];
+
+        assert_eq!(
+            [
+                offered(true, &[], false),
+                offered(false, &[], false),
+                offered(true, &["at **.b"], false),
+                offered(true, &[], true),
+                offered(false, &[], true),
+            ],
+            [
+                (writes(" depth:1..3"), vec![]),
+                (writes("(as float b)"), foot()),
+                (writes("(as float b)"), foot()),
+                (writes(" depth:1..3"), vec![]),
+                (None, foot()),
             ],
         );
     }
