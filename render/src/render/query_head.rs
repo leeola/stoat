@@ -25,7 +25,7 @@ use stoat_state::{
     editor_state::{EditorId, EditorState},
     kit::diag::Code,
     table::{
-        self, DerivedFacts, HeadRows, Scope, TableBox, TableState,
+        self, DerivedFacts, HOSTED_TEXT_PAD_PX, HeadRows, Scope, TableBox, TableState,
         message::{HeadMessage, MessageLine, Run},
         scan::Scan,
     },
@@ -198,7 +198,11 @@ const NEEDS_MODE: [(&str, &str); 11] = [
 /// across and down.
 const NOTE_PAD_PX: [u16; 2] = [10, 8];
 
-/// The rows of text that a pane keeps over a boxed note, at least.
+/// The board px between the edges of a [`holding_note`]'s box and its words,
+/// across and down.
+const HOLDING_PAD_PX: [u16; 2] = [12, 10];
+
+/// The rows of text that a pane keeps beside its boxed notes, at least.
 const TEXT_ROWS_MIN: u16 = 3;
 
 /// One piece of a hosted head chip row's right side, its runs drawn edge to
@@ -404,6 +408,49 @@ pub(crate) fn paint(
     }
     table.pixel_box = Some(look);
     Some((reserve, look.head_rows(), boxed))
+}
+
+/// Paint the box of [`holding_note`] between the head of `table`'s query and the text, or
+/// the rows of a `flatten` in its place, and answer the logical px and the cell rows that
+/// the head and the box keep.
+///
+/// The head keeps `reserve` by itself, as [`paint`] answers it. The answer is `reserve`
+/// while no step holds back the rows of a scan, and where the box would leave under
+/// [`TEXT_ROWS_MIN`] rows of text in `content`. A box under the text has taken its rows
+/// off `content`, so in a low pane that box stays and this one gives way.
+pub(crate) fn paint_holding(
+    table: &TableState,
+    focused: bool,
+    content: Rect,
+    reserve: (u16, u16),
+    frame: FrameCtx<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) -> (u16, u16) {
+    let Some(note) = holding_note(table) else {
+        return reserve;
+    };
+
+    let metrics = table_view::pixel_metrics(frame, scene);
+    let (px, rows) = reserve;
+    let (top, kept) = match metrics {
+        Some(m) => {
+            // The room over the box opens with the pad that ends the head.
+            let top = px.saturating_sub(HOSTED_TEXT_PAD_PX);
+            let px = top.saturating_add(note.px(content, m, frame.theme));
+            (m.px(top), head_reserve(px, metrics))
+        },
+        None => {
+            let boxed = note.rows(content, None, frame.theme);
+            (u32::from(rows), (0, rows.saturating_add(boxed)))
+        },
+    };
+    if content.height.saturating_sub(kept.1) < TEXT_ROWS_MIN {
+        return reserve;
+    }
+
+    note.paint(content, top, focused, frame, buf, scene);
+    kept
 }
 
 /// The logical px and the cell rows that a head over `lines` query lines keeps
@@ -877,6 +924,23 @@ fn mode_note(table: &TableState) -> Option<TextNote> {
             .chain(words)
             .collect(),
         pad: NOTE_PAD_PX,
+    })
+}
+
+/// The note that says, in a box over the text, which step of `table`'s query holds the
+/// rows of a scan back until it ends, by [`TableState::holding`], or `None` while none
+/// does.
+///
+/// The words and their colors are the JsonQueryLarge board's, which gives the step the
+/// color of a sort's chip.
+fn holding_note(table: &TableState) -> Option<TextNote> {
+    let [step, need] = table.holding()?;
+    Some(TextNote {
+        runs: vec![
+            (step.into(), scope::UI_TABLE_CHIP_SORT.into()),
+            (need.into(), scope::UI_DATA_BOX.into()),
+        ],
+        pad: HOLDING_PAD_PX,
     })
 }
 

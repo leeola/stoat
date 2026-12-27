@@ -876,8 +876,14 @@ pub mod render_job_glance {
 /// The files a table view's or a data diff's tests open, as the boards of the
 /// Data View page draw them.
 pub mod table {
+    use crate::{
+        buffer::BufferId,
+        editor_state::EditorId,
+        table::{SourceFormat, TableSource, TableState},
+    };
     use std::sync::Arc;
     use stoat_kit::{
+        chip::{self, Layout},
         doc::Doc,
         plan,
         run::{self, Event, RunOptions, Summary},
@@ -1166,6 +1172,24 @@ notify:
             }
         }
         panic!("{query:?} ends without Done");
+    }
+
+    /// A table over the JSON file `name` with the chips of `query`, in no pane and
+    /// with no run.
+    pub fn over(name: &str, query: &str) -> TableState {
+        let source = TableSource::File {
+            buffer: BufferId::new(1),
+            format: SourceFormat::Json,
+        };
+        let mut table = TableState::new(
+            source,
+            name.to_string(),
+            None,
+            EditorId::default(),
+            BufferId::new(2),
+        );
+        table.chips = chip::chips(query, &parser::parse(query).node, Layout::Text);
+        table
     }
 
     /// `count` events of an NDJSON log, one a line of 31 bytes, whose `n` counts up

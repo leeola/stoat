@@ -21,6 +21,7 @@ use crate::render::{
     table_view::{self, TableCtx},
     term_pane::render_term_pane,
     text,
+    text_note::TextNote,
     undercurl::UndercurlBatch,
     value_menu,
 };
@@ -225,6 +226,11 @@ pub(crate) fn render_pane(
                 _ => None,
             };
             let held = message::holds_result(tables, buffers, *editor_id);
+            // The strip maps the lines that a fold hides too, so it can run
+            // on past the text's last row, beside the box under it.
+            let (note_area, _) = split_minimap_strip(content_area, frame.minimap_enabled);
+            let pixels = table_view::pixel_metrics(frame, scene);
+            let under_rows = |note: &TextNote| note.rows(note_area, pixels, theme);
             let head = hosted.and_then(|id| {
                 let table = &mut tables[id];
                 let ctx = TableCtx {
@@ -234,6 +240,14 @@ pub(crate) fn render_pane(
                 };
                 let (reserve, rows, note) =
                     query_head::paint(table, is_focused, content_area, ctx, frame, buf, scene)?;
+                let over = Rect {
+                    height: content_area
+                        .height
+                        .saturating_sub(note.as_ref().map_or(0, under_rows)),
+                    ..content_area
+                };
+                let reserve =
+                    query_head::paint_holding(table, is_focused, over, reserve, frame, buf, scene);
                 Some((reserve, rows, note, table.focus == TableFocus::Query))
             });
             let fade = frame.pane_dim(is_focused);
@@ -265,7 +279,8 @@ pub(crate) fn render_pane(
                 };
                 let editable = query_head::writable(table, buffers);
                 flatten_table::paint(
-                    table, is_focused, text_fade, editable, under, editors, frame, buf, scene,
+                    table, is_focused, text_fade, editable, reserve.0, under, editors, frame, buf,
+                    scene,
                 );
                 dim_text(under, fade, text_fade, frame, buf);
                 if let Some(foot) = &foot {
@@ -331,11 +346,7 @@ pub(crate) fn render_pane(
                     .as_ref()
                     .and_then(|(_, _, note, _)| note.as_ref())
                     .filter(|_| tray.is_none());
-                let pixels = table_view::pixel_metrics(frame, scene);
-                // The strip maps the lines that a fold hides too, so it can run
-                // on past the text's last row, beside the box.
-                let (note_area, _) = split_minimap_strip(content_area, frame.minimap_enabled);
-                let boxed = note.map_or(0, |note| note.rows(note_area, pixels, theme));
+                let boxed = note.map_or(0, under_rows);
                 let foot = head
                     .as_ref()
                     .zip(hosted)

@@ -5,9 +5,12 @@
 //! Such a run reports its scan at a steady beat, behind the rows that it has kept up to
 //! there. A reader who has seen enough can stop it, and those rows stay.
 
-use crate::{cell_text, table::STREAM_BYTES};
+use crate::{
+    cell_text,
+    table::{STREAM_BYTES, TableState, scoped},
+};
 use std::time::Duration;
-use stoat_kit::{run::Progress, source::Relation};
+use stoat_kit::{chip::Chip, run::Progress, source::Relation};
 
 /// How long a run goes on before its first report, so that one which ends sooner never
 /// shows a scan that is gone at once.
@@ -211,6 +214,32 @@ impl ScanReport {
     }
 }
 
+impl TableState {
+    /// The words that say which step of the query keeps the rows of a scan back, and why.
+    ///
+    /// They are the step's lead, such as `sort holds rows`, and the rest of its sentence,
+    /// such as ` until the scan ends: it needs every match to know the newest 200.`
+    ///
+    /// Such a step gives no row before it has read every match, and the steps after it wait
+    /// with it, so the first one in the query speaks for them. The rows of a query with no
+    /// such step come while the run reads, so it has no words, and neither does a query whose
+    /// run is not out as [`Self::scans`] says.
+    pub fn holding(&self) -> Option<[String; 2]> {
+        if !self.scans() {
+            return None;
+        }
+
+        let (step, need) = self.chips.iter().enumerate().find_map(|(at, step)| {
+            let need = need_of(step, &self.chips[at + 1..])?;
+            Some((step.keyword, need))
+        })?;
+        Some([
+            format!("{step} holds rows"),
+            format!(" until the scan ends: it needs every match to {need}."),
+        ])
+    }
+}
+
 /// `bytes` in the largest of the units GB, MB and KB, each a power of 1000, that it fills,
 /// to one decimal place, such as `2.4 GB`.
 ///
@@ -243,9 +272,51 @@ fn short_count(count: u64) -> String {
     }
 }
 
+/// What the step of the chip `step` needs every match for before it gives its first row, or
+/// `None` for a step that gives its rows while the run reads.
+///
+/// `after` holds the chips that follow in the query.
+fn need_of(step: &Chip, after: &[Chip]) -> Option<String> {
+    Some(match step.keyword {
+        "sort" => sort_need(step, after),
+        "group" => "fill each group".to_string(),
+        "aggregate" => "total them".to_string(),
+        "distinct" => "tell which repeat".to_string(),
+        _ => return None,
+    })
+}
+
+/// What a `sort` by the key of the chip `key` needs every match for.
+///
+/// A `take` among the chips `after` it keeps the records up to one, such as the newest 200.
+/// They are the newest where a time runs down, and the first of the order by any other key.
+fn sort_need(key: &Chip, after: &[Chip]) -> String {
+    let last = after
+        .iter()
+        .find(|chip| chip.keyword == "take")
+        .and_then(|take| take.label.rsplit([' ', '.']).next()?.parse::<u64>().ok());
+    let Some(last) = last else {
+        return "order them".to_string();
+    };
+
+    let runs_down = key.label.starts_with('\u{2193}');
+    let name = key.column.as_deref().and_then(scoped::last_name);
+    match runs_down && name.is_some_and(|name| reads_as_time(&name)) {
+        true => format!("know the newest {last}"),
+        false => format!("know the first {last}"),
+    }
+}
+
+/// Whether `name` is one that a field with a time in it goes by, such as `ts` or `created_at`.
+fn reads_as_time(name: &str) -> bool {
+    matches!(name, "ts" | "time" | "timestamp" | "date")
+        || ["_at", "_ts"].iter().any(|end| name.ends_with(end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{HeldScan, Scan, ScanLimits, ScanReport, decimal_size};
+    use crate::test_fixture::table::over;
     use std::{sync::Arc, time::Duration};
     use stoat_kit::{
         doc::json::{self, Dialect},
@@ -260,6 +331,19 @@ mod tests {
             bytes: records * 31,
             matched: 2,
         }
+    }
+
+    /// The words of the step of `query` that holds rows back, over a scan that is out or that
+    /// the reader `stopped`.
+    fn holding(query: &str, stopped: bool) -> Option<[String; 2]> {
+        let mut table = over("events.json", query);
+        table.scan = Some(Scan {
+            progress: read(1),
+            total: 62,
+            elapsed: Duration::ZERO,
+            stopped,
+        });
+        table.holding()
     }
 
     #[test]
@@ -456,6 +540,77 @@ mod tests {
                 "0.1 / 2.4 GB"
             ],
         );
+    }
+
+    /// The first step that holds rows speaks, whatever stands around it. The records that a
+    /// `sort` knows count up to the last one that the `take` after it keeps.
+    #[test]
+    fn a_holding_step_says_what_it_waits_for() {
+        let says = |step: &str, need: &str| {
+            Some([
+                format!("{step} holds rows"),
+                format!(" until the scan ends: it needs every match to {need}."),
+            ])
+        };
+
+        assert_eq!(
+            [
+                "sort {-ts} | take 200",
+                "sort {-total} | take 5",
+                "sort {n}",
+                "sort {-created_at} | take 3",
+                "sort {-ts} | filter n > 3 | take 5..10",
+                "take 9 | sort {-ts}",
+                "group {level} (aggregate {k = count this})",
+                "aggregate {k = count this} | sort {-ts}",
+                "filter n > 3 | distinct {level}",
+                "take 5",
+            ]
+            .map(|query| holding(query, false)),
+            [
+                says("sort", "know the newest 200"),
+                says("sort", "know the first 5"),
+                says("sort", "order them"),
+                says("sort", "know the newest 3"),
+                says("sort", "know the newest 10"),
+                says("sort", "order them"),
+                says("group", "fill each group"),
+                says("aggregate", "total them"),
+                says("distinct", "tell which repeat"),
+                None,
+            ],
+        );
+    }
+
+    /// The last name of the first key says whether a sort runs down a time.
+    #[test]
+    fn a_sort_down_a_time_knows_the_newest() {
+        let newest = |keys: &str| {
+            let words = holding(&format!("sort {{{keys}}} | take 3"), false);
+            words.expect("a holding sort")[1].ends_with("know the newest 3.")
+        };
+
+        let times = [
+            "-ts",
+            "-time",
+            "-timestamp",
+            "-date",
+            "-sent_ts",
+            "-meta.ts",
+            "-ts, n",
+        ];
+        let others = [
+            "ts", "-n, -ts", "-dated", "-ts.n", "-seat", "-cats", "-len ts",
+        ];
+        assert_eq!(
+            (times.map(newest), others.map(newest)),
+            ([true; 7], [false; 7]),
+        );
+    }
+
+    #[test]
+    fn a_stopped_scan_holds_no_rows_back() {
+        assert_eq!(holding("sort {-ts}", true), None);
     }
 
     #[test]

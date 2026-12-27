@@ -34,7 +34,7 @@ use stoat_state::{
 };
 use stoat_widgets::ApcScene;
 
-/// The board px between the head and the table's header.
+/// The board px between the head, or a boxed note under it, and the table's header.
 const MARGIN_TOP_PX: u16 = 4;
 
 /// The board px between each side of the Island and the table.
@@ -71,11 +71,14 @@ const FOOTER_CELLS: u16 = 2;
 /// in the rows of the pane's content that stand `under` it.
 ///
 /// The head's paint comes first in the frame and leaves the box it drew in on
-/// [`TableState::pixel_box`]. The table draws at the board's px from the bottom
-/// of that box to the bottom of `under`, inside the box's sides, and where the
-/// head drew in cells it draws in the cells of `under`. The rows under the head
-/// keep the surface that the pane cleared them to, and a body with no room for
-/// the header draws nothing.
+/// [`TableState::pixel_box`]. The table draws at the board's px from `head_px`
+/// to the bottom of `under`, inside the box's sides, and where the head drew in
+/// cells it draws in the cells of `under`. The rows under the head keep the
+/// surface that the pane cleared them to, and a body with no room for the header
+/// draws nothing.
+///
+/// `head_px` is the pane's [`EditorState::head_px`], which reaches past the
+/// head's own box where a boxed note stands between the head and the rows.
 ///
 /// The header of a column that repeats a field of the record draws in
 /// `ui.table.flatten.parent`, and one whose values are an item's in
@@ -106,6 +109,7 @@ pub(crate) fn paint(
     focused: bool,
     fade: f32,
     editable: bool,
+    head_px: u16,
     under: Rect,
     editors: &mut SlotMap<EditorId, EditorState>,
     frame: FrameCtx<'_>,
@@ -114,7 +118,7 @@ pub(crate) fn paint(
 ) {
     match table.pixel_box {
         Some(look) => paint_px(
-            table, focused, fade, editable, under, &look, editors, frame, buf, scene,
+            table, focused, fade, editable, head_px, under, &look, editors, frame, buf, scene,
         ),
         None => paint_cells(table, focused, editable, under, editors, frame, buf),
     }
@@ -172,8 +176,8 @@ struct Text<'a> {
     scope: &'static str,
 }
 
-/// Draw `table` at the board's px under the head that `look` laid out, down to the
-/// bottom of `under` and inside the sides of the head's box.
+/// Draw `table` at the board's px from `head_px` down to the bottom of `under`, inside
+/// the sides of the head that `look` laid out.
 ///
 /// Each color fades toward the editor surface by `fade`.
 #[allow(clippy::too_many_arguments)]
@@ -182,6 +186,7 @@ fn paint_px(
     focused: bool,
     fade: f32,
     editable: bool,
+    head_px: u16,
     under: Rect,
     look: &TableBox,
     editors: &SlotMap<EditorId, EditorState>,
@@ -191,11 +196,11 @@ fn paint_px(
 ) {
     let theme = frame.theme;
     let (m, area) = (&look.metrics, look.area);
-    let [left, top, width, height] = look.inner();
+    let [left, _, width, _] = look.inner();
     let right = left + width;
     let scale = theme.type_scale(TypeRole::Ui);
 
-    let header = top + height + m.px(MARGIN_TOP_PX);
+    let header = m.px(head_px) + m.px(MARGIN_TOP_PX);
     let rule = header + m.px(HEADER_PX);
     let body = rule + m.px(RULE_PX);
     let rows = under.bottom().saturating_sub(area.y);

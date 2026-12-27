@@ -289,7 +289,7 @@ const GROUPED_NOTE: [(&str, [u8; 3]); 6] = [
 
 /// ermine_night's `ui.data.box` foreground, the JsonQueryGroup board's
 /// `#a3a9b5`. The box fills in [`QUERY_SURFACE`].
-const BOX_INK: [u8; 3] = [0xa3, 0xa9, 0xb5];
+pub(crate) const BOX_INK: [u8; 3] = [0xa3, 0xa9, 0xb5];
 
 /// The runs of the box that says what [`PAID_OUT`] needs over a target that exists,
 /// in the JsonQueryInto board's words and its colors under ermine_night.
@@ -5449,8 +5449,8 @@ pub(crate) fn under_text(h: &TestHarness) -> Vec<String> {
 }
 
 /// The background of each cell of row `row` of `h`'s focused pane, `n` on the
-/// box of a refusal, `b` on the editor surface, and `?` on any other color.
-fn note_grounds(h: &TestHarness, row: u16) -> String {
+/// box of a note, `b` on the editor surface, and `?` on any other color.
+pub(crate) fn note_grounds(h: &TestHarness, row: u16) -> String {
     let area = focused_area(h);
     let buf = h.rendered_buffer();
     let [note, surface] = [QUERY_SURFACE, SURFACE].map(|[r, g, b]| Color::Rgb(r, g, b));
@@ -5757,7 +5757,11 @@ pub(crate) fn bars_in(h: &TestHarness, tops: Range<i32>) -> Vec<HeadBar> {
 /// Each occluding bar in `color` of `h`'s scene, as its nudge, its corner
 /// radius, and the px from `area`'s corner to its left, its top, its right and
 /// its bottom.
-fn covers_in(h: &TestHarness, area: Rect, color: [u8; 3]) -> Vec<([i16; 2], u8, [i32; 4])> {
+pub(crate) fn covers_in(
+    h: &TestHarness,
+    area: Rect,
+    color: [u8; 3],
+) -> Vec<([i16; 2], u8, [i32; 4])> {
     let px = |sixteenths: i32, cell: i32| (sixteenths * cell + 8).div_euclid(16);
     placed(h)
         .into_iter()

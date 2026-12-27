@@ -117,7 +117,7 @@ const CORNER_INK: [u8; 3] = [0x5b, 0x61, 0x6d];
 /// ermine_night's Filter and Sort Chip backgrounds then foregrounds, which
 /// tint a pixel query's clause rows and mark their left edges.
 const FILTER_CHIP: [[u8; 3]; 2] = [[0x29, 0x25, 0x1b], [0xe8, 0xbd, 0x6a]];
-const SORT_CHIP: [[u8; 3]; 2] = [[0x1d, 0x24, 0x33], [0x7f, 0xb0, 0xff]];
+pub(crate) const SORT_CHIP: [[u8; 3]; 2] = [[0x1d, 0x24, 0x33], [0x7f, 0xb0, 0xff]];
 
 /// ermine_night's box then label of a Sink Chip, the board's green over its
 /// `tint_ours`.

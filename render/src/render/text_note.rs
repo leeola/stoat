@@ -1,12 +1,12 @@
-//! A boxed note under the text that a query is hosted over, or under the preview
-//! that shows in its place, which says why a step of the query does not run and
-//! what to do about it.
+//! A boxed note over or under the text that a query is hosted over, which says what
+//! a step of the query waits for, or why one does not run and what to do about it.
 //!
-//! The JsonQueryGroup and the JsonQueryInto boards draw the box under the last
-//! line of the text, on a ground of its own, and color the words of the query in
-//! it as the query does or as the chips of its steps do. The words wrap at the
-//! box's width. A terminal that lays out no pixel rows draws the same words in a
-//! box of cells.
+//! The JsonQueryLarge board draws the box between the query's head and the text. The
+//! JsonQueryGroup and the JsonQueryInto boards draw it under the last line of the
+//! text, or of the preview that shows in the text's place. The box has a ground of
+//! its own, and colors the words of the query in it as the query does or as the
+//! chips of its steps do. The words wrap at the box's width. A terminal that lays out
+//! no pixel rows draws the same words in a box of cells.
 
 use crate::render::{
     self, FrameCtx, TypeScale, paint,
@@ -25,7 +25,8 @@ use stoat_state::{
 };
 use stoat_widgets::{ApcScene, bar::Bar};
 
-/// The board px between the last line of the text and the box's margin.
+/// The board px between the box's margin and what stands over it, the last line of
+/// the text or the head of its query.
 const GAP_PX: u16 = 4;
 
 /// The board px that the box keeps clear on each side of it.
@@ -44,7 +45,7 @@ const TEXT_CELLS: u16 = 2;
 /// A line of a note, each stretch of words in the style that has its ink.
 type Line = Vec<(String, Style)>;
 
-/// A note in a box under the text that a query is hosted over.
+/// A note in a box over or under the text that a query is hosted over.
 pub(crate) struct TextNote {
     /// The words, each stretch with the scope whose foreground it draws in.
     pub(crate) runs: Vec<Run>,
@@ -62,29 +63,33 @@ impl TextNote {
     /// Under `metrics` the box takes the board's px, rounded up to whole rows.
     /// Without them it takes a row for each line and a blank one over them.
     pub(crate) fn rows(&self, content: Rect, metrics: Option<RowMetrics>, theme: &Theme) -> u16 {
-        let lines = self.lines(content, metrics, theme).len();
-        let lines = u16::try_from(lines).unwrap_or(u16::MAX);
         let Some(m) = metrics else {
-            return lines.saturating_add(1);
+            return self.count(content, None, theme).saturating_add(1);
         };
-
-        let px = self.height_px(lines).saturating_add(GAP_PX + 2 * MARGIN_PX);
+        let px = self.px(content, m, theme);
         let rows = m.px(px).div_ceil(u32::from(m.cell[1].max(1)));
         u16::try_from(rows).unwrap_or(u16::MAX)
     }
 
-    /// Draw the box in `content`, the part of a pane that it spans, under text
-    /// that ends `top` down from the content's top.
+    /// The board px that the box takes from the text in `content`, with the room it
+    /// keeps clear over and under it, which [`Self::rows`] rounds up to whole rows.
+    pub(crate) fn px(&self, content: Rect, metrics: RowMetrics, theme: &Theme) -> u16 {
+        self.height_px(self.count(content, Some(metrics), theme))
+            .saturating_add(GAP_PX + 2 * MARGIN_PX)
+    }
+
+    /// Draw the box in `content`, the part of a pane that it spans, under text or a
+    /// head that ends `top` down from the content's top.
     ///
     /// `top` counts physical px where the pane draws in pixels, as
     /// [`table_view::pixel_metrics`] gates it, and cell rows elsewhere.
     ///
-    /// In pixels the box is one occluding bar in `ui.data.box`'s background, so
-    /// it goes out after the text it stands over and holds its place while that
-    /// text glides. Its lines draw at the Ui size, and each color fades toward
-    /// the editor surface as the colors of a pane that is `focused` or not do.
-    /// In cells the box fills the cells of its lines, which the pane fades with
-    /// the rest of its cells.
+    /// In pixels the box is one occluding bar in `ui.data.box`'s background, which
+    /// holds its place while the text glides. A box under the text hides the lines
+    /// that scroll behind it, so it goes out after them. Its own lines draw at the
+    /// Ui size, and each color fades toward the editor surface as the colors of a
+    /// pane that is `focused` or not do. In cells the box fills the cells of its
+    /// lines, which the pane fades with the rest of its cells.
     pub(crate) fn paint(
         &self,
         content: Rect,
@@ -142,6 +147,11 @@ impl TextNote {
             pixel_rows::emit_spans(&spans, start, scale, anchor, fallback, buf, scene);
         }
         placer.end(scene);
+    }
+
+    /// The count of the note's lines in a box over `content`.
+    fn count(&self, content: Rect, metrics: Option<RowMetrics>, theme: &Theme) -> u16 {
+        u16::try_from(self.lines(content, metrics, theme).len()).unwrap_or(u16::MAX)
     }
 
     /// The note's lines as they wrap in a box over `content`.

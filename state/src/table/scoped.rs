@@ -123,7 +123,7 @@ fn noun(n: usize, name: Option<&str>, [one, many]: [&str; 2]) -> String {
 ///
 /// An index after the name picks among the values under that name, so it leaves
 /// the name to count them.
-fn last_name(path: &str) -> Option<String> {
+pub(super) fn last_name(path: &str) -> Option<String> {
     let ExprKind::Path(path) = parser::parse_expr(path).node.kind else {
         return None;
     };
@@ -160,21 +160,14 @@ fn singular(plural: &str) -> Option<&str> {
 mod tests {
     use super::heads;
     use crate::{
-        buffer::BufferId,
         data_yaml,
-        editor_state::EditorId,
-        table::{SourceFormat, TableSource, TableState},
-        test_fixture::table::{ITEMS_JSON, ran},
+        test_fixture::table::{ITEMS_JSON, over, ran},
     };
     use std::sync::Arc;
-    use stoat_kit::{
-        chip::{self, Layout},
-        doc::{
-            Doc,
-            json::{self, Dialect},
-            ron,
-        },
-        syntax::parser,
+    use stoat_kit::doc::{
+        Doc,
+        json::{self, Dialect},
+        ron,
     };
     use stoat_language::LanguageRegistry;
 
@@ -210,23 +203,6 @@ mod tests {
                 "$[0].items[0]\u{1f}user ada",
             ],
         );
-    }
-
-    /// A table over the JSON file `name` with the chips of `query`.
-    fn over(name: &str, query: &str) -> TableState {
-        let source = TableSource::File {
-            buffer: BufferId::new(1),
-            format: SourceFormat::Json,
-        };
-        let mut table = TableState::new(
-            source,
-            name.to_string(),
-            None,
-            EditorId::default(),
-            BufferId::new(2),
-        );
-        table.chips = chip::chips(query, &parser::parse(query).node, Layout::Text);
-        table
     }
 
     /// The noun for two and the noun for one, each from the last `at` or

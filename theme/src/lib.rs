@@ -906,8 +906,8 @@ pub mod scope {
     ///
     /// The strip's other words take [`UI_TEXT_MUTED`].
     pub const UI_DATA_STRIP_CHIP: &str = "ui.data.strip.chip";
-    /// The box that holds a note under the text a query is hosted over, as its
-    /// text's foreground and its background.
+    /// The box that holds a note over or under the text a query is hosted over,
+    /// as its text's foreground and its background.
     pub const UI_DATA_BOX: &str = "ui.data.box";
     /// The rule along the foot of the header strip, as its foreground.
     pub const UI_DATA_STRIP_RULE: &str = "ui.data.strip.rule";
@@ -1137,6 +1137,10 @@ pub mod scope {
     pub const UI_TABLE_CHIP_FILTER: &str = "ui.table.chip.filter";
     /// A Sort Chip in a table view's chip strip, one key of the query's sort,
     /// drawn as [`UI_TABLE_CHIP_FILTER`] draws a filter's.
+    ///
+    /// The foreground also draws the step that holds back the rows of a scan, such
+    /// as `sort holds rows`, in the box over the text that the query is hosted
+    /// over.
     pub const UI_TABLE_CHIP_SORT: &str = "ui.table.chip.sort";
     /// A Scope Chip in a table view's chip strip, an `at` or a `flatten`, drawn
     /// as [`UI_TABLE_CHIP_FILTER`] draws a filter's.

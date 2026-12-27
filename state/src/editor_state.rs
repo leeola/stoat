@@ -416,12 +416,15 @@ pub struct EditorState {
     /// of a data file shown as Text, and 0 on the cell path or for a pane with
     /// none.
     ///
+    /// The head of a hosted query counts with the box under it that says which
+    /// step holds back the rows of a scan.
+    ///
     /// The text starts on the first cell edge at or below this, which
     /// [`Self::head_rows`] counts. Transient render state, not persisted.
     pub head_px: u16,
-    /// The cell rows that [`Self::head_px`] takes at the head of the pane's
-    /// content area, which on the cell path is the chrome's one row. Transient
-    /// render state, not persisted.
+    /// The cell rows that the chrome of [`Self::head_px`] takes at the head of
+    /// the pane's content area, on the cell path too. Transient render state,
+    /// not persisted.
     pub head_rows: u16,
     /// The words of the view switch that the last paint drew on the header
     /// strip of a structured file's Structured Text, each with the layout of

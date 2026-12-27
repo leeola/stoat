@@ -163,7 +163,7 @@ const HOSTED_SCAN_STRIP_PX: u16 = 30;
 
 /// The px between a hosted query's head and the text under it, which the
 /// StructQueryFilter board sets by the text's `padding-top: 4px`.
-const HOSTED_TEXT_PAD_PX: u16 = 4;
+pub const HOSTED_TEXT_PAD_PX: u16 = 4;
 
 /// The px of the row under a hosted query's lines that says why its run was
 /// refused, or what a `set` through an `at` or a `flatten` writes. The

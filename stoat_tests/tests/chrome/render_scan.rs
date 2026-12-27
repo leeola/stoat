@@ -3,10 +3,11 @@
 
 use crate::{
     render_data_text::{
-        CHORD, COUNT_INK, MUTED, SURFACE, advance, bars_in, chip_row_end, focused_area,
-        focused_editor, host_query, in_pixels, inked, placed, row_words, status_tail,
+        BOX_INK, CHORD, COUNT_INK, MUTED, QUERY_SURFACE, SURFACE, advance, bars_in, chip_row_end,
+        covers_in, edge_to_edge, focused_area, focused_editor, host_query, in_pixels, inked,
+        note_grounds, pane_rows, placed, row_words, status_tail,
     },
-    render_table::themed,
+    render_table::{SORT_CHIP, themed},
 };
 use ratatui::style::Color;
 use std::time::Duration;
@@ -44,6 +45,17 @@ const EXTENSION: [u8; 3] = [0x6c, 0xc7, 0xd6];
 /// A query that keeps two of each 1,024 [`events`].
 const ERRORS: &str = "filter level == \"error\"";
 
+/// [`ERRORS`] with a step that gives no row before the scan ends, and the runs of the box
+/// that says so.
+const SORTED: &str = "filter level == \"error\" | sort {-n} | take 200";
+const HOLDING: [(&str, [u8; 3]); 2] = [
+    ("sort holds rows ", SORT_CHIP[1]),
+    (
+        "until the scan ends: it needs every match to know the first 200.",
+        BOX_INK,
+    ),
+];
+
 /// The size and the words of a chip row over a run of [`ERRORS`] that has read half of the
 /// [`events`] in the 8 seconds that [`scan`] says.
 const SIZES: &str = "31.7 / 63.5 KB";
@@ -72,6 +84,13 @@ fn scan(h: &mut TestHarness, query: &str, records: u64) {
 fn hosted(h: &TestHarness) -> &TableState {
     let ws = h.stoat.active_workspace();
     &ws.tables[table::query_table_id(ws).expect("a hosted query")]
+}
+
+/// The count of the boxed notes in `h`'s focused pane, and the logical px that its head
+/// keeps.
+fn boxes(h: &TestHarness) -> (usize, u16) {
+    let boxes = covers_in(h, focused_area(h), QUERY_SURFACE);
+    (boxes.len(), focused_editor(h).head_px)
 }
 
 /// The texts of the chip row over `h`'s focused text while a scan is out, left to right.
@@ -252,6 +271,120 @@ fn a_stopped_query_runs_again_after_an_edit() {
     );
 }
 
+/// The box stands 8 px under the head and 8 px inside both sides of the pane, and the text
+/// starts 8 px under the box. Its words start 12 px in and 10 px down from its corner.
+#[test]
+fn a_sort_over_a_scan_reads_in_a_box_over_the_text() {
+    let mut h = events();
+    scan(&mut h, SORTED, 1024);
+    let area = focused_area(&h);
+    let boxed = vec![([0, 0], 6, [8, 70, i32::from(area.width) * 9 - 8, 108])];
+    let editor = focused_editor(&h);
+
+    assert_eq!(
+        (
+            covers_in(&h, area, QUERY_SURFACE),
+            row_words(&h, 80),
+            (editor.head_px, editor.head_rows),
+        ),
+        (boxed.clone(), edge_to_edge(&h, 20, &HOLDING), (116, 7)),
+    );
+
+    h.stoat.surface.cell_pixels = Some((18, 36));
+    h.stoat.surface.display_scale = Some(2.0);
+    h.snapshot();
+    assert_eq!(
+        covers_in(&h, area, QUERY_SURFACE),
+        boxed,
+        "a dense display should draw the box in the same place",
+    );
+}
+
+/// A filter gives its rows while the run reads.
+#[test]
+fn a_filter_over_a_scan_draws_no_box() {
+    let mut h = events();
+    scan(&mut h, ERRORS, 1024);
+
+    assert_eq!(boxes(&h), (0, 62));
+}
+
+#[test]
+fn the_box_goes_with_the_scan() {
+    let mut h = events();
+    scan(&mut h, SORTED, 1024);
+    let out = boxes(&h);
+    h.type_keys("Escape");
+    h.snapshot();
+
+    assert_eq!([out, boxes(&h)], [(1, 116), (0, 58)]);
+}
+
+/// The rows of a `flatten` stay while the run of the next query is out. Their header stands
+/// as far under the box as it does under the head alone.
+#[test]
+fn the_rows_of_a_flatten_start_under_the_box() {
+    let orders: String = (0..2048)
+        .map(|n| format!("{{\"n\": {n}, \"items\": [{{\"sku\": \"mug\"}}]}}\n"))
+        .collect();
+    let mut h = in_pixels(200, "orders.ndjson", orders.as_bytes());
+    let header = |h: &TestHarness| {
+        (0..200).find(|&top| row_words(h, top).iter().any(|word| word.1 == "items.sku"))
+    };
+
+    host_query(&mut h, "flatten items");
+    let alone = (header(&h), boxes(&h));
+    scan(&mut h, "flatten items | sort {-n} | take 5", 1024);
+    assert_eq!(
+        [alone, (header(&h), boxes(&h))],
+        [(Some(64), (0, 58)), (Some(122), (1, 116))],
+    );
+
+    h.stoat.stoatty = false;
+    h.snapshot();
+    let rows = pane_rows(&h, 8);
+    assert_eq!(
+        rows.iter().position(|row| row.contains("items.sku")),
+        Some(4),
+        "the header should take the row under the box in cells",
+    );
+}
+
+/// The head takes four rows by itself and seven with the box, so a pane of ten rows is the
+/// lowest that keeps three rows of text under the box.
+#[test]
+fn a_low_pane_keeps_its_text_over_the_box() {
+    let low = |rows| {
+        let mut h = events();
+        h.resize(200, rows);
+        scan(&mut h, SORTED, 1024);
+        (focused_area(&h).height, boxes(&h))
+    };
+
+    assert_eq!([11, 12].map(low), [(9, (0, 62)), (10, (1, 116))]);
+}
+
+/// The box that says what the target of an `into` needs stands under the text while the
+/// next run is out. The head takes five rows by itself and eight with its box, and the box
+/// under the text takes three, so a pane of 14 rows is the lowest that has room for both.
+#[test]
+fn a_low_pane_keeps_the_box_under_its_text_over_the_one_above() {
+    let query = format!("{SORTED}\ninto \"copy.json\"");
+    let low = |rows| {
+        let mut h = events();
+        h.stoat.active_workspace_mut().git_root = "/test".into();
+        h.write_file("copy.json", "[]\n");
+        h.resize(200, rows);
+        host_query(&mut h, &query);
+        scan(&mut h, &query, 1024);
+        let editor = focused_editor(&h);
+        let rows = [editor.head_rows, editor.foot_rows];
+        (focused_area(&h).height, rows, boxes(&h).0)
+    };
+
+    assert_eq!([15, 16].map(low), [(13, [5, 3], 1), (14, [8, 3], 2)]);
+}
+
 /// The chips of the row stand 10 px apart too, in the middle of its 30 px.
 #[test]
 fn the_chips_beside_a_scan_stand_10_px_apart() {
@@ -323,6 +456,27 @@ fn a_scan_bar_fades_with_its_pane() {
     );
 }
 
+#[test]
+fn the_box_fades_with_its_pane() {
+    let mut h = events();
+    scan(&mut h, SORTED, 1024);
+    let area = focused_area(&h);
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    h.type_action("SplitDown()");
+    h.snapshot();
+
+    let faded = |color| dim_rgb(color, SURFACE, 0.5);
+    let above = i32::from(focused_area(&h).y - area.y) * 18;
+    let inks: Vec<_> = row_words(&h, 80 - above)
+        .iter()
+        .map(|word| word.2)
+        .collect();
+    assert_eq!(
+        (covers_in(&h, area, faded(QUERY_SURFACE)).len(), inks),
+        (1, HOLDING.map(|(_, color)| faded(color)).to_vec()),
+    );
+}
+
 /// On a terminal that draws no bars the scan bar takes ten cells, half of them in the color
 /// of the part read and the rest on its ground.
 #[test]
@@ -352,6 +506,29 @@ fn a_cell_terminal_writes_the_scan_on_its_chip_row() {
                 vec![row_ground],
             ]
             .concat(),
+        ),
+    );
+}
+
+/// The box takes the second row under the head, but for a cell at each side of the pane.
+#[test]
+fn a_cell_terminal_writes_the_box_over_the_text() {
+    let mut h = events();
+    h.stoat.stoatty = false;
+    scan(&mut h, SORTED, 1024);
+    let words: String = HOLDING.iter().map(|(text, _)| *text).collect();
+    let inside = usize::from(focused_area(&h).width) - 2;
+
+    assert_eq!(
+        (
+            focused_editor(&h).head_rows,
+            pane_rows(&h, 4).split_off(2),
+            note_grounds(&h, 3),
+        ),
+        (
+            4,
+            vec![String::new(), format!("  {words}")],
+            format!("b{}b", "n".repeat(inside)),
         ),
     );
 }

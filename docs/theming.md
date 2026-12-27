@@ -373,9 +373,12 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   scope's foreground also draws the note that ends the line of a value the
   query's filter found inside a list, such as `items[1] · qty 4 > 3`, with no
   box, and `ui.text.disabled` draws it where a theme leaves that foreground
-  unset. A theme that leaves a kind unset draws its labels in `ui.text` with no
-  box, and one that leaves the close unset draws the mark in its chip's color.
-  default_dark draws every kind in its dim text on its subtle surface.
+  unset. The sort scope's foreground also draws the step that holds back the
+  rows of a query over a large file, such as `sort holds rows`, in the box that
+  says so over the text. A theme that leaves a kind unset draws its labels in
+  `ui.text` with no box, and one that leaves the close unset draws the mark in
+  its chip's color. default_dark draws every kind in its dim text on its subtle
+  surface.
 - `ui.table.scan` -- the scan bar that closes the chip row over a JSON, NDJSON,
   RON, or YAML file while the run of its query reads a large file. The
   foreground draws the part of the file that the run has read, and the
