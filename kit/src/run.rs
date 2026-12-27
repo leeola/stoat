@@ -1854,6 +1854,8 @@ fn key_order(a: Option<&Value>, b: Option<&Value>, descending: bool) -> Ordering
 
 /// `row` with `derived` after its fields, or a record of `this` and `derived`
 /// when its value is no record.
+///
+/// A named struct keeps its name.
 fn derive(row: Row, derived: Vec<(Arc<str>, Value)>) -> Row {
     let Row {
         value,
@@ -1864,11 +1866,9 @@ fn derive(row: Row, derived: Vec<(Arc<str>, Value)>) -> Row {
         matches,
         behind,
     } = row;
-    let mut fields = fields_of(value);
-    fields.extend(derived);
 
     Row {
-        value: record(fields),
+        value: with_fields(value, |fields| fields.extend(derived)),
         origin,
         depth,
         parent,
@@ -2097,19 +2097,16 @@ fn grouped<'a>(
 /// What is `behind` the group takes the place of what one of its steps put
 /// behind the row.
 fn keyed(keys: &[Field], behind: &Arc<Behind>, row: Row) -> Row {
-    let mut fields: Vec<(Arc<str>, Value)> = keys
+    let lead = keys
         .iter()
         .zip(&behind.keys)
-        .filter_map(|(field, value)| Some((Arc::clone(&field.name), value.clone()?)))
-        .collect();
-    fields.extend(
-        fields_of(row.value)
-            .into_iter()
-            .filter(|(name, _)| !keys.iter().any(|field| field.name == *name)),
-    );
+        .filter_map(|(field, value)| Some((Arc::clone(&field.name), value.clone()?)));
 
     Row {
-        value: record(fields),
+        value: with_fields(row.value, |fields| {
+            fields.retain(|(name, _)| !keys.iter().any(|field| field.name == *name));
+            fields.splice(..0, lead);
+        }),
         origin: None,
         depth: None,
         parent: None,
@@ -2261,14 +2258,27 @@ fn folded<'e>(expr: &'e Expr, fold: &mut impl FnMut(Builtin, &'e Expr) -> Value)
     }
 }
 
-/// The fields of `value`, or one field `this` that holds it when it is no
-/// record.
-fn fields_of(value: Value) -> Vec<(Arc<str>, Value)> {
-    if value.kind() == Kind::Record {
-        value.entries()
-    } else {
-        vec![(Arc::from("this"), value)]
+/// `value` as the record that `change` makes of its fields.
+///
+/// A struct or a variant that holds a record keeps its tag, as it does under
+/// [`without`]. Any other value that is no record has one field `this`, which
+/// holds it.
+fn with_fields(value: Value, change: impl FnOnce(&mut Vec<(Arc<str>, Value)>)) -> Value {
+    if let (Some(tag), Some(payload)) = (value.tag(), value.payload())
+        && shape::held(&payload).kind() == Kind::Record
+    {
+        return Value::Tagged(Arc::new(Tagged {
+            tag: Arc::from(tag),
+            payload: Some(with_fields(payload, change)),
+        }));
     }
+
+    let mut fields = match value.kind() {
+        Kind::Record => value.entries(),
+        _ => vec![(Arc::from("this"), value)],
+    };
+    change(&mut fields);
+    record(fields)
 }
 
 fn record(fields: Vec<(Arc<str>, Value)>) -> Value {
@@ -3594,6 +3604,37 @@ mod tests {
                     "$[1] {order_id = 10242, date = 2026-10-12, region = west, product = ermine mug, qty = 9, revenue = 126.00, rep = rue, big = true, qty = 18}",
                 ],
                 vec!["$[0] {this = 1, d = 2}", "$[1] {this = 2, d = 4}"],
+            ],
+        );
+    }
+
+    /// A named RON struct holds a record under its name, so a step that adds
+    /// fields to it leaves the others where the later steps read them. A unit
+    /// and a tuple hold no record and stand under `this`.
+    #[test]
+    fn a_derive_and_a_group_keep_the_fields_of_a_named_struct() {
+        let found = |orders: &str, query: &str| {
+            let text = format!("Shop(orders: [{orders}])");
+            let doc = ron::read("shop.ron", Arc::from(text));
+            let (rows, _) = ran(&format!("at orders\n{query}"), doc);
+            rows.iter()
+                .map(|row| row.value.to_string())
+                .collect::<Vec<_>>()
+        };
+        let orders = "Order(id: 1, qty: 2), Some(Order(id: 2, qty: 5))";
+
+        assert_eq!(
+            [
+                found(orders, "derive {big = qty > 2}\nfilter id == 2"),
+                found(orders, "derive {t = 1}\naggregate {n = sum qty}"),
+                found(orders, "group {qty} (take 1)"),
+                found("Gold, Tin(3)", "derive {t = 1}"),
+            ],
+            [
+                vec!["Some(Order {id = 2, qty = 5, big = true})"],
+                vec!["{n = 7}"],
+                vec!["Order {qty = 2, id = 1}", "Some(Order {qty = 5, id = 2})"],
+                vec!["{this = Gold, t = 1}", "{this = Tin(3), t = 1}"],
             ],
         );
     }
