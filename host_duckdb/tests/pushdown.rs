@@ -1027,11 +1027,11 @@ fn each_pushed_projection_agrees_with_the_native_engine() {
     );
 }
 
-/// A field of a NULL STRUCT is missing from its record, while a NULL field
-/// of a STRUCT is a null. Where the field is missing, a name it shares with a
-/// column reads the column, so a step that reads the name stays native. So
-/// does a select that keeps the STRUCT around its field, or leaves the field
-/// out of it.
+/// A field of a NULL STRUCT is missing from its record, and so is the STRUCT
+/// that a select keeps around it, while a NULL field of a STRUCT is a null.
+/// Where the field is missing, a name it shares with a column reads the column,
+/// so a step that reads the name stays native. So does a `select !` that leaves
+/// the field out of the STRUCT.
 #[test]
 fn struct_projections_agree() {
     let pushed = |query: &str| {
@@ -1044,16 +1044,30 @@ fn struct_projections_agree() {
         "select {tags, id}",
         "select !{who}",
         "derive {id = who.pts} | select !{id}",
+        "select {id, who.tier}",
+        "select {who.tier, id, who.pts} | filter who.pts > 1 | sort {-who.tier}",
+        "select {who.tier, id} | select {x = who, id}",
+        "select {r = {who.tier, id}, who.name}",
+        "select {r = {who.tier}}",
+        "derive {r = {who.tier}}",
+        "select {who.tier} | filter who.tier == null",
+        "select {who.tier} | aggregate {n = count who.tier, m = max who.tier}",
     ] {
         assert_eq!(pushed(query), (query.split(" | ").count(), true), "{query}");
     }
-    assert_eq!(pushed("derive {id = who.pts} | filter id == 2"), (1, false));
-    assert_eq!(pushed("select {id, who.tier}"), (0, false));
+    for query in [
+        "derive {id = who.pts} | filter id == 2",
+        "select {id, who.tier} | select !{who.tier}",
+    ] {
+        assert_eq!(pushed(query), (1, false), "{query}");
+    }
     assert_eq!(pushed("select !{who.tier}"), (0, false));
 
     let people = Tables::new([("people", relation(&database(PEOPLE), "people"))]);
+    let [flat, (kept, statement)] =
+        ["select {id, tier = who.tier}", "select {id, who.tier}"].map(|query| ran(query, &people));
     assert_eq!(
-        ran("select {id, tier = who.tier}", &people).0,
+        flat.0,
         [
             "{id: int:1, tier: string:gold}",
             "{id: int:2}",
@@ -1061,6 +1075,28 @@ fn struct_projections_agree() {
             "{id: int:4, tier: string:tin}",
             "{id: int:5, tier: string:gold}",
         ],
+    );
+    assert_eq!(
+        kept,
+        [
+            "{id: int:1, who: {tier: string:gold}}",
+            "{id: int:2}",
+            "{id: int:3, who: {tier: null:null}}",
+            "{id: int:4, who: {tier: string:tin}}",
+            "{id: int:5, who: {tier: string:gold}}",
+        ],
+    );
+
+    let typed = |path: &[&str], ty: &str| {
+        let path: Vec<Arc<str>> = path.iter().copied().map(Arc::from).collect();
+        (path, ty.to_string())
+    };
+    assert_eq!(
+        statement.map(|statement| statement.types),
+        Some(vec![
+            typed(&["id"], "INTEGER"),
+            typed(&["who", "tier"], "VARCHAR")
+        ]),
     );
 }
 

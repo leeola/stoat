@@ -82,8 +82,14 @@ pub enum Shape {
     /// SQL has no missing value. A field that a row may miss, such as a field
     /// of a STRUCT that may be NULL, carries a test of its own.
     Guarded { value: usize, present: usize },
-    /// A record of named parts, in order.
+    /// A record of named parts, in order, less each part that a row misses.
     Record(Vec<(Arc<str>, Shape)>),
+    /// The record that a `select` keeps around fields that a row may miss, read
+    /// as a [`Shape::Record`] of them.
+    ///
+    /// It is missing where all of its parts are, so a row whose STRUCT is NULL
+    /// gains no empty record for the fields it lacks.
+    Nested(Vec<(Arc<str>, Shape)>),
 }
 
 /// A `SELECT` over one table, which takes a plan's steps one at a time.
@@ -129,8 +135,11 @@ struct Select {
 enum Cell {
     /// A value the statement reads from its tables.
     Value(Leaf),
-    /// A record of fields that every row holds, such as one side of a join.
+    /// A record that every row holds, such as one side of a join.
     Record(Cells),
+    /// The record that a `select` keeps around fields that a row may miss, which
+    /// a row that misses them all misses too.
+    Nested(Cells),
 }
 
 /// A value a statement reads from its tables, a column or a field of a
@@ -169,11 +178,14 @@ impl Shape {
                 Some(Value::Bool(true)) => row.get(*value).cloned(),
                 _ => None,
             },
-            Shape::Record(fields) => {
-                let fields = fields
+            Shape::Record(fields) | Shape::Nested(fields) => {
+                let fields: Vec<_> = fields
                     .iter()
                     .filter_map(|(name, shape)| Some((Arc::clone(name), shape.read(row)?)))
                     .collect();
+                if fields.is_empty() && matches!(self, Shape::Nested(_)) {
+                    return None;
+                }
                 Some(Value::Record(Arc::new(Record::new(fields))))
             },
         }
@@ -195,7 +207,7 @@ impl Shape {
             | Shape::Guarded { value: column, .. } => {
                 leaves.push((path.clone(), *column));
             },
-            Shape::Record(fields) => {
+            Shape::Record(fields) | Shape::Nested(fields) => {
                 for (name, shape) in fields {
                     path.push(Arc::clone(name));
                     shape.gather_leaves(path, leaves);
@@ -708,27 +720,23 @@ impl Select {
     /// Kit's fields reads the step's input row. A field may keep a whole
     /// record, such as a side of a join.
     ///
-    /// A record with a field that a row may miss is refused. Kit leaves such a
-    /// field out of the record, while a [`Cell::Record`] holds every field in
-    /// every row.
+    /// The record that a `select` keeps around its paths is in every row that
+    /// has one of them, so it is a [`Cell::Nested`] only where a row may miss
+    /// them all.
     fn cells_of(&self, fields: &[Field]) -> Option<Cells> {
         fields
             .iter()
             .map(|field| {
                 let cell = match &field.expr {
                     Expr::Path(path) => self.cell(path)?,
-                    Expr::Record(inner) | Expr::Nested(inner) => {
+                    Expr::Record(inner) => Cell::Record(self.cells_of(inner)?),
+                    Expr::Nested(inner) => {
                         let cells = self.cells_of(inner)?;
-                        let missable = cells.iter().any(
-                            |(_, cell)| matches!(cell, Cell::Value(leaf) if leaf.present.is_some()),
-                        );
-                        // FIXME: A `select` of a field of a STRUCT column, such as `who.tier`,
-                        // runs natively over whole rows, where a statement could read the
-                        // field alone.
-                        if missable {
-                            return None;
+                        if cells.iter().all(|(_, cell)| cell.missable()) {
+                            Cell::Nested(cells)
+                        } else {
+                            Cell::Record(cells)
                         }
-                        Cell::Record(cells)
                     },
                     _ => return None,
                 };
@@ -902,7 +910,7 @@ impl Select {
     fn resolve(&self, path: &PathExpr) -> Option<Leaf> {
         match self.cell(path)? {
             Cell::Value(leaf) => Some(leaf),
-            Cell::Record(_) => None,
+            Cell::Record(_) | Cell::Nested(_) => None,
         }
     }
 
@@ -928,7 +936,7 @@ impl Select {
             Root::Param(_) | Root::Document | Root::Left | Root::Right => return None,
         };
         names.try_fold(named(cells, first)?.clone(), |cell, name| match cell {
-            Cell::Record(fields) => named(&fields, name?).cloned(),
+            Cell::Record(fields) | Cell::Nested(fields) => named(&fields, name?).cloned(),
             Cell::Value(leaf) => leaf.field(name?).map(Cell::Value),
         })
     }
@@ -944,11 +952,11 @@ impl Select {
     fn sides_holding(&self, left: &str, right: &str, first: &str) -> Option<&Cells> {
         let side = |name: &str| match named(&self.cells, name)? {
             Cell::Record(cells) => Some(cells),
-            Cell::Value(_) => None,
+            Cell::Value(_) | Cell::Nested(_) => None,
         };
         for cells in [&self.cells, side(left)?, side(right)?] {
             match cells.iter().rev().find(|(name, _)| **name == *first) {
-                Some((_, Cell::Value(leaf))) if leaf.present.is_some() => return None,
+                Some((_, cell)) if cell.missable() => return None,
                 Some(_) => return Some(cells),
                 None => {},
             }
@@ -958,6 +966,15 @@ impl Select {
 }
 
 impl Cell {
+    /// Whether a row may miss the cell, as it misses a field of a NULL STRUCT.
+    fn missable(&self) -> bool {
+        match self {
+            Cell::Value(leaf) => leaf.present.is_some(),
+            Cell::Record(_) => false,
+            Cell::Nested(_) => true,
+        }
+    }
+
     /// Add an item that reads each value of the cell to `items`, in order.
     fn items(&self, items: &mut Vec<String>) {
         match self {
@@ -965,7 +982,7 @@ impl Cell {
                 let column = items.len();
                 items.push(format!("{} AS c{column}", leaf.sql));
             },
-            Cell::Record(cells) => {
+            Cell::Record(cells) | Cell::Nested(cells) => {
                 for (_, cell) in cells {
                     cell.items(items);
                 }
@@ -996,12 +1013,16 @@ impl Cell {
                     None => Shape::Column(column),
                 }
             },
-            Cell::Record(cells) => Shape::Record(
-                cells
+            Cell::Record(cells) | Cell::Nested(cells) => {
+                let parts = cells
                     .iter()
                     .map(|(name, cell)| (Arc::clone(name), cell.shape(next, items)))
-                    .collect(),
-            ),
+                    .collect();
+                match self {
+                    Cell::Nested(_) => Shape::Nested(parts),
+                    _ => Shape::Record(parts),
+                }
+            },
         }
     }
 }
@@ -1171,6 +1192,9 @@ pub fn compile(table: &SqlTable, steps: &[PlanStep]) -> Compiled {
 /// case, which the engine reads as one column name, and a row with a nested
 /// record that has no field or two names equal without ASCII case, which no
 /// STRUCT holds.
+///
+/// It is `None` as well for a nested record that a row may miss, whole or a
+/// field of it, since a STRUCT holds each of its fields in every row.
 pub fn table_select(compiled: &Compiled) -> Option<String> {
     let Shape::Record(fields) = &compiled.shape else {
         return None;
@@ -1200,6 +1224,9 @@ pub fn table_select(compiled: &Compiled) -> Option<String> {
 
 /// The expression over a statement's output columns that reads the value
 /// `shape` reads, or `None` when a record in it is one no STRUCT holds.
+///
+/// `struct_pack` would write a record that a row misses, or a field of one, as
+/// NULLs that read back as fields the row has.
 fn item(shape: &Shape) -> Option<String> {
     match shape {
         // A field a row lacks reads as the NULL the statement answers in its
@@ -1207,7 +1234,10 @@ fn item(shape: &Shape) -> Option<String> {
         Shape::Column(column) | Shape::Guarded { value: column, .. } => Some(format!("c{column}")),
         Shape::Zeroed(column) => Some(format!("COALESCE(c{column}, 0)")),
         Shape::Record(fields) => {
-            if fields.is_empty() || case_clash(fields.iter().map(|(name, _)| &**name)) {
+            let missable = fields
+                .iter()
+                .any(|(_, shape)| matches!(shape, Shape::Guarded { .. }));
+            if missable || fields.is_empty() || case_clash(fields.iter().map(|(name, _)| &**name)) {
                 return None;
             }
 
@@ -1217,6 +1247,7 @@ fn item(shape: &Shape) -> Option<String> {
                 .collect::<Option<Vec<String>>>()?;
             Some(format!("struct_pack({})", parts.join(", ")))
         },
+        Shape::Nested(_) => None,
     }
 }
 
@@ -1398,20 +1429,24 @@ fn double(number: impl Display) -> String {
 /// The cell `name` of `cells`, the last of that name, as a record's last
 /// field of a name is the one a path reads.
 ///
-/// A row that misses a guarded value reads its name from an earlier cell
-/// instead, a value no one cell holds, so a name whose last cell is guarded
-/// and shared is refused.
+/// A row that misses the last cell of a name reads the name from an earlier
+/// one instead, a value no one cell holds, so a shared name is refused where a
+/// row may miss its last cell.
 fn named<'c>(cells: &'c [(Arc<str>, Cell)], name: &str) -> Option<&'c Cell> {
     let mut named = cells.iter().rev().filter(|(field, _)| **field == *name);
     let (_, cell) = named.next()?;
-    if matches!(cell, Cell::Value(leaf) if leaf.present.is_some()) && named.next().is_some() {
+    if cell.missable() && named.next().is_some() {
         return None;
     }
     Some(cell)
 }
 
 /// `cells` without the field at `path`, or `None` when the path leads into a
-/// value that the statement selects whole, such as a STRUCT column.
+/// value that the statement selects whole, such as a STRUCT column, or into a
+/// record that a row may miss.
+///
+/// Such a record stays, empty, in a row that had only the field, while a
+/// [`Cell::Nested`] of no cell is in no row.
 ///
 /// A path of one name drops every cell of the name. A longer one drops from the
 /// last cell of its first name, the one a path reads. A name that no cell has
@@ -1425,7 +1460,7 @@ fn excluded(mut cells: Cells, path: &[Arc<str>]) -> Option<Cells> {
 
     match cells.iter_mut().rfind(|(field, _)| field == name) {
         Some((_, Cell::Record(fields))) => *fields = excluded(mem::take(fields), rest)?,
-        Some((_, Cell::Value(_))) => return None,
+        Some((_, Cell::Value(_) | Cell::Nested(_))) => return None,
         None => {},
     }
     Some(cells)
@@ -1625,12 +1660,20 @@ mod tests {
 
     /// A record shape of `fields`, by name.
     fn record(fields: &[(&str, Shape)]) -> Shape {
-        Shape::Record(
-            fields
-                .iter()
-                .map(|(name, shape)| (Arc::from(*name), shape.clone()))
-                .collect(),
-        )
+        Shape::Record(parts(fields))
+    }
+
+    /// The shape of a record of `fields`, by name, that a row with none of them
+    /// misses.
+    fn nested(fields: &[(&str, Shape)]) -> Shape {
+        Shape::Nested(parts(fields))
+    }
+
+    fn parts(fields: &[(&str, Shape)]) -> Vec<(Arc<str>, Shape)> {
+        fields
+            .iter()
+            .map(|(name, shape)| (Arc::from(*name), shape.clone()))
+            .collect()
     }
 
     /// The table `SELECT` over a statement `S` whose rows read as `shape`.
@@ -2292,6 +2335,91 @@ mod tests {
         );
     }
 
+    /// The record that a select keeps around a field of a STRUCT is missing from
+    /// a row that misses the field. One with a field of every row beside it is in
+    /// every row, as a record that the query writes is. None has a table `SELECT`,
+    /// since a STRUCT holds each of its fields in every row.
+    #[test]
+    fn a_select_of_a_struct_field_keeps_the_struct() {
+        let guarded = |value, present| Shape::Guarded { value, present };
+        let tier = format!(
+            "SELECT struct_extract(t0.\"s\", 'tier') AS c0, (t0.\"s\" IS NOT NULL) AS c1 {FROM_T}"
+        );
+
+        assert_eq!(
+            [
+                "select {s.tier}",
+                "select {r = {s.tier}}",
+                "select {qty, s.inner.x}",
+                "derive {r = {qty, t = s.tier}} | select {r.qty, r.t}",
+            ]
+            .map(|query| {
+                let shape = shape_of(query);
+                (compiled(query), shape.clone(), table_select_of(shape))
+            }),
+            [
+                (
+                    (1, tier.clone()),
+                    record(&[("s", nested(&[("tier", guarded(0, 1))]))]),
+                    None,
+                ),
+                (
+                    (1, tier),
+                    record(&[("r", record(&[("s.tier", guarded(0, 1))]))]),
+                    None,
+                ),
+                (
+                    (
+                        1,
+                        format!(
+                            "SELECT t0.\"qty\" AS c0, struct_extract(struct_extract(t0.\"s\", \
+                             'inner'), 'x') AS c1, (t0.\"s\" IS NOT NULL AND \
+                             struct_extract(t0.\"s\", 'inner') IS NOT NULL) AS c2 {FROM_T}"
+                        )
+                    ),
+                    record(&[
+                        ("qty", Shape::Column(0)),
+                        ("s", nested(&[("inner", nested(&[("x", guarded(1, 2))]))])),
+                    ]),
+                    None,
+                ),
+                (
+                    (
+                        2,
+                        format!(
+                            "SELECT t0.\"qty\" AS c0, struct_extract(t0.\"s\", 'tier') AS c1, \
+                             (t0.\"s\" IS NOT NULL) AS c2 {FROM_T}"
+                        )
+                    ),
+                    record(&[(
+                        "r",
+                        record(&[("qty", Shape::Column(0)), ("t", guarded(1, 2))])
+                    )]),
+                    None,
+                ),
+            ],
+        );
+    }
+
+    /// The steps after a select that keeps a STRUCT read its fields through it.
+    /// A name that the kept record shares reads the other field where a row
+    /// misses the record, so a step that reads the name stays native. So does a
+    /// `select !` into the record, which a row that had it keeps, empty.
+    #[test]
+    fn steps_read_through_a_kept_struct() {
+        assert_eq!(
+            [
+                "select {s.tier, qty} | filter s.tier == \"a\" | sort {-s.tier}",
+                "select {s.tier, qty} | derive {x = s} | select {x.tier}",
+                "select {s.tier, qty} | select !{s}",
+                "select {s.tier, qty} | derive {qty = s} | select {qty}",
+                "select {s.tier, qty} | select !{s.tier}",
+            ]
+            .map(|query| compiled(query).0),
+            [3, 3, 2, 2, 1],
+        );
+    }
+
     /// Each guarded field's test follows every value item, in the order of
     /// the fields.
     #[test]
@@ -2385,6 +2513,51 @@ mod tests {
         );
     }
 
+    /// The record that a select keeps holds the fields that a row has, and a row
+    /// with none of them misses it.
+    #[test]
+    fn a_kept_record_is_missing_with_the_last_of_its_fields() {
+        let guarded = |value, present| Shape::Guarded { value, present };
+        let shape = record(&[
+            ("id", Shape::Column(0)),
+            (
+                "s",
+                nested(&[
+                    ("pts", guarded(1, 3)),
+                    ("inner", nested(&[("x", guarded(2, 4))])),
+                ]),
+            ),
+        ]);
+        let read = |pts, x| {
+            let row = [1, 5, 6].map(Value::Int).into_iter();
+            let row: Vec<Value> = row.chain([pts, x].map(Value::Bool)).collect();
+            shape.read(&row).map(|value| value.to_string())
+        };
+        let leaf = |path: &[&str], column| {
+            let path: Vec<Arc<str>> = path.iter().copied().map(Arc::from).collect();
+            (path, column)
+        };
+
+        assert_eq!(
+            (
+                [read(true, true), read(true, false), read(false, false)],
+                shape.leaves()
+            ),
+            (
+                [
+                    Some("{id = 1, s = {pts = 5, inner = {x = 6}}}".to_string()),
+                    Some("{id = 1, s = {pts = 5}}".to_string()),
+                    Some("{id = 1}".to_string()),
+                ],
+                vec![
+                    leaf(&["id"], 0),
+                    leaf(&["s", "pts"], 1),
+                    leaf(&["s", "inner", "x"], 2),
+                ],
+            ),
+        );
+    }
+
     /// A projection changes neither the rows nor their order, so it joins the
     /// statement after a `take` too, and the steps after it read its fields.
     /// A derive's fields follow the columns, and a repeated name reads last.
@@ -2442,9 +2615,6 @@ mod tests {
             "select {neg = -qty}",
             "derive {big = qty > 3}",
             "derive {size = case [qty > 3 => 1]}",
-            "select {r = {s.tier}}",
-            "select {s.tier}",
-            "select {qty, s.inner.x}",
             "select {l = [qty]}",
             "select {r = this}",
             "select {n = s.nope}",
