@@ -592,6 +592,7 @@ action_kinds! {
     TableFocusGrid,
     TableRun,
     RunQueryAgain,
+    ToggleSkippedRecords,
     TableToggleLayout,
     TableExpand,
     TableCollapse,

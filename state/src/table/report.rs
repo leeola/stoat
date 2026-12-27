@@ -5,9 +5,11 @@
 //! from it for a reason that the reader may want to repair. The report holds that reason,
 //! and what repairs it.
 
-use super::QueryFacts;
+use super::{QueryFacts, skips::Skip};
+use std::sync::Arc;
 use stoat_kit::{
     diag::Fix,
+    doc::Doc,
     run::{NoteKind, Summary},
 };
 
@@ -30,14 +32,29 @@ pub struct RunReport {
     ///
     /// A reason reads `skipped: total is a string`.
     pub skipped: Vec<(u64, String)>,
+    /// Whether the text of the file can show the skipped records among the ones that the run
+    /// kept.
+    ///
+    /// It can where the query reads the file itself and its result is whole records of it,
+    /// each on lines of its own.
+    ///
+    /// See also:
+    /// - [`TableState::skips_shown()`](super::TableState::skips_shown) for whether it shows them.
+    pub in_place: bool,
     /// The repair of the query that has a filter judge records it skipped, for the first
     /// reason that has one.
     pub cast: Option<Fix>,
 }
 
 impl RunReport {
-    /// The report of the run that ended in `summary` and kept `facts`.
-    pub(super) fn of(summary: &Summary, facts: &QueryFacts) -> RunReport {
+    /// The report of the run over `doc`, the table's own document, that ended in `summary`,
+    /// kept `facts`, and left `skips` for the text to show.
+    pub(super) fn of(
+        summary: &Summary,
+        facts: &QueryFacts,
+        skips: &[Skip],
+        doc: &Arc<Doc>,
+    ) -> RunReport {
         let matched = match (facts.derived, facts.parents) {
             (Some(derived), _) => derived.from,
             // A row made of no value in a file has no record behind it that the run counts.
@@ -46,6 +63,9 @@ impl RunReport {
             (None, None) => Some(summary.rows),
         };
 
+        // A result with no row counts as the file's own, also where the query read another
+        // file and skipped records of that one.
+        let own = |skip: &Skip| Arc::ptr_eq(skip.record.doc(), doc);
         let notes = || {
             summary
                 .notes
@@ -57,6 +77,7 @@ impl RunReport {
             skipped: notes()
                 .map(|note| (note.count, note.text.clone()))
                 .collect(),
+            in_place: facts.sourced && !skips.is_empty() && skips.iter().all(own),
             cast: notes()
                 .filter_map(|note| note.fix.as_ref())
                 .find(|fix| fix.edit.is_some())

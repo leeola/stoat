@@ -556,6 +556,35 @@ pub(super) fn run_query_again(stoat: &mut Stoat) -> UpdateEffect {
     UpdateEffect::Redraw
 }
 
+/// Show the records that the filters of the focused query could not judge among its
+/// matches in the file's text, or hide them again.
+///
+/// The choice stands for the runs that follow too. A status says so where the last run
+/// skipped none, and where its result is no text that could show them, such as the groups
+/// of a `group` or the items of an `at`.
+pub(super) fn toggle_skipped(stoat: &mut Stoat) -> UpdateEffect {
+    let ws = stoat.active_workspace_mut();
+    let id = table::query_table_id(ws);
+    let Some(table) = id.and_then(|id| ws.tables.get_mut(id)) else {
+        stoat.set_status(NO_QUERY_HERE);
+        return UpdateEffect::Redraw;
+    };
+
+    if let Some(shown) = table.skips_shown() {
+        table.show_skipped = !shown;
+        return UpdateEffect::Redraw;
+    }
+
+    let skipped = table
+        .run_report()
+        .is_some_and(|report| !report.skipped.is_empty());
+    stoat.set_status(match skipped {
+        true => "skipped records show only among whole records",
+        false => "no skipped records",
+    });
+    UpdateEffect::Redraw
+}
+
 /// Flip the focused table between its tree and its grid, or set a status
 /// that lists the formats with a tree when its source has none.
 pub(super) fn toggle_layout(stoat: &mut Stoat) -> UpdateEffect {

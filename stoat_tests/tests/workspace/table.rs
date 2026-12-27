@@ -1139,6 +1139,10 @@ const PAID: &str = "filter status == \"paid\"";
 /// A filter that keeps the one refunded order of [`ORDERS_JSON`].
 const REFUNDED: &str = "filter status == \"refunded\"";
 
+/// A filter that keeps the paid orders of [`ORDERS_JSON`] and cannot judge the refunded
+/// one, whose total is a string.
+const OVER_FIFTY: &str = "filter total > 50";
+
 /// [`PAID`] with each paid order's status set to shipped.
 const SHIPPED: &str = "filter status == \"paid\" | set many:true {status = \"shipped\"}";
 
@@ -6169,6 +6173,211 @@ fn a_run_over_text_edited_since_keeps_the_shape() {
     );
 }
 
+/// The skipped key shows the record that the filter could not judge in its place among
+/// the matches, with the reason after the line of its value, and then hides it again. It
+/// changes neither the query nor the file, and the keys stay in the query.
+#[test]
+fn the_skipped_key_shows_the_records_in_place() {
+    let (mut h, editor, buffer) = reshaped(OVER_FIFTY);
+    let before = text_rows(&mut h, editor);
+    let pressed = ["space T k"; 2].map(|keys| {
+        let left = after_keys(&mut h, editor, buffer, keys);
+        (text_rows(&mut h, editor), left)
+    });
+
+    let left = left_as(ORDERS_JSON, OVER_FIFTY, TableFocus::Query, None);
+    assert_eq!(before, paid_rows());
+    assert_eq!(
+        pressed,
+        [(skipped_rows(), left.clone()), (paid_rows(), left)]
+    );
+}
+
+/// A sort gives a skipped record no place among the ones it orders, so the skipped ones
+/// follow them.
+#[test]
+fn skipped_records_follow_a_sorted_result() {
+    let (mut h, editor, _) = reshaped("filter total > 50 | sort {-total}");
+    h.type_keys("space T k");
+    let numbers: Vec<String> = text_rows(&mut h, editor)
+        .into_iter()
+        .map(|(number, _)| number)
+        .collect();
+
+    assert_eq!(numbers, ["1", "6", "7", "8", "2", "3", "4", "5", "9"]);
+}
+
+/// The skipped key says so where the run skipped no record. Over a result that is no text
+/// of whole records it says what can show them, and it leaves the choice as it was.
+#[test]
+fn the_skipped_key_without_a_skip_says_so() {
+    let said = |file: &str, query: &str, keys: &str| {
+        let (mut h, ..) = reshaped_over(file, query);
+        h.type_keys(keys);
+        let mut tables = h.stoat.active_workspace().tables.values();
+        let shows = tables.any(|table| table.show_skipped);
+        (h.stoat.pending_message.clone(), shows)
+    };
+    let says = |status: &str| (Some(status.to_string()), false);
+    let whole = || says("skipped records show only among whole records");
+    let beside = "[\n  {\"total\": 52},\n  {\"total\": \"a\"}, {\"total\": \"b\"}\n]";
+
+    assert_eq!(
+        [
+            said(ORDERS_JSON, PAID, "space T k"),
+            said(ORDERS_JSON, "", "space T k"),
+            said(
+                ORDERS_JSON,
+                "filter total > 50 | aggregate {orders = count this}",
+                "space T k"
+            ),
+            said(
+                ORDERS_JSON,
+                "filter total > 50 | set many:true {status = \"open\"}",
+                "space T k"
+            ),
+            said(beside, OVER_FIFTY, "space T k"),
+            said(ORDERS_JSON, OVER_FIFTY, "Tab space T t space T k"),
+            said(ORDERS_JSON, OVER_FIFTY, "Tab space T c space T k"),
+        ],
+        [
+            says("no skipped records"),
+            says("no skipped records"),
+            whole(),
+            whole(),
+            whole(),
+            whole(),
+            whole(),
+        ],
+    );
+}
+
+/// A query over another file that keeps no record of it shows the text as a filter that
+/// keeps nothing does. The records that it skipped are none of this text, so none shows,
+/// also while the reader asks for the skipped ones.
+#[test]
+fn the_skipped_records_of_another_file_stay_out_of_the_text() {
+    let (mut h, editor, _) = reshaped_at_root(OVER_FIFTY);
+    h.write_file("more.json", ORDERS_JSON);
+    h.type_keys("space T k");
+    let shown = [
+        "filter status == \"void\"",
+        "from \"more.json\" | filter total > 1000",
+    ]
+    .map(|query| {
+        run_query(&mut h, editor, query);
+        let report = hosted_table(&h, editor).run_report();
+        let skipped = report.map(|report| report.skipped.len());
+        (skipped, text_rows(&mut h, editor))
+    });
+
+    let hidden = vec![
+        order_row(1, &kept_note(0)),
+        hidden_row("7 hidden \u{b7} lines 2\u{2013}8"),
+        order_row(9, ""),
+    ];
+    assert_eq!(shown, [(Some(0), hidden.clone()), (Some(1), hidden)]);
+}
+
+/// The skipped key in a pane with no query says so and ends the chord.
+#[test]
+fn the_skipped_key_without_a_query_says_so() {
+    let mut h = TestHarness::default();
+    open(&mut h, "orders.json", ORDERS_JSON);
+    h.type_keys("space T k");
+
+    assert_eq!(
+        (h.stoat.pending_message.as_deref(), h.stoat.focused_mode()),
+        (Some("no query here"), "normal"),
+    );
+}
+
+/// The choice to show the skipped records stands for the runs that follow, of an edited
+/// file and of an edited query. A key pressed over a refused query chooses for them too,
+/// while the text keeps its shape.
+#[test]
+fn a_run_keeps_the_skipped_records_shown() {
+    let (mut h, editor, buffer) = reshaped(OVER_FIFTY);
+    write_query(&h, editor, "filter (");
+    rerun(&mut h);
+    h.type_keys("space T k");
+    let refused = text_rows(&mut h, editor);
+
+    run_query(&mut h, editor, OVER_FIFTY);
+    replace_first(&h, buffer, "Ada", "Bea");
+    rerun(&mut h);
+    let mut edited = skipped_rows();
+    edited[1].1 = edited[1].1.replacen("Ada", "Bea", 1);
+
+    assert_eq!([refused, text_rows(&mut h, editor)], [paid_rows(), edited]);
+}
+
+/// The skipped record of a large text and the key that hides it stay while the next run is
+/// out, also while the rows of that run wait for the document of the edited text. That
+/// document then shows what the run skipped, here the third order too.
+#[test]
+fn the_skipped_records_of_a_large_text_land_with_its_document() {
+    let (mut h, editor, buffer) = reshaped(OVER_FIFTY);
+    h.type_keys("space T k");
+    h.stoat.table_stream_bytes = 0;
+    let shown = |h: &TestHarness| {
+        let table = hosted_table(h, editor);
+        let records = table.run_report().map(|report| report.skipped[0].0);
+        (table.skips_shown(), records, grounded(h, editor))
+    };
+
+    let before = shown(&h);
+    h.hold_blocking();
+    let total = first(ORDERS_JSON, "77.50");
+    edit_file(&h, buffer, total.end..total.end, "\"");
+    edit_file(&h, buffer, total.start..total.start, "\"");
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.run_held_blocking();
+    h.run_until_parked();
+    table::pump_tables(&mut h.stoat);
+    let streamed = (shown(&h), hosted_table(&h, editor).result.rows.len());
+    h.settle();
+
+    let values = |last: &str| ["52.00", "\"59.00\"", last].map(String::from).to_vec();
+    let stands = (Some(true), Some(1), values("77.50"));
+    assert_eq!(
+        (before, streamed, shown(&h)),
+        (
+            stands.clone(),
+            (stands, 1),
+            (Some(true), Some(2), values("\"77.50\"")),
+        ),
+    );
+}
+
+/// The skipped records take their place in the pages of a result. The row under the last
+/// record shown counts those that follow, and the fold key shows them.
+#[test]
+fn a_page_counts_the_skipped_records_that_follow() {
+    let text = numbered_records(201).replacen("200}", "\"x\"}", 1);
+    let (mut h, editor, _) = hosted_over("many.json", &text, "filter n >= 0");
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let last = ["Escape space T k g e", "z a"].map(|keys| {
+        h.type_keys(keys);
+        let rows = text_rows(&mut h, editor);
+        rows[rows.len() - 2].clone()
+    });
+    let (number, hidden) = hidden_row("1 hidden \u{b7} line 202");
+
+    assert_eq!(
+        last,
+        [
+            (number, format!("{hidden} \u{b7} and 1 more skipped")),
+            (
+                "202".to_string(),
+                "\u{258f} {\"n\": \"x\"}   skipped: n is a string, not a number".to_string(),
+            ),
+        ],
+    );
+}
+
 /// The query key on a plain file and on a YAML file shown as text sets a status
 /// and hosts no query.
 #[test]
@@ -6805,6 +7014,19 @@ fn paid_rows() -> Vec<(String, String)> {
         order_row(8, coupon),
         order_row(9, ""),
     ]
+}
+
+/// The rows [`text_rows`] reads under [`OVER_FIFTY`] over [`ORDERS_JSON`] while the
+/// skipped order shows, those of [`paid_rows`] with the order's lines in place of the row
+/// that counts them.
+fn skipped_rows() -> Vec<(String, String)> {
+    let mut rows = paid_rows();
+    let skipped = [
+        order_row(4, "   $[1]"),
+        order_row(5, "   skipped: total is a string, not a number"),
+    ];
+    rows.splice(3..4, skipped);
+    rows
 }
 
 /// The rows [`text_rows`] reads under [`REFUNDED`] over [`ORDERS_JSON`], the

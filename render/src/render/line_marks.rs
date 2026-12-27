@@ -143,7 +143,7 @@ struct RowGuides {
     blank: u32,
 }
 
-/// A run of cells that the ground of a tested value takes on one row.
+/// A run of cells that a ground with rounded ends takes on one row.
 ///
 /// [`paint_grounds`] answers the runs and [`paint_ground_corners`] rounds the
 /// ends they hold. A value that wraps or breaks over lines takes a run on each
@@ -519,19 +519,19 @@ pub(crate) fn paint_guides(
 }
 
 /// Set the ground of each error of `marks` and each unsaved edit, tested
-/// value, and picked value of the mark `layers` on the display rows `rows` of
-/// `snapshot`, whose text starts at `inner`'s left and whose first row stands
-/// at `inner`'s top.
+/// value, skipped value, and picked value of the mark `layers` on the display
+/// rows `rows` of `snapshot`, whose text starts at `inner`'s left and whose
+/// first row stands at `inner`'s top.
 ///
-/// An error's ground is the background of
-/// [`scope::UI_DIAGNOSTIC_ERROR_GROUND`], an edit's that of
+/// The ground of an error, and of a value that a filter could not judge, is
+/// the background of [`scope::UI_DIAGNOSTIC_ERROR_GROUND`], an edit's that of
 /// [`scope::UI_DATA_NOTE_EDIT_GROUND`], a tested value's that of
 /// [`scope::UI_DATA_GROUND_TESTED`], and a picked value's that of
 /// [`scope::UI_DATA_GROUND_PICKED`], in the cells the ground's text takes, or
 /// in the cell after its line's text for an empty ground. A warning sets
 /// none, and neither does a theme that gives the kind's scope no background.
-/// A later layer's ground sets over an earlier one's, and an error's over
-/// every layer's.
+/// A later layer's ground sets over an earlier one's, and an error's of
+/// `marks` over every layer's.
 ///
 /// Text that a fold hides takes no cell, so a ground inside a fold sets none,
 /// and one around a fold sets the cells on either side of it. A ground over
@@ -544,9 +544,10 @@ pub(crate) fn paint_guides(
 /// shows.
 ///
 /// The ground is cells, so it moves and fades with the text it stands under.
-/// The board rounds the corners of a tested value's ground alone, so the
-/// answer holds the runs of cells those grounds take, for
-/// [`paint_ground_corners`] to round.
+/// The board rounds the corners of a value that a filter tested or could not
+/// judge, so the answer holds the runs of cells those grounds take, for
+/// [`paint_ground_corners`] to round. An error of the text itself, which
+/// `marks` holds, keeps its corners.
 pub(crate) fn paint_grounds(
     marks: Option<&LineMarks>,
     layers: &[&MarkLayer],
@@ -600,8 +601,10 @@ pub(crate) fn paint_grounds(
             .iter()
             .flat_map(move |range| marks.grounds_in(buffer, range.clone()))
     });
+    let in_layer = layered.map(|(span, kind)| (span, kind, true));
+    let in_marks = marked.map(|(span, kind)| (span, kind, false));
     // The layers set first, so an error's ground sets over an edit's.
-    for (span, kind) in layered.chain(marked) {
+    for (span, kind, in_layer) in in_layer.chain(in_marks) {
         let ground = match kind {
             NoteKind::Edit => edit,
             NoteKind::Tested => tested,
@@ -616,7 +619,7 @@ pub(crate) fn paint_grounds(
             paint_held_previews(&span, snapshot, inner, &rows, ground, buf);
         }
 
-        let rounds = kind == NoteKind::Tested;
+        let rounds = in_layer && matches!(kind, NoteKind::Tested | NoteKind::Error);
         let parts = snapshot.unfolded_parts(span.clone());
         let Some(first_part) = parts.first() else {
             continue;
@@ -645,7 +648,7 @@ pub(crate) fn paint_grounds(
                 continue;
             }
 
-            let [above, below] = goes_on(layers, snapshot, &span);
+            let [above, below] = goes_on(layers, snapshot, &span, kind);
             let [first, last] = [span.start, prev_char_boundary(rope, span.end)]
                 .map(|offset| snapshot.buffer_to_display(rope.offset_to_point(offset)));
             runs.extend(taken.into_iter().map(|(x, y, cells)| {
@@ -729,13 +732,18 @@ fn paint_held_previews(
     }
 }
 
-/// Whether the value that the tested ground `span` marks goes on from a line
+/// Whether the value that the ground `span` of `kind` marks goes on from a line
 /// above the ground's, and whether it goes on to a line below.
 ///
 /// A source splits a value that breaks over lines into a ground for each line
-/// that holds text. So a value goes on where a tested ground covers the
+/// that holds text. So a value goes on where a ground of its kind covers the
 /// character past the line breaks at an end of `span`.
-fn goes_on(layers: &[&MarkLayer], snapshot: &DisplaySnapshot, span: &Range<usize>) -> [bool; 2] {
+fn goes_on(
+    layers: &[&MarkLayer],
+    snapshot: &DisplaySnapshot,
+    span: &Range<usize>,
+    kind: NoteKind,
+) -> [bool; 2] {
     let buffer = snapshot.buffer_snapshot();
     let rope = buffer.rope();
     let above = {
@@ -747,27 +755,27 @@ fn goes_on(layers: &[&MarkLayer], snapshot: &DisplaySnapshot, span: &Range<usize
         span.end + breaks.take_while(|ch| *ch == '\n').count()
     };
 
-    let tested = |range: Range<usize>| {
+    let covered = |range: Range<usize>| {
         layers
             .iter()
             .flat_map(|layer| layer.grounds_in(buffer, range.clone()))
-            .any(|(_, kind)| kind == NoteKind::Tested)
+            .any(|(_, other)| other == kind)
     };
     [
-        above < span.start && tested(prev_char_boundary(rope, above)..above),
-        below > span.end && tested(below..below + 1),
+        above < span.start && covered(prev_char_boundary(rope, above)..above),
+        below > span.end && covered(below..below + 1),
     ]
 }
 
-/// Round the ends of the tested grounds `runs` by covering each corner pixel
-/// in the color `around(y)` gives for the row `y`.
+/// Round the ends of the grounds `runs` by covering each corner pixel in the
+/// color `around(y)` gives for the row `y`.
 ///
 /// The board rounds the grounds at 2 px, which takes one px off each corner.
 /// The live grid draws a bar over its text, so a bar cannot be the ground, and
 /// the bars here cover the corners alone.
 ///
 /// An end rounds where `buf` shows the ground in its cell and not in the cell
-/// past it. A value inside another tested value thus shows no corner in the
+/// past it. A tested value inside another one thus shows no corner in the
 /// ground around it, and neither does an end that a later ground or a
 /// selection covers, so paint those into `buf` first.
 ///
@@ -1438,6 +1446,56 @@ mod tests {
         );
     }
 
+    /// The value that stopped a filter can break over lines too, and its outer ends
+    /// alone round. A tested value on the line after it holds both of its own.
+    #[test]
+    fn a_skipped_value_over_lines_rounds_its_outer_ends() {
+        let grounds = [
+            (0..2, NoteKind::Error),
+            (3..5, NoteKind::Error),
+            (6..8, NoteKind::Tested),
+        ];
+        let (runs, _) = grounded(&mut editor_of("ab\ncd\nef"), &grounds);
+        let ends: Vec<_> = runs.iter().map(|run| (run.starts, run.ends)).collect();
+        assert_eq!(ends, [(true, false), (false, true), (true, true)]);
+    }
+
+    /// The value that stopped a filter takes the ground of an error with the rounded
+    /// corners of a value, and an error of the text itself keeps its corners.
+    #[test]
+    fn a_layer_error_rounds_and_a_text_error_stays_square() {
+        let mut editor = editor_of("abcdef");
+        let snapshot = editor.display_map.snapshot();
+        let grounds = {
+            let buffer = snapshot.buffer_snapshot();
+            let span = buffer.anchor_at(1, Bias::Right)..buffer.anchor_at(4, Bias::Left);
+            vec![(span, NoteKind::Error)]
+        };
+        let layer = MarkLayer {
+            grounds: grounds.clone(),
+            ..MarkLayer::default()
+        };
+        let marks = LineMarks {
+            grounds,
+            ..LineMarks::default()
+        };
+
+        let theme = theme_of("ui.diagnostic.error.ground.bg = \"#3a1e22\";");
+        let painted = |marks: Option<&LineMarks>, layers: &[&MarkLayer]| {
+            let area = Rect::new(0, 0, 8, 1);
+            let mut buf = Buffer::empty(area);
+            let runs = paint_grounds(marks, layers, &snapshot, area, 0..1, &theme, &mut buf);
+            (runs_of(&runs), grounded_columns(&buf).swap_remove(0))
+        };
+        assert_eq!(
+            [painted(None, &[&layer]), painted(Some(&marks), &[])],
+            [
+                (vec![(1, 3, true, true)], vec![1, 2, 3]),
+                (vec![], vec![1, 2, 3]),
+            ],
+        );
+    }
+
     /// The ground of a folded list holds its start at the opening bracket and
     /// its end at the closing one, with the placeholder between them bare. A
     /// fold that draws nothing leaves the brackets side by side in one run. No
@@ -2035,7 +2093,8 @@ mod tests {
         };
         let theme = theme_of(
             r##"ui.data.ground.tested.bg = "#3a3220"; ui.data.ground.picked.bg = "#2a3a52";
-                ui.data.note.edit.ground.bg = "#22301f";"##,
+                ui.data.note.edit.ground.bg = "#22301f";
+                ui.diagnostic.error.ground.bg = "#3a1e22";"##,
         );
 
         let area = Rect::new(0, 0, 20, rows.len() as u16);
@@ -2052,11 +2111,14 @@ mod tests {
         row: Range<u32>,
     ) -> (Vec<Run>, Vec<u16>) {
         let (runs, buf) = grounded_rows(editor, grounds, row);
-        let runs = runs
-            .iter()
+        (runs_of(&runs), grounded_columns(&buf).swap_remove(0))
+    }
+
+    /// Each of `runs` as a [`Run`].
+    fn runs_of(runs: &[GroundRun]) -> Vec<Run> {
+        runs.iter()
             .map(|run| (run.x, run.cells, run.starts, run.ends))
-            .collect();
-        (runs, grounded_columns(&buf).swap_remove(0))
+            .collect()
     }
 
     /// The columns of each row of `buf` that have a background.

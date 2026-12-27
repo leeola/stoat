@@ -1198,6 +1198,25 @@ impl NodeRef {
         self.node().next_sibling.map(|id| self.with(id))
     }
 
+    /// The node before this one among the nodes of its container, or `None`
+    /// for the first of them.
+    pub fn previous_sibling(&self) -> Option<NodeRef> {
+        // A builder adds each node's subtree as one run of the arena, so the
+        // node just before this one is the last of the previous sibling's
+        // subtree, or the parent itself for a first child. The walk up from
+        // it costs that subtree's depth, not this node's position.
+        let parent = self.node().parent;
+        let mut id = NodeId(self.id.0.checked_sub(1)?);
+        while Some(id) != parent {
+            let node = &self.doc.nodes[index(id)];
+            if node.parent == parent {
+                return Some(self.with(id));
+            }
+            id = node.parent?;
+        }
+        None
+    }
+
     /// The last field named `name` of a record node, or of a tagged node's
     /// payload.
     pub fn child(&self, name: &str) -> Option<NodeRef> {
@@ -1805,7 +1824,7 @@ impl NodeRef {
     ///
     /// The root of a chunk can end before the text does. It then has the id of
     /// the whole root and not its span, so it stays as it is.
-    pub(crate) fn moved_to(&self, text: &Arc<str>, doc: &Arc<Doc>) -> NodeRef {
+    pub fn moved_to(&self, text: &Arc<str>, doc: &Arc<Doc>) -> NodeRef {
         Arc::ptr_eq(&self.doc.text, text)
             .then(|| doc.get(self.id()))
             .flatten()
@@ -1874,25 +1893,6 @@ impl NodeRef {
         iter::successors(self.node().first_child, |&id| {
             self.doc.nodes[index(id)].next_sibling
         })
-    }
-
-    /// The node before this one among the nodes of its container, or `None`
-    /// for the first of them.
-    pub(crate) fn previous_sibling(&self) -> Option<NodeRef> {
-        // A builder adds each node's subtree as one run of the arena, so the
-        // node just before this one is the last of the previous sibling's
-        // subtree, or the parent itself for a first child. The walk up from
-        // it costs that subtree's depth, not this node's position.
-        let parent = self.node().parent;
-        let mut id = NodeId(self.id.0.checked_sub(1)?);
-        while Some(id) != parent {
-            let node = &self.doc.nodes[index(id)];
-            if node.parent == parent {
-                return Some(self.with(id));
-            }
-            id = node.parent?;
-        }
-        None
     }
 }
 

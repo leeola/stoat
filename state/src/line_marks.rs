@@ -63,6 +63,11 @@ pub enum NoteKind {
     /// quiet one.
     Picked,
     Warning,
+    /// A fault in the text of the file, such as a missing comma.
+    ///
+    /// In a layer of the query hosted over the file, the kind marks the value that a
+    /// filter could not judge, such as the `"59.00"` of a record whose `total` is no
+    /// number, and the note at its line's end that says why.
     Error,
 }
 

@@ -40,6 +40,7 @@ use crate::{
         detail::DetailRow,
         relation::RelationRef,
         report::RunReport,
+        skips::Skip,
     },
     view_lifecycle,
     workspace::Workspace,
@@ -108,6 +109,7 @@ pub mod message;
 pub mod relation;
 pub mod report;
 mod scoped;
+mod skips;
 pub mod write;
 mod written;
 
@@ -1008,6 +1010,12 @@ pub struct TableResult {
     /// preview, by the text. It lacks a text whose parts the reader of the file's
     /// format cannot tell.
     pub(crate) parts: HashMap<Arc<str>, PreviewText>,
+    /// The records that the last run's filters could not judge, in the order of the
+    /// text, which can show them among the ones that the run kept.
+    ///
+    /// Empty for a run whose rows are no whole records of a JSON, NDJSON, RON, or YAML
+    /// file, and for one that skipped a record which shares a line with another.
+    pub(crate) skips: Vec<Skip>,
     /// Why the last run could not read its document or run its query, or why its `into`
     /// cannot write the target it previews.
     pub diagnostics: Vec<Diagnostic>,
@@ -1763,6 +1771,15 @@ pub struct TableState {
     /// How many records of the query's result or its output follow the ones the
     /// pane shows, 0 once it shows them all and while the file's text shows whole.
     pub more: usize,
+    /// Whether the text that the query is hosted over shows the records that a run
+    /// skipped, among the ones that it kept.
+    ///
+    /// It is a choice of the reader's that outlives each run, so it can hold over a run
+    /// that skipped nothing.
+    ///
+    /// See also:
+    /// - [`Self::skips_shown()`] for whether the last run has any to show.
+    pub show_skipped: bool,
     /// What the last run said is wrong with the query, under
     /// [`QUERY_DIAGNOSTICS_PATH`], each pinned to its place in the query's text.
     pub diagnostics: DiagnosticSet,
@@ -1869,8 +1886,9 @@ pub struct TableState {
     /// out, and [`Self::ran_query`] holds the text of that run by then.
     refused_at: Option<(usize, usize)>,
     /// The versions of the run whose shape the text the query is hosted over
-    /// shows, with the pages it shows, or `None` while the text shows whole.
-    shaped: Option<(u64, u64, u32)>,
+    /// shows, with the pages it shows and whether it shows the records that the run
+    /// skipped, or `None` while the text shows whole.
+    shaped: Option<(u64, u64, u32, bool)>,
     /// The text the last run streamed, until the table adopts a whole document
     /// of it or refuses it.
     ///
@@ -1981,6 +1999,7 @@ impl TableState {
             drilled: None,
             pages: 1,
             more: 0,
+            show_skipped: false,
             diagnostics: DiagnosticSet::default(),
             query_problems: Vec::new(),
             resolved: Vec::new(),
@@ -2816,6 +2835,20 @@ impl TableState {
     pub fn run_report(&self) -> Option<&RunReport> {
         let (query, report) = self.report.as_ref()?;
         self.outlasts_clears(*query).then_some(report)
+    }
+
+    /// Whether the text that the query is hosted over shows the records that the last
+    /// run skipped, or `None` where it has none that it could show.
+    ///
+    /// Only a text that the query shapes can. A table view has no text, and neither the
+    /// result of a query that regroups the records nor the preview of its writes is the
+    /// file's text. A text whose kept records share a line shows whole.
+    ///
+    /// It holds still while the next run is out, as [`Self::run_report`] does.
+    pub fn skips_shown(&self) -> Option<bool> {
+        let shapes = self.shaped.is_some() && !self.flat;
+        let places = shapes && self.run_report().is_some_and(|report| report.in_place);
+        places.then_some(self.show_skipped)
     }
 
     /// Whether no clear of the query came after `version` of it.
@@ -3708,6 +3741,10 @@ impl TableState {
                 self.clear_once();
                 self.result.parts = parts;
             },
+            TableMsg::Skips(skips) => {
+                self.clear_once();
+                self.result.skips = skips;
+            },
             TableMsg::Event(Event::Pushed(pushed)) => {
                 self.clear_once();
                 self.result.engine = pushed
@@ -3861,6 +3898,8 @@ impl TableState {
         self.result.rows = source::moved_to(rows, &text, &doc);
         let summary = self.result.summary.take();
         self.result.summary = summary.map(|summary| summary.moved_to(&text, &doc));
+        let skips = mem::take(&mut self.result.skips);
+        self.result.skips = skips::moved_to(skips, &text, &doc);
         alloc_trim::request();
 
         self.doc = self.ran.map(|(source, _)| (source, doc));
@@ -3888,11 +3927,11 @@ impl TableState {
             .ran
             .zip(self.counted_facts())
             .map(|((_, query), facts)| (query, facts));
-        self.report = self
-            .query_facts
-            .as_ref()
-            .zip(self.result.summary.as_ref())
-            .map(|((query, facts), summary)| (*query, RunReport::of(summary, facts)));
+        self.report = self.query_facts.as_ref().and_then(|(query, facts)| {
+            let TableResult { summary, skips, .. } = &self.result;
+            let (_, doc) = self.doc.as_ref()?;
+            Some((*query, RunReport::of(summary.as_ref()?, facts, skips, doc)))
+        });
     }
 
     /// The facts of [`Self::result`] once its run has ended, or `None` for a
@@ -4530,6 +4569,9 @@ enum TableMsg {
     /// sent before the run's end. A `set` with no such text sends no such
     /// message.
     Parts(HashMap<Arc<str>, PreviewText>),
+    /// The [`TableResult::skips`] of the run, sent before its end. A run that has none
+    /// sends no such message.
+    Skips(Vec<Skip>),
     /// The run ended, and its `into` cannot write the target it previews, for the
     /// reason the diagnostic gives.
     Unwritable(Summary, Diagnostic),
@@ -4604,6 +4646,7 @@ impl Job {
         } = self;
         let yaml = sources.yaml.clone();
         let stored = matches!(input, JobInput::File { stored: true, .. });
+        let structured = matches!(&input, JobInput::File { format, .. } if format.structured());
         let mut catalog = TableCatalog {
             implied: None,
             own: None,
@@ -4738,6 +4781,17 @@ impl Job {
                         let header = plan.relation().columns();
                         let columns = shape::header_columns(&plan.fields(&header));
                         if !sink.send(TableMsg::Header(columns)) {
+                            return;
+                        }
+                    }
+
+                    let whole_records = plan.regrouped().is_none()
+                        && summary.parents.is_none()
+                        && summary.write.is_none()
+                        && summary.output.is_none();
+                    if structured && whole_records {
+                        let skips = skips::skips(&plan, &summary.notes, || sink.cancelled());
+                        if !skips.is_empty() && !sink.send(TableMsg::Skips(skips)) {
                             return;
                         }
                     }
@@ -7475,6 +7529,7 @@ mod tests {
                     texts.sort_unstable();
                     format!("parts {}", texts.join("; "))
                 },
+                TableMsg::Skips(skips) => format!("skips {}", skips.len()),
                 TableMsg::Unwritable(summary, refusal) => {
                     format!("unwritable {} {}", summary.rows, refusal.code.as_str())
                 },
@@ -7509,14 +7564,17 @@ mod tests {
         messages
     }
 
-    /// The report of `query` once it ran over [`ORDERS_JSON`].
+    /// The report of `query` once it ran over [`ORDERS_JSON`], beside a file
+    /// `more.json` of the same text.
     fn reported(query: &str) -> RunReport {
-        let path = PathBuf::from("/w/orders.json");
+        let [path, more] = ["/w/orders.json", "/w/more.json"].map(PathBuf::from);
         let job = Job {
             sources: Sources {
                 root: PathBuf::from("/w"),
                 own: Some(path.clone()),
-                buffers: vec![(path, Rope::from(ORDERS_JSON))],
+                buffers: [path, more]
+                    .map(|path| (path, Rope::from(ORDERS_JSON)))
+                    .to_vec(),
                 ..sources()
             },
             ..job(ORDERS_JSON, SourceFormat::Json, query)
@@ -7638,15 +7696,18 @@ mod tests {
         table.drain(None);
     }
 
-    /// Whether the origin of each row of `table`, and then each record that a
-    /// note of its run holds, is a node of the table's document.
+    /// Whether the origin of each row of `table`, then each record that a note of
+    /// its run holds, and then the record and the value of each [`Skip`], is a node
+    /// of the table's document.
     fn mapped(table: &TableState) -> Vec<bool> {
         let result = &table.result;
         let rows = result.rows.iter().map(|row| row.origin.as_ref());
         let notes = result.summary.iter().flat_map(|summary| &summary.notes);
+        let skips = result.skips.iter();
         let doc = table.doc.as_ref().map(|(_, doc)| doc);
 
         rows.chain(notes.flat_map(|note| note.origins.iter().map(Some)))
+            .chain(skips.flat_map(|skip| [Some(&skip.record), skip.at.as_ref()]))
             .map(|node| {
                 node.zip(doc)
                     .is_some_and(|(node, doc)| Arc::ptr_eq(node.doc(), doc))
@@ -8041,33 +8102,65 @@ mod tests {
         );
     }
 
+    /// A text can show the skipped records of a run over the file itself whose rows are
+    /// whole records of it. A `join` makes records of its own, and a run that keeps no
+    /// record of another file skipped those of that file.
+    #[test]
+    fn a_report_places_the_skips_among_whole_records_of_the_file() {
+        let cases = [
+            ("filter total > 50", true),
+            ("from \"orders.json\" | filter total > 50", true),
+            ("sort {-total} | filter total > 1000", true),
+            ("filter status == \"paid\"", false),
+            (
+                "filter total > 50 | join one:true m = \"more.json\" (order_id == m.order_id)",
+                false,
+            ),
+            ("from \"more.json\" | filter total > 1000", false),
+        ];
+
+        let places = cases.map(|(query, _)| (query, reported(query).in_place));
+        assert_eq!(places, cases);
+    }
+
+    /// The report of a run that counts `matched` and `skipped`, and whose repair
+    /// writes `cast`.
+    fn report_of(matched: Option<u64>, skipped: &[(u64, &str)], cast: Option<&str>) -> RunReport {
+        RunReport {
+            matched,
+            skipped: skipped
+                .iter()
+                .map(|&(count, text)| (count, text.to_string()))
+                .collect(),
+            in_place: false,
+            cast: cast.map(|text| Fix {
+                label: "compare as number".to_string(),
+                edit: Some(TextEdit {
+                    range: 0..0,
+                    text: text.to_string(),
+                }),
+            }),
+        }
+    }
+
+    /// The words of each line at the foot of `table`.
+    fn foot_of(table: &TableState) -> Vec<String> {
+        table
+            .foot_lines()
+            .into_iter()
+            .map(|line| line.runs.into_iter().map(|(text, _)| text).collect())
+            .collect()
+    }
+
     /// The foot of a pane counts each reason in turn after the records that matched,
     /// where the run has a count of those, and then offers the comparison. A run that
     /// skipped nothing has no foot.
     #[test]
     fn the_foot_lists_what_the_last_run_skipped() {
-        let foot = |matched, skipped: &[(u64, &str)], cast: Option<&str>| -> Vec<String> {
+        let foot = |matched, skipped: &[(u64, &str)], cast| {
             let mut table = unloaded("t.json", SourceFormat::Json);
-            let report = RunReport {
-                matched,
-                skipped: skipped
-                    .iter()
-                    .map(|&(count, text)| (count, text.to_string()))
-                    .collect(),
-                cast: cast.map(|text| Fix {
-                    label: "compare as number".to_string(),
-                    edit: Some(TextEdit {
-                        range: 0..0,
-                        text: text.to_string(),
-                    }),
-                }),
-            };
-            table.report = Some((0, report));
-            table
-                .foot_lines()
-                .into_iter()
-                .map(|line| line.runs.into_iter().map(|(text, _)| text).collect())
-                .collect()
+            table.report = Some((0, report_of(matched, skipped, cast)));
+            foot_of(&table)
         };
 
         assert_eq!(
@@ -8088,6 +8181,52 @@ mod tests {
                 ],
                 vec!["1,000 skipped: b is null".to_string()],
                 Vec::new(),
+            ],
+        );
+    }
+
+    /// The foot offers the key of the skipped records where the shaped text can show
+    /// them, ahead of the comparison or without one. A text whose kept records share a
+    /// line shows whole, and a refusal leaves the shape as it is.
+    #[test]
+    fn the_foot_offers_the_key_of_the_skipped_records() {
+        let offered = |cast, change: fn(&mut TableState)| {
+            let mut table = unloaded("t.json", SourceFormat::Json);
+            let report = report_of(None, &[(1, "skipped: a is null")], cast);
+            table.report = Some((
+                0,
+                RunReport {
+                    in_place: true,
+                    ..report
+                },
+            ));
+            table.shaped = Some((1, 0, 1, false));
+            change(&mut table);
+            (table.skips_shown(), foot_of(&table).split_off(1))
+        };
+        let cast = Some("(as float a)");
+        let show = "Space T k show skipped".to_string();
+        let with = |cast: &str| format!("{cast}Space T a compare as number: as float a");
+
+        assert_eq!(
+            [
+                offered(None, |_| {}),
+                offered(cast, |_| {}),
+                offered(cast, |table| table.show_skipped = true),
+                offered(cast, |table| table.shaped = None),
+                offered(cast, |table| table.flat = true),
+                offered(cast, |table| {
+                    let broken = Diagnostic::new(Code::Source, Span::new(0, 0), "cut short");
+                    table.result.diagnostics.push(broken);
+                }),
+            ],
+            [
+                (Some(false), vec![show.clone()]),
+                (Some(false), vec![with(&format!("{show} \u{b7} "))]),
+                (Some(true), vec![with("Space T k hide skipped \u{b7} ")]),
+                (None, vec![with("")]),
+                (None, vec![with("")]),
+                (Some(false), Vec::new()),
             ],
         );
     }
@@ -8394,6 +8533,49 @@ mod tests {
         );
     }
 
+    /// A run lists the records that its filter skipped right before it ends. Rows that
+    /// are no whole records have no place among those of the text, and neither does the
+    /// text of a CSV file show any, so such a run counts its skips alone.
+    #[test]
+    fn a_run_lists_what_it_skipped() {
+        assert_eq!(
+            sent(
+                job(ORDERS_JSON, SourceFormat::Json, "filter total > 50"),
+                false
+            ),
+            ["loaded 3", "planned raw", "rows 2", "skips 1", "done 2"],
+        );
+
+        let listed = |text, format, query: &str| {
+            let (mut counted, mut listed) = (0, 0);
+            for message in received(job(text, format, query), false) {
+                match message {
+                    TableMsg::Skips(skips) => listed = skips.len(),
+                    TableMsg::Event(Event::Done(summary)) => {
+                        counted = summary.notes.iter().map(|note| note.count).sum();
+                    },
+                    _ => {},
+                }
+            }
+            (counted, listed)
+        };
+        let over = |steps: &str| {
+            let query = format!("filter total > 50 | {steps}");
+            listed(ORDERS_JSON, SourceFormat::Json, &query)
+        };
+        assert_eq!(
+            [
+                over("sort {-total}"),
+                over("aggregate {orders = count this}"),
+                over("at items"),
+                over("set many:true {status = \"open\"}"),
+                over("into \"big.json\""),
+                listed("n\na\nb\n", SourceFormat::Csv, "filter n > 1"),
+            ],
+            [(1, 1), (1, 0), (1, 0), (1, 0), (1, 0), (2, 0)],
+        );
+    }
+
     /// A query that ends in a `set` and one with a path from `$` need the
     /// document while they run, so their jobs read it first and stream nothing.
     #[test]
@@ -8565,7 +8747,7 @@ mod tests {
     fn a_streamed_runs_rows_move_onto_the_whole_document() {
         let text = "{\"n\": \"a\"}\n{\"n\": 2}\n{\"n\": 3}\n";
         let (mut table, tx) = fed_over(unloaded("t.ndjson", SourceFormat::Ndjson));
-        table.shaped = Some((6, 0, 2));
+        table.shaped = Some((6, 0, 2, false));
         let job = streamed_job(text, SourceFormat::Ndjson, "filter n > 1");
         feed(&mut table, &tx, received(job, false));
         assert_eq!(
@@ -8577,7 +8759,14 @@ mod tests {
                 table.shaped,
                 alloc_trim::pending(),
             ),
-            (vec![true; 3], true, Some(2), 4, Some((6, 0, 2)), true),
+            (
+                vec![true; 5],
+                true,
+                Some(2),
+                4,
+                Some((6, 0, 2, false)),
+                true
+            ),
         );
 
         let named = |query| {
@@ -8603,6 +8792,42 @@ mod tests {
                 named("from sales delimiter:\",\""),
             ],
             [[true; 2], [true; 2], [true; 2], [false; 2]],
+        );
+    }
+
+    /// A chunk of a stream holds 128 records and no comment, so a run lists a record that
+    /// shares its line with the first of the next chunk, and one that a comment takes to the
+    /// line of another. The list is empty once the document of the whole text says so.
+    #[test]
+    fn an_adopted_run_lists_no_skip_that_shares_a_line() {
+        let listed = |lead: usize, pair: &str| {
+            let text = format!("[\n{}{pair}\n]", "{\"n\": 1},\n".repeat(lead));
+            let messages = received(
+                streamed_job(&text, SourceFormat::Jsonc, "filter n > 0"),
+                false,
+            );
+            let sent = messages.iter().find_map(|message| match message {
+                TableMsg::Skips(skips) => Some(skips.len()),
+                _ => None,
+            });
+
+            let (mut table, tx) = fed_over(unloaded("t.jsonc", SourceFormat::Jsonc));
+            feed(&mut table, &tx, messages);
+            let places = table.run_report().map(|report| report.in_place);
+            (sent, table.result.skips.len(), places)
+        };
+
+        assert_eq!(
+            [
+                listed(127, "{\"n\": \"a\"},\n{\"n\": \"b\"}"),
+                listed(127, "{\"n\": \"a\"}, {\"n\": \"b\"}"),
+                listed(0, "{\"n\": \"a\"}, /* c\n*/ {\"n\": 1}"),
+            ],
+            [
+                (Some(2), 2, Some(true)),
+                (Some(2), 0, Some(false)),
+                (Some(1), 0, Some(false)),
+            ],
         );
     }
 

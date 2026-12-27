@@ -459,7 +459,7 @@ fn decoration_guides(
     )
 }
 
-/// The corner bars of the tested grounds of a page whose `rows` show their
+/// The corner bars of the rounded grounds of a page whose `rows` show their
 /// text `gutter_w` cells into `area`, for a decorations-only batch.
 ///
 /// The terminal keeps the page's cells, so the grounds paint only to find
@@ -973,8 +973,8 @@ fn page_guide_frames(
     mem::take(scene.buffer())
 }
 
-/// The frames that round the tested grounds `runs` of a page whose `rows` show
-/// their text in `inner` of `buf`, at the gutter's [`PageGutter::pixel_rows`]
+/// The frames that round the grounds `runs` of a page whose `rows` show their
+/// text in `inner` of `buf`, at the gutter's [`PageGutter::pixel_rows`]
 /// metrics.
 ///
 /// The corners take the fill of the gutter's cursor line on its rows and the

@@ -153,7 +153,7 @@ pub(crate) const ERROR_GROUND: [u8; 3] = [0x3a, 0x1e, 0x22];
 
 /// ermine_night's `ui.data.ground.tested`, the StructQueryFilter board's
 /// `#3a3220`, which a value a hosted filter tests stands on.
-const TESTED_GROUND: [u8; 3] = [0x3a, 0x32, 0x20];
+pub(crate) const TESTED_GROUND: [u8; 3] = [0x3a, 0x32, 0x20];
 
 /// ermine_night's `ui.data.ground.written`, the StructQueryMutate board's
 /// `#25402a`, which a value a hosted `set` previews stands on.

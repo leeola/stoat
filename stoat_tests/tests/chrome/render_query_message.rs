@@ -7,11 +7,11 @@
 use crate::{
     render_data_text::{
         CHORD, DIAGNOSTIC_ERROR, ERROR_GROUND, FIX_BOX, FIX_LABEL, HeadBar, MANY_INKS, MULTI,
-        MUTED, PAID, PUNCT, QUERY_SURFACE, RAW_CORNER, SHIPPED, STRIP_RULE, SURFACE, UNNAMED,
-        WARNING, WHOLE_END, advance, bars_in, box_bars, edge_to_edge, ends_row, first_page,
-        focused_area, focused_editor, focused_pool, head_bars, history_in_cells, host_query,
-        hosted_in_cells, hosted_in_pixels, hosted_in_pixels_of, in_pixels, inks, pane_px,
-        pane_rows, placed, row_words, unbatched, under_text,
+        MUTED, PAID, PUNCT, QUERY_SURFACE, RAW_CORNER, SHIPPED, STRIP_RULE, SURFACE, TESTED_GROUND,
+        UNNAMED, WARNING, WHOLE_END, advance, bars_in, box_bars, edge_to_edge, ends_row,
+        first_page, focused_area, focused_editor, focused_pool, head_bars, history_in_cells,
+        host_query, hosted_in_cells, hosted_in_pixels, hosted_in_pixels_of, in_pixels, inks,
+        pane_px, pane_rows, placed, row_words, unbatched, under_text,
     },
     render_table::themed,
 };
@@ -93,7 +93,8 @@ const STALE_KEYS: [(&str, [u8; 3]); 4] = [
 ];
 
 /// A query that keeps two orders of [`ORDERS_JSON`] and cannot judge the third, which holds its
-/// total as a string, and the foot that a cell terminal writes under its result.
+/// total as a string, alone and before a step that makes other rows of the orders. The foot is
+/// what a cell terminal writes under those rows, which have no place for the skipped order.
 const SKIPS: &str = "filter total > 50";
 const SKIPS_ITEMS: &str = "filter total > 50\nflatten items";
 const SKIPS_COUNTED: &str = "filter total > 50\naggregate {orders = count this}";
@@ -1059,7 +1060,8 @@ fn a_kept_text_repaints_as_either_fade_moves() {
 }
 
 /// The records that a filter cannot judge count at the foot of the pane beside those that it
-/// kept, with the reason. The line under them gives the key of the comparison that reads them.
+/// kept, with the reason. The line under them gives the key that shows them in the text and
+/// the key of the comparison that reads them.
 ///
 /// A rule as wide as those of the head parts the foot from the text. The foot is 47 px tall and
 /// ends where the Island does, 12 px past the last row of the pane.
@@ -1076,7 +1078,10 @@ fn skipped_records_count_at_the_foot() {
         (" \u{b7} ", MUTED),
         ("1 skipped: total is a string", WARNING),
     ];
-    let cast = [
+    let keys = [
+        ("Space T k", CHORD),
+        (" show skipped", MUTED),
+        (" \u{b7} ", MUTED),
         ("Space T a", CHORD),
         (" compare as number: ", MUTED),
         ("as", MANY_INKS[2]),
@@ -1093,7 +1098,7 @@ fn skipped_records_count_at_the_foot() {
         ),
         (
             vec![(rule, 1, x, width, STRIP_RULE, 0, 0)],
-            [foot_line(&h, &counts), foot_line(&h, &cast)],
+            [foot_line(&h, &counts), foot_line(&h, &keys)],
             rows - rule / 18,
         ),
     );
@@ -1123,9 +1128,76 @@ fn a_query_that_skips_nothing_keeps_no_foot() {
     assert_eq!(kept, [0, 0]);
 }
 
+/// The key that shows the skipped records stands ahead of the comparison, and it offers to
+/// hide them once they show.
 #[test]
 fn a_cell_terminal_writes_the_foot_on_its_last_rows() {
-    assert_eq!(last_rows(&hosted_in_cells(80, SKIPS), 2), SKIPS_FOOT);
+    let mut h = hosted_in_cells(80, SKIPS);
+    let feet = ["", "space T k"].map(|keys| {
+        h.type_keys(keys);
+        h.snapshot();
+        last_rows(&h, 2)
+    });
+
+    let [counts, cast] = SKIPS_FOOT;
+    let foot = |key: &str| {
+        let keys = format!("    Space T k {key} skipped \u{b7} {}", cast.trim_start());
+        [counts.to_string(), keys]
+    };
+    assert_eq!(feet, ["show", "hide"].map(foot));
+}
+
+/// The value that stopped the filter stands on the ground of an error while its record shows
+/// among the matches, and the reason after its line draws in an error's color. No match has
+/// that ground, and the skipped value has none of a match.
+#[test]
+fn a_skipped_value_stands_on_the_error_ground() {
+    let mut h = hosted_in_cells(120, SKIPS);
+    h.type_keys("space T k");
+    h.snapshot();
+    let area = focused_area(&h);
+    let buf = h.rendered_buffer();
+    let drawn = |line: u16, shows: fn(&Cell) -> bool| -> String {
+        let y = area.y + focused_editor(&h).head_rows + line - 1;
+        (area.left()..area.right())
+            .map(|x| &buf[(x, y)])
+            .filter(|cell| shows(cell))
+            .map(Cell::symbol)
+            .collect()
+    };
+    let error = |cell: &Cell| cell.bg == rgb(ERROR_GROUND);
+    let tested = |cell: &Cell| cell.bg == rgb(TESTED_GROUND);
+    let noted = |cell: &Cell| cell.fg == rgb(DIAGNOSTIC_ERROR);
+
+    assert_eq!(
+        [3, 5].map(|line| [drawn(line, error), drawn(line, tested)]),
+        [["", "52.00"], ["\"59.00\"", ""]].map(|grounds| grounds.map(String::from)),
+    );
+    assert_eq!(drawn(5, noted), "skipped: total is a string, not a number");
+}
+
+/// The ground of a skipped value has the rounded corners of the board in a pixel terminal, 1 px
+/// off each corner of the cells of `"59.00"`.
+#[test]
+fn a_skipped_value_rounds_its_corners() {
+    let mut h = hosted_in_pixels(SKIPS);
+    h.type_keys("space T k");
+    h.snapshot();
+    let corners: Vec<(i32, i16, u16, [u8; 3])> = bars_in(&h, 130..148)
+        .into_iter()
+        .filter(|bar| bar.1 == 1)
+        .map(|(top, _, x, width, color, ..)| (top, x, width, color))
+        .collect();
+
+    assert_eq!(
+        corners,
+        [
+            (130, 912, 2, SURFACE),
+            (147, 912, 2, SURFACE),
+            (130, 1022, 2, SURFACE),
+            (147, 1022, 2, SURFACE),
+        ],
+    );
 }
 
 /// The foot stays out of a pane that it would leave under three rows of text.
@@ -1212,10 +1284,11 @@ fn a_short_flatten_table_ends_over_the_foot() {
     assert_eq!(last.map(|top| top + 18 <= rule), Some(true));
 }
 
-/// The foot fades with its pane, the rule over it included.
+/// The foot fades with its pane, the rule over it included. The window is wide enough for
+/// half of it to show the whole of each line.
 #[test]
 fn an_unfocused_foot_fades_with_its_pane() {
-    let mut h = hosted_in_pixels(SKIPS);
+    let mut h = hosted_in_pixels_of(160, SKIPS);
     h.stoat.settings.ui_inactive_dim = Some(0.5);
     let (rule, ..) = foot_rules(&h).swap_remove(0);
     let inks = |h: &TestHarness| -> Vec<[u8; 3]> {

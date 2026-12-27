@@ -722,6 +722,18 @@ define_action!(
 );
 
 define_action!(
+    ToggleSkippedRecordsDef,
+    ToggleSkippedRecords,
+    "ToggleSkippedRecords",
+    ActionKind::ToggleSkippedRecords,
+    "show or hide the skipped records",
+    "Show the records that a filter of the query over the focused file's text \
+     could not judge among the matches, each with the reason after its line, or \
+     hide them again. The query's text stays as it is.",
+    ActionPriority::Rare
+);
+
+define_action!(
     QueryHistoryPrevDef,
     QueryHistoryPrev,
     "QueryHistoryPrev",

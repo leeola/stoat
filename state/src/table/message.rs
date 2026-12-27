@@ -33,6 +33,12 @@ const RERUN: [(&str, &str); 4] = [
     (" drop it", scope::UI_TEXT_DIM),
 ];
 
+/// The chord that shows the skipped records in the text, or hides them again.
+///
+/// It spells out `ToggleSkippedRecords`'s binding in the data chord, so a rebinding of it
+/// has to change it here too.
+const SKIPPED_CHORD: &str = "Space T k";
+
 /// A run of text and the theme scope whose foreground it draws in.
 pub type Run = (Cow<'static, str>, Cow<'static, str>);
 
@@ -129,9 +135,10 @@ impl TableState {
     /// records that the last run could not judge, or none for a run that judged them all.
     ///
     /// The first counts the records that matched, where the run has a count of them, and
-    /// then the skipped ones by the reason. A second gives the fix key and the comparison
-    /// that reads them. It leaves off after a refused run, since the key repairs the
-    /// refusal there.
+    /// then the skipped ones by the reason. A second gives the key that shows them in the
+    /// text or hides them again, where the text can show them, and then the fix key and the
+    /// comparison that reads them. It leaves off after a refused run, since the text keeps
+    /// its shape then and the fix key repairs the refusal.
     ///
     /// The lines hold still while the next run is out, as [`Self::run_report`] does.
     pub fn foot_lines(&self) -> Vec<MessageLine> {
@@ -142,7 +149,13 @@ impl TableState {
 
         let mut lines = vec![count_line(report)];
         if self.result.diagnostics.is_empty() {
-            lines.extend(report.cast.as_ref().and_then(cast_line));
+            let keys: Vec<Vec<Run>> = self
+                .skips_shown()
+                .map(toggle_runs)
+                .into_iter()
+                .chain(report.cast.as_ref().and_then(cast_runs))
+                .collect();
+            lines.extend((!keys.is_empty()).then(|| foot_line(&keys)));
         }
         lines
     }
@@ -228,6 +241,11 @@ fn count_line(report: &RunReport) -> MessageLine {
     });
 
     let pieces: Vec<Vec<Run>> = matched.into_iter().chain(skipped).collect();
+    foot_line(&pieces)
+}
+
+/// The line at the foot that reads `pieces` one after another, with a dot between two.
+fn foot_line(pieces: &[Vec<Run>]) -> MessageLine {
     let gap: Run = (" \u{b7} ".into(), scope::UI_TEXT_MUTED.into());
     MessageLine {
         runs: pieces.join(&gap),
@@ -235,11 +253,24 @@ fn count_line(report: &RunReport) -> MessageLine {
     }
 }
 
-/// The line that offers `fix` by its key, such as
+/// The words that offer the skipped records by their key, `Space T k show skipped`, or
+/// `Space T k hide skipped` where the text shows them.
+fn toggle_runs(shown: bool) -> Vec<Run> {
+    let words = match shown {
+        true => " hide skipped",
+        false => " show skipped",
+    };
+    vec![
+        (SKIPPED_CHORD.into(), scope::UI_DATA_STRIP_KEY.into()),
+        (words.into(), scope::UI_TEXT_MUTED.into()),
+    ]
+}
+
+/// The words that offer `fix` by its key, such as
 /// `Space T a compare as number: as float total`, or `None` for a fix with no edit.
 ///
 /// The parentheses that hold the expression together in the query are left off.
-fn cast_line(fix: &Fix) -> Option<MessageLine> {
+fn cast_runs(fix: &Fix) -> Option<Vec<Run>> {
     let written = fix.edit.as_ref()?.text.as_str();
     let bare = written
         .strip_prefix('(')
@@ -254,7 +285,7 @@ fn cast_line(fix: &Fix) -> Option<MessageLine> {
         ),
     ];
     runs.extend(kit_syntax::expr_runs(bare));
-    Some(MessageLine { runs, chip: None })
+    Some(runs)
 }
 
 /// The line and the column of byte `offset` in `text`, each counted from one and the

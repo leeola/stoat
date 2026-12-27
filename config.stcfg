@@ -2631,6 +2631,7 @@ on key {
         f -> [Format(), SetMode(normal)] "format file";
         q -> [TableFocusQuery(), SetMode(normal)] "query";
         r -> [RunQueryAgain(), SetMode(normal)] "run query again";
+        k -> [ToggleSkippedRecords(), SetMode(normal)] "skipped records";
     }
     # The goto chord. `a` mirrors the normal-mode `g a` so both spellings of
     # goto reach the last buffer, and n/p repeat the change hops that the

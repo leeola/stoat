@@ -35,6 +35,13 @@
 //! on a ground of its own. The line of a value found inside a list also says
 //! where the value sits and what test it passed, such as `items[1] · qty 4 > 3`.
 //!
+//! A filter leaves out a record that it cannot judge as it does one that does not
+//! match. The text can show such records too, which [`TableState::show_skipped`]
+//! asks for. They stand among the kept ones by their place in the file, or after
+//! them where a sort orders those. The value that the filter could not compare then
+//! stands on an error's ground, and its line gives the reason, such as `skipped:
+//! total is a string, not a number`.
+//!
 //! A query that ends in `set` previews its writes in place of that shape. The
 //! text shows the records the writes change, with each short run of records
 //! between two of them, and each value a write replaces on one line draws as
@@ -57,7 +64,7 @@ use crate::{
     structured::{self, LIST_PAGE},
     table::{
         self, GridSpot, QueryFacts, Scope, TableFocus, TableId, TableResult, TableState, aliases,
-        scoped,
+        scoped, skips::Skip,
     },
     workspace::Workspace,
 };
@@ -105,6 +112,9 @@ struct Shape {
     tail: Option<Arc<str>>,
     /// The records that show, in the order they show.
     records: Vec<NodeRef>,
+    /// The records among those that a filter skipped, each with what its note says, in
+    /// the order of the text.
+    skips: Vec<Skip>,
     /// How many records of the result follow the ones that show.
     more: usize,
     /// The byte of the root's opening bracket, where its line shows over
@@ -502,7 +512,8 @@ fn uncover(table: &mut TableState) {
 /// answering whether the shape changed.
 ///
 /// The shape holds [`TableState::pages`] pages of records, and a query edit
-/// returns it to one.
+/// returns it to one. It takes in the records that the run skipped while
+/// [`TableState::show_skipped`] asks for them and the run has any to show.
 ///
 /// A run that read the query before a clear, or the blank query itself,
 /// shapes nothing. So a query typed after a clear leaves the text whole until
@@ -541,10 +552,15 @@ fn reshape(
     else {
         return false;
     };
-    if table.shaped.map(|(_, read, _)| read) != Some(query) {
+    if table.shaped.map(|(_, read, ..)| read) != Some(query) {
         table.pages = 1;
     }
-    let shaped = (source, query, table.pages);
+    let places = table.run_report().is_some_and(|report| report.in_place);
+    let skips = match table.show_skipped && places {
+        true => result.skips.as_slice(),
+        false => &[],
+    };
+    let shaped = (source, query, table.pages, !skips.is_empty());
     if table.shaped == Some(shaped) {
         return false;
     }
@@ -586,7 +602,7 @@ fn reshape(
 
     let shape = match (&table.doc, facts) {
         (Some((_, doc)), Some(facts)) if facts.sourced => {
-            shape(&result.rows, doc, facts.filtered, cap, scoped).map(|shape| (shape, facts))
+            shape(&result.rows, doc, &facts, cap, scoped, skips).map(|shape| (shape, facts))
         },
         _ => Err(Whole::Unsourced),
     };
@@ -872,7 +888,7 @@ pub(super) fn cut(text: &str) -> Cow<'_, str> {
 fn preview_marks(
     preview: &Preview,
     snapshot: &TextBufferSnapshot,
-    shaped: (u64, u64, u32),
+    shaped: (u64, u64, u32, bool),
 ) -> MarkLayer {
     let mut hasher = DefaultHasher::new();
     (shaped, &preview.notes, &preview.signs).hash(&mut hasher);
@@ -914,8 +930,13 @@ fn preview_marks(
 /// they leave it whole.
 ///
 /// Each record shows once, where its first row stands, and only the first
-/// `cap` records show, as [`shape_of`] lays them out. `filtered` labels the
-/// lines the shape hides as not matching rather than not in the result.
+/// `cap` records show, as [`shape_of`] lays them out. A run with a filter, by its
+/// `facts`, labels the lines the shape hides as not matching rather than not in the
+/// result.
+///
+/// The records of `skips` show too, which are in the order of the text. They stand
+/// among the others by their place in it, or after them where the query sorts or
+/// the rows of a query nested in it come in another order.
 ///
 /// Records past `cap` are counted in the label under the last record that
 /// shows, as [`continued`] words it, or [`more_items`] with the nouns of
@@ -923,22 +944,46 @@ fn preview_marks(
 fn shape(
     rows: &[Row],
     doc: &Arc<Doc>,
-    filtered: bool,
+    facts: &QueryFacts,
     cap: usize,
     scoped: Option<&Scoped<'_>>,
+    skips: &[Skip],
 ) -> Result<Shape, Whole> {
-    let mut records = kept(rows, doc).ok_or(Whole::Unsourced)?;
-    let more = records.len().saturating_sub(cap);
-    records.truncate(cap);
-    let reason = match filtered {
+    let kept = kept(rows, doc).ok_or(Whole::Unsourced)?;
+    let matches = kept.len();
+    let start = |record: &NodeRef| record.span().start;
+    let by_place =
+        !skips.is_empty() && !facts.sorted && kept.is_sorted_by_key(|record| start(record));
+
+    let mut page: Vec<(&NodeRef, Option<&Skip>)> = {
+        let kept = kept.into_iter().map(|record| (record, None));
+        let skipped = skips.iter().map(|skip| (&skip.record, Some(skip)));
+        kept.take(cap).chain(skipped.take(cap)).collect()
+    };
+    if by_place {
+        page.sort_by_key(|(record, _)| start(record));
+    }
+    page.truncate(cap);
+
+    let shown: Vec<Skip> = page.iter().filter_map(|(_, skip)| skip.cloned()).collect();
+    let more_skipped = skips.len() - shown.len();
+    let more_matches = matches - (page.len() - shown.len());
+    let reason = match facts.filtered {
         true => "not matching",
         false => "not in the result",
     };
     let past = |reason: &str, more| match scoped {
         Some(scoped) => more_items(more, &scoped.nouns),
-        None => continued(reason, more),
+        None => continued(reason, more_matches, more_skipped),
     };
-    shape_of(records, &[], doc, reason, more, scoped, past)
+
+    let records = page.into_iter().map(|(record, _)| record).collect();
+    let more = more_matches + more_skipped;
+    let shape = shape_of(records, &[], doc, reason, more, scoped, past)?;
+    Ok(Shape {
+        skips: shown,
+        ..shape
+    })
 }
 
 /// What `records` show of `doc`'s text, in the order they show, or why they
@@ -1052,6 +1097,7 @@ fn shape_of(
         ranges,
         tail: above,
         records: records.into_iter().cloned().collect(),
+        skips: Vec::new(),
         more,
         opening,
     })
@@ -1082,6 +1128,26 @@ fn with_lines(parts: Vec<Part>, lines: &[usize], doc: &Doc) -> Vec<Part> {
     }
     all.extend(parts);
     all
+}
+
+/// Whether `record` shares a line with the record before or after it in its
+/// container, so that no line of the text shows it alone.
+///
+/// A record at an end of a stream's chunk is held against the one on its other side
+/// only.
+pub(super) fn shares_line(record: &NodeRef) -> bool {
+    // Blank space with a line break in it is all that parts most records. Their lines and
+    // comments then need no search, which is slow over each record of a large file.
+    let text = record.doc().text();
+    let apart = |before: &NodeRef, after: &NodeRef| {
+        text.get(before.entry_span().end..after.entry_span().start)
+            .is_some_and(|gap| gap.contains('\n') && gap.trim().is_empty())
+    };
+    let (before, after) = (record.previous_sibling(), record.next_sibling());
+    let alone = before.is_none_or(|before| apart(&before, record))
+        && after.is_none_or(|after| apart(record, &after));
+
+    !alone && crowded(record, lines_of(record.doc(), &record.chunk_span()))
 }
 
 /// Whether `record`, which stands on `lines` of its document's text, shares a
@@ -1166,16 +1232,23 @@ pub(super) fn line_numbers(first: u32, last: u32) -> String {
 }
 
 /// The words of the label under the last record that shows, which count the
-/// `more` records of the result that follow it.
+/// `matches` that follow it and the `skipped` records that do.
 ///
 /// The count follows `reason`, why the lines under that record hide. A sort
 /// can show a record last that stands right above another shown part in the
 /// text, with no lines to hide between them, and the count then stands alone.
-fn continued(reason: &str, more: usize) -> Past {
-    let rest = match more {
-        1 => "1 more match".to_string(),
-        _ => format!("{} more matches", cell_text::grouped(more)),
+fn continued(reason: &str, matches: usize, skipped: usize) -> Past {
+    let matches = match matches {
+        0 => None,
+        1 => Some("1 more match".to_string()),
+        _ => Some(format!("{} more matches", cell_text::grouped(matches))),
     };
+    let skipped = (skipped > 0).then(|| format!("{} more skipped", cell_text::grouped(skipped)));
+    let rest = matches
+        .into_iter()
+        .chain(skipped)
+        .collect::<Vec<_>>()
+        .join(", ");
     Past {
         reason: format!("{reason} \u{b7} and {rest}"),
         alone: format!("\u{22ef} {rest}"),
@@ -1249,6 +1322,10 @@ fn opening_byte(record: &NodeRef) -> usize {
 /// ground, as [`hits`] reads them from `rows`, the rows of the run. Its line has
 /// a tested note where [`hit_note`] words one by `tested_paths`.
 ///
+/// The value that stopped a filter over a shown record stands on an error's ground,
+/// and its line notes the reason. The opening line of the record notes a reason that
+/// no value of it stands for.
+///
 /// The notes take the place of the document's quiet notes on their rows. The
 /// layer's stamp moves with `shaped`, the run and the pages the shape shows, and
 /// with the notes and the grounds.
@@ -1259,10 +1336,10 @@ fn marks(
     tested_paths: &[TestedPath],
     facts: &QueryFacts,
     snapshot: &TextBufferSnapshot,
-    shaped: (u64, u64, u32),
+    shaped: (u64, u64, u32, bool),
 ) -> MarkLayer {
     let hits = hits(shape, rows);
-    let grounds = tested(&hits, &snapshot.visible_text);
+    let grounds = grounds(&hits, &shape.skips, &snapshot.visible_text);
 
     let opening = shape
         .opening
@@ -1277,8 +1354,18 @@ fn marks(
         let text = hit_note(record, hit, tested_paths)?;
         Some((hit.node.span().start, NoteKind::Tested, text))
     });
-    let mut found: Vec<(usize, NoteKind, String)> =
-        opening.into_iter().chain(paths).chain(tests).collect();
+    let reasons = shape.skips.iter().map(|Skip { record, at, text }| {
+        let at = at
+            .as_ref()
+            .map_or_else(|| opening_byte(record), |at| at.span().start);
+        (at, NoteKind::Error, text.clone())
+    });
+    let mut found: Vec<(usize, NoteKind, String)> = opening
+        .into_iter()
+        .chain(paths)
+        .chain(tests)
+        .chain(reasons)
+        .collect();
     found.sort_by_key(|&(at, ..)| at);
 
     let mut hasher = DefaultHasher::new();
@@ -1435,13 +1522,24 @@ fn hits<'a>(shape: &'a Shape, rows: &'a [Row]) -> Vec<(&'a NodeRef, &'a Hit)> {
     hits
 }
 
-/// The ground of the value of each of `hits`, over the value's bytes of `text`,
-/// one a line, in the order of their starts.
-fn tested(hits: &[(&NodeRef, &Hit)], text: &Rope) -> Vec<(Range<usize>, NoteKind)> {
-    let mut grounds: Vec<(Range<usize>, NoteKind)> = hits
+/// The ground of the value of each of `hits` and of each value that stopped one of
+/// `skips`, over the value's bytes of `text`, one a line, in the order of their
+/// starts.
+fn grounds(
+    hits: &[(&NodeRef, &Hit)],
+    skips: &[Skip],
+    text: &Rope,
+) -> Vec<(Range<usize>, NoteKind)> {
+    let tested = hits.iter().map(|(_, hit)| (&hit.node, NoteKind::Tested));
+    let stopped = skips
         .iter()
-        .flat_map(|(_, hit)| structured::line_parts(text, hit.node.span()))
-        .map(|part| (part, NoteKind::Tested))
+        .filter_map(|skip| skip.at.as_ref())
+        .map(|at| (at, NoteKind::Error));
+    let mut grounds: Vec<(Range<usize>, NoteKind)> = tested
+        .chain(stopped)
+        .flat_map(|(node, kind)| {
+            structured::line_parts(text, node.span()).map(move |part| (part, kind))
+        })
         .collect();
     grounds.sort_unstable_by_key(|(span, _)| (span.start, span.end));
     grounds.dedup();
@@ -1452,14 +1550,14 @@ fn tested(hits: &[(&NodeRef, &Hit)], text: &Rope) -> Vec<(Range<usize>, NoteKind
 mod tests {
     use super::{
         Preview, Scoped, Shape, Whole, gaps, hit_note, hits, lines_of, marks, matched, preview,
-        shape, unmet_reason,
+        shape, shares_line, unmet_reason,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
         data_yaml,
         display_map::{PreviewPart, PreviewText},
         line_marks::NoteKind,
-        table::{QueryFacts, Scope, aliases},
+        table::{QueryFacts, Scope, aliases, skips::Skip},
         test_fixture::table::{FORMATS_YAML, ITEMS_JSON, ORDERS_JSON, Own, ran},
     };
     use std::{collections::HashMap, ops::Range, sync::Arc};
@@ -1554,6 +1652,29 @@ mod tests {
             .collect()
     }
 
+    /// The facts of a run whose query filters where `filtered` says so, and has no
+    /// other step.
+    fn facts(filtered: bool) -> QueryFacts {
+        QueryFacts {
+            filtered,
+            sorted: false,
+            shown: 0,
+            total: 0,
+            matched: 0,
+            depths: None,
+            lone: false,
+            sourced: true,
+            scope: None,
+            derived: None,
+            parents: None,
+            edits: None,
+            values: None,
+            written: None,
+            applies: false,
+            into: None,
+        }
+    }
+
     /// The [`Lines`] of the shape that rows of `doc`'s `records` show, at most
     /// `cap` of them, under a filter.
     fn shaped(doc: &Arc<Doc>, records: &[usize], cap: usize) -> Lines {
@@ -1563,7 +1684,8 @@ mod tests {
     /// The [`Lines`] of the shape that `rows` show of `doc`, at most `cap`
     /// records of them, under a filter.
     fn lines(doc: &Arc<Doc>, rows: &[Row], cap: usize) -> Lines {
-        shown_lines(doc, shape(rows, doc, true, cap, None).expect("a shape"))
+        let shape = shape(rows, doc, &facts(true), cap, None, &[]);
+        shown_lines(doc, shape.expect("a shape"))
     }
 
     /// The [`Lines`] of `shape`, a shape of `doc`'s text.
@@ -1585,9 +1707,34 @@ mod tests {
         (lines, labels, label(tail.as_deref()))
     }
 
+    /// The records `at` of `doc`, each skipped by a filter that could not read its
+    /// field `name`.
+    fn skipped(doc: &Arc<Doc>, name: &str, at: &[usize]) -> Vec<Skip> {
+        at.iter()
+            .filter_map(|&at| doc.record(at))
+            .map(|record| Skip {
+                at: record.child(name),
+                text: format!("skipped: {name}"),
+                record,
+            })
+            .collect()
+    }
+
+    /// The [`Lines`] of the shape that rows of `doc`'s records `kept` show with its
+    /// records `skips`, at most `cap` of them, where the query `sorted` them or not.
+    fn merged(doc: &Arc<Doc>, kept: &[usize], skips: &[usize], cap: usize, sorted: bool) -> Lines {
+        let facts = QueryFacts {
+            sorted,
+            ..facts(true)
+        };
+        let skips = skipped(doc, "n", skips);
+        let shape = shape(&rows(doc, kept), doc, &facts, cap, None, &skips);
+        shown_lines(doc, shape.expect("a shape"))
+    }
+
     /// Whether the rows of `doc`'s `records` leave its text whole, and why.
     fn whole(doc: &Arc<Doc>, records: &[usize]) -> Option<Whole> {
-        shape(&rows(doc, records), doc, true, 200, None).err()
+        shape(&rows(doc, records), doc, &facts(true), 200, None, &[]).err()
     }
 
     /// The words over the items that `rows` hold, which count them as `items`.
@@ -1624,37 +1771,39 @@ mod tests {
     /// show, once `scope` has taken them from the records.
     fn layer_over(doc: &Arc<Doc>, query: &str, rows: &[Row], scope: Option<Scope>) -> Layer {
         let scoped = items(rows);
-        let shape = shape(rows, doc, true, 200, scope.map(|_| &scoped)).expect("a shape");
+        let scoped = scope.map(|_| &scoped);
+        let shape = shape(rows, doc, &facts(true), 200, scoped, &[]).expect("a shape");
+        layer_of(doc, query, rows, scope, &shape)
+    }
+
+    /// The [`Layer`] that `query` lays over `shape`, a shape of `doc`'s text that its
+    /// `rows` show, as [`layer_over`] lays it.
+    fn layer_of(
+        doc: &Arc<Doc>,
+        query: &str,
+        rows: &[Row],
+        scope: Option<Scope>,
+        shape: &Shape,
+    ) -> Layer {
         let parsed = parser::parse(query).node;
         let chips = chip::chips(query, &parsed, Layout::Text);
         let tested_paths = chip::tested_paths(query, &parsed);
         let facts = QueryFacts {
-            filtered: true,
             sorted: true,
             shown: shape.records.len(),
             total: doc.record_count(),
-            matched: 0,
-            depths: None,
-            lone: false,
-            sourced: true,
             scope,
-            derived: None,
-            parents: None,
-            edits: None,
-            values: None,
-            written: None,
-            applies: false,
-            into: None,
+            ..facts(true)
         };
         let snapshot = TextBuffer::with_text(BufferId::new(0), doc.text()).snapshot;
         let layer = marks(
-            &shape,
+            shape,
             rows,
             &chips,
             &tested_paths,
             &facts,
             &snapshot,
-            (0, 0, 1),
+            (0, 0, 1, false),
         );
 
         let line = |at| doc.position(snapshot.resolve_anchor(at)).0;
@@ -1700,7 +1849,7 @@ mod tests {
     /// of the query that found it.
     fn page_hits(doc: &Arc<Doc>, query: &str, cap: usize) -> Vec<[String; 3]> {
         let (rows, _) = ran(doc, query);
-        let shape = shape(&rows, doc, true, cap, None).expect("a shape");
+        let shape = shape(&rows, doc, &facts(true), cap, None, &[]).expect("a shape");
         hits(&shape, &rows)
             .into_iter()
             .map(|(record, hit)| {
@@ -1941,6 +2090,106 @@ mod tests {
         );
     }
 
+    /// The records that a filter skipped show as a run that kept them all shows them.
+    /// They follow the kept ones where the query sorts, and where a query nested in it
+    /// gave those another order than the text has.
+    #[test]
+    fn skipped_records_stand_by_their_place_or_after_a_sort() {
+        let doc = read(&statuses(&["a"; 6]));
+        let whole = |records: &[usize]| shaped(&doc, records, 200);
+
+        assert_eq!(
+            [
+                merged(&doc, &[1, 4], &[0, 3], 200, false),
+                merged(&doc, &[1, 4], &[0, 3], 200, true),
+                merged(&doc, &[4, 1], &[0, 3], 200, false),
+                merged(&doc, &[], &[0, 3], 200, false),
+            ],
+            [
+                whole(&[0, 1, 3, 4]),
+                whole(&[1, 4, 0, 3]),
+                whole(&[4, 1, 0, 3]),
+                whole(&[0, 3]),
+            ],
+        );
+    }
+
+    /// A page holds as many records as without the skipped ones, and the label under its
+    /// last one counts the matches and the skipped records that follow apart.
+    #[test]
+    fn a_page_counts_the_skipped_records_past_it_apart() {
+        let doc = read(&statuses(&["a"; 8]));
+        let page = |kept: &[usize], skips: &[usize], cap, sorted| {
+            let (shown, mut labels, _) = merged(&doc, kept, skips, cap, sorted);
+            (shown.len(), labels.pop().flatten())
+        };
+        let rest = |lines: &str, follows: &str| {
+            hidden(&format!("{lines} \u{b7} not matching \u{b7} and {follows}"))
+        };
+
+        assert_eq!(
+            [
+                page(&[0, 1, 2, 3], &[4, 5], 2, false),
+                page(&[0, 2, 3], &[1], 3, false),
+                page(&[0, 2], &[1, 3], 3, false),
+                page(&[0, 2], &[1, 3], 4, false),
+                page(&[2, 1], &[3, 4], 2, true),
+            ],
+            [
+                (
+                    4,
+                    rest(
+                        "6 hidden \u{b7} lines 4\u{2013}9",
+                        "2 more matches, 2 more skipped"
+                    ),
+                ),
+                (5, rest("5 hidden \u{b7} lines 5\u{2013}9", "1 more match")),
+                (
+                    5,
+                    rest("5 hidden \u{b7} lines 5\u{2013}9", "1 more skipped")
+                ),
+                (
+                    6,
+                    hidden("4 hidden \u{b7} lines 6\u{2013}9 \u{b7} not matching"),
+                ),
+                (4, hidden("2 more skipped")),
+            ],
+        );
+    }
+
+    /// The value that stopped the filter stands on an error's ground, on each line it
+    /// takes, and its first line gives the reason. The opening line of the record gives
+    /// it for a value that the record lacks. A kept record has neither.
+    #[test]
+    fn a_skipped_value_stands_on_a_ground_and_its_line_gives_the_reason() {
+        let text =
+            "[\n  {\"n\": 1},\n  {\"id\": 2,\n   \"n\": [\n     7\n   ]},\n  {\"id\": 3\n  }\n]";
+        let doc = read(text);
+        let rows = rows(&doc, &[0]);
+        let skips = skipped(&doc, "n", &[1, 2]);
+        let shape = shape(&rows, &doc, &facts(true), 200, None, &skips).expect("a shape");
+        let (mut notes, grounds, _) = layer_of(&doc, "filter n > 0", &rows, None, &shape);
+        notes.retain(|(_, kind, _)| *kind == NoteKind::Error);
+
+        assert_eq!(
+            (
+                notes,
+                grounds
+                    .into_iter()
+                    .map(|(span, kind)| (&text[span], kind))
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                [4, 7]
+                    .map(|line| (line, NoteKind::Error, "skipped: n".to_string()))
+                    .to_vec(),
+                ["[", "     7", "   ]"]
+                    .map(|part| (part, NoteKind::Error))
+                    .to_vec(),
+            ),
+        );
+    }
+
     /// A kept record that shares a line with any other record leaves the text
     /// whole, since that line would show both. A record alone on its line in
     /// the same file shows.
@@ -1961,6 +2210,37 @@ mod tests {
                 Some(Whole::SharedLine),
                 Some(Whole::SharedLine),
                 None,
+            ],
+        );
+    }
+
+    /// A record shares a line with the one before or after it also where a comment beside
+    /// one of them ends on the line of the other. A comment that ends on a line of its own
+    /// parts them.
+    #[test]
+    fn a_comment_can_take_a_record_to_the_line_of_the_next() {
+        let shared = |first: &str, second: &str| -> Vec<bool> {
+            let text = format!("[\n{{}},{first}{{}},{second}{{}}\n]");
+            let doc = json::read("t.jsonc", text.into(), Dialect::Jsonc);
+            doc.records().map(|record| shares_line(&record)).collect()
+        };
+
+        assert_eq!(
+            [
+                shared("\n", "\n"),
+                shared("\n", " "),
+                shared(" ", "\n"),
+                shared("\n", " /* c\n*/ "),
+                shared(" /* c\n*/ ", "\n"),
+                shared(" // c\n", " /* c\n*/\n"),
+            ],
+            [
+                [false, false, false],
+                [false, true, true],
+                [true, true, false],
+                [false, true, true],
+                [true, true, false],
+                [false, false, false],
             ],
         );
     }
@@ -2037,7 +2317,7 @@ mod tests {
         let foreign = rows(&read(ORDERS_JSON), &[1]);
 
         assert_eq!(
-            [bare, foreign].map(|rows| shape(&rows, &doc, true, 200, None).err()),
+            [bare, foreign].map(|rows| shape(&rows, &doc, &facts(true), 200, None, &[]).err()),
             [Some(Whole::Unsourced); 2],
         );
     }
@@ -2052,7 +2332,7 @@ mod tests {
             .collect::<String>();
         let doc = json::read("n.ndjson", text.into(), Dialect::Ndjson);
         let Shape { ranges, tail, .. } =
-            shape(&rows(&doc, &[1, 3]), &doc, false, 200, None).expect("a shape");
+            shape(&rows(&doc, &[1, 3]), &doc, &facts(false), 200, None, &[]).expect("a shape");
         let out = |run: &str| {
             Some(format!(
                 "\u{22ef} 1 hidden \u{b7} {run} \u{b7} not in the result"
@@ -2127,7 +2407,7 @@ mod tests {
         let (rows, _) = ran(&doc, "at items");
         let page = |order: [usize; 5], cap| {
             let rows = order.map(|at| rows[at].clone());
-            let shape = shape(&rows, &doc, false, cap, Some(&items(&rows)));
+            let shape = shape(&rows, &doc, &facts(false), cap, Some(&items(&rows)), &[]);
             shown_lines(&doc, shape.expect("a shape"))
         };
         let head = |path: &str| Some(format!("{path}\u{1f}order 10241"));
@@ -2228,7 +2508,7 @@ mod tests {
         let whole = |text: &str, query| {
             let doc = read(text);
             let (rows, _) = ran(&doc, query);
-            shape(&rows, &doc, false, 200, None).err()
+            shape(&rows, &doc, &facts(false), 200, None, &[]).err()
         };
 
         assert_eq!(
@@ -2395,7 +2675,7 @@ mod tests {
         let doc = read(ORDERS_JSON);
         let noted = |query| -> Vec<String> {
             let (rows, _) = ran(&doc, query);
-            let shape = shape(&rows, &doc, true, 200, None).expect("a shape");
+            let shape = shape(&rows, &doc, &facts(true), 200, None, &[]).expect("a shape");
             hits(&shape, &rows)
                 .into_iter()
                 .filter_map(|(record, hit)| hit_note(record, hit, &[]))
