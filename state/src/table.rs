@@ -1939,8 +1939,8 @@ pub struct TableState {
     /// [`Self::refusal`] concerns, or `None` after a refusal of the source and
     /// before the first of the query.
     ///
-    /// It is counted as the refusal lands. The refusal stands while the next run is
-    /// out, and [`Self::ran_query`] holds the text of that run by then.
+    /// It is counted as the refusal lands. The refusal outlasts the start of the next
+    /// run, and [`Self::ran_query`] holds the text of that run by then.
     refused_at: Option<(usize, usize)>,
     /// The shape that the last run gave the text the query is hosted over, or `None` while
     /// the text shows whole.
@@ -2853,6 +2853,8 @@ impl TableState {
     ///
     /// An `E-source` diagnostic concerns the document rather than the query,
     /// so the answer is the first of the others.
+    ///
+    /// It stands until the next run warns, reports its scan, sends rows, or ends.
     pub fn refusal(&self) -> Option<&Diagnostic> {
         run_marks(&self.result.diagnostics).next()
     }
@@ -3963,7 +3965,10 @@ impl TableState {
             },
             TableMsg::Event(Event::Done(summary)) => self.finish(summary),
             TableMsg::Event(Event::Progress(_)) => {},
-            TableMsg::Scanning(scan) => self.scan = Some(scan),
+            TableMsg::Scanning(scan) => {
+                self.clear_marks();
+                self.scan = Some(scan);
+            },
             TableMsg::Event(Event::Warning(warning)) => {
                 self.clear_marks();
                 self.result.warnings.push(warning);
@@ -4301,11 +4306,14 @@ impl TableState {
     }
 
     /// Drops the diagnostics and the warnings of the run before, and their marks
-    /// on the query, the first time the pending run warns, sends rows, ends, or is
-    /// stopped.
+    /// on the query, the first time the pending run warns, reports its scan, sends
+    /// rows, or ends.
     ///
-    /// The rows of the run before stay, since a run can warn long before it has
-    /// rows. A grid emptied at the warning would read as a result of no rows, and
+    /// They can be about an earlier text of the query. A scan can go on for minutes
+    /// before it has a row, so its report drops them too.
+    ///
+    /// The rows of the run before stay, since a run can warn or report long before
+    /// it has rows. A grid emptied at that would read as a result of no rows, and
     /// would lose the column it is scrolled to.
     fn clear_marks(&mut self) {
         if let Some(pending) = self.pending.as_mut()
@@ -4704,8 +4712,8 @@ struct PendingRun {
     /// The token of the job's DuckDB reads, which stops a statement the job
     /// waits on between two of its checks of [`Self::cancel`].
     reads: Cancel,
-    /// Whether the run's first warning, its first rows or its end has dropped the
-    /// diagnostics and the warnings of the run before.
+    /// Whether the run's first warning, the first report of its scan, its first rows
+    /// or its end has dropped the diagnostics and the warnings of the run before.
     cleared: bool,
     /// Whether the run's first rows or its end has emptied the rest of what the
     /// run before sent.
@@ -9680,8 +9688,8 @@ mod tests {
     }
 
     /// A warning can be the reason for a stop, so the one that the stopped run sent keeps its
-    /// fix on offer. One of the run before stands until the stop, and goes as the rows of that
-    /// run do.
+    /// fix on offer. One of the run before is gone by then, since the first report of a scan
+    /// drops it.
     #[test]
     fn a_stop_keeps_the_fix_that_its_own_run_warned_with() {
         let warns = || Some(TableMsg::Event(Event::Warning(descent(true))));
@@ -9705,7 +9713,7 @@ mod tests {
         assert_eq!(
             [around_a_stop(warns(), None), around_a_stop(None, warns())],
             [
-                [(true, None), (false, None)],
+                [(false, None), (false, None)],
                 [(true, bound()), (true, bound())],
             ],
         );

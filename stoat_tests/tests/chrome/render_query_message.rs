@@ -993,6 +993,20 @@ fn a_query_that_parses_again_lifts_the_dim() {
     assert_eq!(frame(&mut h), accepted);
 }
 
+/// The scan of a sorted query sends no row before it ends, so its first report is what tells that
+/// the query parses. The frame holds nothing of the refusal before it.
+#[test]
+fn a_scan_lifts_the_refusal_before_it() {
+    let mut h = render_scan::events();
+    render_scan::scan(&mut h, render_scan::SORTED, 1024);
+    let scanned = frame(&mut h);
+    refuse(&mut h);
+    let refused = edges(&h, 0);
+    render_scan::scan(&mut h, render_scan::SORTED, 1024);
+
+    assert_eq!((refused, frame(&mut h)), (vec![EDGE], scanned));
+}
+
 /// A query that parses holds nothing, also where its run is refused. Nor does a query over a
 /// file that no run has ended on, one in a pane with no room for the head that says why, or
 /// any under a fade of 0.

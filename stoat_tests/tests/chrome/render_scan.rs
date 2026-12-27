@@ -47,7 +47,7 @@ pub(crate) const ERRORS: &str = "filter level == \"error\"";
 
 /// [`ERRORS`] with a step that gives no row before the scan ends, and the runs of the box
 /// that says so.
-const SORTED: &str = "filter level == \"error\" | sort {-n} | take 200";
+pub(crate) const SORTED: &str = "filter level == \"error\" | sort {-n} | take 200";
 const HOLDING: [(&str, [u8; 3]); 2] = [
     ("sort holds rows ", SORT_CHIP[1]),
     (

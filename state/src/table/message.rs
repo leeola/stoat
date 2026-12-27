@@ -175,7 +175,7 @@ impl TableState {
     /// Why the query of the table's last run does not parse, or `None` for a query that
     /// parses, also where its run was refused.
     ///
-    /// It holds still while the next run is out, as [`Self::refusal`] does.
+    /// It stands for as long as [`Self::refusal`] does.
     pub fn parse_refusal(&self) -> Option<&Diagnostic> {
         self.refusal()
             .filter(|refusal| refusal.code == Code::Syntax)
