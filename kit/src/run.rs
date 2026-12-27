@@ -105,14 +105,23 @@ pub enum Event {
     Error(Diagnostic),
 }
 
-/// How much a run has read and sent so far.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How much a run has read and matched so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Progress {
     /// The records read from the source.
     pub records: u64,
     /// The bytes of the source's text read, 0 for a source with no text.
     pub bytes: u64,
-    /// The rows sent.
+    /// The rows that reached the first step that holds them back, or the rows sent
+    /// when no step does.
+    ///
+    /// A `sort`, a `distinct`, a `group`, an `aggregate`, and a `set` read every row
+    /// before they give one, so the count of the rows sent would stay 0 while a long
+    /// scan finds its matches. Only the query's own steps are looked at, so the rows
+    /// that a nested source still sorts are not among these.
+    ///
+    /// Behind a step that the source's SQL statement ran, which has no count in
+    /// [`Summary::step_counts`] either, these are the rows sent.
     pub matched: u64,
 }
 
@@ -369,6 +378,41 @@ pub struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// How far the run has come, which a caller can read after any event.
+    ///
+    /// A run with rows to send when its source has read [`TICK_RECORDS`] more
+    /// records sends them and no [`Event::Progress`], so a query that matches often
+    /// may send no such event at all.
+    ///
+    /// [`TICK_RECORDS`]: crate::source::TICK_RECORDS
+    pub fn progress(&self) -> Progress {
+        Progress {
+            records: self.scan.scanned.get(),
+            bytes: self.scan.bytes.get(),
+            matched: self.matched(),
+        }
+    }
+
+    /// The count that [`Progress::matched`] holds.
+    fn matched(&self) -> u64 {
+        let holding = self.plan.steps.iter().position(|step| {
+            matches!(
+                step.op,
+                Op::Sort(_)
+                    | Op::Distinct(_)
+                    | Op::Group { .. }
+                    | Op::Aggregate(_)
+                    | Op::Set { .. }
+            )
+        });
+
+        match holding {
+            Some(0) => self.scan.given.get(),
+            Some(at) => self.counts.borrow()[at - 1].unwrap_or(self.sent),
+            None => self.sent,
+        }
+    }
+
     /// The event that sends `batch`, or the [`Event::Done`] that ends the run
     /// when `batch` is empty.
     fn deliver(&mut self, batch: Vec<Row>) -> Event {
@@ -385,15 +429,6 @@ impl Run<'_> {
             parents.extend(records.map(|record| record.place()));
         }
         Event::Rows(batch)
-    }
-
-    /// How far the run has come.
-    fn progress(&self) -> Progress {
-        Progress {
-            records: self.scan.scanned.get(),
-            bytes: self.scan.bytes.get(),
-            matched: self.sent,
-        }
     }
 
     /// What the run counted, taking its notes, its file and its edits out, the
@@ -599,11 +634,31 @@ enum Flow {
 #[derive(Clone, Default)]
 struct Scan {
     scanned: Rc<Cell<u64>>,
+    /// The rows that the source of the run's own plan has given.
+    ///
+    /// A relation gives the records read from it, so it shares the count of
+    /// `scanned`. A nested query counts apart, since its steps can drop a record or
+    /// make several rows of one.
+    given: Rc<Cell<u64>>,
     /// The bytes of the source's text read up to its last tick.
     bytes: Rc<Cell<u64>>,
     /// Whether the source gave its last record, which stays unset when a `take`
     /// ends the scan before.
     exhausted: Rc<Cell<bool>>,
+}
+
+impl Scan {
+    /// The counts of a run whose own plan reads `source`.
+    fn of(source: &PlanSource) -> Scan {
+        let scan = Scan::default();
+        match source {
+            PlanSource::Relation(_) => Scan {
+                given: Rc::clone(&scan.scanned),
+                ..scan
+            },
+            PlanSource::Plan(_) => scan,
+        }
+    }
 }
 
 /// What the pipeline of a run's own plan reports, and the pipeline of a plan
@@ -1056,7 +1111,7 @@ impl Merged {
 ///
 /// [`TICK_RECORDS`]: crate::source::TICK_RECORDS
 pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
-    let scan = Scan::default();
+    let scan = Scan::of(&plan.source);
     let notes = Rc::new(RefCell::new(Vec::new()));
     let fault = Rc::new(RefCell::new(None));
     let mut outer = Outer {
@@ -1220,7 +1275,8 @@ fn exporting(plan: &Plan) -> Option<Writer> {
 /// stage is built, so a nested source's steps come first.
 ///
 /// With `outer`, the statement stores there what the run handed the engine, and
-/// each stage counts the rows it yields and, for a run with a clock, its time.
+/// each stage counts the rows it yields and, for a run with a clock, its time. The
+/// rows of a nested source count in `scan` then.
 ///
 /// With `matches`, each row carries the values that made the filters among the
 /// steps and in the source true.
@@ -1253,6 +1309,18 @@ fn pipeline<'a>(
         Some(Outer {
             times: Some(times), ..
         }) => times.source(rows),
+        _ => rows,
+    };
+
+    let rows = match (&outer, source) {
+        (Some(_), PlanSource::Plan(_)) => {
+            let given = Rc::clone(&scan.given);
+            Box::new(rows.inspect(move |item| {
+                if let Flow::Row(_) = item {
+                    given.set(given.get() + 1);
+                }
+            }))
+        },
         _ => rows,
     };
 
@@ -2483,6 +2551,14 @@ mod tests {
     fn events_with(text: &str, catalog: &dyn Catalog, options: RunOptions) -> Vec<Event> {
         let plan = plan::plan(&parser::parse(text).node, catalog).expect("the text plans");
         run(&plan, options).collect()
+    }
+
+    /// The rows that `text`, run over the sources `catalog` answers, has matched after
+    /// each event of the run.
+    fn matches_after_each_event(text: &str, catalog: &dyn Catalog) -> Vec<u64> {
+        let plan = plan::plan(&parser::parse(text).node, catalog).expect("the text plans");
+        let mut run = run(&plan, RunOptions::default());
+        iter::from_fn(|| run.next().map(|_| run.progress().matched)).collect()
     }
 
     /// A clock that stands still until [`pass`] moves it.
@@ -5720,6 +5796,57 @@ mod tests {
                 bytes: ("n\n".len() + read - 1) as u64,
                 matched: 2,
             },
+        );
+    }
+
+    /// Two of the four records stand before each tick of the source. The filter alone
+    /// sends them there, and the `sort` holds them until the source ends.
+    #[test]
+    fn matches_count_the_rows_a_sort_holds() {
+        let filter = "filter n == 0 || n == 512 || n == 1024 || n == 1536";
+        let matches = |text: &str| matches_after_each_event(text, &OneDoc(numbers(2048)));
+
+        assert_eq!(
+            [matches(filter), matches(&format!("{filter} | sort {{-n}}"))],
+            [vec![2, 4, 4], vec![2, 4, 4, 4]],
+            "matched should count the rows a sort holds",
+        );
+    }
+
+    /// A nested source counts by the rows it gives, which it holds back while it sorts.
+    #[test]
+    fn matches_count_the_rows_that_reach_the_first_holding_step() {
+        let at_the_first_tick =
+            |text: &str| matches_after_each_event(text, &OneDoc(numbers(2048)))[0];
+
+        assert_eq!(
+            [
+                "sort {-n}",
+                "filter n < 3 | distinct {n}",
+                "filter n < 3 | group {n} (take 1)",
+                "filter n < 3 | aggregate {c = count this}",
+                "filter n < 3 | set many:true {n = 1}",
+                "filter n < 3 | sort {-n} | aggregate {c = count this}",
+                "from (from nums | filter n < 3) | sort {-n}",
+                "from (from (from nums | filter n < 5) | filter n < 3) | sort {-n}",
+                "from (from nums | sort {-n}) | filter n < 3",
+            ]
+            .map(at_the_first_tick),
+            [1024, 3, 3, 3, 3, 3, 3, 3, 0],
+            "matched should count the rows that reach the first holding step",
+        );
+    }
+
+    /// The statement that runs the `take` counts no step apart, so what reaches the
+    /// `sort` shows once it is sent.
+    #[test]
+    fn matches_behind_a_step_the_statement_ran_are_the_rows_sent() {
+        let t: Arc<dyn Relation> = canned(two_rows());
+        let catalog = Named(vec![("t", t)]);
+
+        assert_eq!(
+            matches_after_each_event("take 2 | sort {-id}", &catalog),
+            [0, 2, 2],
         );
     }
 
