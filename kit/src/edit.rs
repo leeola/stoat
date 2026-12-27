@@ -170,7 +170,7 @@ pub fn derive_step(path: &[Arc<str>], taken: &[&str]) -> Option<String> {
 /// with it when it is the step's only key.
 pub fn toggle_sort(text: &str, query: &Query, column: &str) -> TextEdit {
     let Some((step, tuple, at)) = find_key(query, column) else {
-        return add_key(text, query, column);
+        return add_key(text, query, &sort_key(query, column));
     };
     let item = &tuple.items[at];
     match minus(item) {
@@ -188,9 +188,10 @@ pub fn toggle_sort(text: &str, query: &Query, column: &str) -> TextEdit {
 /// changes nothing. A new key joins the last step as [`toggle_sort`] adds one.
 pub fn sort_by(text: &str, query: &Query, column: &str, descending: bool) -> TextEdit {
     let Some((_, tuple, at)) = find_key(query, column) else {
+        let key = sort_key(query, column);
         let key = match descending {
-            true => format!("-{column}"),
-            false => column.to_string(),
+            true => format!("-{key}"),
+            false => key,
         };
         return add_key(text, query, &key);
     };
@@ -291,7 +292,7 @@ pub fn add_source(text: &str, query: &Query, file: &str) -> TextEdit {
     };
 
     let path = Lit::Str(file.to_string());
-    let source = match first_join(&query.steps) {
+    let source = match query.first_join() {
         None => path.to_string(),
         Some(join) if reads_left(&text[first.span.start as usize..join.span.start as usize]) => {
             format!("(from {path})")
@@ -318,7 +319,7 @@ pub fn remove_source(text: &str, query: &Query) -> TextEdit {
     let plain = source.alias.is_none()
         && source.options.is_empty()
         && !matches!(source.kind, SourceKind::Query(_));
-    if !plain || first_join(&query.steps).is_some() {
+    if !plain || query.first_join().is_some() {
         return TextEdit::default();
     }
 
@@ -373,19 +374,6 @@ fn insert_before(text: &str, step: &Step, clause: &str) -> TextEdit {
         true => insert(line, format!("{clause}\n")),
         false => insert(start, format!("{clause} | ")),
     }
-}
-
-/// The first `join` of `steps`, the steps of a query, that calls the query's records by
-/// the name of their source.
-///
-/// The pipeline of a `group` runs over those records too, so a `join` in one counts. A
-/// query in parentheses has a source of its own.
-fn first_join(steps: &[Step]) -> Option<&Step> {
-    steps.iter().find_map(|step| match &step.kind {
-        StepKind::Join { .. } => Some(step),
-        StepKind::Group { pipeline, .. } => first_join(&pipeline.steps),
-        _ => None,
-    })
 }
 
 /// Whether `steps` can read a field called `left` that an alias of that name hides.
@@ -538,6 +526,7 @@ fn writes(kind: &StepKind) -> bool {
 /// The first key of `query`'s sort steps that orders by `column`, with its
 /// step, its tuple, and its index in the tuple.
 fn find_key<'q>(query: &'q Query, column: &str) -> Option<(&'q Step, &'q Tuple, usize)> {
+    let alias = chip::row_alias(query);
     query.steps.iter().find_map(|step| {
         let StepKind::Sort(tuple) = &step.kind else {
             return None;
@@ -545,14 +534,14 @@ fn find_key<'q>(query: &'q Query, column: &str) -> Option<(&'q Step, &'q Tuple, 
         let at = tuple
             .items
             .iter()
-            .position(|item| sort_column(item).is_some_and(|key| key == column))?;
+            .position(|item| sort_column(item, alias).is_some_and(|key| key == column))?;
         Some((step, tuple, at))
     })
 }
 
-/// The name of the column a sort key orders by, for a key that is a bare path
-/// or a `-` before one.
-fn sort_column(item: &Item) -> Option<String> {
+/// The name of the column a sort key orders by where `alias` stands for the
+/// record, for a key that is a bare path or a `-` before one.
+fn sort_column(item: &Item, alias: Option<&str>) -> Option<String> {
     let value = match &item.value.kind {
         ExprKind::Unary {
             op: UnaryOp::Neg,
@@ -561,8 +550,21 @@ fn sort_column(item: &Item) -> Option<String> {
         _ => &item.value,
     };
     match &value.kind {
-        ExprKind::Path(path) => Some(shape::column_path(path).to_string()),
+        ExprKind::Path(path) => Some(shape::column_path(path, alias).to_string()),
         _ => None,
+    }
+}
+
+/// The text of a key that orders `query` by `column`, a column's name.
+///
+/// The source's alias reads the whole record, so a first key that spells it goes
+/// in backticks, which always read a field.
+fn sort_key(query: &Query, column: &str) -> String {
+    let end = column.find(['.', '[']).unwrap_or(column.len());
+    let (first, rest) = column.split_at(end);
+    match chip::row_alias(query) == Some(first) {
+        true => format!("`{first}`{rest}"),
+        false => column.to_string(),
     }
 }
 
@@ -1210,8 +1212,42 @@ mod tests {
             [
                 toggled("sort {this.qty}", "qty"),
                 toggled("sort {-`qty`}", "qty"),
+                toggled("from s = \"a.csv\"\nsort {s.qty}", "qty"),
             ],
-            ["sort {-this.qty}", ""],
+            ["sort {-this.qty}", "", "from s = \"a.csv\"\nsort {-s.qty}"],
+        );
+    }
+
+    /// The source's alias reads the whole record, so a key on a column that has
+    /// its name stands in backticks, where the next turn finds it. A `join` ends
+    /// the alias, and a column has the name of its side there.
+    #[test]
+    fn a_sort_key_reads_the_column_an_alias_hides() {
+        let from = "from s = \"a.csv\"";
+        let ascending = toggled(from, "s");
+        let descending = toggled(&ascending, "s");
+        let off = toggled(&descending, "s");
+        let joined = format!("{from}\njoin r = \"b.csv\" (==id)");
+
+        assert_eq!(
+            [
+                ascending,
+                descending,
+                off,
+                toggled(from, "s.x"),
+                toggled(from, "sku"),
+                apply(from, &sort_by(from, &parser::parse(from).node, "s", true)),
+                toggled(&joined, "s.qty"),
+            ],
+            [
+                format!("{from}\nsort {{`s`}}"),
+                format!("{from}\nsort {{-`s`}}"),
+                from.to_string(),
+                format!("{from}\nsort {{`s`.x}}"),
+                format!("{from}\nsort {{sku}}"),
+                format!("{from}\nsort {{-`s`}}"),
+                format!("{joined}\nsort {{s.qty}}"),
+            ],
         );
     }
 

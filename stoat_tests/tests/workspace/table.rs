@@ -43,8 +43,8 @@ use stoat::{
     pane::{PaneId, PaneTree, View},
     structured,
     table::{
-        self, CellEdit, DerivedFacts, GridSpot, MenuEntry, QueryFacts, Scope, SourceFormat,
-        TableFocus, TableId, TableLayout, TableResult, TableSource, TableState,
+        self, CellEdit, DerivedFacts, GridSpot, HeaderMarks, MenuEntry, QueryFacts, Scope,
+        SourceFormat, TableFocus, TableId, TableLayout, TableResult, TableSource, TableState,
         catalog::{
             self, Catalog, CatalogKind, CatalogRow, JoinCount, JoinSide, PANEL_CELLS, PanelPlace,
             TableDrop,
@@ -11499,6 +11499,61 @@ fn filters_stack_as_steps_and_x_removes_the_last() {
             ),
             "filter region != \"west\"".to_string(),
             Some("no chip on this column"),
+        ),
+    );
+}
+
+/// A field read through the source's alias is the column it reads, so that
+/// column has the header's marks, and its keys turn the sort and take the filter
+/// off. The alias has a column's name here, and a sort on that column orders by
+/// the column and not by the whole record.
+#[test]
+fn keys_reach_the_column_an_alias_reads() {
+    let mut h = rooted_sales_table();
+    sales_query(
+        &mut h,
+        "from rep = \"sales.csv\"\nfilter rep.region == \"west\"\nsort {rep.revenue}",
+    );
+    let table = focused_table(&h);
+    let marked: Vec<(String, HeaderMarks)> = table
+        .result
+        .columns
+        .iter()
+        .map(|column| {
+            let marks = table::header_marks(&table.chips, &column.name);
+            (column.name.clone(), marks)
+        })
+        .filter(|(_, marks)| *marks != HeaderMarks::default())
+        .collect();
+
+    let keys = [
+        ("revenue", "s"),
+        ("region", "x"),
+        ("revenue", "x"),
+        ("rep", "s"),
+    ];
+    let written = keys.map(|(column, key)| {
+        cursor_on(&mut h, 0, column);
+        write(&mut h, key);
+        query_text(&h)
+    });
+
+    let marks = |filtered, sorted| HeaderMarks { filtered, sorted };
+    assert_eq!(
+        (marked, written, cells(&h, "rep")),
+        (
+            vec![
+                ("region".to_string(), marks(true, None)),
+                ("revenue".to_string(), marks(false, Some('\u{25b2}'))),
+            ],
+            [
+                "from rep = \"sales.csv\"\nfilter rep.region == \"west\"\nsort {-rep.revenue}",
+                "from rep = \"sales.csv\"\nsort {-rep.revenue}",
+                "from rep = \"sales.csv\"",
+                "from rep = \"sales.csv\"\nsort {`rep`}",
+            ]
+            .map(String::from),
+            "ada ada ada kai lin mo rue rue rue sol".to_string(),
         ),
     );
 }

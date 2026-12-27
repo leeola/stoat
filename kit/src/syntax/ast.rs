@@ -14,6 +14,21 @@ pub struct Query {
     pub span: Span,
 }
 
+impl Query {
+    /// The first `join` of the query that calls its records by the name of their
+    /// source.
+    ///
+    /// The pipeline of a `group` runs over those records too, so a `join` in one
+    /// counts. A query in parentheses has a source of its own.
+    pub(crate) fn first_join(&self) -> Option<&Step> {
+        self.steps.iter().find_map(|step| match &step.kind {
+            StepKind::Join { .. } => Some(step),
+            StepKind::Group { pipeline, .. } => pipeline.first_join(),
+            _ => None,
+        })
+    }
+}
+
 /// A `let name = (query)` binding, which names a sub-query so later sources
 /// can read it by that name.
 #[derive(Clone, Debug, PartialEq)]
@@ -353,6 +368,17 @@ pub enum FormatPart {
 pub struct Path {
     pub segments: Vec<Segment>,
     pub span: Span,
+}
+
+impl Path {
+    /// Whether the path starts at the source's `alias`, which a first segment in
+    /// backticks does not, since that is always a field.
+    pub(crate) fn starts_at_alias(&self, alias: Option<&str>) -> bool {
+        self.segments.first().is_some_and(|first| {
+            matches!(&first.kind, SegmentKind::Field(ident)
+                if !ident.quoted && Some(ident.name.as_str()) == alias)
+        })
+    }
 }
 
 /// One segment of a [`Path`].

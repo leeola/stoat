@@ -69,7 +69,8 @@ pub struct Chip {
     /// condition tests one path against a literal or the key is a bare path.
     ///
     /// It is the column's own name as [`shape::name`] spells it, so a condition
-    /// on `this.qty` has the column `qty`.
+    /// on `this.qty` has the column `qty`, as one on `s.qty` has under
+    /// `from s = sales`. In a query with a `join`, `s.qty` is the name of a column.
     pub column: Option<String>,
     /// Whether the strip ends the chip in a close mark that removes its clause.
     ///
@@ -127,16 +128,17 @@ pub enum Layout {
 /// `text` is the text `query` was parsed from, which a filter's chip reads
 /// its condition from.
 pub fn chips(text: &str, query: &Query, layout: Layout) -> Vec<Chip> {
+    let alias = row_alias(query);
     let mut chips = Vec::new();
     for (index, step) in query.steps.iter().enumerate() {
         match &step.kind {
             StepKind::Filter(expr) => chips.extend(
                 conjuncts(expr)
                     .into_iter()
-                    .map(|operand| filter_chip(text, operand, index)),
+                    .map(|operand| filter_chip(text, operand, index, alias)),
             ),
             StepKind::Sort(tuple) => {
-                chips.extend(tuple.items.iter().map(|item| sort_chip(item, index)))
+                chips.extend(tuple.items.iter().map(|item| sort_chip(item, index, alias)))
             },
             StepKind::At(path) | StepKind::Flatten(path) => {
                 let label = format!("{} {path}", step.kind.keyword().unwrap_or_default());
@@ -213,6 +215,20 @@ pub fn tested_paths(text: &str, query: &Query) -> Vec<TestedPath> {
     found
 }
 
+/// The alias of `query`'s source, which stands for the whole record in every
+/// step, or `None` for a query that gives it none.
+///
+/// A query with a `join` has none either. The columns of its result have the
+/// names of the two sides, so `s.qty` is a column's own name there, also in the
+/// steps before the `join`.
+pub(crate) fn row_alias(query: &Query) -> Option<&str> {
+    if query.first_join().is_some() {
+        return None;
+    }
+    let alias = query.from.as_ref()?.alias.as_ref()?;
+    Some(&alias.name)
+}
+
 /// The operands of `expr`'s top-level `&&`, in text order.
 pub(crate) fn conjuncts(expr: &Expr) -> Vec<&Expr> {
     // A chain of `&&` nests left one level per operand, with no bound on its
@@ -236,15 +252,15 @@ pub(crate) fn conjuncts(expr: &Expr) -> Vec<&Expr> {
 }
 
 /// The chip of one condition of a `filter`, labeled from the condition's text
-/// in `text`.
-fn filter_chip(text: &str, operand: &Expr, step: usize) -> Chip {
+/// in `text`, where `alias` stands for the record.
+fn filter_chip(text: &str, operand: &Expr, step: usize, alias: Option<&str>) -> Chip {
     Chip {
         kind: ChipKind::Filter,
         keyword: "filter",
         label: one_line(&spelled(text, operand, &mut Vec::new())),
         span: operand.span,
         step,
-        column: tested_column(operand),
+        column: tested_column(operand, alias),
         closable: true,
     }
 }
@@ -468,17 +484,18 @@ fn one_line(text: &str) -> String {
     line
 }
 
-/// The column a condition tests against a literal.
+/// The column a condition tests against a literal, where `alias` stands for the
+/// record.
 ///
 /// That is a comparison with the column's path on its left and a literal on
 /// its right, or `has xs v` with a literal `v`.
-fn tested_column(operand: &Expr) -> Option<String> {
+fn tested_column(operand: &Expr, alias: Option<&str>) -> Option<String> {
     match &operand.kind {
         ExprKind::Binary { op, left, right } if is_comparison(*op) && is_literal(right) => {
-            path_text(left)
+            path_text(left, alias)
         },
         ExprKind::Call { func, args } if is_named(func, "has") => match args.as_slice() {
-            [list, value] if is_literal(value) => path_text(list),
+            [list, value] if is_literal(value) => path_text(list, alias),
             _ => None,
         },
         _ => None,
@@ -498,11 +515,11 @@ fn is_comparison(op: BinaryOp) -> bool {
     )
 }
 
-/// The chip of one key of a `sort`.
+/// The chip of one key of a `sort`, where `alias` stands for the record.
 ///
 /// A key written as a `-` negation sorts descending, as the planner reads it,
 /// and its label prints what it negates.
-fn sort_chip(item: &Item, step: usize) -> Chip {
+fn sort_chip(item: &Item, step: usize, alias: Option<&str>) -> Chip {
     let (key, arrow) = match &item.value.kind {
         ExprKind::Unary {
             op: UnaryOp::Neg,
@@ -516,7 +533,7 @@ fn sort_chip(item: &Item, step: usize) -> Chip {
         label: format!("{arrow} {key}"),
         span: item.span,
         step,
-        column: path_text(key),
+        column: path_text(key, alias),
         closable: true,
     }
 }
@@ -617,10 +634,11 @@ fn cut(label: String) -> String {
     cut
 }
 
-/// The name of the column that `expr` reads, when it is a bare path.
-fn path_text(expr: &Expr) -> Option<String> {
+/// The name of the column that `expr` reads where `alias` stands for the record,
+/// when it is a bare path.
+fn path_text(expr: &Expr, alias: Option<&str>) -> Option<String> {
     match &expr.kind {
-        ExprKind::Path(path) => Some(shape::column_path(path).to_string()),
+        ExprKind::Path(path) => Some(shape::column_path(path, alias).to_string()),
         _ => None,
     }
 }
@@ -684,6 +702,18 @@ mod tests {
                 .map(|chip| chip.label)
                 .collect()
         })
+    }
+
+    /// The label and the column of each chip of `text` that has a column.
+    fn columns_of(text: &str) -> Vec<(String, String)> {
+        chips_of(text)
+            .into_iter()
+            .filter_map(|chip| Some((chip.label, chip.column?)))
+            .collect()
+    }
+
+    fn owned((label, column): (&str, &str)) -> (String, String) {
+        (label.to_string(), column.to_string())
     }
 
     /// Each of `chips`, as its kind, its step, its label, the part of `text`
@@ -1043,20 +1073,53 @@ mod tests {
     /// sort's keeps the query's spelling.
     #[test]
     fn a_chips_column_has_one_spelling() {
-        let text = "filter this.qty > 3 && `qty` > 3 && this.count == 1 | sort {-this.qty}";
-        let read: Vec<(String, Option<String>)> = chips_of(text)
-            .into_iter()
-            .map(|chip| (chip.label, chip.column))
-            .collect();
-        let expected = [
-            ("qty > 3", "qty"),
-            ("`qty` > 3", "qty"),
-            ("count == 1", "`count`"),
-            ("\u{2193} this.qty", "qty"),
-        ]
-        .map(|(label, column)| (label.to_string(), Some(column.to_string())));
+        assert_eq!(
+            columns_of("filter this.qty > 3 && `qty` > 3 && this.count == 1 | sort {-this.qty}"),
+            [
+                ("qty > 3", "qty"),
+                ("`qty` > 3", "qty"),
+                ("count == 1", "`count`"),
+                ("\u{2193} this.qty", "qty"),
+            ]
+            .map(owned),
+        );
+    }
 
-        assert_eq!(read, expected);
+    /// A path through the source's alias has the column that it reads. A source's
+    /// own name stands for no record. A `join` puts the records under the names of
+    /// its sides, so there the path is the column's own name, before the step too
+    /// and where the step runs over the records of a `group`.
+    #[test]
+    fn a_path_through_the_alias_has_its_column() {
+        let aliased = "from s = \"a.csv\" | filter s.qty > 3 && s[0] == 1 && has s.tags 2 \
+                       | sort {-s.qty}";
+        let join = "join r = \"b.csv\" (s.id == r.id)";
+        let chips = |columns: [&str; 3]| {
+            let [qty, first, tags] = columns;
+            [
+                ("qty > 3", qty),
+                ("s[0] == 1", first),
+                ("has tags 2", tags),
+                ("\u{2193} s.qty", qty),
+            ]
+            .map(owned)
+        };
+
+        assert_eq!(
+            [
+                aliased.to_string(),
+                aliased.replace("s = \"a.csv\"", "s"),
+                format!("{aliased} | {join}"),
+                format!("{aliased} | group {{s.id}} ({join})"),
+            ]
+            .map(|text| columns_of(&text)),
+            [
+                chips(["qty", "this[0]", "tags"]),
+                chips(["s.qty", "s[0]", "s.tags"]),
+                chips(["s.qty", "s[0]", "s.tags"]),
+                chips(["s.qty", "s[0]", "s.tags"]),
+            ],
+        );
     }
 
     /// A `has` of a literal tests its list's column, and a `has` of anything

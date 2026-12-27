@@ -1217,33 +1217,30 @@ pub fn name(path: &[Arc<str>]) -> String {
 /// `path` as the [`name`] of the column it reads spells it, so a column has one
 /// text however a query writes it.
 ///
-/// A `this` before a field drops out, and a key stands in backticks only where
-/// the name needs them. A path to an element of a list record keeps its `this`,
-/// since a Kit path cannot start with a `[`.
-pub(crate) fn column_path(path: &ast::Path) -> ast::Path {
-    let all = path.segments.as_slice();
-    let segments = match all {
-        [this, field, ..] if this.kind == SegmentKind::This && key(field).is_some() => &all[1..],
-        _ => all,
-    };
-    let second = segments.get(1).and_then(key);
-
-    let segments = segments
-        .iter()
-        .enumerate()
-        .map(|(index, segment)| {
-            let mut segment = segment.clone();
-            if let SegmentKind::Field(ident) = &mut segment.kind {
-                ident.quoted =
-                    !is_plain(&ident.name) || (index == 0 && is_reserved(&ident.name, second));
-            }
-            segment
-        })
-        .collect();
-    ast::Path {
-        segments,
-        span: path.span,
+/// `alias` is the name that stands for the whole record, as `this` does. Either
+/// drops out before a field, and a key stands in backticks only where the name
+/// needs them. A path to an element of a list record starts with `this`, since a
+/// Kit path cannot start with a `[`.
+pub(crate) fn column_path(path: &ast::Path, alias: Option<&str>) -> ast::Path {
+    let mut path = path.clone();
+    if path.starts_at_alias(alias) {
+        path.segments[0].kind = SegmentKind::This;
     }
+    if let [first, second, ..] = path.segments.as_slice()
+        && first.kind == SegmentKind::This
+        && key(second).is_some()
+    {
+        path.segments.remove(0);
+    }
+
+    let key_at = |index: usize| path.segments.get(index).and_then(key);
+    let reserved = key_at(0).is_some_and(|first| is_reserved(first, key_at(1)));
+    for (index, segment) in path.segments.iter_mut().enumerate() {
+        if let SegmentKind::Field(ident) = &mut segment.kind {
+            ident.quoted = !is_plain(&ident.name) || (index == 0 && reserved);
+        }
+    }
+    path
 }
 
 /// The key of the field that `segment` selects, or `None` when it selects
@@ -1978,6 +1975,14 @@ mod tests {
         scan(ron::read("theme.ron", Arc::from(text)))
     }
 
+    /// The column path of the expression `text` where `alias` stands for the record.
+    fn column_text(text: &str, alias: Option<&str>) -> String {
+        match parser::parse_expr(text).node.kind {
+            ExprKind::Path(path) => column_path(&path, alias).to_string(),
+            other => panic!("{text:?} reads as {other:?}"),
+        }
+    }
+
     fn names(columns: &[Column]) -> Vec<&str> {
         columns.iter().map(|column| column.name.as_str()).collect()
     }
@@ -2344,10 +2349,7 @@ mod tests {
     /// with a `[`.
     #[test]
     fn a_column_path_has_one_spelling() {
-        let spelled = |text: &str| match parser::parse_expr(text).node.kind {
-            ExprKind::Path(path) => column_path(&path).to_string(),
-            other => panic!("{text:?} reads as {other:?}"),
-        };
+        let spelled = |text: &str| column_text(text, None);
 
         assert_eq!(
             [
@@ -2392,6 +2394,35 @@ mod tests {
                 [name.as_str(), name.as_str()],
             );
         }
+    }
+
+    /// The alias of a query's source reads the whole record, as `this` does. A
+    /// first key in backticks is a field of that name, and so is a later key.
+    #[test]
+    fn a_column_path_reads_an_alias_as_this() {
+        assert_eq!(
+            [
+                "s.qty",
+                "s.count",
+                "s.s",
+                "s",
+                "s[0].`sku`",
+                "`s`.qty",
+                "this.s",
+                "sku.s",
+            ]
+            .map(|text| column_text(text, Some("s"))),
+            [
+                "qty",
+                "`count`",
+                "s",
+                "this",
+                "this[0].sku",
+                "s.qty",
+                "s",
+                "sku.s",
+            ],
+        );
     }
 
     #[test]

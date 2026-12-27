@@ -2586,19 +2586,10 @@ fn read_only(
 
     let (stands_for_record, derived) = match joined {
         Some(joined) => (joined.left == *first, &joined.derived),
-        None => (starts_at_alias(path, alias), derived),
+        None => (path.starts_at_alias(alias), derived),
     };
     let (len, keyword) = derived_start(rest, derived).filter(|_| stands_for_record)?;
     Some(made(1 + len, keyword))
-}
-
-/// Whether `path` starts at the source's `alias`, which a first segment in
-/// backticks does not, since that is always a field.
-fn starts_at_alias(path: &ast::Path, alias: Option<&str>) -> bool {
-    path.segments.first().is_some_and(|first| {
-        matches!(&first.kind, SegmentKind::Field(ident)
-            if !ident.quoted && Some(ident.name.as_str()) == alias)
-    })
 }
 
 /// The path each item of a `set`, `unset`, or `rename` writes, its name when
@@ -2662,7 +2653,7 @@ fn field_name(item: &Item) -> Arc<str> {
         (None, _) => return Arc::from(item.value.to_string()),
     };
 
-    let path = shape::column_path(path);
+    let path = shape::column_path(path, None);
     lone_key(&path).map_or_else(|| Arc::from(path.to_string()), Arc::from)
 }
 
