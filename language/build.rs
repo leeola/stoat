@@ -48,6 +48,9 @@ fn main() {
         "src",
         false,
     );
+    // The block scanner differs from upstream in serialize, which leaves out the
+    // blocks that its buffer has no room for, since tree-sitter aborts the process
+    // over a longer state. A later copy has to carry that over.
     compile_grammar(
         "tree-sitter-markdown",
         "tree-sitter-markdown",

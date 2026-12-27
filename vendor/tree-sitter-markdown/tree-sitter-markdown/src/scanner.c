@@ -243,7 +243,14 @@ static unsigned serialize(Scanner *s, char *buffer) {
     buffer[size++] = (char)s->indentation;
     buffer[size++] = (char)s->column;
     buffer[size++] = (char)s->fenced_code_block_delimiter_length;
+    // Tree-sitter aborts the process over a state that is longer than its
+    // buffer. The parser takes a block left out here for one that never closes.
+    size_t blocks_room =
+        (TREE_SITTER_SERIALIZATION_BUFFER_SIZE - size) / sizeof(Block);
     size_t blocks_count = s->open_blocks.size;
+    if (blocks_count > blocks_room) {
+        blocks_count = blocks_room;
+    }
     if (blocks_count > 0) {
         memcpy(&buffer[size], s->open_blocks.items,
                blocks_count * sizeof(Block));

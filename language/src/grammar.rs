@@ -208,6 +208,20 @@ mod tests {
         assert_eq!(read, [3, 2, 2, 3, 2, 2, 2].map(|keys| (false, keys)));
     }
 
+    /// Each quote mark opens a block. The scanner saves its open blocks into a
+    /// buffer of 1,024 bytes, and tree-sitter aborts the process over a scanner
+    /// that writes past it.
+    #[test]
+    fn markdown_nested_past_the_scanner_state_parses_with_an_error() {
+        let mut p = Parser::new();
+        p.set_language(&markdown()).unwrap();
+        let errors = [200, 300].map(|levels| {
+            let text = format!("{} text\n", ">".repeat(levels));
+            p.parse(text, None).unwrap().root_node().has_error()
+        });
+        assert_eq!(errors, [false, true]);
+    }
+
     #[test]
     fn loads_ron() {
         let mut p = Parser::new();
