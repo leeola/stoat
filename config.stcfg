@@ -531,6 +531,7 @@ theme ermine_night inherits default_dark {
     ui.tag.data.fg        = success;
     ui.tag.data.config.fg = warning;
     ui.tag.data.jsonc.fg  = info;
+    ui.tag.data.ndjson.fg = info;
 
     ui.readonly.label.fg = readonly;
     ui.readonly.frame.fg = readonly_line;

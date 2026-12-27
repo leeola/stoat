@@ -3888,7 +3888,7 @@ fn structured_format(status: &PaneStatusInfo) -> Option<DataFormat> {
 /// Structured Text in Data View, or none for any other pane, with the index
 /// of the modified mark among them.
 ///
-/// The format's word reads in the color the format's extensions take, as
+/// The format's word reads in the color that
 /// [`stoat_state::file_tag::data_tag`] gives it, and the file's size follows in
 /// that color where the row gives one, such as `ndjson · 2.4 GB`. An editor
 /// that draws its text in View Format reads `view formatted` after it, in the

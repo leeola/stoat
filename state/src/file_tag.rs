@@ -47,7 +47,10 @@ pub fn type_tag(path: &Path) -> Option<TypeTag> {
         "md" => scope::UI_TAG_MARKDOWN,
         "toml" | "stcfg" | "cfg" => scope::UI_TAG_CONFIG,
         "c" | "h" => scope::UI_TAG_C,
-        ext => data_tag(DataFormat::of_extension(ext)?),
+        ext => match DataFormat::of_extension(ext)? {
+            DataFormat::Ndjson => scope::UI_TAG_DATA_NDJSON,
+            format => data_tag(format),
+        },
     };
     Some(TypeTag {
         scope: tag_scope,
@@ -56,10 +59,11 @@ pub fn type_tag(path: &Path) -> Option<TypeTag> {
 }
 
 /// The theme scope that colors the extension of a file of data format
-/// `format`.
+/// `format`, and the format's word in a status row.
 ///
-/// A status row reads the format's word in it too, so the word and the
-/// extension take one color.
+/// An NDJSON file's extension takes [`scope::UI_TAG_DATA_NDJSON`] in its
+/// place, which sets the file's name apart from a JSON file's. The word tells
+/// the two apart by what it reads, so it keeps the color of the JSON family.
 pub fn data_tag(format: DataFormat) -> &'static str {
     match format {
         DataFormat::Csv
@@ -98,9 +102,9 @@ mod tests {
     use crate::theme::scope;
     use std::path::Path;
 
-    /// CSV, TSV, and the JSON family take the data tag, RON and YAML its
-    /// config tag, and JSON with comments its own. A gzip name takes the tag
-    /// of the extension inside its `.gz`.
+    /// CSV, TSV, JSON, and JSON5 take the data tag, RON and YAML its config
+    /// tag, and JSON with comments and NDJSON one each of their own. A gzip
+    /// name takes the tag of the extension inside its `.gz`.
     #[test]
     fn data_extensions_take_the_data_tags() {
         let tag = |scope, gzip| Some(TypeTag { scope, gzip });
@@ -109,13 +113,14 @@ mod tests {
             ("sales.tsv", tag(scope::UI_TAG_DATA, false)),
             ("orders.json", tag(scope::UI_TAG_DATA, false)),
             ("orders.json5", tag(scope::UI_TAG_DATA, false)),
-            ("events.ndjson", tag(scope::UI_TAG_DATA, false)),
-            ("events.jsonl", tag(scope::UI_TAG_DATA, false)),
+            ("events.ndjson", tag(scope::UI_TAG_DATA_NDJSON, false)),
+            ("events.jsonl", tag(scope::UI_TAG_DATA_NDJSON, false)),
             ("app.ron", tag(scope::UI_TAG_DATA_CONFIG, false)),
             ("ci.yaml", tag(scope::UI_TAG_DATA_CONFIG, false)),
             ("ci.yml", tag(scope::UI_TAG_DATA_CONFIG, false)),
             ("settings.jsonc", tag(scope::UI_TAG_DATA_JSONC, false)),
             ("sales.csv.gz", tag(scope::UI_TAG_DATA, true)),
+            ("events.ndjson.gz", tag(scope::UI_TAG_DATA_NDJSON, true)),
         ];
 
         assert_eq!(

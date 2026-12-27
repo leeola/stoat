@@ -1540,19 +1540,21 @@ pub mod scope {
     /// A theme that leaves it unset keeps the extension in the style of the
     /// file's name.
     pub const UI_TAG_C: &str = "ui.tag.c";
-    /// The color of a CSV, TSV, JSON, JSON5, NDJSON, or JSON Lines file's
-    /// extension, as [`UI_TAG_RUST`] colors a Rust file's.
+    /// The color of a CSV, TSV, JSON, or JSON5 file's extension, as
+    /// [`UI_TAG_RUST`] colors a Rust file's.
     ///
     /// The color follows the file whether it shows in Data View or as text. A
     /// theme that sets only this scope colors the extensions of
-    /// [`UI_TAG_DATA_CONFIG`] and [`UI_TAG_DATA_JSONC`] in it too, since each
-    /// falls back to this one.
+    /// [`UI_TAG_DATA_CONFIG`], [`UI_TAG_DATA_JSONC`], and
+    /// [`UI_TAG_DATA_NDJSON`] in it too, since each falls back to this one.
     pub const UI_TAG_DATA: &str = "ui.tag.data";
     /// The color of a RON or YAML file's extension, the data formats written
     /// by hand as configuration.
     pub const UI_TAG_DATA_CONFIG: &str = "ui.tag.data.config";
     /// The color of a JSON with comments file's extension.
     pub const UI_TAG_DATA_JSONC: &str = "ui.tag.data.jsonc";
+    /// The color of an NDJSON or JSON Lines file's extension.
+    pub const UI_TAG_DATA_NDJSON: &str = "ui.tag.data.ndjson";
 
     pub const UI_STATUSBAR_FOCUSED: &str = "ui.statusbar.focused";
     pub const UI_STATUSBAR_UNFOCUSED: &str = "ui.statusbar.unfocused";
@@ -2543,8 +2545,8 @@ mod tests {
         }
     }
 
-    /// A theme that colors only `ui.tag.data` colors the config and JSON with
-    /// comments data tags in it too.
+    /// A theme that colors only `ui.tag.data` colors the config, JSON with
+    /// comments, and NDJSON data tags in it too.
     #[test]
     fn the_data_tag_scopes_fall_back_to_ui_tag_data() {
         let theme = load(r##"theme t { ui.tag.data.fg = "#8fd18a"; }"##, "t");
@@ -2555,15 +2557,16 @@ mod tests {
                 scope::UI_TAG_DATA,
                 scope::UI_TAG_DATA_CONFIG,
                 scope::UI_TAG_DATA_JSONC,
+                scope::UI_TAG_DATA_NDJSON,
             ]
             .map(fg),
-            [Some(rgb(0x8fd18a)); 3],
+            [Some(rgb(0x8fd18a)); 4],
         );
     }
 
     /// ermine_night colors a data file's extension as the Data View boards
     /// do, green for CSV and JSON, yellow for RON and YAML, and teal for JSON
-    /// with comments.
+    /// with comments and for NDJSON.
     #[test]
     fn the_ermine_theme_colors_the_data_tags_as_the_boards_do() {
         let [ermine, _] = shipped_themes();
@@ -2574,9 +2577,10 @@ mod tests {
                 scope::UI_TAG_DATA,
                 scope::UI_TAG_DATA_CONFIG,
                 scope::UI_TAG_DATA_JSONC,
+                scope::UI_TAG_DATA_NDJSON,
             ]
             .map(fg),
-            [0x8fd18a, 0xe8bd6a, 0x6cc7d6].map(|hex| Some(rgb(hex))),
+            [0x8fd18a, 0xe8bd6a, 0x6cc7d6, 0x6cc7d6].map(|hex| Some(rgb(hex))),
         );
     }
 

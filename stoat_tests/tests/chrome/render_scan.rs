@@ -21,6 +21,7 @@ use stoat::{
     theme::TypeRole,
     theme_colors::dim_rgb,
 };
+use stoat_config::TabBarMode;
 use stoatty_protocol::command::{
     Command,
     panel::{CORNER_BOTTOM_LEFT, CORNER_TOP_LEFT},
@@ -36,6 +37,9 @@ const QUERY_WORDS: [u8; 3] = [0xe8, 0xbd, 0x6a];
 
 /// ermine_night's ground of the scan bar, the board's `#262a32`.
 const TRACK: [u8; 3] = [0x26, 0x2a, 0x32];
+
+/// ermine_night's color for the extension of an NDJSON file, the board's `#6cc7d6`.
+const EXTENSION: [u8; 3] = [0x6c, 0xc7, 0xd6];
 
 /// A query that keeps two of each 1,024 [`events`].
 const ERRORS: &str = "filter level == \"error\"";
@@ -316,6 +320,36 @@ fn the_status_row_reads_the_size_and_the_share() {
         ])
     };
     assert_eq!(tails, ["scanning 50%", "scanning 99%"].map(scanning));
+}
+
+/// The tab and the status row draw the file's extension in a color of its own. The format word
+/// after the name on the status row keeps the color of the JSON family.
+#[test]
+fn the_tab_and_the_status_row_color_an_ndjson_file_apart() {
+    let mut h = events();
+    h.stoat.settings.ui_tab_bar = Some(TabBarMode::Always);
+    h.snapshot();
+    let last = (h.rendered_buffer().area.bottom() - 1) as i16 * 16;
+    let [tab, status] = [0..16, last..last + 16].map(|rows| {
+        let words = placed(&h)
+            .into_iter()
+            .filter_map(|(_, command)| match command {
+                Command::TextRun(run) if rows.contains(&run.row) && run.text.contains("ndjson") => {
+                    Some((run.text, run.color))
+                },
+                _ => None,
+            });
+        words.collect::<Vec<_>>()
+    });
+
+    let word = |text: &str, color| (text.to_string(), color);
+    assert_eq!(
+        (tab, status),
+        (
+            vec![word(".ndjson ", EXTENSION)],
+            vec![word(".ndjson ", EXTENSION), word(" ndjson ", FORMAT_WORD)],
+        ),
+    );
 }
 
 /// The words of the query and of its count come once the run has ended, and a file of
