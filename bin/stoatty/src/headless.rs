@@ -1022,6 +1022,15 @@ mod tests {
         winit::event::MouseButton,
     };
 
+    /// The quiet that counts as a settled screen.
+    const HOLD: Duration = Duration::from_millis(100);
+
+    /// How long a test waits for its child before giving up.
+    ///
+    /// A shell takes tens of seconds to start on a machine whose disk stalls, so
+    /// a shorter wait fails tests that have no fault.
+    const CHILD_TIMEOUT: Duration = Duration::from_secs(60);
+
     /// A frame asks the host for the next frame and sets the title through it,
     /// so the host keeps both for the session to read. A focus request is
     /// counted, since there is no window to raise, and the host holds no focus.
@@ -1093,9 +1102,7 @@ mod tests {
             dir.path(),
         ));
 
-        session
-            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
-            .expect("the screen comes to rest");
+        settle(&mut session);
         let shot = session.snapshot().expect("a snapshot");
         let at = 4 * (shot.width as usize + 1);
         assert_eq!(
@@ -1129,9 +1136,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a scratch working directory");
         let mut session = spawn(shell_scene("printf 'a\\033[?2026hx'; sleep 60", dir.path()));
 
-        session
-            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
-            .expect("the screen comes to rest");
+        settle(&mut session);
         assert_eq!(
             (
                 session.state.streams.lock().sync_deadline(),
@@ -1151,9 +1156,7 @@ mod tests {
     fn a_session_waits_for_and_clears_its_screen_wakes() {
         let dir = tempfile::tempdir().expect("a scratch working directory");
         let mut session = spawn(shell_scene("printf x; sleep 60", dir.path()));
-        session
-            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
-            .expect("the screen comes to rest");
+        settle(&mut session);
         session.host.take_redraw();
 
         let now = Instant::now();
@@ -1206,7 +1209,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a scratch working directory");
         let mut session = spawn(shell_scene("exit 3", dir.path()));
 
-        let reported = match session.pump(Instant::now() + Duration::from_secs(10)) {
+        let reported = match session.pump(Instant::now() + CHILD_TIMEOUT) {
             Err(HeadlessError::ChildExited { status, .. }) => {
                 status.map(|status| status.exit_code())
             },
@@ -1232,16 +1235,13 @@ mod tests {
             "echo $$ > pid; printf ready; exec sleep 60",
             dir.path(),
         ));
-        let hold = Duration::from_millis(100);
-        session
-            .wait_settled(hold, Duration::from_secs(10))
-            .expect("the screen comes to rest");
+        settle(&mut session);
 
         let pid = child_pid(dir.path());
         signal(pid, libc::SIGSTOP);
-        let stopped = session.wait_settled(hold, Duration::from_millis(600));
+        let stopped = session.wait_settled(HOLD, Duration::from_millis(600));
         signal(pid, libc::SIGCONT);
-        let continued = session.wait_settled(hold, Duration::from_secs(10));
+        let continued = session.wait_settled(HOLD, CHILD_TIMEOUT);
 
         assert!(
             matches!(
@@ -1266,10 +1266,7 @@ mod tests {
             "printf a; read -r key; printf b; read -r key",
             dir.path(),
         ));
-        let (hold, limit) = (Duration::from_millis(100), Duration::from_secs(10));
-        session
-            .wait_settled(hold, limit)
-            .expect("the screen comes to rest");
+        settle(&mut session);
 
         let (locked, stalled) = mpsc::channel();
         let stall = thread::spawn({
@@ -1277,17 +1274,15 @@ mod tests {
             move || {
                 let _parse = streams.lock();
                 locked.send(()).expect("the test waits for the lock");
-                thread::sleep(6 * hold);
+                thread::sleep(6 * HOLD);
             }
         });
         stalled.recv().expect("the lock is held");
 
         session.state.pty.write(b"\n").expect("the key is queued");
         // Time for the child to answer and idle again within the stall.
-        thread::sleep(2 * hold);
-        session
-            .wait_settled(hold, limit)
-            .expect("the screen comes to rest again");
+        thread::sleep(2 * HOLD);
+        settle(&mut session);
         stall.join().expect("the lock is released");
 
         // The terminal echoes the key, so the answer starts a row of its own.
@@ -1308,10 +1303,7 @@ mod tests {
     fn waiting_events_hold_the_screen_off_rest() {
         let dir = tempfile::tempdir().expect("a scratch working directory");
         let mut session = spawn(shell_scene("printf x; sleep 60", dir.path()));
-        let limit = Duration::from_secs(10);
-        session
-            .wait_settled(Duration::from_millis(100), limit)
-            .expect("the screen comes to rest");
+        settle(&mut session);
 
         for title in ["early", "late"] {
             session
@@ -1320,7 +1312,7 @@ mod tests {
                 .expect("the session holds the channel");
         }
         session
-            .wait_settled(Duration::ZERO, limit)
+            .wait_settled(Duration::ZERO, CHILD_TIMEOUT)
             .expect("the screen comes to rest again");
         assert_eq!(
             session.title(),
@@ -1351,9 +1343,7 @@ mod tests {
             dir.path(),
         ));
 
-        session
-            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
-            .expect("the screen comes to rest");
+        settle(&mut session);
         let shot = session.snapshot().expect("a snapshot");
         let cursor_rows: Vec<u32> = (0..shot.height)
             .filter(|&y| {
@@ -1379,9 +1369,7 @@ mod tests {
             dir.path(),
         ));
 
-        session
-            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
-            .expect("the screen comes to rest");
+        settle(&mut session);
         assert_eq!(
             session.host.focus_requests.load(Ordering::Relaxed),
             1,
@@ -1405,9 +1393,7 @@ mod tests {
             dir.path(),
         ));
 
-        session
-            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
-            .expect("the screen comes to rest");
+        settle(&mut session);
         let shot = session.snapshot_window(2).expect("window 2 reads back");
         let (x, y) = inner_cell_middle();
         let at = 4 * (y * shot.width as usize + x);
@@ -1474,9 +1460,7 @@ mod tests {
             dir.path(),
         ));
 
-        session
-            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
-            .expect("the screen comes to rest");
+        settle(&mut session);
         assert_eq!(session.title(), "stoatty");
     }
 
@@ -1503,9 +1487,7 @@ mod tests {
             &format!("printf '{script}'; sleep 60"),
             dir.path(),
         ));
-        session
-            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
-            .expect("the screen comes to rest");
+        settle(&mut session);
 
         let primary = session.snapshot().expect("a snapshot");
         let window = session.snapshot_window(2).expect("window 2 reads back");
@@ -1551,9 +1533,7 @@ mod tests {
             &format!("printf '{script}x'; sleep 60"),
             dir.path(),
         ));
-        session
-            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
-            .expect("the screen comes to rest");
+        settle(&mut session);
 
         let shot = session.snapshot_window(2).expect("window 2 reads back");
         let (x, y) = inner_cell_middle();
@@ -1605,9 +1585,7 @@ mod tests {
             &format!("printf '{script}x'; sleep 60"),
             dir.path(),
         ));
-        session
-            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
-            .expect("the screen comes to rest");
+        settle(&mut session);
         stream_span(&mut session, 2, b"\r");
 
         let [width, height] = render::cell_size(14, 1.0);
@@ -1644,9 +1622,7 @@ mod tests {
             dir.path(),
         ));
 
-        session
-            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
-            .expect("the screen comes to rest");
+        settle(&mut session);
         let ids: Vec<u32> = session.state.extended.iter().map(|aux| aux.id).collect();
         assert_eq!(
             (
@@ -1674,9 +1650,7 @@ mod tests {
     fn a_window_snapshot_draws_its_wanted_frame() {
         let dir = tempfile::tempdir().expect("a scratch working directory");
         let mut session = spawn(shell_scene("printf x; sleep 60", dir.path()));
-        session
-            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
-            .expect("the screen comes to rest");
+        settle(&mut session);
 
         let opened = {
             let mut streams = session.state.streams.lock();
@@ -1723,9 +1697,7 @@ mod tests {
     fn a_window_of_no_cells_reads_back_one_pixel() {
         let dir = tempfile::tempdir().expect("a scratch working directory");
         let mut session = spawn(shell_scene("printf x; sleep 60", dir.path()));
-        session
-            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
-            .expect("the screen comes to rest");
+        settle(&mut session);
 
         session.handle_events(vec![TermEvent::WindowOpen(WindowOpenCommand {
             cols: 0,
@@ -1753,9 +1725,7 @@ mod tests {
             &format!("printf '{open}x'; sleep 60"),
             dir.path(),
         ));
-        session
-            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
-            .expect("the screen comes to rest");
+        settle(&mut session);
         session.host.take_redraw();
         let host = session.windows[0].1.clone();
         host.take_redraw();
@@ -1994,9 +1964,7 @@ mod tests {
     fn a_font_step_asks_each_window_for_a_frame() {
         let dir = tempfile::tempdir().expect("a scratch working directory");
         let mut session = spawn(shell_scene("printf x; sleep 60", dir.path()));
-        session
-            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
-            .expect("the screen comes to rest");
+        settle(&mut session);
         session.handle_events(vec![TermEvent::WindowOpen(open_command(2, "second"))]);
         session.snapshot_window(2).expect("window 2 reads back");
 
@@ -2176,9 +2144,7 @@ mod tests {
                 dir,
             )
         });
-        session
-            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
-            .expect("the screen comes to rest");
+        settle(&mut session);
         session
     }
 
@@ -2240,9 +2206,7 @@ mod tests {
             titles.to_vec(),
         ]);
         let mut session = spawn(shell_scene(&format!("printf '{frames}x'; sleep 60"), dir));
-        session
-            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
-            .expect("the screen comes to rest");
+        settle(&mut session);
         session
     }
 
@@ -2354,6 +2318,14 @@ mod tests {
         // through its result. The pid is this test's own child.
         let sent = unsafe { libc::kill(pid, signal) };
         assert_eq!(sent, 0, "signal {signal} reaches pid {pid}");
+    }
+
+    /// Wait until `session` shows what its child draws and comes to rest.
+    #[track_caller]
+    fn settle(session: &mut HeadlessSession) {
+        session
+            .wait_settled(HOLD, CHILD_TIMEOUT)
+            .expect("the screen comes to rest");
     }
 
     /// Start `scene`, failing the test with a hint when no adapter answers.
