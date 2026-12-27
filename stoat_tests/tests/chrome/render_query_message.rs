@@ -103,6 +103,10 @@ const SKIPS_FOOT: [&str; 2] = [
     "    Space T a compare as number: as float total",
 ];
 
+/// A query that keeps no order of [`ORDERS_JSON`], since neither of the two that its first step
+/// leaves has the tier that its second asks for.
+const NONE: &str = "filter status == \"paid\" | filter customer.tier == \"platinum\"";
+
 /// The red edge of the chip row under a query of one line, 2 px wide and as tall as the row,
 /// as [`bars_in`] reads it.
 const EDGE: HeadBar = (27, 26, 0, 4, DIAGNOSTIC_ERROR, 0, 0);
@@ -1059,6 +1063,175 @@ fn a_kept_text_repaints_as_either_fade_moves() {
     assert_eq!([text, head], [(true, true); 2]);
 }
 
+/// A query that keeps no record reads its source and its steps under the chip row, as the
+/// JsonQueryErrors board draws them, each with the records it left. The block is 94 px tall.
+///
+/// A step keeps to a column of 300 px, which holds 33 chars, and its count ends 372 px from the
+/// column's left side.
+#[test]
+fn no_match_counts_each_step_under_the_chip_row() {
+    let h = hosted_in_pixels(NONE);
+    let editor = focused_editor(&h);
+
+    assert_eq!(
+        (
+            [61, 81, 101, 121].map(|top| row_words(&h, top)),
+            (editor.head_px, editor.head_rows),
+        ),
+        (
+            [
+                step_line(&h, "from \"orders.json\"", ("3", TEXT), 412),
+                step_line(&h, "filter status == \"paid\"", ("2", TEXT), 412),
+                step_line(
+                    &h,
+                    "filter customer.tier == \"platinu\u{2026}",
+                    ("0", DIAGNOSTIC_ERROR),
+                    412,
+                ),
+                edge_to_edge(&h, 40, &[("no matches", MUTED)]),
+            ],
+            (152, 9),
+        ),
+    );
+}
+
+/// No record reaches a step after the one that left none, so that step has nothing to say.
+#[test]
+fn steps_after_the_first_zero_stay_out() {
+    let block = |query: &str| {
+        let h = hosted_in_pixels(query);
+        let foot = i32::from(focused_editor(&h).head_px);
+        let words = (54..foot).flat_map(|top| row_words(&h, top));
+        (foot, words.collect::<Vec<_>>())
+    };
+
+    assert_eq!(block(&format!("{NONE} | take 5")), block(NONE));
+}
+
+/// In cells a step takes 34 of them and its count ends 42 cells past the step's left side.
+#[test]
+fn a_cell_terminal_writes_the_step_counts() {
+    let h = hosted_in_cells(120, NONE);
+    let lines = [
+        ("from \"orders.json\"", 3, TEXT),
+        ("filter status == \"paid\"", 2, TEXT),
+        ("filter customer.tier == \"platinum\"", 0, DIAGNOSTIC_ERROR),
+    ];
+    let texts = lines.map(|(step, count, _)| format!("    {step:<34}{count:>8}"));
+
+    assert_eq!(
+        texts.each_ref().map(|text| inks(&h, text).pop()),
+        lines.map(|(_, count, ink)| Some((char::from(b'0' + count), rgb(ink)))),
+    );
+    let closing = "    no matches".to_string();
+    assert_eq!(
+        pane_rows(&h, 6).split_off(2),
+        texts.into_iter().chain([closing]).collect::<Vec<_>>(),
+    );
+}
+
+#[test]
+fn a_match_draws_no_steps() {
+    assert_eq!(focused_editor(&hosted_in_pixels(PAID)).head_px, 58);
+}
+
+/// The counts stay in a pane narrower than their column. They end where the line does, 10 px
+/// inside the head's right side or a cell short of it, and the steps give way to them.
+#[test]
+fn a_narrow_pane_cuts_the_steps_before_their_counts() {
+    let h = hosted_in_pixels_of(40, NONE);
+    let width = focused_area(&h).width;
+    let steps = [
+        ("from \"orders.json\"", ("3", TEXT)),
+        ("filter status == \"paid\"", ("2", TEXT)),
+        (
+            "filter customer.tier == \"plat\u{2026}",
+            ("0", DIAGNOSTIC_ERROR),
+        ),
+    ];
+    let end = u32::from(width) * 9 + 1 - 10;
+    assert_eq!(
+        (width, [61, 81, 101].map(|top| row_words(&h, top))),
+        (
+            38,
+            steps.map(|(step, count)| step_line(&h, step, count, end))
+        ),
+    );
+
+    let h = hosted_in_cells(40, NONE);
+    let lines = [
+        ("from \"orders.json\"", 3),
+        ("filter status == \"paid\"", 2),
+        ("filter customer.tier == \"platinu\u{2026}", 0),
+    ];
+    assert_eq!(
+        pane_rows(&h, 5).split_off(2),
+        lines.map(|(step, count)| format!("    {step:<33} {count}")),
+    );
+}
+
+/// A pane that the steps would leave under three rows of text keeps its query and leaves them
+/// out, since the query is what the reader changes then.
+#[test]
+fn a_short_pane_keeps_its_query_without_the_steps() {
+    let head_rows = |mut h: TestHarness, rows| {
+        let width = h.rendered_buffer().area.width;
+        h.resize(width, rows);
+        h.snapshot();
+        let head = focused_editor(&h).head_rows;
+        (head, focused_area(&h).height - head)
+    };
+
+    let cells = [10, 9].map(|rows| head_rows(hosted_in_cells(120, NONE), rows));
+    let px = [14, 13].map(|rows| head_rows(hosted_in_pixels(NONE), rows));
+    assert_eq!((cells, px), ([(6, 3), (2, 6)], [(9, 3), (4, 7)]));
+}
+
+/// The steps stand while the run of a newer query is out, and leave as it ends, also where it is
+/// refused. A clear of the query takes them back at once.
+#[test]
+fn the_steps_stand_until_the_next_run_ends() {
+    let drawn = |h: &TestHarness| {
+        let rows = pane_rows(h, focused_area(h).height);
+        rows.contains(&"    no matches".to_string())
+    };
+    let around = |query| {
+        let mut h = hosted_in_cells(120, NONE);
+        h.hold_blocking();
+        host_query(&mut h, query);
+        let running = drawn(&h);
+        h.run_held_blocking();
+        h.settle();
+        h.snapshot();
+        [running, drawn(&h)]
+    };
+    let mut cleared = hosted_in_cells(120, NONE);
+    cleared.type_keys("space T q % d");
+    cleared.snapshot();
+
+    assert_eq!([PAID, BARE_NAME].map(around), [[true, false]; 2]);
+    assert!(!drawn(&cleared), "a clear should take the steps back");
+}
+
+/// The steps of an unfocused pane fade toward the surface as the pane's colors do, their counts
+/// included. The pane stands left of the focused one.
+#[test]
+fn unfocused_steps_fade_with_their_pane() {
+    let mut h = hosted_in_pixels_of(160, NONE);
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    h.type_action("SplitRight()");
+    h.snapshot();
+    let inks = [81, 101].map(|top| -> Vec<[u8; 3]> {
+        let words = row_words(&h, top).into_iter();
+        words.filter(|word| word.0 < 0).map(|word| word.2).collect()
+    });
+
+    assert_eq!(
+        inks,
+        [[TEXT_DIM, TEXT], [TEXT_DIM, DIAGNOSTIC_ERROR]].map(|inks| inks.map(faded).to_vec()),
+    );
+}
+
 /// The records that a filter cannot judge count at the foot of the pane beside those that it
 /// kept, with the reason. The line under them gives the key that shows them in the text and
 /// the key of the comparison that reads them.
@@ -1377,6 +1550,22 @@ fn unfocused_in_pixels() -> (TestHarness, i32) {
 /// `color` as a pane that fades by half draws it.
 fn faded(color: [u8; 3]) -> [u8; 3] {
     dim_rgb(color, SURFACE, 0.5)
+}
+
+/// The words of a line of the steps that reads `step`, from 40 px into `h`'s focused pane at the
+/// Ui size, and then `count` in its color, which ends `end` px into the pane, as [`row_words`]
+/// reads them.
+fn step_line(
+    h: &TestHarness,
+    step: &str,
+    (count, ink): (&str, [u8; 3]),
+    end: u32,
+) -> Vec<(i16, String, [u8; 3])> {
+    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    let at = M1.px_cols(end) as i16 - advance(count.chars().count(), ui);
+    let mut line = edge_to_edge(h, 40, &[(step, TEXT_DIM)]);
+    line.push((at, count.to_string(), ink));
+    line
 }
 
 /// `h` with [`ASSIGNS`] in place of the query whose result it shows, and what that result

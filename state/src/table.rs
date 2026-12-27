@@ -1016,6 +1016,12 @@ pub struct TableResult {
     /// Empty for a run whose rows are no whole records of a JSON, NDJSON, RON, or YAML
     /// file, and for one that skipped a record which shares a line with another.
     pub(crate) skips: Vec<Skip>,
+    /// The words of the source and of each step of a query over a file that kept no
+    /// record, which [`RunReport::steps`] sets beside their counts.
+    ///
+    /// Empty for a run that kept a record, for a query with no step, and for one that
+    /// ends in a `set`.
+    pub(crate) steps: Vec<String>,
     /// Why the last run could not read its document or run its query, or why its `into`
     /// cannot write the target it previews.
     pub diagnostics: Vec<Diagnostic>,
@@ -3745,6 +3751,10 @@ impl TableState {
                 self.clear_once();
                 self.result.skips = skips;
             },
+            TableMsg::Steps(steps) => {
+                self.clear_once();
+                self.result.steps = steps;
+            },
             TableMsg::Event(Event::Pushed(pushed)) => {
                 self.clear_once();
                 self.result.engine = pushed
@@ -3808,6 +3818,7 @@ impl TableState {
         self.unwritable = None;
         if self.streamed.is_none() {
             self.count_facts();
+            self.make_report();
         }
 
         if self.open_row.is_some_and(|row| !self.expands(row)) {
@@ -3911,6 +3922,7 @@ impl TableState {
         {
             summary.total.get_or_insert(facts.total as u64);
         }
+        self.make_report();
 
         // A header holds the kind that the document's reader inferred for its
         // column, which can be a longer word than the kind of the kept cells.
@@ -3920,17 +3932,19 @@ impl TableState {
         }
     }
 
-    /// Set [`Self::query_facts`] and [`Self::report`] from the run that has just
-    /// ended.
+    /// Set [`Self::query_facts`] from the run that has just ended.
     fn count_facts(&mut self) {
         self.query_facts = self
             .ran
             .zip(self.counted_facts())
             .map(|((_, query), facts)| (query, facts));
+    }
+
+    /// Set [`Self::report`] from the run that [`Self::query_facts`] counts.
+    fn make_report(&mut self) {
         self.report = self.query_facts.as_ref().and_then(|(query, facts)| {
-            let TableResult { summary, skips, .. } = &self.result;
             let (_, doc) = self.doc.as_ref()?;
-            Some((*query, RunReport::of(summary.as_ref()?, facts, skips, doc)))
+            Some((*query, RunReport::of(&self.result, facts, doc)?))
         });
     }
 
@@ -4572,6 +4586,9 @@ enum TableMsg {
     /// The [`TableResult::skips`] of the run, sent before its end. A run that has none
     /// sends no such message.
     Skips(Vec<Skip>),
+    /// The [`TableResult::steps`] of the run, sent before its end. A run that has none
+    /// sends no such message.
+    Steps(Vec<String>),
     /// The run ended, and its `into` cannot write the target it previews, for the
     /// reason the diagnostic gives.
     Unwritable(Summary, Diagnostic),
@@ -4647,6 +4664,10 @@ impl Job {
         let yaml = sources.yaml.clone();
         let stored = matches!(input, JobInput::File { stored: true, .. });
         let structured = matches!(&input, JobInput::File { format, .. } if format.structured());
+        let file = match &input {
+            JobInput::File { name, .. } => Some(name.clone()),
+            JobInput::Database { .. } => None,
+        };
         let mut catalog = TableCatalog {
             implied: None,
             own: None,
@@ -4794,6 +4815,15 @@ impl Job {
                         if !skips.is_empty() && !sink.send(TableMsg::Skips(skips)) {
                             return;
                         }
+                    }
+
+                    if let Some(name) = &file
+                        && !kept
+                        && summary.write.is_none()
+                        && !plan.steps.is_empty()
+                        && !sink.send(TableMsg::Steps(report::step_texts(&parse.node, name)))
+                    {
+                        return;
                     }
 
                     refusal = summary.output.as_ref().and_then(|output| {
@@ -7530,6 +7560,7 @@ mod tests {
                     format!("parts {}", texts.join("; "))
                 },
                 TableMsg::Skips(skips) => format!("skips {}", skips.len()),
+                TableMsg::Steps(steps) => format!("steps {}", steps.len()),
                 TableMsg::Unwritable(summary, refusal) => {
                     format!("unwritable {} {}", summary.rows, refusal.code.as_str())
                 },
@@ -8140,6 +8171,7 @@ mod tests {
                     text: text.to_string(),
                 }),
             }),
+            steps: Vec::new(),
         }
     }
 
@@ -8182,6 +8214,45 @@ mod tests {
                 vec!["1,000 skipped: b is null".to_string()],
                 Vec::new(),
             ],
+        );
+    }
+
+    /// A query that kept no record reads its steps in the head's block, each with its count
+    /// where the run has one, and the one that left none in the color of an error.
+    #[test]
+    fn the_steps_of_an_empty_result_read_in_the_block() {
+        let mut table = unloaded("t.json", SourceFormat::Json);
+        let steps = [
+            ("from t", None),
+            ("take 1034", Some(1034)),
+            ("at a", Some(0)),
+        ];
+        table.report = Some((
+            0,
+            RunReport {
+                steps: steps
+                    .map(|(text, count)| (text.to_string(), count))
+                    .to_vec(),
+                ..report_of(Some(0), &[], None)
+            },
+        ));
+        let line = |text: &'static str, count: Option<(&'static str, &'static str)>| MessageLine {
+            count: count.map(|(count, scope)| (count.into(), scope.into())),
+            ..MessageLine::of(vec![(text.into(), scope::UI_TEXT_DIM.into())])
+        };
+
+        assert_eq!(
+            table.head_message(),
+            Some(HeadMessage {
+                pad: [6, 8],
+                pitch: 20,
+                lines: vec![
+                    line("from t", None),
+                    line("take 1034", Some(("1,034", scope::UI_TEXT))),
+                    line("at a", Some(("0", scope::UI_DIAGNOSTIC_ERROR))),
+                    MessageLine::of(vec![("no matches".into(), scope::UI_TEXT_MUTED.into())]),
+                ],
+            }),
         );
     }
 
@@ -8263,6 +8334,7 @@ mod tests {
                         scope::UI_TEXT_DIM.into(),
                     ),
                 ],
+                count: None,
                 chip: chip.map(str::to_string),
             }],
         };
@@ -8293,6 +8365,7 @@ mod tests {
                 .iter()
                 .map(|&(text, scope)| (text.into(), scope.into()))
                 .collect(),
+            count: None,
             chip: None,
         };
         let block = HeadMessage {
@@ -8846,6 +8919,7 @@ mod tests {
                 status(&table, false),
                 count_text(&table),
                 table.query_facts(),
+                table.run_report().cloned(),
                 table.result.columns,
                 table.result.widths,
                 table.result.pixel_widths,
@@ -8857,6 +8931,7 @@ mod tests {
             "take 2",
             "at n",
             "aggregate {n = count this}",
+            "take 2 | filter n == \"none\"",
         ];
         assert_eq!(
             queries.map(|query| shown(query, streamed_job)),
@@ -9897,15 +9972,101 @@ mod tests {
             ],
             [
                 vec!["loaded 0", "planned raw", "header order_id qty", "done 0"],
-                vec!["loaded 2", "planned raw", "header order_id qty", "done 0"],
-                vec!["loaded 2", "planned raw", "header qty n", "done 0"],
+                vec![
+                    "loaded 2",
+                    "planned raw",
+                    "header order_id qty",
+                    "steps 2",
+                    "done 0",
+                ],
+                vec![
+                    "loaded 2",
+                    "planned raw",
+                    "header qty n",
+                    "steps 3",
+                    "done 0",
+                ],
                 vec!["loaded 0", "planned raw", "header ", "done 0"],
                 vec![
                     "loaded 0",
                     "planned raw",
                     "header id customer.tier customer.name items",
+                    "steps 2",
                     "done 0",
                 ],
+            ],
+        );
+    }
+
+    /// A run over a file that keeps no record sends its source and its steps ahead of its end,
+    /// also one that streams the file. The `set` of another says itself that it writes nothing,
+    /// and the records of a database's table are no records of a file.
+    #[test]
+    fn a_run_that_keeps_nothing_sends_its_steps() {
+        let none = "filter region == \"none\"";
+        let crm = "/w/crm.duckdb";
+        let database = Job {
+            input: JobInput::Database {
+                path: PathBuf::from(crm),
+                relation: Some(RelationRef {
+                    schema: "main".to_string(),
+                    name: "reps".to_string(),
+                }),
+            },
+            sources: attaching(Arc::new(seeded(&[crm])), &[crm]).sources,
+            ..job("", SourceFormat::Csv, "filter id == \"none\"")
+        };
+        let ends = |job: Job| {
+            let mut sent = sent(job, false);
+            sent.retain(|message| {
+                ["steps", "done", "loaded"]
+                    .iter()
+                    .any(|kind| message.starts_with(kind))
+            });
+            sent
+        };
+
+        assert_eq!(
+            [
+                ends(job(SALES, SourceFormat::Csv, none)),
+                ends(streamed_job(SALES, SourceFormat::Csv, none)),
+                ends(job(
+                    SALES,
+                    SourceFormat::Csv,
+                    &format!("{none} | set {{qty = 1}}")
+                )),
+                ends(database),
+            ],
+            [
+                vec!["loaded 2", "steps 2", "done 0"],
+                vec!["steps 2", "done 0", "loaded 2"],
+                vec!["loaded 2", "done 0"],
+                vec!["done 0"],
+            ],
+        );
+    }
+
+    /// The source counts the records it holds, and none where a step took values from inside
+    /// them. Neither a query that keeps a record nor the blank one lists anything.
+    #[test]
+    fn a_report_counts_what_each_step_left() {
+        let steps = |query| {
+            let steps = reported(query).steps.into_iter();
+            steps.map(|(_, count)| count).collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            [
+                steps("filter status == \"paid\" | filter customer.tier == \"none\" | take 5"),
+                steps("at items | filter qty > 100"),
+                steps("filter status == \"paid\""),
+                steps(""),
+            ],
+            [
+                vec![Some(3), Some(2), Some(0)],
+                vec![None, Some(6), Some(0)],
+                Vec::new(),
+                Vec::new(),
             ],
         );
     }
@@ -9928,7 +10089,7 @@ mod tests {
             ],
             [
                 vec!["rows 2", "unwritable 2 E-arg"],
-                vec!["header order_id qty", "unwritable 0 E-arg"],
+                vec!["header order_id qty", "steps 3", "unwritable 0 E-arg"],
                 vec!["rows 2", "unwritable 2 E-arg", "loaded 2"],
                 vec!["rows 2", "done 2"],
                 vec!["rows 2", "done 2"],

@@ -227,6 +227,10 @@ struct Piece {
 /// cells a row a line. The chip row of a query that does not parse takes an edge in
 /// `ui.diagnostic.error`'s foreground down its left side.
 ///
+/// A query that kept no record lists its steps in the same block. They leave off in a pane
+/// that they would leave under [`TEXT_ROWS_MIN`] rows of text, so that a short pane keeps
+/// the query, which the reader has to change then.
+///
 /// A refusal that [`boxed_note`] words has no such row, and the answer
 /// holds its boxed note. The refusal keeps the row where the box would leave
 /// the pane under [`TEXT_ROWS_MIN`] rows of text, and where a hosted `flatten`
@@ -250,18 +254,19 @@ pub(crate) fn paint(
     scene: &mut ApcScene,
 ) -> Option<((u16, u16), HeadRows, Option<TextNote>)> {
     let metrics = table_view::pixel_metrics(frame, scene);
-    let message = table.head_message();
     let unparsed = table.parse_refusal().is_some();
+    let own = table_view::query_lines(table, ctx.buffers);
+    let message = table.head_message().filter(|message| {
+        let head = reserve(own, false, Some(message), metrics).1;
+        table.refusal().is_some() || content.height.saturating_sub(head) >= TEXT_ROWS_MIN
+    });
     let mut ghosts = ghost_lines(table, ctx.buffers);
     while let [_, .., last] = ghosts.as_slice()
         && reserve(last.number, false, message.as_ref(), metrics).1 >= content.height
     {
         ghosts.pop();
     }
-    let lines = match ghosts.last() {
-        Some(ghost) => ghost.number,
-        None => table_view::query_lines(table, ctx.buffers),
-    };
+    let lines = ghosts.last().map_or(own, |ghost| ghost.number);
     let pieces = end_pieces(table, writable(table, ctx.buffers));
     let boxed = boxed_note(table).filter(|note| {
         let head = reserve(lines, false, message.as_ref(), metrics).1;
@@ -832,8 +837,8 @@ fn refusal_line(table: &TableState) -> Option<MessageLine> {
     };
     let Some(lead) = lead else {
         return Some(MessageLine {
-            runs: vec![opening(&refusal.message)],
             chip: table::message::fix_chip(refusal),
+            ..MessageLine::of(vec![opening(&refusal.message)])
         });
     };
 
@@ -841,10 +846,9 @@ fn refusal_line(table: &TableState) -> Option<MessageLine> {
         .iter()
         .chain(&ADD_IT)
         .map(|&(text, scope)| (text.into(), scope.into()));
-    Some(MessageLine {
-        runs: iter::once(opening(lead)).chain(fix).collect(),
-        chip: None,
-    })
+    Some(MessageLine::of(
+        iter::once(opening(lead)).chain(fix).collect(),
+    ))
 }
 
 /// The note that says what the `set` of `table`'s last run writes into the values
@@ -865,10 +869,10 @@ fn preview_line(table: &TableState) -> Option<MessageLine> {
         table::counted(values, "value"),
         table.parent_count(written),
     );
-    Some(MessageLine {
-        runs: vec![(counts.into(), scope::UI_TABLE_CHIP_SET.into())],
-        chip: None,
-    })
+    Some(MessageLine::of(vec![(
+        counts.into(),
+        scope::UI_TABLE_CHIP_SET.into(),
+    )]))
 }
 
 /// Write `line`, a note as [`refusal_line`] or [`preview_line`] gives it, into the

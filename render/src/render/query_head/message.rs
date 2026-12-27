@@ -50,6 +50,23 @@ const LINE_PX: u16 = 18;
 /// board spaces them.
 const CHIP_GAP: u16 = 2;
 
+/// The board px from the left side of a line's words to the end of their column, where
+/// the line has a count, the JsonQueryErrors board's `width: 300px`.
+const WORDS_PX: u16 = 300;
+
+/// The board px between that column and the count's, the board's `gap: 12px`.
+const COUNT_GAP_PX: u16 = 12;
+
+/// The board px of the column that a line's count stands flush right in, the board's
+/// `width: 60px`.
+const COUNT_PX: u16 = 60;
+
+/// The cells of the column that a cell terminal gives the words of a line with a count.
+const WORDS_CELLS: u16 = 34;
+
+/// The cells of the column after it, which the count stands flush right in.
+const COUNT_CELLS: u16 = 8;
+
 /// The board px from the top of a [`Foot`] to its first line, its 1 px rule and the
 /// JsonQueryErrors board's `padding-top: 4px`.
 const FOOT_TOP_PX: u16 = 5;
@@ -194,6 +211,10 @@ fn line_top(message: &HeadMessage, look: &TableBox, index: u16) -> u32 {
 /// `ui.data.fix`. The words are cut with U+2026 where they would leave the chip no
 /// room.
 ///
+/// A count draws as the words do, and ends 372 px from their left side or at the end of a
+/// shorter line. The words of its line keep to a column of 300 px, and to 12 px less than
+/// the count leaves them. A line shorter than its count leaves the count out.
+///
 /// A line whose whole length is shorter than its chip leaves the chip out, and so does
 /// a theme whose `ui.data.fix` has a color with no RGB value. Every color fades toward
 /// the editor surface as the colors of a pane that is `focused` or not do.
@@ -209,12 +230,24 @@ pub(super) fn line_px(
     let theme = frame.theme;
     let (m, area) = (&look.metrics, look.area);
     let [left, _, width, _] = look.inner();
-    let start = m.px_cols(left + m.px(NOTE_LEFT_PX));
+    let scale = theme.type_scale(TypeRole::Ui);
+
+    let place = |px: u16| m.px_cols(left + m.px(NOTE_LEFT_PX + px));
+    let start = place(0);
     let end = m.px_cols((left + width).saturating_sub(m.px(NOTE_RIGHT_PX)));
-    let room = end.saturating_sub(start);
+    let count = line.count.as_ref().and_then(|count| {
+        let advance = text_run::advance_sixteenths(count.0.chars().count(), scale);
+        let end = end.min(place(WORDS_PX + COUNT_GAP_PX + COUNT_PX));
+        let at = end.checked_sub(advance).filter(|&at| at >= start)?;
+        Some((at, count))
+    });
+    let words_end = match count {
+        Some((at, _)) => place(WORDS_PX).min(at.saturating_sub(m.cols(COUNT_GAP_PX))),
+        None => end,
+    };
+    let room = words_end.saturating_sub(start);
 
     let faded = fader(frame, focused);
-    let scale = theme.type_scale(TypeRole::Ui);
     let gap = text_run::advance_sixteenths(usize::from(CHIP_GAP), scale);
     let chip = {
         let style = theme.get(scope::UI_DATA_FIX);
@@ -233,13 +266,14 @@ pub(super) fn line_px(
     let words = room - chip.as_ref().map_or(0, |&(reach, _)| reach);
 
     let fallback = paint::style_rgb(Some(render::themed_fg(theme))).unwrap_or([0xff; 3]);
+    let inked = |(text, scope): Run| {
+        let [r, g, b] = faded(paint::style_rgb(theme.get(&scope).fg).unwrap_or(fallback));
+        (text, Style::default().fg(Color::Rgb(r, g, b)))
+    };
     let chars = pixel_rows::chars_within(words, scale);
     let spans: Vec<_> = fitted_runs(line.runs.clone(), chars, table_view::fitted)
         .into_iter()
-        .map(|(text, scope)| {
-            let [r, g, b] = faded(paint::style_rgb(theme.get(&scope).fg).unwrap_or(fallback));
-            (text, Style::default().fg(Color::Rgb(r, g, b)))
-        })
+        .map(inked)
         .collect();
 
     let mut placer = Placer::default();
@@ -247,6 +281,10 @@ pub(super) fn line_px(
     let end = pixel_rows::emit_spans(&spans, start, scale, anchor, fallback, buf, scene);
     if let Some((_, chip)) = chip {
         chip.render_at(u32::from(end.saturating_add(gap)), anchor, buf, scene);
+    }
+    if let Some((at, count)) = count {
+        let count = [inked(count.clone())];
+        pixel_rows::emit_spans(&count, at, scale, anchor, fallback, buf, scene);
     }
     placer.end(scene);
 }
@@ -257,11 +295,29 @@ pub(super) fn line_px(
 /// cells, in `ui.data.fix` with a blank at each side of its label. The words are cut
 /// with U+2026 where they would leave the chip no room, and a row shorter than its chip
 /// leaves the chip out.
+///
+/// A count ends 42 cells from the left side of the words, or at the end of a shorter line.
+/// The words of its line keep to a column of 34 cells, and to a cell less than the count
+/// leaves them. A row shorter than its count leaves the count out.
 pub(super) fn line_cells(line: &MessageLine, row: Rect, theme: &Theme, buf: &mut Buffer) {
     let cells = |text: &str| u16::try_from(cell_text::text_width(text)).unwrap_or(u16::MAX);
+    let ink = |scope: &str| Style {
+        fg: theme.get(scope).fg,
+        ..Style::default()
+    };
     let mut x = row.x.saturating_add(NOTE_CELLS);
     let end = row.right().saturating_sub(1);
-    let room = end.saturating_sub(x);
+
+    let count = line.count.as_ref().and_then(|(text, scope)| {
+        let end = end.min(x.saturating_add(WORDS_CELLS + COUNT_CELLS));
+        let at = end.checked_sub(cells(text)).filter(|&at| at >= x)?;
+        Some((at, text, scope))
+    });
+    let words_end = match count {
+        Some((at, ..)) => at.saturating_sub(1).min(x.saturating_add(WORDS_CELLS)),
+        None => end,
+    };
+    let room = words_end.saturating_sub(x);
 
     let chip = line
         .chip
@@ -272,16 +328,15 @@ pub(super) fn line_cells(line: &MessageLine, row: Rect, theme: &Theme, buf: &mut
     let words = room - chip.as_ref().map_or(0, |&(reach, _)| reach);
 
     for (text, scope) in fitted_runs(line.runs.clone(), usize::from(words), paint::fitted_cells) {
-        let ink = Style {
-            fg: theme.get(&scope).fg,
-            ..Style::default()
-        };
-        paint::write_cells(&text, x..end, row.y, ink, buf);
+        paint::write_cells(&text, x..end, row.y, ink(&scope), buf);
         x = x.saturating_add(cells(&text));
     }
     if let Some((_, chip)) = chip {
         let x = x.saturating_add(CHIP_GAP);
         paint::write_cells(&chip, x..end, row.y, theme.get(scope::UI_DATA_FIX), buf);
+    }
+    if let Some((at, text, scope)) = count {
+        paint::write_cells(text, at..end, row.y, ink(scope), buf);
     }
 }
 
@@ -312,15 +367,19 @@ fn fitted_runs(runs: Vec<Run>, room: usize, fit: fn(&str, usize) -> Cow<'_, str>
 
 #[cfg(test)]
 mod tests {
-    use super::{fitted_runs, line_top};
+    use super::{fitted_runs, line_cells, line_top};
     use crate::render::{paint, table_view};
-    use ratatui::layout::Rect;
+    use ratatui::{
+        buffer::{Buffer, Cell},
+        layout::Rect,
+    };
     use stoat_state::{
         picker::RowMetrics,
         table::{
             TableBox,
-            message::{HeadMessage, Run},
+            message::{HeadMessage, MessageLine, Run},
         },
+        theme::Theme,
     };
 
     fn runs(parts: &[(&'static str, &'static str)]) -> Vec<Run> {
@@ -351,6 +410,39 @@ mod tests {
         assert_eq!(
             [tops(1, 18), tops(1, 20), tops(2, 20)],
             [[60, 78, 96], [61, 81, 101], [122, 162, 202]],
+        );
+    }
+
+    /// The words of a line with a count keep to their column. A count wider than its own column
+    /// reaches into that, and the words stop a cell short of it. A row shorter than its count
+    /// leaves it out.
+    #[test]
+    fn a_count_cuts_the_words_of_its_line() {
+        let row = |count: &'static str, width| -> String {
+            let words = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz";
+            let line = MessageLine {
+                count: Some((count.into(), "x".into())),
+                ..MessageLine::of(runs(&[(words, "x")]))
+            };
+            let area = Rect::new(0, 0, width, 1);
+            let mut buf = Buffer::empty(area);
+            line_cells(&line, area, &Theme::empty(), &mut buf);
+            buf.content.iter().map(Cell::symbol).collect()
+        };
+
+        assert_eq!(
+            [
+                row("12", 50),
+                row("1,234,567,890", 50),
+                row("1,234,567,890", 24),
+                row("1,234,567,890", 16),
+            ],
+            [
+                "    abcdefghijklmnopqrstuvwxyzabcdefg\u{2026}      12    ",
+                "    abcdefghijklmnopqrstuvwxyza\u{2026} 1,234,567,890    ",
+                "    abcd\u{2026} 1,234,567,890 ",
+                "    abcdefghij\u{2026} ",
+            ],
         );
     }
 

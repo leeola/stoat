@@ -4,9 +4,10 @@
 //! A query that does not parse gives no rows, so the text under the head stays as
 //! the run before shaped it, and nothing in it tells the reader what is wrong. An
 //! apply over a file that changed under its preview writes nothing, and the text
-//! does not show that either. The JsonQueryErrors board words the reason between the
-//! chip row and the text. The words and the scopes they draw in come from here, so
-//! that one painter draws the block of any reason.
+//! does not show that either. A query that keeps no record leaves a text without any, which
+//! does not tell which of its steps to look at. The JsonQueryErrors board words the reason
+//! between the chip row and the text. The words and the scopes they draw in come from here,
+//! so that one painter draws the block of any reason.
 
 use crate::{
     buffer_registry::BufferRegistry,
@@ -50,10 +51,26 @@ pub type Run = (Cow<'static, str>, Cow<'static, str>);
 pub struct MessageLine {
     /// The words of the line, its runs edge to edge.
     pub runs: Vec<Run>,
+    /// The count that belongs to the words, or `None` for a line with none.
+    ///
+    /// It draws in a column of its own after the words, in which the counts of the lines under
+    /// each other end at the same place.
+    pub count: Option<Run>,
     /// The chord that repairs the query and what it does, such as
     /// `Space T a use ==`, which draws as a fix chip after the runs, or `None` for a
     /// line that offers no key or gives its keys in the runs.
     pub chip: Option<String>,
+}
+
+impl MessageLine {
+    /// The line that reads `runs` alone, with no count and no chip.
+    pub fn of(runs: Vec<Run>) -> MessageLine {
+        MessageLine {
+            runs,
+            count: None,
+            chip: None,
+        }
+    }
 }
 
 /// The block that a hosted head keeps between its chip row and the file's text.
@@ -92,11 +109,21 @@ impl TableState {
     /// A preview whose file changed before the apply reads the line that changed. A
     /// second line gives the keys that run the query again and that drop the preview.
     ///
-    /// The block stands for as long as [`Self::refusal`] answers the run's refusal, so
-    /// it holds still while the next run is out. Any other refusal has a place of its
-    /// own, in the head's query box or in a box under the text.
+    /// A query that kept no record reads its source and its steps, a line each with the
+    /// count of the records it left, down to the first that left none. The line under
+    /// them says that nothing matches.
+    ///
+    /// The block stands for as long as [`Self::refusal`] answers the run's refusal, or
+    /// [`Self::run_report`] the report of the run, so it holds still while the next run is
+    /// out. Any other refusal has a place of its own, in the head's query box or in a box
+    /// under the text.
     pub fn head_message(&self) -> Option<HeadMessage> {
-        let refusal = self.refusal().filter(|refusal| in_block(refusal.code))?;
+        let Some(refusal) = self.refusal() else {
+            return step_block(&self.run_report()?.steps);
+        };
+        if !in_block(refusal.code) {
+            return None;
+        }
         let (over, lines) = match refusal.code {
             Code::Stale => (8, stale_lines(refusal)),
             _ => (6, vec![parse_line(refusal, self.refused_at?)]),
@@ -206,6 +233,7 @@ fn parse_line(refusal: &Diagnostic, (line, column): (usize, usize)) -> MessageLi
             ("\u{25cf} parse".into(), scope::UI_DIAGNOSTIC_ERROR.into()),
             (reason.into(), scope::UI_TEXT_DIM.into()),
         ],
+        count: None,
         chip: fix_chip(refusal),
     }
 }
@@ -220,15 +248,40 @@ fn stale_lines(refusal: &Diagnostic) -> Vec<MessageLine> {
     ];
     let keys = RERUN.map(|(text, scope)| (text.into(), scope.into()));
 
-    [changed, keys.into()]
-        .map(|runs| MessageLine { runs, chip: None })
-        .into()
+    [changed, keys.into()].map(MessageLine::of).into()
+}
+
+/// The block under a query that kept no record, a line for each of `steps`, which are its
+/// [`RunReport::steps`], and one that says so. A run with none of them has no block.
+///
+/// A count of 0 draws as an error does, since its step is the one that emptied the result.
+fn step_block(steps: &[(String, Option<u64>)]) -> Option<HeadMessage> {
+    if steps.is_empty() {
+        return None;
+    }
+
+    let closing = vec![("no matches".into(), scope::UI_TEXT_MUTED.into())];
+    let counted = steps.iter().map(|(text, count)| MessageLine {
+        count: count.map(|count| {
+            let ink = match count {
+                0 => scope::UI_DIAGNOSTIC_ERROR,
+                _ => scope::UI_TEXT,
+            };
+            (grouped(count).into(), ink.into())
+        }),
+        ..MessageLine::of(vec![(text.clone().into(), scope::UI_TEXT_DIM.into())])
+    });
+
+    Some(HeadMessage {
+        pad: [6, 8],
+        pitch: 20,
+        lines: counted.chain([MessageLine::of(closing)]).collect(),
+    })
 }
 
 /// The line that counts the records of `report`, such as `611 matched` and then
 /// `3 skipped: total is a string`.
 fn count_line(report: &RunReport) -> MessageLine {
-    let grouped = |count: u64| cell_text::grouped(usize::try_from(count).unwrap_or(usize::MAX));
     let matched = report.matched.map(|matched| -> Vec<Run> {
         vec![
             (grouped(matched).into(), scope::UI_TEXT.into()),
@@ -247,10 +300,12 @@ fn count_line(report: &RunReport) -> MessageLine {
 /// The line at the foot that reads `pieces` one after another, with a dot between two.
 fn foot_line(pieces: &[Vec<Run>]) -> MessageLine {
     let gap: Run = (" \u{b7} ".into(), scope::UI_TEXT_MUTED.into());
-    MessageLine {
-        runs: pieces.join(&gap),
-        chip: None,
-    }
+    MessageLine::of(pieces.join(&gap))
+}
+
+/// `count` with its digits in groups of three, such as `1,034`.
+fn grouped(count: u64) -> String {
+    cell_text::grouped(usize::try_from(count).unwrap_or(usize::MAX))
 }
 
 /// The words that offer the skipped records by their key, `Space T k show skipped`, or
