@@ -15,11 +15,11 @@ use crate::{
     editor_state::EditorId,
     kit_syntax,
     structured::FIX_CHORD,
-    table::{self, TableId, TableState, report::RunReport},
+    table::{self, TableId, TableState, report::RunReport, values::ValueCounts},
     theme::scope,
 };
 use slotmap::SlotMap;
-use std::borrow::Cow;
+use std::{borrow::Cow, iter};
 use stoat_kit::diag::{Code, Diagnostic, Fix};
 
 /// The runs of the line that gives the keys over a preview that its file outran, each in
@@ -111,7 +111,9 @@ impl TableState {
     ///
     /// A query that kept no record reads its source and its steps, a line each with the
     /// count of the records it left, down to the first that left none. The line under
-    /// them says that nothing matches.
+    /// them says that nothing matches. Where that step is a filter which compares a path,
+    /// the line goes on with the values that the records hold there, once the run has
+    /// counted them.
     ///
     /// The block stands for as long as [`Self::refusal`] answers the run's refusal, or
     /// [`Self::run_report`] the report of the run, so it holds still while the next run is
@@ -119,7 +121,7 @@ impl TableState {
     /// under the text.
     pub fn head_message(&self) -> Option<HeadMessage> {
         let Some(refusal) = self.refusal() else {
-            return step_block(&self.run_report()?.steps);
+            return step_block(self.run_report()?);
         };
         if !in_block(refusal.code) {
             return None;
@@ -251,17 +253,20 @@ fn stale_lines(refusal: &Diagnostic) -> Vec<MessageLine> {
     [changed, keys.into()].map(MessageLine::of).into()
 }
 
-/// The block under a query that kept no record, a line for each of `steps`, which are its
-/// [`RunReport::steps`], and one that says so. A run with none of them has no block.
+/// The block under a query that kept no record, a line for each of the [`RunReport::steps`]
+/// of its `report`, and one that says so and goes on with the [`RunReport::values`]. A run
+/// with no steps has no block.
 ///
 /// A count of 0 draws as an error does, since its step is the one that emptied the result.
-fn step_block(steps: &[(String, Option<u64>)]) -> Option<HeadMessage> {
-    if steps.is_empty() {
+fn step_block(report: &RunReport) -> Option<HeadMessage> {
+    if report.steps.is_empty() {
         return None;
     }
 
-    let closing = vec![("no matches".into(), scope::UI_TEXT_MUTED.into())];
-    let counted = steps.iter().map(|(text, count)| MessageLine {
+    let closing: Vec<Run> = iter::once(("no matches".into(), scope::UI_TEXT_MUTED.into()))
+        .chain(report.values.iter().flat_map(value_runs))
+        .collect();
+    let counted = report.steps.iter().map(|(text, count)| MessageLine {
         count: count.map(|count| {
             let ink = match count {
                 0 => scope::UI_DIAGNOSTIC_ERROR,
@@ -277,6 +282,34 @@ fn step_block(steps: &[(String, Option<u64>)]) -> Option<HeadMessage> {
         pitch: 20,
         lines: counted.chain([MessageLine::of(closing)]).collect(),
     })
+}
+
+/// The words that go on from `no matches` with `values`, such as
+/// ` · customer.tier has 3 values here: "gold" 412 · "silver" 389 · "bronze" 233`.
+fn value_runs(values: &ValueCounts) -> Vec<Run> {
+    let noun = match values.distinct {
+        1 => "value",
+        _ => "values",
+    };
+    let opening = format!(
+        " \u{b7} {} has {} {noun} here: ",
+        values.path,
+        grouped(values.distinct)
+    );
+    let top: Vec<Vec<Run>> = values
+        .top
+        .iter()
+        .map(|(text, count)| {
+            let mut runs = kit_syntax::expr_runs(text);
+            let count = format!(" {}", grouped(*count));
+            runs.push((count.into(), scope::UI_TEXT_MUTED.into()));
+            runs
+        })
+        .collect();
+
+    iter::once((opening.into(), scope::UI_TEXT_MUTED.into()))
+        .chain(dotted(&top))
+        .collect()
 }
 
 /// The line that counts the records of `report`, such as `611 matched` and then
@@ -297,10 +330,15 @@ fn count_line(report: &RunReport) -> MessageLine {
     foot_line(&pieces)
 }
 
-/// The line at the foot that reads `pieces` one after another, with a dot between two.
+/// The line at the foot that reads `pieces` as [`dotted`] joins them.
 fn foot_line(pieces: &[Vec<Run>]) -> MessageLine {
+    MessageLine::of(dotted(pieces))
+}
+
+/// The runs of `pieces` one after another, with a dot between two.
+fn dotted(pieces: &[Vec<Run>]) -> Vec<Run> {
     let gap: Run = (" \u{b7} ".into(), scope::UI_TEXT_MUTED.into());
-    MessageLine::of(pieces.join(&gap))
+    pieces.join(&gap)
 }
 
 /// `count` with its digits in groups of three, such as `1,034`.

@@ -6,9 +6,10 @@
 //! and what repairs it.
 //!
 //! A result with no record at all does not tell which step of the query to look at, so the
-//! report of such a run also counts what each step left.
+//! report of such a run also counts what each step left, and the values that the filter which
+//! emptied it could have found.
 
-use super::{QueryFacts, TableResult, skips::Skip};
+use super::{QueryFacts, TableResult, skips::Skip, values::ValueCounts};
 use std::{iter, sync::Arc};
 use stoat_kit::{
     diag::Fix,
@@ -67,6 +68,13 @@ pub struct RunReport {
     /// in a `set`. It is empty for one with a `take 0` too, which reads nothing from the steps
     /// ahead of it, so that each of them counts 0 whatever it would have left.
     pub steps: Vec<(String, Option<u64>)>,
+    /// The values at the path that a filter compared, where that filter is the last of
+    /// [`Self::steps`] and left no record.
+    ///
+    /// The run counts them once it has ended, so they land after the rest of the report. It is
+    /// `None` until then, for a filter that compares no path, and where no record holds a value
+    /// at the path. A run that streams its file counts none either.
+    pub values: Option<ValueCounts>,
 }
 
 impl RunReport {
@@ -112,6 +120,7 @@ impl RunReport {
                 .find(|fix| fix.edit.is_some())
                 .cloned(),
             steps: step_rows(&result.steps, total, &summary.step_counts),
+            values: None,
         })
     }
 }

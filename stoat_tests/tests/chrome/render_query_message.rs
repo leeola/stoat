@@ -44,6 +44,11 @@ use tokio::sync::mpsc;
 const TEXT_DIM: [u8; 3] = [0xa3, 0xa9, 0xb5];
 const TEXT: [u8; 3] = [0xdf, 0xe2, 0xe8];
 
+/// The colors that ermine_night gives a string and a `null` of a query, which the values of a
+/// path draw in.
+const STRING: [u8; 3] = [0x8f, 0xd1, 0x8a];
+const CONSTANT: [u8; 3] = [0xc5, 0x9a, 0xf0];
+
 /// A query that assigns where it should compare, which does not parse and which one edit
 /// repairs.
 const ASSIGNS: &str = "filter status = \"paid\"";
@@ -106,6 +111,15 @@ const SKIPS_FOOT: [&str; 2] = [
 /// A query that keeps no order of [`ORDERS_JSON`], since neither of the two that its first step
 /// leaves has the tier that its second asks for.
 const NONE: &str = "filter status == \"paid\" | filter customer.tier == \"platinum\"";
+
+/// The words of the line that ends the block under [`NONE`], in the board's colors under
+/// ermine_night. Both orders that its first step leaves have the same tier.
+const NONE_CLOSING: [(&str, [u8; 3]); 4] = [
+    ("no matches", MUTED),
+    (" \u{b7} customer.tier has 1 value here: ", MUTED),
+    ("\"gold\"", STRING),
+    (" 2", MUTED),
+];
 
 /// The red edge of the chip row under a query of one line, 2 px wide and as tall as the row,
 /// as [`bars_in`] reads it.
@@ -1088,11 +1102,35 @@ fn no_match_counts_each_step_under_the_chip_row() {
                     ("0", DIAGNOSTIC_ERROR),
                     412,
                 ),
-                edge_to_edge(&h, 40, &[("no matches", MUTED)]),
+                edge_to_edge(&h, 40, &NONE_CLOSING),
             ],
             (152, 9),
         ),
     );
+}
+
+/// The line that ends the block gives the values at the path that the empty filter compared,
+/// each in the color it has in a query and with the count of its records.
+#[test]
+fn the_empty_step_lists_the_values_of_its_path() {
+    let coupons = [
+        ("no matches", MUTED),
+        (" \u{b7} coupon has 2 values here: ", MUTED),
+        ("\"ERM10\"", STRING),
+        (" 1", MUTED),
+        (" \u{b7} ", MUTED),
+        ("null", CONSTANT),
+        (" 1", MUTED),
+    ];
+
+    let cases = [
+        (NONE, 121, NONE_CLOSING.as_slice()),
+        ("filter coupon == \"x\"", 101, &coupons),
+    ];
+    for (query, top, runs) in cases {
+        let h = hosted_in_pixels(query);
+        assert_eq!(row_words(&h, top), edge_to_edge(&h, 40, runs), "{query}");
+    }
 }
 
 /// No record reaches a step after the one that left none, so that step has nothing to say.
@@ -1123,10 +1161,12 @@ fn a_cell_terminal_writes_the_step_counts() {
         texts.each_ref().map(|text| inks(&h, text).pop()),
         lines.map(|(_, count, ink)| Some((char::from(b'0' + count), rgb(ink)))),
     );
-    let closing = "    no matches".to_string();
     assert_eq!(
         pane_rows(&h, 6).split_off(2),
-        texts.into_iter().chain([closing]).collect::<Vec<_>>(),
+        texts
+            .into_iter()
+            .chain([none_closing_row()])
+            .collect::<Vec<_>>(),
     );
 }
 
@@ -1193,7 +1233,7 @@ fn a_short_pane_keeps_its_query_without_the_steps() {
 fn the_steps_stand_until_the_next_run_ends() {
     let drawn = |h: &TestHarness| {
         let rows = pane_rows(h, focused_area(h).height);
-        rows.contains(&"    no matches".to_string())
+        rows.contains(&none_closing_row())
     };
     let around = |query| {
         let mut h = hosted_in_cells(120, NONE);
@@ -1566,6 +1606,11 @@ fn step_line(
     let mut line = edge_to_edge(h, 40, &[(step, TEXT_DIM)]);
     line.push((at, count.to_string(), ink));
     line
+}
+
+/// The row that a cell terminal writes for [`NONE_CLOSING`].
+fn none_closing_row() -> String {
+    format!("    {}", NONE_CLOSING.map(|(text, _)| text).concat())
 }
 
 /// `h` with [`ASSIGNS`] in place of the query whose result it shows, and what that result

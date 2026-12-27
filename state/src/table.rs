@@ -41,6 +41,7 @@ use crate::{
         relation::RelationRef,
         report::RunReport,
         skips::Skip,
+        values::ValueCounts,
     },
     view_lifecycle,
     workspace::Workspace,
@@ -110,6 +111,7 @@ pub mod relation;
 pub mod report;
 mod scoped;
 mod skips;
+mod values;
 pub mod write;
 mod written;
 
@@ -3756,6 +3758,11 @@ impl TableState {
                 self.clear_once();
                 self.result.steps = steps;
             },
+            TableMsg::Values(values) => {
+                if let Some((_, report)) = &mut self.report {
+                    report.values = Some(values);
+                }
+            },
             TableMsg::Event(Event::Pushed(pushed)) => {
                 self.clear_once();
                 self.result.engine = pushed
@@ -4591,6 +4598,9 @@ enum TableMsg {
     /// The [`TableResult::steps`] of the run, sent before its end. A run that has none
     /// sends no such message.
     Steps(Vec<String>),
+    /// The [`RunReport::values`] of the run, sent after its end. A run that has none sends
+    /// no such message.
+    Values(ValueCounts),
     /// The run ended, and its `into` cannot write the target it previews, for the
     /// reason the diagnostic gives.
     Unwritable(Summary, Diagnostic),
@@ -4651,6 +4661,10 @@ impl Job {
     /// A run that streams its file reads the document of the file once it has
     /// ended, unless the structured store brings it. A query that needs the
     /// document, as [`needs_whole`] decides, reads it first and streams nothing.
+    ///
+    /// A run that a filter left without a record goes on after its end, to count the values at
+    /// the path that the filter compared. One that streams its file counts none, since it would
+    /// read the file a second time.
     fn run(self, sink: &Sink) {
         if sink.cancelled() {
             return;
@@ -4784,6 +4798,7 @@ impl Job {
         // sends the columns its rows would have had.
         let mut kept = false;
         let mut done = false;
+        let mut compared = None;
         let options = RunOptions { matches, clock };
         for event in run::run(&plan, options) {
             let mut refusal = None;
@@ -4819,20 +4834,24 @@ impl Job {
                         }
                     }
 
+                    refusal = summary.output.as_ref().and_then(|output| {
+                        let target = export::target(&catalog.sources.root, &output.path);
+                        output.needs_mode(catalog.sources.fs.exists(&target))
+                    });
+
                     if let Some(name) = &file
                         && !kept
                         && summary.write.is_none()
                         && !plan.steps.is_empty()
                         && !takes_none(&plan)
-                        && !sink.send(TableMsg::Steps(report::step_texts(&parse.node, name)))
                     {
-                        return;
+                        if !sink.send(TableMsg::Steps(report::step_texts(&parse.node, name))) {
+                            return;
+                        }
+                        if refusal.is_none() {
+                            compared = values::query(&query, &plan, &summary.step_counts);
+                        }
                     }
-
-                    refusal = summary.output.as_ref().and_then(|output| {
-                        let target = export::target(&catalog.sources.root, &output.path);
-                        output.needs_mode(catalog.sources.fs.exists(&target))
-                    });
 
                     if let Some(write) = &summary.write
                         && let Some(own) = &catalog.own
@@ -4867,6 +4886,13 @@ impl Job {
             if !sink.send(message) {
                 return;
             }
+        }
+
+        if let Some((path, counting)) = compared
+            && catalog.own.is_some()
+            && let Some(values) = values::count(path, &counting, &catalog, || sink.cancelled())
+        {
+            sink.send(TableMsg::Values(values));
         }
 
         if let Some((name, text, format)) = streamed
@@ -7374,6 +7400,7 @@ mod tests {
         relation::RelationRef,
         report::RunReport,
         sink_hint, span_in, spelled, splits, status, type_tag, value_seed,
+        values::ValueCounts,
     };
     use crate::{
         alloc_trim,
@@ -7574,6 +7601,7 @@ mod tests {
                 },
                 TableMsg::Skips(skips) => format!("skips {}", skips.len()),
                 TableMsg::Steps(steps) => format!("steps {}", steps.len()),
+                TableMsg::Values(values) => format!("values {} {}", values.path, values.distinct),
                 TableMsg::Unwritable(summary, refusal) => {
                     format!("unwritable {} {}", summary.rows, refusal.code.as_str())
                 },
@@ -8191,6 +8219,7 @@ mod tests {
                 }),
             }),
             steps: Vec::new(),
+            values: None,
         }
     }
 
@@ -8273,6 +8302,68 @@ mod tests {
                 ],
             }),
         );
+    }
+
+    /// The last line of the block goes on with the values that the empty filter looked among.
+    #[test]
+    fn the_values_of_an_empty_filter_close_the_block() {
+        let closing = |path: &str, distinct, top: &[(&str, u64)]| -> String {
+            let mut table = unloaded("t.json", SourceFormat::Json);
+            let values = ValueCounts {
+                path: path.to_string(),
+                distinct,
+                top: top
+                    .iter()
+                    .map(|&(text, count)| (text.to_string(), count))
+                    .collect(),
+            };
+            table.report = Some((
+                0,
+                RunReport {
+                    steps: vec![("take 0".to_string(), Some(0))],
+                    values: Some(values),
+                    ..report_of(Some(0), &[], None)
+                },
+            ));
+
+            let block = table.head_message().expect("a block");
+            let last = block.lines.into_iter().last().expect("a line");
+            last.runs.into_iter().map(|(text, _)| text).collect()
+        };
+
+        assert_eq!(
+            [
+                closing("tier", 1, &[("\"gold\"", 2)]),
+                closing(
+                    "total",
+                    1034,
+                    &[("null", 4120), ("-3", 7), ("[1, \"a\u{2026}", 1)]
+                ),
+            ],
+            [
+                "no matches \u{b7} tier has 1 value here: \"gold\" 2",
+                "no matches \u{b7} total has 1,034 values here: null 4,120 \u{b7} -3 7 \u{b7} \
+                 [1, \"a\u{2026} 1",
+            ],
+        );
+    }
+
+    /// The values land on a line that stands in the block from its first frame, so the text
+    /// under the head stays where it is.
+    #[test]
+    fn the_values_land_on_a_line_that_stands() {
+        let (mut table, tx) = fed_over(unloaded("orders.json", SourceFormat::Json));
+        let query = "filter status == \"void\"";
+        let mut ended = received(job(ORDERS_JSON, SourceFormat::Json, query), false);
+        let values = ended.split_off(ended.len() - 1);
+
+        let shown = [ended, values].map(|messages| {
+            feed(&mut table, &tx, messages);
+            let block = table.head_message().expect("a block");
+            let runs = block.lines.iter().map(|line| line.runs.len()).collect();
+            (block.px(), runs)
+        });
+        assert_eq!(shown, [(74, vec![1, 1, 1]), (74, vec![1, 1, 7])]);
     }
 
     /// The foot offers the key of the skipped records where the shaped text can show
@@ -9997,6 +10088,7 @@ mod tests {
                     "header order_id qty",
                     "steps 2",
                     "done 0",
+                    "values qty 2",
                 ],
                 vec![
                     "loaded 2",
@@ -10004,6 +10096,7 @@ mod tests {
                     "header qty n",
                     "steps 3",
                     "done 0",
+                    "values qty 2",
                 ],
                 vec!["loaded 0", "planned raw", "header ", "done 0"],
                 vec![
@@ -10128,6 +10221,72 @@ mod tests {
                     "steps 3",
                     "done 0",
                 ],
+            ],
+        );
+    }
+
+    /// A run ends before it counts the values that its empty filter looked among, so the table
+    /// has its result by then. A path that no record holds has no values, and a run that streams
+    /// its file counts none. Neither does a filter in front of an `aggregate`, whose one row says
+    /// that nothing matched.
+    #[test]
+    fn an_empty_run_ends_before_its_values_land() {
+        let over = |text, format, query| {
+            let mut sent = sent(job(text, format, query), false);
+            sent.split_off(sent.len() - 3)
+        };
+        let json = |query| over(ORDERS_JSON, SourceFormat::Json, query);
+        let platinum = "filter status == \"paid\" | filter customer.tier == \"platinum\"";
+        let mut streamed = sent(
+            streamed_job(SALES, SourceFormat::Csv, "filter qty > 100"),
+            false,
+        );
+
+        assert_eq!(
+            [
+                json(platinum),
+                over(SALES, SourceFormat::Csv, "filter region == \"none\""),
+                streamed.split_off(streamed.len() - 3),
+                json(&format!("{platinum} | aggregate {{orders = count this}}")),
+            ],
+            [
+                ["steps 3", "done 0", "values customer.tier 1"],
+                ["header order_id qty", "steps 2", "done 0"],
+                ["steps 2", "done 0", "loaded 2"],
+                ["planned query", "rows 1", "done 1"],
+            ],
+        );
+    }
+
+    /// The values land on the report of the run that counted them, which the table has made by
+    /// then.
+    #[test]
+    fn a_report_takes_in_the_values_of_its_run() {
+        let values = |query| reported(query).values;
+
+        assert_eq!(
+            [
+                "filter coupon == \"x\"",
+                "from \"more.json\" | filter total > 1000 | take 3",
+                "filter missing order_id",
+                "filter status == \"paid\"",
+            ]
+            .map(values),
+            [
+                Some(ValueCounts {
+                    path: "coupon".to_string(),
+                    distinct: 2,
+                    top: vec![("\"ERM10\"".to_string(), 1), ("null".to_string(), 1)],
+                }),
+                Some(ValueCounts {
+                    path: "total".to_string(),
+                    distinct: 3,
+                    top: ["52.00", "\"59.00\"", "77.50"]
+                        .map(|total| (total.to_string(), 1))
+                        .to_vec(),
+                }),
+                None,
+                None,
             ],
         );
     }

@@ -6049,6 +6049,32 @@ fn a_run_still_out_keeps_the_shape_of_the_run_before() {
     );
 }
 
+/// The values that an empty filter looked among stand while the next run is out, as the rest of
+/// what the last run said does, and leave once that run ends.
+#[test]
+fn the_next_run_drops_the_value_count() {
+    let (mut h, editor, _) =
+        reshaped("filter status == \"paid\" | filter customer.tier == \"platinum\"");
+    let counted = |h: &mut TestHarness| -> Vec<String> {
+        h.snapshot();
+        let frame = h.rendered_text();
+        let rows = frame.lines().filter(|row| row.contains(" has "));
+        rows.map(|row| row.trim().to_string()).collect()
+    };
+
+    let landed = counted(&mut h);
+    hold_a_run(&mut h, editor, "filter missing order_id");
+    let out = counted(&mut h);
+    h.run_held_blocking();
+    h.settle();
+
+    let row = "no matches \u{b7} customer.tier has 1 value here: \"gold\" 2".to_string();
+    assert_eq!(
+        [landed, out, counted(&mut h)],
+        [vec![row.clone()], vec![row], Vec::new()],
+    );
+}
+
 /// A run that ends after its query has been edited notes the values it found
 /// with no test, since they can fail the test that the query reads by then. The
 /// run of the edited query notes its own test.
