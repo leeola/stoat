@@ -20,7 +20,10 @@ use crate::{
     data_view::{self, DataFormat, Presentation},
     debounce,
     diff_changes::{REVEAL_FADE, REVEAL_HOLD},
-    display_map::syntax_theme::{self, SyntaxStyles},
+    display_map::{
+        DisplaySnapshot,
+        syntax_theme::{self, SyntaxStyles},
+    },
     editor_state::{EditorId, EditorState, ScrollGlide},
     editor_view, emoji_expand,
     file_finder::{FileFinder, FinderPathCache},
@@ -7029,15 +7032,15 @@ impl Stoat {
 
         let cursors = self.editor_cursor_offsets(editor_id);
         let actions = {
-            let ws = self.active_workspace();
-            let Some(buffer) = ws.buffers.get(buffer_id) else {
+            let Some(editor) = self.active_workspace_mut().editors.get_mut(editor_id) else {
                 return;
             };
-            let guard = buffer.read().expect("buffer poisoned");
-            let rope = guard.rope();
+            let display = editor.display_map.snapshot();
             cursors
                 .iter()
-                .map(|&(_, offset)| auto_pairs::hook_insert(rope, offset, ch, pairs))
+                .map(|&(_, offset)| {
+                    auto_pairs::hook_insert(&pairing_text(&display, offset), offset, ch, pairs)
+                })
                 .collect::<Vec<_>>()
         };
 
@@ -7550,7 +7553,12 @@ impl Stoat {
     /// A cursor between the halves of a pair opens two lines rather than one.
     /// The first carries an extra indent level and takes the cursor, and the
     /// closing half lands on the second at the outer level.
-    fn newline_continuation(&self, buffer_id: BufferId, cursor_offset: usize) -> (String, usize) {
+    fn newline_continuation(
+        &self,
+        buffer_id: BufferId,
+        display: &DisplaySnapshot,
+        cursor_offset: usize,
+    ) -> (String, usize) {
         if let Some(prefix) = self.continued_comment_prefix(buffer_id, cursor_offset) {
             let text = format!("\n{prefix}");
             let caret = text.len();
@@ -7558,7 +7566,7 @@ impl Stoat {
         }
 
         let indent = self.newline_indent_string(buffer_id, cursor_offset);
-        if self.cursor_inside_pair(buffer_id, cursor_offset) {
+        if self.cursor_inside_pair(buffer_id, display, cursor_offset) {
             let unit = self.buffer_indent_style(buffer_id).as_str();
             let caret = "\n".len() + indent.len() + unit.len();
             return (format!("\n{indent}{unit}\n{indent}"), caret);
@@ -7597,15 +7605,17 @@ impl Stoat {
     ///
     /// Answered through [`Self::auto_pairs_for`], so a reader who turned
     /// pairing off gets none of what it implies either.
-    fn cursor_inside_pair(&self, buffer_id: BufferId, cursor_offset: usize) -> bool {
+    fn cursor_inside_pair(
+        &self,
+        buffer_id: BufferId,
+        display: &DisplaySnapshot,
+        cursor_offset: usize,
+    ) -> bool {
         let Some(pairs) = self.auto_pairs_for(buffer_id) else {
             return false;
         };
-        let Some(buffer) = self.active_workspace().buffers.get(buffer_id) else {
-            return false;
-        };
-        let guard = buffer.read().expect("buffer poisoned");
-        auto_pairs::enclosing_pair(guard.rope(), cursor_offset, pairs).is_some()
+        let rope = pairing_text(display, cursor_offset);
+        auto_pairs::enclosing_pair(&rope, cursor_offset, pairs).is_some()
     }
 
     /// The leading whitespace of `row` in `buffer_id`, for opening a line at the
@@ -7684,8 +7694,13 @@ impl Stoat {
     pub fn editor_backspace(&mut self, editor_id: EditorId, buffer_id: BufferId) {
         let indent_width = self.buffer_indent_style(buffer_id).indent_width(TAB_WIDTH);
         let pairs = self.auto_pairs_for(buffer_id);
-        self.editor_delete_ranges(editor_id, buffer_id, move |rope, cursor| {
-            backspace_range(rope, cursor, indent_width, pairs)
+        let Some(editor) = self.active_workspace_mut().editors.get_mut(editor_id) else {
+            return;
+        };
+        let display = editor.display_map.snapshot();
+
+        self.editor_delete_ranges(editor_id, buffer_id, |_, cursor| {
+            backspace_range(&pairing_text(&display, cursor), cursor, indent_width, pairs)
         });
     }
 
@@ -7770,6 +7785,10 @@ impl Stoat {
 
     pub fn editor_insert_newline(&mut self, editor_id: EditorId, buffer_id: BufferId) {
         let cursors = self.editor_cursor_offsets(editor_id);
+        let Some(editor) = self.active_workspace_mut().editors.get_mut(editor_id) else {
+            return;
+        };
+        let display = editor.display_map.snapshot();
 
         let breaks = {
             let ws = self.active_workspace();
@@ -7799,7 +7818,7 @@ impl Stoat {
             .zip(&breaks)
             .map(|(&(id, cursor), brk)| match *brk {
                 LineBreak::Continue { from } => {
-                    let (text, caret) = self.newline_continuation(buffer_id, cursor);
+                    let (text, caret) = self.newline_continuation(buffer_id, &display, cursor);
                     CursorEdit {
                         id,
                         range: from..cursor,
@@ -8571,6 +8590,22 @@ fn line_break_at(rope: &Rope, cursor: usize, floor: usize) -> LineBreak {
         },
         false => LineBreak::PushDown { line_start },
     }
+}
+
+/// The text that bracket and quote pairing reads for a cursor at `cursor`.
+///
+/// The reader does not see the text that a fold draws its label over, so a quote typed in
+/// front of the label must not step over one in that text, and Backspace must not take one
+/// along. The text ends at such a cursor, and pairing does what it does at the end of a file.
+///
+/// A cursor inside the hidden text reads the whole of it. The closer that a key typed there
+/// is hidden too, and Backspace has to find it.
+fn pairing_text(display: &DisplaySnapshot, cursor: usize) -> Rope {
+    let rope = display.buffer_snapshot().rope();
+    if display.placeholder_over(cursor) == Some(cursor) {
+        return rope.slice(0..cursor);
+    }
+    rope.clone()
 }
 
 /// The backward-delete span for one insert-mode backspace at `cursor`.

@@ -164,6 +164,34 @@ fn a_fold_behind_a_typed_blank_takes_its_count_and_leaves_the_blank() {
     );
 }
 
+/// A cursor in front of a folded container's label pairs as at the end of the text, since
+/// the reader does not see the quote that the hidden text starts with. No quote typed there
+/// steps over it, Backspace leaves it, and Enter does not take it for a closer.
+///
+/// On the label itself, a quote and the Backspace after it leave the text as it was.
+#[test]
+fn typing_at_a_label_leaves_the_hidden_text_alone() {
+    let text = "{\n  \"m\": {\"n\": 1,\n    \"o\": 2}\n}";
+    let typed = [
+        "a \"",
+        "a \" x \" : 2 ,",
+        "a \" \" Backspace Backspace",
+        "a \" Delete Enter",
+        "l a \" Backspace",
+    ]
+    .map(|keys| {
+        let mut h = open_data("order.json", text);
+        h.type_keys(&format!("j 7 l z a {keys}"));
+        h.focused_buffer_text()
+    });
+
+    assert_eq!(
+        typed,
+        ["\"\"", "\"x\":2,", "", "\"\n    ", ""]
+            .map(|ahead| text.replace("{\"n\"", &format!("{{{ahead}\"n\""))),
+    );
+}
+
 /// An array's fold takes its fresh count alone, so the record folded around
 /// it stays folded, and opening the record shows the array still folded.
 #[test]
