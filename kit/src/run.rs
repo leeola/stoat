@@ -3568,6 +3568,38 @@ mod tests {
         );
     }
 
+    /// A later step reads a column by the name that it has with no alias. The
+    /// parameter of a lambda hides an alias of its name, and a record that the
+    /// lambda makes keeps the parameter in its names, as it does with no alias.
+    #[test]
+    fn the_sources_alias_is_no_part_of_a_columns_name() {
+        let doc = json_doc(
+            r#"[{"n": 1, "tags": ["a", "b"], "items": [{"sku": "mug"}]}, {"n": 2, "tags": ["b"]}]"#,
+        );
+        let found = [
+            "select {s.n, s.tags[0]}\nfilter `tags[0]` == \"a\"",
+            "derive {s.tags[0]}\nselect {n, `tags[0]`}",
+            "group {s.tags[0]} (aggregate {n = count this})\nfilter `tags[0]` == \"b\"",
+            "select {r = {s.n, s.tags[0]}}",
+            "select {r = map items (s -> {s.sku})}",
+        ]
+        .map(|steps| shown(&ran(&format!("from s = orders\n{steps}"), Arc::clone(&doc)).0));
+
+        assert_eq!(
+            found,
+            [
+                vec!["$[0] {n = 1, tags[0] = a}"],
+                vec!["$[0] {n = 1, tags[0] = a}", "$[1] {n = 2, tags[0] = b}"],
+                vec!["- {tags[0] = b, n = 1}"],
+                vec![
+                    "$[0] {r = {n = 1, tags[0] = a}}",
+                    "$[1] {r = {n = 2, tags[0] = b}}",
+                ],
+                vec!["$[0] {r = [{s.sku = mug}]}", "$[1] {}"],
+            ],
+        );
+    }
+
     #[test]
     fn select_without_drops_the_listed_fields() {
         let (rows, _) = ran(

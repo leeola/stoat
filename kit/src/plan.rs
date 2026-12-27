@@ -1631,7 +1631,7 @@ impl Lowerer<'_> {
             .iter()
             .map(|item| {
                 let expr = self.expr(&item.value);
-                (selected_path(item, &expr), expr)
+                (selected_path(item, &expr, self.alias_in_scope()), expr)
             })
             .unzip();
 
@@ -1667,7 +1667,7 @@ impl Lowerer<'_> {
         items
             .iter()
             .map(|item| Field {
-                name: field_name(item),
+                name: field_name(item, self.alias_in_scope()),
                 expr: self.expr(&item.value),
             })
             .collect()
@@ -1961,6 +1961,14 @@ impl Lowerer<'_> {
             .iter()
             .rposition(|param| param == name)
             .and_then(|depth| u32::try_from(depth).ok())
+    }
+
+    /// The source's alias, or `None` where a parameter of an enclosing lambda
+    /// shadows it.
+    fn alias_in_scope(&self) -> Option<&str> {
+        self.alias
+            .as_deref()
+            .filter(|alias| self.param(alias).is_none())
     }
 
     /// Binds a call to the built-in its head names, checking its arguments.
@@ -2586,7 +2594,7 @@ fn derived_paths(item: &Item) -> impl Iterator<Item = Vec<Arc<str>>> {
     item.name.iter().flat_map(move |name| {
         [
             leading_fields(name).map(Arc::from).collect(),
-            vec![field_name(item)],
+            vec![field_name(item, None)],
         ]
     })
 }
@@ -2710,17 +2718,18 @@ fn take_bounds(expr: &ast::Expr) -> Option<(u64, u64)> {
 /// The name of the field that `item` gives, which is its own name, or its value
 /// as written when it has none.
 ///
-/// A path has the name of the column it reads, so `this.count` gives `count`.
+/// A path has the name of the column it reads, so `this.count` gives `count`, as
+/// `s.count` does where `s` is the source's `alias`. A name that the item has of its
+/// own reads no record, so `s = 1` gives `s` there.
+///
 /// Backticks spell a key and are no part of it, so a path of one name gives the
 /// bare key, such as `unit price`. A longer path keeps its text.
-fn field_name(item: &Item) -> Arc<str> {
+fn field_name(item: &Item, alias: Option<&str>) -> Arc<str> {
     let path = match (&item.name, &item.value.kind) {
-        (Some(name), _) => name,
-        (None, ExprKind::Path(path)) => path,
+        (Some(name), _) => shape::column_path(name, None),
+        (None, ExprKind::Path(path)) => shape::column_path(path, alias),
         (None, _) => return Arc::from(item.value.to_string()),
     };
-
-    let path = shape::column_path(path, None);
     lone_key(&path).map_or_else(|| Arc::from(path.to_string()), Arc::from)
 }
 
@@ -2728,16 +2737,16 @@ fn field_name(item: &Item) -> Arc<str> {
 /// whose value lowers to `expr`.
 ///
 /// An item with no name of its own that reads a path of plain names keeps the
-/// names. Neither `$` nor a source's alias is among them, so under
+/// names. Neither `$` nor a source's `alias` is among them, so under
 /// `from o = orders` the item `o.id` gives `id`. Any other item gives one
 /// field, of the name that [`field_name`] gives it.
-fn selected_path(item: &Item, expr: &Expr) -> Vec<Arc<str>> {
+fn selected_path(item: &Item, expr: &Expr, alias: Option<&str>) -> Vec<Arc<str>> {
     let read = match expr {
         Expr::Path(path) if item.name.is_none() => plain_keys(path),
         _ => None,
     };
     read.filter(|keys| !keys.is_empty())
-        .unwrap_or_else(|| vec![field_name(item)])
+        .unwrap_or_else(|| vec![field_name(item, alias)])
 }
 
 /// Adds the value `expr` to `fields` at `path`, inside an [`Expr::Nested`] for
@@ -4972,9 +4981,10 @@ mod tests {
     /// A select's fields replace a row's and a derive's follow them, a
     /// `select !` drops each field it lists with the columns inside it, an `at`
     /// leaves none, and every other step keeps them. A nested source gives its
-    /// fields first. A field read through `this` has its bare name, and a key
-    /// of a `distinct` or a `group` the last name of its path. A record gives a
-    /// column for each of its own fields, and one with none is a column.
+    /// fields first. A field read through `this`, or through the source's alias
+    /// until a `join` ends it, has its bare name, and a key of a `distinct` or a
+    /// `group` the last name of its path. A record gives a column for each of its
+    /// own fields, and one with none is a column.
     #[test]
     fn a_plan_gives_its_rows_fields() {
         let source: Vec<Arc<str>> = ["a", "b"].map(Arc::from).to_vec();
@@ -4997,6 +5007,11 @@ mod tests {
                 fields("select {$.meta.version, $.b, c}"),
                 fields("select {`odd key`.x, `net price` = qty, `odd key`.y.z, `odd key`.y.w}"),
                 fields("from s = sales\nselect {s.qty, s.c.d}\nderive {r = {n = qty, t = {}}}"),
+                fields("from s = sales\nselect {s.tags[0], s = 1}"),
+                fields("from s = sales\nderive {s.a}"),
+                fields("from s = sales\nselect {r = {s.a, s.c[0]}}"),
+                fields("from s = sales\ngroup {s.tags[0]} (take 1)"),
+                fields("from s = sales\njoin r = grid (==a)\nselect {s.tags[0]}"),
                 fields("select {this.a, this.`odd key`, m = this.b}"),
                 fields("at items\nderive {c = qty}"),
                 fields("flatten items"),
@@ -5021,6 +5036,11 @@ mod tests {
                 vec!["meta.version", "b", "c"],
                 vec!["odd key.x", "odd key.y.z", "odd key.y.w", "net price"],
                 vec!["qty", "c.d", "r.n", "r.t"],
+                vec!["tags[0]", "s"],
+                vec!["a", "b", "a"],
+                vec!["r.a", "r.c[0]"],
+                vec!["tags[0]", "a", "b"],
+                vec!["s.tags[0]"],
                 vec!["a", "odd key", "m"],
                 vec!["c"],
                 vec!["a", "b"],
