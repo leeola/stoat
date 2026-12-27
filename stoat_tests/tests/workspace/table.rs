@@ -67,8 +67,8 @@ use stoat::{
     workspace::BridgeWaiter,
 };
 use stoat_action::{
-    Action, ApplyQueryWrites, CloseBuffer, CloseOtherBuffers, ClosePane, CloseTab, Conflict,
-    CycleDataView, DiffChanges, DrillBack, DrillIntoRecords, FloatToggle, FocusLeft,
+    Action, ApplyQueryWrites, CancelQueryRun, CloseBuffer, CloseOtherBuffers, ClosePane, CloseTab,
+    Conflict, CycleDataView, DiffChanges, DrillBack, DrillIntoRecords, FloatToggle, FocusLeft,
     GotoLastAccessed, NewTab, OpenCommits, QueryHistoryPrev, ReloadBuffer, SaveBuffer,
     SendPaneNextWindow, ShowDataView, ShowText, SplitRight, TableCatalogDrop, TableDown,
     TableDropAccept, TableEditQuery, TableFocusCatalog, TableFocusGrid, TableFocusQuery,
@@ -6220,23 +6220,96 @@ fn a_query_edit_shows_one_page_again() {
 /// query starts with none.
 #[test]
 fn a_run_starts_without_the_scan_of_the_run_before() {
-    let errors = "filter level == \"error\"";
-    let (mut h, editor, _) = hosted_over("events.ndjson", &events_ndjson(2048), errors);
-    h.stoat.scan_limits = ScanLimits {
-        stream_bytes: 1_000,
-        held: Some(HeldScan {
-            records: 1024,
-            elapsed: Duration::from_secs(8),
-        }),
-        ..ScanLimits::default()
-    };
-    rerun(&mut h);
+    let (mut h, editor, _) = scanning(ERRORS);
 
     let share = |h: &TestHarness| hosted_table(h, editor).scan().map(Scan::percent);
     let out = share(&h);
     hold_a_run(&mut h, editor, "filter level == \"debug\"");
 
     assert_eq!([out, share(&h)], [Some(50), None]);
+}
+
+/// The key and the action go by the scan bar on screen. A blank query that has given the
+/// keys back draws no head, a table view of the file draws no bar, and the pane beside has
+/// no query. An Escape out of insert mode leaves the scan to the next one.
+#[test]
+fn a_scan_stops_where_its_bar_shows() {
+    fn dispatched(h: &mut TestHarness, action: &dyn Action) {
+        action_handlers::dispatch(&mut h.stoat, action);
+    }
+    fn blanked(h: &mut TestHarness) {
+        h.type_keys("% d");
+        rerun(h);
+    }
+
+    let stop = |step: fn(&mut TestHarness)| {
+        let (mut h, ..) = scanning(ERRORS);
+        step(&mut h);
+        let shows = predicate(&h, "table_scan");
+        let effect = action_handlers::dispatch(&mut h.stoat, &CancelQueryRun);
+        let ws = h.stoat.active_workspace();
+        (shows, effect, ws.tables.values().any(TableState::scans))
+    };
+
+    let stopped = || (Some(StateValue::Bool(true)), UpdateEffect::Redraw, false);
+    let out = || (Some(StateValue::Bool(false)), UpdateEffect::None, true);
+    assert_eq!(
+        [
+            stop(|h| h.type_keys("i Escape")),
+            stop(|h| h.type_keys("Tab")),
+            stop(blanked),
+            stop(|h| {
+                blanked(h);
+                h.type_keys("Tab");
+            }),
+            stop(|h| dispatched(h, &TableView)),
+            stop(|h| dispatched(h, &SplitRight)),
+        ],
+        [stopped(), stopped(), stopped(), out(), out(), out()],
+    );
+}
+
+/// A stopped `set` has no writes, and those of the run before are another query's.
+#[test]
+fn enter_after_a_stop_writes_nothing() {
+    let events = events_ndjson(2048);
+    let seen =
+        |level: &str| format!("filter level == \"{level}\" | set many:true {{level = \"seen\"}}");
+    let (mut h, editor, buffer) = hosted_over("events.ndjson", &events, &seen("error"));
+    rerun(&mut h);
+    hold_scans(&mut h);
+    run_query(&mut h, editor, &seen("debug"));
+    h.type_keys("Escape");
+
+    let status = Some("nothing to apply");
+    assert_eq!(
+        after_keys(&mut h, editor, buffer, "Enter"),
+        left_as(&events, &seen("debug"), TableFocus::Query, status),
+    );
+}
+
+/// A table view of the file says nowhere that a run stopped short, so the query runs again
+/// for it. A view that opens once that run has ended keeps its rows.
+#[test]
+fn a_table_view_runs_a_stopped_query_whole() {
+    let (mut h, ..) = scanning(ERRORS);
+    h.type_keys("Escape");
+    h.stoat.scan_limits.held = None;
+    let opened = [(); 2].map(|()| {
+        h.hold_blocking();
+        action_handlers::dispatch(&mut h.stoat, &TableView);
+        rerun(&mut h);
+        let runs = focused_table(&h).result.running;
+        h.run_held_blocking();
+        h.settle();
+
+        let table = focused_table(&h);
+        let shown = (runs, table.result.rows.len(), table.scan().copied());
+        action_handlers::dispatch(&mut h.stoat, &TableView);
+        shown
+    });
+
+    assert_eq!(opened, [(true, 4, None), (false, 4, None)]);
 }
 
 /// The rows of a streamed run map to no line of the text until the document of
@@ -6835,6 +6908,31 @@ pub(crate) fn drawn_at(h: &TestHarness, text: &str) -> (u16, u16) {
 /// query.
 fn hosted_query(text: &str) -> (TestHarness, EditorId, BufferId) {
     hosted_over("orders.json", ORDERS_JSON, text)
+}
+
+/// A query that keeps two of each 1,024 records of [`events_ndjson`].
+const ERRORS: &str = "filter level == \"error\"";
+
+/// A [`hosted_over`] of 2,048 events, over which the run of `query` stays out as
+/// [`hold_scans`] has it.
+fn scanning(query: &str) -> (TestHarness, EditorId, BufferId) {
+    let (mut h, editor, buffer) = hosted_over("events.ndjson", &events_ndjson(2048), query);
+    hold_scans(&mut h);
+    rerun(&mut h);
+    (h, editor, buffer)
+}
+
+/// Has each later run of `h` over a text of more than 1,000 bytes stay out once it has read
+/// 1,024 records, with its scan bar up.
+fn hold_scans(h: &mut TestHarness) {
+    h.stoat.scan_limits = ScanLimits {
+        stream_bytes: 1_000,
+        held: Some(HeldScan {
+            records: 1024,
+            elapsed: Duration::from_secs(8),
+        }),
+        ..ScanLimits::default()
+    };
 }
 
 /// Opens `file` as the file `name`, types `query` into the query its data

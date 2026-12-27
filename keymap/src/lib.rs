@@ -5010,6 +5010,56 @@ mod tests {
         );
     }
 
+    /// While no scan is out, Escape means in the query and in the text what it means there
+    /// without a large file. The Blame Card over the text and a modal close ahead of a scan.
+    #[test]
+    fn escape_stops_a_scan_from_the_query_and_the_text() {
+        let keymap = Keymap::compile(&parse_config(DEFAULT_KEYMAP));
+        let escape = |(focus, scan, over): (&str, bool, &str)| {
+            let state = TestState::new()
+                .set("mode", StateValue::String("normal".into()))
+                .set("view", StateValue::String("file".into()))
+                .set("pane", StateValue::String("editor".into()))
+                .set("table_focus", StateValue::String(focus.into()))
+                .set("table_scan", StateValue::Bool(scan));
+            let state = match over {
+                "card" => ["blame", "blame_card"]
+                    .into_iter()
+                    .fold(state, |state, field| {
+                        state.set(field, StateValue::Bool(true))
+                    }),
+                "" => state,
+                modal => state.set("modal", StateValue::String(modal.into())),
+            };
+            let actions = keymap
+                .lookup(&state, &key_event(KeyCode::Esc, KeyModifiers::NONE))
+                .expect("Escape is bound in normal mode");
+            actions[0].name.clone()
+        };
+
+        assert_eq!(
+            [
+                ("query", true, ""),
+                ("grid", true, ""),
+                ("query", false, ""),
+                ("grid", false, ""),
+                ("grid", true, "card"),
+                ("query", true, "help"),
+                ("grid", true, "help"),
+            ]
+            .map(escape),
+            [
+                "CancelQueryRun",
+                "CancelQueryRun",
+                "DiscardQueryWrites",
+                "DismissKeyHints",
+                "BlameCardClose",
+                "CloseHelp",
+                "CloseHelp",
+            ],
+        );
+    }
+
     /// The arrows in a hosted query that walks the history of its file recall an
     /// older and a newer query, in normal and in insert mode. In any other query
     /// they move the cursor, which insert mode does without a binding.

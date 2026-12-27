@@ -1,5 +1,5 @@
 //! What the pane of a large data file says while the run of the query hosted over its text
-//! reads the file, as the JsonQueryLarge board draws it.
+//! reads the file, as the JsonQueryLarge board draws it, and once a key has stopped that run.
 
 use crate::{
     render_data_text::{
@@ -13,7 +13,7 @@ use std::time::Duration;
 use stoat::{
     render::TypeScale,
     table::{
-        TABLE_RUN_DEBOUNCE,
+        self, TABLE_RUN_DEBOUNCE, TableFocus, TableState,
         scan::{HeldScan, ScanLimits},
     },
     test_fixture::{render_job_list::M1, table::events_ndjson},
@@ -66,6 +66,12 @@ fn scan(h: &mut TestHarness, query: &str, records: u64) {
         ..ScanLimits::default()
     };
     host_query(h, query);
+}
+
+/// The table of the query hosted over `h`'s focused text.
+fn hosted(h: &TestHarness) -> &TableState {
+    let ws = h.stoat.active_workspace();
+    &ws.tables[table::query_table_id(ws).expect("a hosted query")]
 }
 
 /// The texts of the chip row over `h`'s focused text while a scan is out, left to right.
@@ -182,6 +188,67 @@ fn a_later_report_replaces_the_scan_of_the_one_before() {
     assert_eq!(
         [&edited[3], &scanning_row(&h)[3]],
         [SIZES, "63.5 / 63.5 KB"],
+    );
+}
+
+/// A stop leaves the rows found so far, and the head is 4 px shorter without its scan bar.
+/// The keys stay in the query until a second Escape.
+#[test]
+fn escape_stops_the_scan_and_says_where() {
+    let mut h = events();
+    scan(&mut h, ERRORS, 1024);
+    h.type_keys("Escape");
+    h.snapshot();
+
+    let words: Vec<_> = row_words(&h, 31)
+        .into_iter()
+        .map(|(_, text, color)| (text, color))
+        .collect();
+    let result = &hosted(&h).result;
+    assert_eq!(
+        (
+            words.last(),
+            words.len(),
+            result.running,
+            result.rows.len(),
+            focused_editor(&h).head_px,
+            status_tail(&h),
+        ),
+        (
+            Some(&("stopped at 50% \u{b7} 2 matches".to_string(), MUTED)),
+            3,
+            false,
+            2,
+            58,
+            inked(&[
+                ("ndjson", FORMAT_WORD),
+                ("parsed \u{b7} 2,048 records", MUTED),
+                ("$[0]", MUTED),
+                ("1:1", MUTED),
+            ]),
+        ),
+    );
+
+    let first = hosted(&h).focus;
+    h.type_keys("Escape");
+    assert_eq!(
+        [first, hosted(&h).focus],
+        [TableFocus::Query, TableFocus::Grid],
+    );
+}
+
+#[test]
+fn a_stopped_query_runs_again_after_an_edit() {
+    let mut h = events();
+    scan(&mut h, ERRORS, 1024);
+    h.type_keys("Escape");
+    h.stoat.scan_limits.held = None;
+    host_query(&mut h, "filter level == \"debug\"");
+
+    let table = hosted(&h);
+    assert_eq!(
+        (table.query_facts().map(|facts| facts.shown), table.scan()),
+        (Some(2044), None),
     );
 }
 

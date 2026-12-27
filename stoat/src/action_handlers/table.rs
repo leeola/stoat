@@ -92,8 +92,9 @@ const NEEDS_TEXT: &str = "value menu reads the file's text";
 /// for its return. A JSON, NDJSON, RON, or YAML table covers the editor, which
 /// keeps its cursor and undo history for the close to show again. The close
 /// parks the table behind the editor, and the next open over the editor shows
-/// it again with its query, its sort, and its layout. A focus that is neither
-/// a table nor an editor of a file a table reads sets a status that says so.
+/// it again with its query, its sort, and its layout. A query whose run the
+/// reader stopped runs again there. A focus that is neither a table nor an
+/// editor of a file a table reads sets a status that says so.
 ///
 /// The result of a query hosted in the pane gives way to the file first, so the
 /// table covers the file's editor.
@@ -140,6 +141,11 @@ pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
             if let Some(table) = ws.tables.get_mut(id) {
                 table.parked = false;
                 table.focus = TableFocus::Grid;
+                // A table view does not say that a run stopped short, so the rows
+                // that it found would pass for all of them.
+                if table.scan().is_some_and(|scan| scan.stopped) {
+                    table.run_again();
+                }
             }
             id
         },
@@ -1251,8 +1257,8 @@ pub(super) fn pick_value_entry(stoat: &mut Stoat, entry: ValueEntry) -> UpdateEf
 /// Over a file edited since the preview of a `set`, the apply waits for the run
 /// the edit started and writes that run's writes when they select the same records
 /// with the same old values. Any other selection refuses the run with `E-stale` and
-/// writes nothing. A run that is refused, an edit of the query, and the keys
-/// leaving the query each end the wait with nothing written.
+/// writes nothing. A run that is refused or stopped, an edit of the query, and the
+/// keys leaving the query each end the wait with nothing written.
 ///
 /// An apply while that run is reading has no preview to hold and answers as
 /// one with nothing to write. So does an apply with the keys outside the query,
@@ -1345,8 +1351,8 @@ fn write_preview(stoat: &mut Stoat, buffer: BufferId, write: &WriteSet) -> Updat
 /// query as [`focus_grid`] does.
 ///
 /// A preview shows from the run that made it until another run ends with rows, so
-/// it stands while a run is out and after one that is refused. A query that has
-/// lost the step by then is left too, as one without a preview is.
+/// it stands while a run is out and after one that is refused or stopped. A query
+/// that has lost the step by then is left too, as one without a preview is.
 pub(super) fn discard_writes(stoat: &mut Stoat) -> UpdateEffect {
     let ws = stoat.active_workspace();
     let facts = table::query_table_id(ws)
@@ -1360,6 +1366,20 @@ pub(super) fn discard_writes(stoat: &mut Stoat) -> UpdateEffect {
     match dropped {
         true => UpdateEffect::Redraw,
         false => focus_grid(stoat),
+    }
+}
+
+/// Stop the run of the query hosted over the focused text while its head shows a scan
+/// bar, and do nothing while it shows none.
+///
+/// See also:
+/// - [`TableState::cancel_run`] for what stays of the run.
+pub(super) fn cancel_run(stoat: &mut Stoat) -> UpdateEffect {
+    let ws = stoat.active_workspace_mut();
+    let table = table::scanning_query(ws).and_then(|id| ws.tables.get_mut(id));
+    match table.is_some_and(TableState::cancel_run) {
+        true => UpdateEffect::Redraw,
+        false => UpdateEffect::None,
     }
 }
 

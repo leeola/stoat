@@ -100,8 +100,9 @@ impl RunReport {
     /// The report of the run of `query` over `doc`, the table's own document, that gave
     /// `result` and kept `facts`, or `None` for a run that has not ended.
     ///
-    /// `scans` is the run's [`super::TableState::scans`]. Without it the run counted what is behind
-    /// the query's source and not what the source gave, so the source has no count.
+    /// `scans` is the run's [`super::TableState::reads_scan`]. Without it the run counted
+    /// what is behind the query's source and not what the source gave, so the source has no
+    /// count.
     pub(super) fn of(
         result: &TableResult,
         facts: &QueryFacts,
@@ -197,7 +198,7 @@ impl Missing {
 /// `at` or a `flatten`, a later one reads items, and the run does not count the records that
 /// hold those.
 ///
-/// `scans` is the run's [`super::TableState::scans`].
+/// `scans` is the run's [`super::TableState::reads_scan`].
 fn records_behind(steps: &[Step], summary: &Summary, scans: bool) -> Option<u64> {
     let first = steps.iter().position(makes_rows)?;
     match steps[first].kind {

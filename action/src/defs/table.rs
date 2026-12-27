@@ -710,6 +710,18 @@ define_action!(
 );
 
 define_action!(
+    CancelQueryRunDef,
+    CancelQueryRun,
+    "CancelQueryRun",
+    ActionKind::CancelQueryRun,
+    "stop the query's scan",
+    "Stop the run of the query over the focused file's text while its scan bar \
+     shows. The matches found so far stay on screen. The next edit of the query \
+     runs it again.",
+    ActionPriority::Rare
+);
+
+define_action!(
     RunQueryAgainDef,
     RunQueryAgain,
     "RunQueryAgain",

@@ -278,7 +278,7 @@ pub(crate) fn paint(
 ) -> Option<((u16, u16), HeadRows, Option<TextNote>)> {
     let metrics = table_view::pixel_metrics(frame, scene);
     let unparsed = table.parse_refusal().is_some();
-    let scans = table.scan().is_some();
+    let scans = table.scans();
     let own = table_view::query_lines(table, ctx.buffers);
     let message = table.head_message().filter(|message| {
         let head = reserve(own, false, Some(message), scans, metrics).1;
@@ -546,7 +546,7 @@ pub(crate) fn writable(table: &TableState, buffers: &BufferRegistry) -> bool {
 ///
 /// A run that is out and reports its [`TableState::scan`] closes the row by
 /// [`scan_pieces`] in place of all of these, since they count what the run before
-/// it kept.
+/// it kept. So does one that the reader stopped, until the next run starts.
 ///
 /// A run whose rows are records of the file counts them in `ui.text`, out of
 /// the file's records in `ui.text.muted`, then a rule in `ui.data.strip.gap`
@@ -737,11 +737,16 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
 /// The muted word `scanning` opens them. The scan bar, [`Scan::sizes`] in
 /// `ui.text`, and the muted [`Scan::words`], which count each record as a `noun`,
 /// follow it, and the runs of [`CANCEL`] close the row, each a piece of its own.
+///
+/// A run that the reader stopped there leaves the muted [`Scan::stopped_words`] alone.
 fn scan_pieces(scan: &Scan, noun: &str) -> Vec<Piece> {
     let word = |text: Cow<'static, str>, scope| Piece {
         runs: vec![(text, scope)],
         ..Piece::default()
     };
+    if scan.stopped {
+        return vec![word(scan.stopped_words().into(), scope::UI_TEXT_MUTED)];
+    }
     let bar = Piece {
         bar: Some(scan.percent()),
         ..Piece::default()

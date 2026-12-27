@@ -146,8 +146,8 @@ impl TableState {
     ///
     /// The block stands for as long as [`Self::refusal`] answers the run's refusal,
     /// [`Self::run_report`] the report of the run, or [`table::TableResult::warnings`] what it
-    /// warned of, so it holds still until the next run has something to say. Any other refusal
-    /// has a place of its own, in the head's query box or in a box under the text.
+    /// warned of, so it holds still until the next run has something to say or is stopped. Any
+    /// other refusal has a place of its own, in the head's query box or in a box under the text.
     pub fn head_message(&self) -> Option<HeadMessage> {
         let Some(refusal) = self.refusal() else {
             return match self.subject()? {

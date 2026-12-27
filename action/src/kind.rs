@@ -627,6 +627,7 @@ action_kinds! {
     DrillIntoRecords,
     DrillBack,
     DiscardQueryWrites,
+    CancelQueryRun,
     QueryHistoryPrev,
     QueryHistoryNext,
     QuerySave,

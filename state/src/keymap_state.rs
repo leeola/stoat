@@ -64,6 +64,7 @@ pub const BUILTIN_FIELDS: &[&str] = &[
     "table_spot",
     "table_pending",
     "table_history",
+    "table_scan",
     "table_notice",
     "table_catalog",
     "table_join",
@@ -122,6 +123,9 @@ pub struct Flags {
     /// Whether the focused hosted query has the keys and its arrows walk the
     /// history of its file. See [`history::walks`].
     pub(crate) table_history: bool,
+    /// Whether the query hosted over the focused text shows its scan bar, whose
+    /// run Escape stops. See [`table::scanning_query`].
+    pub(crate) table_scan: bool,
     /// Whether the focused table view shows its Import Notice, which Escape in
     /// the grid takes down. See [`TableState::notice`].
     pub(crate) table_notice: bool,
@@ -241,6 +245,7 @@ impl Flags {
                 .focused_table()
                 .is_some_and(|table| table.sink_pending() && !table.writing()),
             table_history: table::query_table_id(ws).is_some_and(|id| history::walks(ws, id)),
+            table_scan: table::scanning_query(ws).is_some(),
             table_notice: ws.focused_table().is_some_and(|table| table.notice),
             table_catalog: ws
                 .focused_table()
@@ -354,6 +359,8 @@ pub struct StoatKeymapState<'a> {
     /// Whether the arrows in the focused hosted query walk the history of its
     /// file.
     table_history: StateValue,
+    /// Whether the query hosted over the focused text shows its scan bar.
+    table_scan: StateValue,
     /// Whether the focused table view shows its Import Notice.
     table_notice: StateValue,
     /// Whether the focused table view draws its catalog panel.
@@ -483,6 +490,7 @@ impl<'a> StoatKeymapState<'a> {
             table_spot: flags.table_spot.map(|spot| StateValue::String(spot.into())),
             table_pending: StateValue::Bool(flags.table_pending),
             table_history: StateValue::Bool(flags.table_history),
+            table_scan: StateValue::Bool(flags.table_scan),
             table_notice: StateValue::Bool(flags.table_notice),
             table_catalog: StateValue::Bool(flags.table_catalog),
             table_join: StateValue::Bool(flags.table_join),
@@ -647,6 +655,7 @@ impl KeymapState for StoatKeymapState<'_> {
             "table_spot" => self.table_spot.as_ref(),
             "table_pending" => Some(&self.table_pending),
             "table_history" => Some(&self.table_history),
+            "table_scan" => Some(&self.table_scan),
             "table_notice" => Some(&self.table_notice),
             "table_catalog" => Some(&self.table_catalog),
             "table_join" => Some(&self.table_join),

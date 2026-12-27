@@ -5386,7 +5386,10 @@ fn editor_status_info(
         }),
         None => (dirty, text_len),
     };
-    let scan = hosted.and_then(TableState::scan).map(Scan::percent);
+    let scan = hosted
+        .filter(|table| table.scans())
+        .and_then(TableState::scan)
+        .map(Scan::percent);
 
     let query = hosted.and_then(TableState::query_facts).filter(|facts| {
         let shaped = facts.filtered || facts.sorted || facts.edits.is_some();

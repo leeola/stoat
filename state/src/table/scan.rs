@@ -3,7 +3,7 @@
 //! A run over a small source ends before a reader looks for it. One over a file of
 //! gigabytes stays out for many seconds, and without a word a pane would look stuck.
 //! Such a run reports its scan at a steady beat, behind the rows that it has kept up to
-//! there.
+//! there. A reader who has seen enough can stop it, and those rows stay.
 
 use crate::{cell_text, table::STREAM_BYTES};
 use std::time::Duration;
@@ -70,7 +70,7 @@ pub struct HeldScan {
     pub elapsed: Duration,
 }
 
-/// How far a run that is still out has read.
+/// How far a run has read, while it is out or where the reader stopped it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Scan {
     pub progress: Progress,
@@ -79,6 +79,8 @@ pub struct Scan {
     pub total: u64,
     /// The time since the run started.
     pub elapsed: Duration,
+    /// Whether the reader stopped the run there.
+    pub stopped: bool,
 }
 
 impl Scan {
@@ -113,10 +115,7 @@ impl Scan {
             1 => format!("1 {noun}"),
             records => format!("{} {noun}s", short_count(records)),
         };
-        let matches = match self.progress.matched {
-            1 => "1 match".to_string(),
-            matched => format!("{} matches", short_count(matched)),
-        };
+        let matches = self.matches();
 
         let share = format!("{}%", self.percent());
         [Some(share), Some(records), Some(matches), self.time_left()]
@@ -124,6 +123,20 @@ impl Scan {
             .flatten()
             .collect::<Vec<_>>()
             .join(" \u{b7} ")
+    }
+
+    /// Where the reader stopped the run and the rows it had kept by then, such as
+    /// `stopped at 46% · 3,140 matches`.
+    pub fn stopped_words(&self) -> String {
+        format!("stopped at {}% \u{b7} {}", self.percent(), self.matches())
+    }
+
+    /// The count of the rows kept, such as `3,140 matches`.
+    fn matches(&self) -> String {
+        match self.progress.matched {
+            1 => "1 match".to_string(),
+            matched => format!("{} matches", short_count(matched)),
+        }
     }
 
     /// The time that the rest of the text takes at the rate of the run so far, such as
@@ -193,6 +206,7 @@ impl ScanReport {
             progress,
             total: self.total,
             elapsed,
+            stopped: false,
         })
     }
 }
@@ -278,6 +292,7 @@ mod tests {
             progress: read(1024),
             total: 63_488,
             elapsed,
+            stopped: false,
         };
         assert_eq!(scans, [None, Some(stop)]);
     }
@@ -318,6 +333,7 @@ mod tests {
                 progress: Progress { bytes, ..read(1) },
                 total,
                 elapsed: Duration::ZERO,
+                stopped: false,
             }
             .percent()
         };
@@ -345,6 +361,7 @@ mod tests {
                 },
                 total: 2_400_000_000,
                 elapsed: Duration::from_millis(ms),
+                stopped: false,
             };
             (scan.sizes(), scan.words("line"))
         };
@@ -385,6 +402,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_stopped_scan_says_where_it_stopped() {
+        let words = |bytes, matched| {
+            Scan {
+                progress: Progress {
+                    records: 1,
+                    bytes,
+                    matched,
+                },
+                total: 200,
+                elapsed: Duration::ZERO,
+                stopped: true,
+            }
+            .stopped_words()
+        };
+
+        assert_eq!(
+            [words(0, 0), words(92, 1), words(200, 3_140)],
+            [
+                "stopped at 0% \u{b7} 0 matches",
+                "stopped at 46% \u{b7} 1 match",
+                "stopped at 99% \u{b7} 3,140 matches",
+            ],
+        );
+    }
+
     /// Both sizes read in the unit of the whole text, whatever the part read would read in
     /// by itself.
     #[test]
@@ -394,6 +437,7 @@ mod tests {
                 progress: Progress { bytes, ..read(1) },
                 total,
                 elapsed: Duration::ZERO,
+                stopped: false,
             }
             .sizes()
         };

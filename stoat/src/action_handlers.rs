@@ -861,6 +861,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::DrillIntoRecords => table::drill::into_records(stoat),
         ActionKind::DrillBack => table::drill::back(stoat),
         ActionKind::DiscardQueryWrites => table::discard_writes(stoat),
+        ActionKind::CancelQueryRun => table::cancel_run(stoat),
         ActionKind::QueryHistoryPrev => table::walk_history(stoat, InputHistory::prev),
         ActionKind::QueryHistoryNext => table::walk_history(stoat, InputHistory::next),
         ActionKind::ValueMenuOpen => table::open_value_menu(stoat),

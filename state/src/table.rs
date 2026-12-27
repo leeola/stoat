@@ -1775,8 +1775,9 @@ pub struct TableState {
     /// The query buffer version of the last run that ended and what it says beside its
     /// rows, which [`Self::run_report()`] answers.
     ///
-    /// It comes from the run that [`Self::query_facts`] counts, so the two are set and
-    /// absent together.
+    /// It comes from the run that [`Self::query_facts`] counts, so the two are set
+    /// together. A stop by [`Self::cancel_run`] drops the report alone, since the text
+    /// keeps the shape that the facts count.
     report: Option<(u64, RunReport)>,
     /// Whether [`Self::report`] is of a run before the one that sent what
     /// [`TableResult::warnings`] holds.
@@ -1854,7 +1855,7 @@ pub struct TableState {
     ///
     /// A nested query's scan counts them before that query's steps, and a SQL
     /// engine's statement after the steps that it ran.
-    scans: bool,
+    reads_scan: bool,
     /// How the table lays its rows out, a tree for a JSON, NDJSON, RON, or
     /// YAML source when it opens and a grid for any other.
     pub layout: TableLayout,
@@ -1972,9 +1973,14 @@ pub struct TableState {
     /// The query buffer version and the chip layout that the query's colors,
     /// [`Self::chips`], and [`Self::tested_paths`] were read at.
     query_read: Option<(u64, Layout)>,
+    /// The last run that started, until its job has sent all of it.
+    ///
+    /// A run that [`ScanLimits::held`] stops sends no end, so it stays here.
     pending: Option<PendingRun>,
     /// How far the run that is out has read, or `None` for one that has reported no
     /// scan and once the run has ended.
+    ///
+    /// The scan of a run that the reader stopped stays until the next run starts.
     scan: Option<Scan>,
     /// The write of the query's `into` that [`write::apply`] started, until
     /// its end lands.
@@ -2056,7 +2062,7 @@ impl TableState {
             resolved: Vec::new(),
             frame,
             planned: None,
-            scans: false,
+            reads_scan: false,
             layout,
             tree: Vec::new(),
             tree_root: TreeRoot::List,
@@ -2647,6 +2653,35 @@ impl TableState {
         self.ran = None;
     }
 
+    /// Stops the run whose scan shows and keeps the rows it has found, answering whether
+    /// one was out.
+    ///
+    /// Nothing starts the query again by itself. It runs after its next edit, after one
+    /// of its file, and after [`Self::run_again`]. Until then [`Self::scan`] says where the
+    /// run stopped.
+    ///
+    /// A stopped run has no write to apply. The write of the run before goes with its rows,
+    /// since the query can hold another text than that run read.
+    pub fn cancel_run(&mut self) -> bool {
+        let Some(scan) = self.scan.as_mut().filter(|scan| !scan.stopped) else {
+            return false;
+        };
+        scan.stopped = true;
+
+        // The rows and the summary of the run before stand until a run finds a row.
+        self.clear_once();
+        self.report = None;
+        self.unwritable = None;
+        self.pending = None;
+        self.result.running = false;
+
+        self.clamp_cursor();
+        if self.layout == TableLayout::Tree {
+            self.refresh_tree();
+        }
+        true
+    }
+
     /// The write the query's `into` asks for, while the rows the grid shows
     /// are the rows that write would put in its table.
     ///
@@ -2698,10 +2733,11 @@ impl TableState {
     /// stands.
     ///
     /// It is `None` while a run reads and after a refused run, which both keep
-    /// the summary of the run before. It is `None` too once the query's text
-    /// changes, for a query with no `set`, and for a `set` that writes another
-    /// file. A change of the file keeps the writes, so an apply rechecks them
-    /// with [`WriteSet::recheck`] against a run over the file's text.
+    /// the summary of the run before, and after a stopped run, which has none. It
+    /// is `None` too once the query's text changes, for a query with no `set`, and
+    /// for a `set` that writes another file. A change of the file keeps the
+    /// writes, so an apply rechecks them with [`WriteSet::recheck`] against a run
+    /// over the file's text.
     pub fn previewed_write(&self, buffers: &BufferRegistry) -> Option<&WriteSet> {
         if self.result.running || !self.result.diagnostics.is_empty() {
             return None;
@@ -2759,9 +2795,9 @@ impl TableState {
     /// it selects what the held preview does. Any other selection refuses the
     /// run with `E-stale`, which [`Self::refusal`] then answers.
     ///
-    /// The wait also ends with no writes after a refused run, once the keys
-    /// leave the query or its text changes, and once the buffer of the file or
-    /// of the query is gone. Until it ends, [`Self::held_apply`] keeps the
+    /// The wait also ends with no writes after a refused or a stopped run, once
+    /// the keys leave the query or its text changes, and once the buffer of the
+    /// file or of the query is gone. Until it ends, [`Self::held_apply`] keeps the
     /// preview and the answer is `None`.
     pub fn land_held_apply(&mut self, buffers: &BufferRegistry) -> Option<WriteSet> {
         let (asked, _) = self.held_apply.as_ref()?;
@@ -2872,7 +2908,7 @@ impl TableState {
     /// A run that is reading keeps the facts of the run before, though it
     /// empties [`Self::result`] as its first rows arrive, so a count drawn from
     /// them holds still while a run is out. So does a run that is refused before its
-    /// end.
+    /// end, and one that [`Self::cancel_run`] stops.
     ///
     /// A clear of a hosted query leaves the text whole, so this answers `None`
     /// while the last run that ended read the query before the clear. The
@@ -2887,7 +2923,8 @@ impl TableState {
     /// over a file's document ends.
     ///
     /// It stands while a run is out and after a run that is refused before its
-    /// end. A clear takes it back, as it does [`Self::query_facts`].
+    /// end. A clear takes it back, as it does [`Self::query_facts`]. So does a stop by
+    /// [`Self::cancel_run`], since the report says nothing of the stopped run.
     pub fn run_report(&self) -> Option<&RunReport> {
         let (query, report) = self.report.as_ref()?;
         self.outlasts_clears(*query).then_some(report)
@@ -2899,10 +2936,20 @@ impl TableState {
     /// The rows that [`Self::result`] holds are those that the run kept up to there.
     /// Until the run has kept one they are the rows of the run before.
     ///
+    /// A run that [`Self::cancel_run`] stopped keeps its scan until the next run starts. The
+    /// rows are its own then, also where it has kept none.
+    ///
     /// See also:
+    /// - [`Self::scans`] for a run that is out.
     /// - [`Stoat::scan_limits`] for the size of a source whose run reports.
     pub fn scan(&self) -> Option<&Scan> {
         self.scan.as_ref()
+    }
+
+    /// Whether a run is out that says how far it has read, which [`Self::cancel_run`] can
+    /// stop.
+    pub fn scans(&self) -> bool {
+        self.scan.is_some_and(|scan| !scan.stopped)
     }
 
     /// The word for one of the records that [`Self::scan`] counts, for
@@ -3760,7 +3807,11 @@ impl TableState {
                 Ok(message) => self.take_in(message, query),
                 Err(TryRecvError::Empty) => return took,
                 Err(TryRecvError::Disconnected) => {
-                    self.pending = None;
+                    // A held run stays out after its job, and a stop has to know then
+                    // whether the run has sent rows.
+                    if !self.result.running {
+                        self.pending = None;
+                    }
                     return took;
                 },
             }
@@ -3803,7 +3854,7 @@ impl TableState {
                     false => FrameKind::Query,
                 };
                 self.planned = Some((query, regrouped));
-                self.scans = scans;
+                self.reads_scan = scans;
             },
             TableMsg::Refused(diagnostics) => self.refuse_all(query, diagnostics),
             TableMsg::Header(columns) => {
@@ -4027,7 +4078,7 @@ impl TableState {
         self.report = self.query_facts.as_ref().and_then(|(version, facts)| {
             let (_, doc) = self.doc.as_ref()?;
             let (query, _) = self.planned.as_ref()?;
-            let report = RunReport::of(&self.result, facts, self.scans, doc, query)?;
+            let report = RunReport::of(&self.result, facts, self.reads_scan, doc, query)?;
             Some((*version, report))
         });
         self.report_outrun = false;
@@ -4102,7 +4153,7 @@ impl TableState {
     /// The [`QueryFacts::derived`] of the run that ended in `summary`.
     fn derived_facts(&self, summary: &Summary) -> Option<DerivedFacts> {
         let Regrouped { step, keyword } = self.planned.as_ref()?.1?;
-        let from = reached(summary, step, self.scans);
+        let from = reached(summary, step, self.reads_scan);
 
         // The rows that one group gave share what is behind them. A step that a
         // SQL engine ran has no count. It gives one row a group, with nothing
@@ -4200,7 +4251,7 @@ impl TableState {
     }
 
     /// Empties what the run before sent, its query's diagnostics too, the first
-    /// time the pending run sends rows or ends.
+    /// time the pending run sends rows, ends, or is stopped.
     ///
     /// The warnings that the pending run sent ahead of its rows stay.
     fn clear_once(&mut self) {
@@ -4218,7 +4269,8 @@ impl TableState {
     }
 
     /// Drops the diagnostics and the warnings of the run before, and their marks
-    /// on the query, the first time the pending run warns, sends rows or ends.
+    /// on the query, the first time the pending run warns, sends rows, ends, or is
+    /// stopped.
     ///
     /// The rows of the run before stay, since a run can warn long before it has
     /// rows. A grid emptied at the warning would read as a result of no rows, and
@@ -4642,7 +4694,7 @@ enum TableMsg {
     ///
     /// The query's text and the step that regroups are the
     /// [`TableState::planned`] of the run, and the last is its
-    /// [`TableState::scans`].
+    /// [`TableState::reads_scan`].
     Planned {
         resolved: Vec<(String, String)>,
         keeps_provenance: bool,
@@ -6045,7 +6097,7 @@ pub(crate) fn fit_axis(cursor: usize, first: usize, count: usize, shown: u16) ->
 /// How many rows reached the step at place `step` of a run that ended in
 /// `summary`, or `None` where the run has no count of them.
 ///
-/// `scans` is the run's [`TableState::scans`]. Without it the run counted what
+/// `scans` is the run's [`TableState::reads_scan`]. Without it the run counted what
 /// is behind the query's source and not what the source gave to its first step.
 fn reached(summary: &Summary, step: usize, scans: bool) -> Option<u64> {
     match step.checked_sub(1) {
@@ -6897,6 +6949,21 @@ pub fn query_table_id(ws: &Workspace) -> Option<TableId> {
         View::Editor(editor) => hosted(ws, editor),
         _ => None,
     }
+}
+
+/// The table of the query hosted in the focused split pane, while the query's head
+/// shows the scan bar of a run that is out.
+///
+/// A blank query that has given the keys back draws no head, though its run can be out.
+/// A table view of the file draws no scan bar. Both answer `None`.
+///
+/// See also:
+/// - [`TableState::cancel_run`] to stop that run.
+pub fn scanning_query(ws: &Workspace) -> Option<TableId> {
+    query_table_id(ws).filter(|&id| {
+        let table = ws.tables.get(id).filter(|table| table.parked);
+        table.is_some_and(|table| table.scans() && !table.rests(&ws.buffers))
+    })
 }
 
 /// Give the keys of pane `pane` back to its file's text from the query hosted
@@ -9442,10 +9509,14 @@ mod tests {
         assert_eq!(over(8192), short, "a longer text should cost no more reads");
     }
 
-    /// A scan stands from its first report until the run ends, is refused, or fails.
-    #[test]
-    fn a_scan_ends_with_its_run() {
-        let scan = Scan {
+    /// The first row of [`SALES`], as a run sends it.
+    fn first_sale() -> TableMsg {
+        TableMsg::Event(Event::Rows(csv_rows(SALES)[..1].to_vec()))
+    }
+
+    /// The scan of a run that has read half of its text and kept two rows by then.
+    fn halfway() -> Scan {
+        Scan {
             progress: Progress {
                 records: 1024,
                 bytes: 31_744,
@@ -9453,7 +9524,14 @@ mod tests {
             },
             total: 63_488,
             elapsed: Duration::from_secs(8),
-        };
+            stopped: false,
+        }
+    }
+
+    /// A scan stands from its first report until the run ends, is refused, or fails.
+    #[test]
+    fn a_scan_ends_with_its_run() {
+        let scan = halfway();
         let failure = || Diagnostic::new(Code::NumberMix, Span::new(0, 0), "a reason");
         let after = |rest: Option<TableMsg>| {
             let (mut table, tx) = fed();
@@ -9473,6 +9551,115 @@ mod tests {
                 after(Some(TableMsg::Event(Event::Error(failure())))),
             ],
             [Some(scan), None, None, None],
+        );
+    }
+
+    /// The rows and the summary of the run before go with a stop, also where the stopped
+    /// run has kept no row, so they never stand for its query. The counts of that run stay
+    /// beside the text, whose shape it made.
+    #[test]
+    fn a_stop_keeps_the_rows_of_its_own_run_alone() {
+        let stopped = |kept: Option<TableMsg>| {
+            let (mut table, tx) = fed();
+            let before = job(SALES, SourceFormat::Csv, "set many:true {qty = 1}");
+            feed(&mut table, &tx, received(before, false));
+            table.unwritable = Some("out.csv".into());
+            let (mut table, tx) = fed_over(table);
+            let cancel = Arc::clone(&table.pending.as_ref().expect("a run").cancel);
+            let sent = kept.into_iter().chain([TableMsg::Scanning(halfway())]);
+            feed(&mut table, &tx, sent);
+
+            let stops = [(); 2].map(|()| table.cancel_run());
+            assert_eq!(
+                (stops, table.scan().copied(), cancel.load(Ordering::Relaxed)),
+                (
+                    [true, false],
+                    Some(Scan {
+                        stopped: true,
+                        ..halfway()
+                    }),
+                    true
+                ),
+                "a run should stop once",
+            );
+            (
+                table.result.rows.len(),
+                table.result.summary.is_some(),
+                table.result.running,
+                table.run_report().is_some(),
+                table.unwritable_output().is_some(),
+                table.query_facts().map(|facts| facts.shown),
+            )
+        };
+
+        let left = |rows| (rows, false, false, false, false, Some(2));
+        assert_eq!(
+            [stopped(None), stopped(Some(first_sale()))],
+            [left(0), left(1)],
+        );
+    }
+
+    /// A warning can be the reason for a stop, so the one that the stopped run sent keeps its
+    /// fix on offer. One of the run before stands until the stop, and goes as the rows of that
+    /// run do.
+    #[test]
+    fn a_stop_keeps_the_fix_that_its_own_run_warned_with() {
+        let warns = || Some(TableMsg::Event(Event::Warning(descent(true))));
+        let shown = |table: &TableState| {
+            let written = table.query_fix(0).map(|edit| edit.text);
+            (table.head_message().is_some(), written)
+        };
+        let around_a_stop = |before: Option<TableMsg>, own: Option<TableMsg>| {
+            let (mut table, tx) = fed();
+            feed(&mut table, &tx, before.into_iter().chain([done()]));
+            let (mut table, tx) = fed_over(table);
+            let sent = own.into_iter().chain([TableMsg::Scanning(halfway())]);
+            feed(&mut table, &tx, sent);
+
+            let out = shown(&table);
+            table.cancel_run();
+            [out, shown(&table)]
+        };
+
+        let bound = || Some(" depth:1..3".to_string());
+        assert_eq!(
+            [around_a_stop(warns(), None), around_a_stop(None, warns())],
+            [
+                [(true, None), (false, None)],
+                [(true, bound()), (true, bound())],
+            ],
+        );
+    }
+
+    /// The cursor and the tree go by the rows that a stop leaves, as they do once a run has
+    /// ended.
+    #[test]
+    fn a_stop_pulls_the_cursor_and_the_tree_to_its_rows() {
+        let (mut table, tx) = fed_over(unloaded("t.ndjson", SourceFormat::Ndjson));
+        table.cursor = (1, 0);
+        table.refresh_tree();
+        feed(
+            &mut table,
+            &tx,
+            [first_sale(), TableMsg::Scanning(halfway())],
+        );
+
+        let shown = |table: &TableState| {
+            let records = table.tree.iter().map(|row| row.record);
+            (table.cursor, records.max())
+        };
+        let out = shown(&table);
+        table.cancel_run();
+        assert_eq!([out, shown(&table)], [((1, 0), Some(1)), ((0, 0), Some(0))],);
+    }
+
+    #[test]
+    fn a_run_without_a_scan_goes_on() {
+        let (mut table, _tx) = fed();
+        assert_eq!(
+            (table.cancel_run(), table.result.running),
+            (false, true),
+            "only a run that says how far it has read should stop",
         );
     }
 

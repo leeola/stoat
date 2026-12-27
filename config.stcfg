@@ -996,6 +996,8 @@ on init {
 #                  applies
 #   table_history  the hosted query with the keys is empty, or shows a query
 #                  the up arrow recalled, and its file has a history
+#   table_scan     the query over the focused file's text is reading and shows
+#                  its scan bar, which Escape stops
 #   table_notice   the focused table view shows its Import Notice, which
 #                  Escape in the grid takes down
 #   pair           exactly two split panes show two different files
@@ -2017,6 +2019,15 @@ on key {
         Escape -> DiscardQueryWrites() "text";
         Tab -> TableFocusGrid() "text";
         Enter -> ApplyQueryWrites() "apply";
+    }
+    # While that query reads a large file, its head shows a scan bar that says
+    # Esc cancel, and Escape stops the scan from the query and from the text.
+    # The Blame Card over the text says Esc too, and closes first.
+    view == file && table_focus == query && table_scan && mode == normal && !modal {
+        Escape -> CancelQueryRun() "stop the scan";
+    }
+    view == file && table_focus == grid && table_scan && mode == normal && !modal && !blame_card {
+        Escape -> CancelQueryRun() "stop the scan";
     }
     # The arrows in an empty query walk the queries that ran over its file. They
     # walk on while the query reads the one they recalled, and in any other
