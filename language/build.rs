@@ -13,9 +13,13 @@ fn main() {
     // indent. The scanner includes schema.core.c, its default schema, from
     // beside it.
     //
-    // The scanner differs from that revision in scn_blk_str_bgn and scan, where
-    // a comment beside a block scalar is no part of its text. A later copy has
-    // to carry both over.
+    // The scanner differs from that revision in three ways, and a later copy has
+    // to carry each of them over:
+    // - In scn_blk_str_bgn and scan, a comment beside a block scalar is no part of its text.
+    // - Rows and columns are int32_t, so a file past line or column 32,767 reads whole. The stack
+    //   of indents stays int16_t, and PUSH_IND refuses an indent that it cannot hold.
+    // - serialize leaves out the blocks that its buffer has no room for, since tree-sitter aborts
+    //   the process over a state past 1,024 bytes.
     compile_grammar("tree-sitter-yaml", "tree-sitter-yaml", "src", true);
     // tree-sitter-grammars/tree-sitter-ron,
     // 78938553b93075e638035f624973083451b29055.

@@ -89,7 +89,7 @@ mod tests {
     use super::{
         bash, csv, fish, git_commit, json, markdown, markdown_inline, ron, rust, toml, yaml,
     };
-    use tree_sitter::Parser;
+    use tree_sitter::{Parser, Tree};
 
     #[test]
     fn loads_rust() {
@@ -131,6 +131,60 @@ mod tests {
         p.set_language(&yaml()).unwrap();
         let tree = p.parse("a:\n  b: \"x\ny\"\n  c: 1\n", None).unwrap();
         assert!(!tree.root_node().has_error());
+    }
+
+    fn yaml_tree(text: &str) -> Tree {
+        let mut p = Parser::new();
+        p.set_language(&yaml()).unwrap();
+        p.parse(text, None).unwrap()
+    }
+
+    /// The scanner counts rows and columns by itself. A count that wraps makes an
+    /// error or takes a key into the value above it, so the keys are counted too.
+    ///
+    /// The line above the records puts a tag at the start of row 32,768. The
+    /// scanner compares the row of a tag with that of the key behind it.
+    #[test]
+    fn yaml_past_32767_lines_or_columns_parses() {
+        let read = [
+            format!("# note\n{}", "- a: 1\n  !t b: 2\n".repeat(20_000)),
+            format!("a: {} # note\nb: 1\n", "x".repeat(32_764)),
+            format!("- {}: 1\n  b: 1\n", "x".repeat(32_766)),
+            format!("a: [\n{}1]\nb: 1\n", " ".repeat(40_000)),
+        ]
+        .map(|text| {
+            let tree = yaml_tree(&text);
+            let root = tree.root_node();
+            let keys = root.to_sexp().matches("(block_mapping_pair").count();
+            (root.has_error(), keys)
+        });
+        assert_eq!(read, [(false, 40_000), (false, 2), (false, 2), (false, 2)]);
+    }
+
+    /// The scanner saves an indent in 16 bits. A block that stands further in is
+    /// valid YAML, but a wrapped indent would take the lines below into the block
+    /// with no word of it.
+    #[test]
+    fn yaml_blocks_past_column_32767_parse_with_an_error() {
+        let pad = " ".repeat(40_000);
+        let errors = [
+            format!("{pad}- x\n{pad}- y\n"),
+            format!("a:\n{pad}b:\nc: 1\n"),
+            format!("a: |\n{pad}text\nb: 1\n"),
+        ]
+        .map(|text| yaml_tree(&text).root_node().has_error());
+        assert_eq!(errors, [true; 3]);
+    }
+
+    /// The scanner saves its open blocks into a buffer of 1,024 bytes, and
+    /// tree-sitter aborts the process over a scanner that writes past it.
+    #[test]
+    fn yaml_nested_past_the_scanner_state_parses_with_an_error() {
+        let errors = [200, 300].map(|levels| {
+            let text = format!("{}1\n", "- ".repeat(levels));
+            yaml_tree(&text).root_node().has_error()
+        });
+        assert_eq!(errors, [false, true]);
     }
 
     #[test]

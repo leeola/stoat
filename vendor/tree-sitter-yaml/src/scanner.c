@@ -94,13 +94,20 @@ typedef enum {
         pop_ind(scanner);                                                                                              \
     }
 
-#define PUSH_IND(TYP, LEN) push_ind(scanner, TYP, LEN)
+#define PUSH_IND(TYP, LEN)                                                                                             \
+    {                                                                                                                  \
+        /* the stack holds 16 bits of an indent, and a wrapped one would let the lines below into the block */        \
+        if ((LEN) > INT16_MAX) {                                                                                       \
+            return false;                                                                                              \
+        }                                                                                                              \
+        push_ind(scanner, TYP, LEN);                                                                                   \
+    }
 
 #define PUSH_BGN_IND(TYP)                                                                                              \
     {                                                                                                                  \
         if (has_tab_ind)                                                                                               \
             return false;                                                                                              \
-        push_ind(scanner, TYP, bgn_col);                                                                               \
+        PUSH_IND(TYP, bgn_col);                                                                                        \
     }
 
 #define MAY_PUSH_IMP_IND(TYP)                                                                                          \
@@ -108,7 +115,7 @@ typedef enum {
         if (cur_ind != scanner->blk_imp_col) {                                                                         \
             if (scanner->blk_imp_tab)                                                                                  \
                 return false;                                                                                          \
-            push_ind(scanner, IND_MAP, scanner->blk_imp_col);                                                          \
+            PUSH_IND(IND_MAP, scanner->blk_imp_col);                                                                   \
         }                                                                                                              \
     }
 
@@ -146,19 +153,19 @@ typedef enum {
 #endif
 
 typedef struct {
-    int16_t row;
-    int16_t col;
-    int16_t blk_imp_row;
-    int16_t blk_imp_col;
+    int32_t row;
+    int32_t col;
+    int32_t blk_imp_row;
+    int32_t blk_imp_col;
     int16_t blk_imp_tab;
     Array(int16_t) ind_typ_stk;
     Array(int16_t) ind_len_stk;
 
     // temp
-    int16_t end_row;
-    int16_t end_col;
-    int16_t cur_row;
-    int16_t cur_col;
+    int32_t end_row;
+    int32_t end_col;
+    int32_t cur_row;
+    int32_t cur_col;
     int32_t cur_chr;
     int8_t sch_stt;
     ResultSchema rlt_sch;
@@ -166,20 +173,22 @@ typedef struct {
 
 static unsigned serialize(Scanner *scanner, char *buffer) {
     size_t size = 0;
-    *(int16_t *)&buffer[size] = scanner->row;
-    size += sizeof(int16_t);
-    *(int16_t *)&buffer[size] = scanner->col;
-    size += sizeof(int16_t);
-    *(int16_t *)&buffer[size] = scanner->blk_imp_row;
-    size += sizeof(int16_t);
-    *(int16_t *)&buffer[size] = scanner->blk_imp_col;
-    size += sizeof(int16_t);
+    *(int32_t *)&buffer[size] = scanner->row;
+    size += sizeof(int32_t);
+    *(int32_t *)&buffer[size] = scanner->col;
+    size += sizeof(int32_t);
+    *(int32_t *)&buffer[size] = scanner->blk_imp_row;
+    size += sizeof(int32_t);
+    *(int32_t *)&buffer[size] = scanner->blk_imp_col;
+    size += sizeof(int32_t);
     *(int16_t *)&buffer[size] = scanner->blk_imp_tab;
     size += sizeof(int16_t);
     int16_t *typ_itr = scanner->ind_typ_stk.contents + 1;
     int16_t *typ_end = scanner->ind_typ_stk.contents + scanner->ind_typ_stk.size;
     int16_t *len_itr = scanner->ind_len_stk.contents + 1;
-    for (; typ_itr != typ_end && size < TREE_SITTER_SERIALIZATION_BUFFER_SIZE; ++typ_itr, ++len_itr) {
+    // Tree-sitter aborts the process over a longer state. The blocks left out never end, which gives the text an error.
+    for (; typ_itr != typ_end && size + 2 * sizeof(int16_t) <= TREE_SITTER_SERIALIZATION_BUFFER_SIZE;
+         ++typ_itr, ++len_itr) {
         *(int16_t *)&buffer[size] = *typ_itr;
         size += sizeof(int16_t);
         *(int16_t *)&buffer[size] = *len_itr;
@@ -200,14 +209,14 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
     array_push(&scanner->ind_len_stk, -1);
     if (length > 0) {
         size_t size = 0;
-        scanner->row = *(int16_t *)&buffer[size];
-        size += sizeof(int16_t);
-        scanner->col = *(int16_t *)&buffer[size];
-        size += sizeof(int16_t);
-        scanner->blk_imp_row = *(int16_t *)&buffer[size];
-        size += sizeof(int16_t);
-        scanner->blk_imp_col = *(int16_t *)&buffer[size];
-        size += sizeof(int16_t);
+        scanner->row = *(int32_t *)&buffer[size];
+        size += sizeof(int32_t);
+        scanner->col = *(int32_t *)&buffer[size];
+        size += sizeof(int32_t);
+        scanner->blk_imp_row = *(int32_t *)&buffer[size];
+        size += sizeof(int32_t);
+        scanner->blk_imp_col = *(int32_t *)&buffer[size];
+        size += sizeof(int32_t);
         scanner->blk_imp_tab = *(int16_t *)&buffer[size];
         size += sizeof(int16_t);
         while (size < length) {
@@ -694,7 +703,7 @@ static bool scn_blk_str_bgn(Scanner *scanner, TSLexer *lexer, TSSymbol result_sy
     }
     adv(scanner, lexer);
     int16_t cur_ind = *array_back(&scanner->ind_len_stk);
-    int16_t ind = -1;
+    int32_t ind = -1;
     if (lexer->lookahead >= '1' && lexer->lookahead <= '9') {
         ind = lexer->lookahead - '1';
         adv(scanner, lexer);
@@ -837,7 +846,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     int16_t cur_ind_typ = *array_back(&scanner->ind_typ_stk);
 
     bool has_tab_ind = false;
-    int16_t leading_spaces = 0;
+    int32_t leading_spaces = 0;
 
     for (;;) {
         if (lexer->lookahead == ' ') {
@@ -889,8 +898,8 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
         return false;
     }
 
-    int16_t bgn_row = scanner->cur_row;
-    int16_t bgn_col = scanner->cur_col;
+    int32_t bgn_row = scanner->cur_row;
+    int32_t bgn_col = scanner->cur_col;
     int32_t bgn_chr = lexer->lookahead;
 
     if (valid_symbols[BL] && bgn_col <= cur_ind && !has_tab_ind) {
