@@ -47,7 +47,7 @@ use stoat_state::{
     editor_view,
     kit::doc::token::TokenKind,
     line_marks::SignKind,
-    multi_buffer::LEAD_END,
+    multi_buffer::{LEAD_END, LIVE_LEAD_END},
     structured,
     theme::{Theme, TypeRole},
     theme_colors::{DiffMarkColors, RichGutterColors, SeverityColors},
@@ -86,6 +86,13 @@ pub const MAX_UNWRAPPED_COLUMNS: u32 = 4096;
 /// sixteenths is the nearest the grid comes, and a plain terminal writes the
 /// label seven cells in.
 const HIDDEN_RUN_LABEL_COL: u16 = 114;
+
+/// Sixteenths from a hidden-run row's left edge to its label where the row's
+/// records still arrive.
+///
+/// The board insets that label 84 px on a 9 px cell, and a plain terminal
+/// writes it nine cells in.
+const LIVE_LABEL_COL: u16 = 149;
 
 /// Sixteenths between the lead of a hidden-run label and the words after it,
 /// the nearest the grid comes to the boards' 8 px on a 9 px cell.
@@ -1797,15 +1804,15 @@ pub(crate) fn paint_severity_column(
 ///
 /// Under a live scene the hatch and the label draw as components, faded by
 /// `dim` toward the gutter's background as the grid's cells are. The label is
-/// a caption run [`HIDDEN_RUN_LABEL_COL`] sixteenths in, cut to the row. In
+/// a caption run cut to the row, as far in as [`label_parts`] sets it. In
 /// cells the label writes from the column that holds that offset, in
 /// `ui.hidden_run.label`'s foreground over the row's fill.
 ///
-/// A label that holds a [`LEAD_END`] draws in two parts, each cut to the room
-/// it has left. The lead before that char takes `ui.hidden_run.path`'s
-/// foreground, or the label's where the theme sets none. The words after it
-/// start [`LEAD_GAP_COL`] sixteenths past the lead, or one blank cell past it
-/// in cells.
+/// A label with a lead draws in two parts, each cut to the room it has left.
+/// The lead takes the foreground of the scope [`label_parts`] gives it, or the
+/// label's where the theme sets none. The words after it start
+/// [`LEAD_GAP_COL`] sixteenths past the lead, or one blank cell past it in
+/// cells.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_hidden_run_rows(
     snapshot: &DisplaySnapshot,
@@ -1831,19 +1838,22 @@ pub(crate) fn paint_hidden_run_rows(
         let Some(label) = snapshot.hidden_run_label(display_row) else {
             continue;
         };
-        let (surface, label_fg, lead_fg) = *styles.get_or_insert_with(|| {
+        let (surface, label_fg, path_fg, live_fg) = *styles.get_or_insert_with(|| {
             let label_fg = theme.get(stoat_state::theme::scope::UI_HIDDEN_RUN_LABEL).fg;
-            // The path scope is read alone, since it would otherwise broaden to
-            // the hatch's color.
-            let lead_fg = theme
-                .try_get_own(stoat_state::theme::scope::UI_HIDDEN_RUN_PATH)
-                .and_then(|style| style.fg)
-                .or(label_fg);
+            // The scope of a lead is read alone, since it would otherwise
+            // broaden to the hatch's color.
+            let lead_fg = |scope| {
+                theme
+                    .try_get_own(scope)
+                    .and_then(|style| style.fg)
+                    .or(label_fg)
+            };
 
             (
                 theme.get(stoat_state::theme::scope::UI_HIDDEN_RUN),
                 label_fg,
-                lead_fg,
+                lead_fg(stoat_state::theme::scope::UI_HIDDEN_RUN_PATH),
+                lead_fg(stoat_state::theme::scope::UI_HIDDEN_RUN_LIVE),
             )
         });
         let row = Rect {
@@ -1862,11 +1872,12 @@ pub(crate) fn paint_hidden_run_rows(
             review::hatch_rect(row, (fade(fill), fade(lines)), scene);
         }
 
-        let parts = match label.split_once(LEAD_END) {
-            Some((lead, words)) => [Some((lead, lead_fg)), Some((words, label_fg))],
-            None => [Some((label, label_fg)), None],
-        };
-        let parts = parts.into_iter().flatten();
+        let (inset, lead, words) = label_parts(label);
+        let lead = lead.map(|(lead, scope)| match scope {
+            stoat_state::theme::scope::UI_HIDDEN_RUN_LIVE => (lead, live_fg),
+            _ => (lead, path_fg),
+        });
+        let parts = lead.into_iter().chain([(words, label_fg)]);
 
         match scene
             .as_deref_mut()
@@ -1875,7 +1886,7 @@ pub(crate) fn paint_hidden_run_rows(
         {
             Some((scene, label_color)) => {
                 let scale = theme.type_scale(TypeRole::Caption);
-                let mut col = HIDDEN_RUN_LABEL_COL;
+                let mut col = inset;
                 for (text, fg) in parts {
                     let room = (row.width * 16).saturating_sub(col);
                     let text = clip_chars(text, pixel_rows::chars_within(room, scale));
@@ -1897,7 +1908,7 @@ pub(crate) fn paint_hidden_run_rows(
                 }
             },
             None => {
-                let mut x = row.x + HIDDEN_RUN_LABEL_COL / 16;
+                let mut x = row.x + inset / 16;
                 for (text, fg) in parts {
                     let style = fg.map_or_else(Style::default, |fg| Style::default().fg(fg));
                     let room = usize::from(row.right().saturating_sub(x));
@@ -1906,6 +1917,30 @@ pub(crate) fn paint_hidden_run_rows(
             },
         }
     }
+}
+
+/// The sixteenths before a hidden-run row's `label`, its lead with the scope
+/// that colors the lead, and the words that follow.
+///
+/// A [`LEAD_END`] ends the path of the value under the row. A [`LIVE_LEAD_END`]
+/// ends the lead of a row whose records still arrive, which stands further in.
+/// A label with neither is all words.
+fn label_parts(label: &str) -> (u16, Option<(&str, &'static str)>, &str) {
+    // A path and an id come from the file and can hold any char, so a
+    // LIVE_LEAD_END counts only in a label with no LEAD_END.
+    //
+    // FIXME: A path with no id after it draws as a live lead where a key in it
+    // holds a LIVE_LEAD_END.
+    if let Some((path, words)) = label.split_once(LEAD_END) {
+        let lead = (path, stoat_state::theme::scope::UI_HIDDEN_RUN_PATH);
+        return (HIDDEN_RUN_LABEL_COL, Some(lead), words);
+    }
+    if let Some((live, words)) = label.split_once(LIVE_LEAD_END) {
+        let lead = (live, stoat_state::theme::scope::UI_HIDDEN_RUN_LIVE);
+        return (LIVE_LABEL_COL, Some(lead), words);
+    }
+
+    (HIDDEN_RUN_LABEL_COL, None, label)
 }
 
 /// The buffer row shown at `display_row`, or `None` when the row is a block's
@@ -4615,9 +4650,40 @@ mod tests {
 
     /// The words after a lead are cut to the room the lead leaves in the pane,
     /// as a run and in cells. Both runs fade with the pane, and a theme with no
-    /// path color draws the lead in the label's.
+    /// color for a lead draws it in the label's.
     #[test]
     fn the_words_after_a_lead_take_the_room_it_leaves() {
+        assert_label_draws(
+            "$[0].items[1]\u{1f}order 10241",
+            &[(114, "$[0].items[1]"), (336, "order 102")],
+            "       $[0].items[1] order 102",
+        );
+        assert_label_draws(
+            "streaming\u{1e}\u{b7} records arrive",
+            &[(149, "streaming"), (307, "\u{b7} records ")],
+            "         streaming \u{b7} records a",
+        );
+    }
+
+    /// A record's id can hold any char, the one that ends a live lead too, and
+    /// the path before it is the lead all the same.
+    #[test]
+    fn a_path_leads_an_id_that_holds_the_end_of_a_live_lead() {
+        assert_label_draws(
+            "$[0]\u{1f}order a\u{1e}b",
+            &[(114, "$[0]"), (192, "order a\u{241e}b")],
+            "       $[0] order ab",
+        );
+    }
+
+    /// Assert that a pane 30 cells wide draws a hidden-run row under `label` as
+    /// `runs`, each the column and the text of one, and that a plain terminal
+    /// writes it as `cells`.
+    ///
+    /// The pane is half dimmed over black, and its theme colors the hatch and
+    /// the label but no lead.
+    #[track_caller]
+    fn assert_label_draws(label: &str, runs: &[(i16, &str)], cells: &str) {
         let theme = {
             let src = r##"theme t { ui.hidden_run.fg = "#1b1d22"; ui.hidden_run.label.fg = "#838a98"; }"##;
             let (config, _) = stoat_config::parse(src);
@@ -4628,7 +4694,7 @@ mod tests {
         editor.display_map.set_shown_ranges(
             vec![ShownRange {
                 range: 5..8,
-                label_above: Some("$[0].items[1]\u{1f}order 10241".into()),
+                label_above: Some(label.into()),
             }],
             None,
         );
@@ -4649,27 +4715,27 @@ mod tests {
             );
         }
 
-        let runs: Vec<_> = decode_stream(scene.bytes())
+        let drawn: Vec<_> = decode_stream(scene.bytes())
             .into_iter()
             .filter_map(|command| match command {
                 Command::TextRun(run) => Some((run.col, run.color, run.text)),
                 _ => None,
             })
             .collect();
-        let cells: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+        let written: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+        let lead_col = cells.len() - cells.trim_start().len();
         let ink = [0x83, 0x8a, 0x98];
         let faded = super::dim_rgb(ink, [0; 3], 0.5);
 
         assert_eq!(
-            runs,
-            [
-                (114, faded, "$[0].items[1]".to_owned()),
-                (336, faded, "order 102".to_owned())
-            ]
+            drawn,
+            runs.iter()
+                .map(|&(col, text)| (col, faded, text.to_owned()))
+                .collect::<Vec<_>>()
         );
         assert_eq!(
-            (cells.trim_end(), buf[(7, 0)].fg),
-            ("       $[0].items[1] order 102", Color::from(ink))
+            (written.trim_end(), buf[(lead_col as u16, 0)].fg),
+            (cells, Color::from(ink))
         );
     }
 

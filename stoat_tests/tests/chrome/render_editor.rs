@@ -4524,6 +4524,28 @@ fn a_hidden_run_lead_draws_apart_from_its_label() {
     );
 }
 
+/// The lead of a row whose records still arrive draws 84 px in, in the success
+/// color, and the words follow it as they follow any other lead.
+#[test]
+fn a_live_lead_draws_84_px_in_and_green() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let on_row = hidden_run_row(&mut h, "streaming\u{1e}\u{b7} records arrive as found");
+    assert_eq!(
+        on_row,
+        hidden_run_draws(
+            &mut h,
+            &[
+                (149, [0x8f, 0xd1, 0x8a], "streaming"),
+                (
+                    149 + 144 + 14,
+                    [0x83, 0x8a, 0x98],
+                    "\u{b7} records arrive as found"
+                ),
+            ]
+        )
+    );
+}
+
 /// A plain terminal writes the lead seven cells into the row and the words one
 /// blank cell past it, each in its own color.
 #[test]

@@ -1690,6 +1690,11 @@ pub mod scope {
     ///
     /// A theme that leaves it unset draws the lead in the label's color.
     pub const UI_HIDDEN_RUN_PATH: &str = "ui.hidden_run.path";
+    /// The foreground of the lead of a hidden-run row's label while a query
+    /// still finds records.
+    ///
+    /// A theme that leaves it unset draws the lead in the label's color.
+    pub const UI_HIDDEN_RUN_LIVE: &str = "ui.hidden_run.live";
     /// The grey of a minimap row that draws the outline of its band of code,
     /// for a file whose strip rows each stand for many lines.
     pub const UI_MINIMAP_SHAPE: &str = "ui.minimap.shape";

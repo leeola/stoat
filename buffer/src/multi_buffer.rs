@@ -176,8 +176,13 @@ impl MultiBuffer {
 /// Ends the lead of a hidden-run label, the part a paint draws apart from the
 /// words after it.
 ///
-/// The char itself never draws. A label without it has no lead.
+/// The char itself never draws. A label with neither it nor a
+/// [`LIVE_LEAD_END`] has no lead.
 pub const LEAD_END: char = '\u{1f}';
+
+/// Ends the lead of a hidden-run label whose rows are still arriving, as
+/// [`LEAD_END`] ends any other lead.
+pub const LIVE_LEAD_END: char = '\u{1e}';
 
 /// A part of the buffer for a [`MultiBuffer`] to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,7 +193,7 @@ pub struct ShownRange {
     /// 0 of a row ends on the row before.
     pub range: Range<usize>,
     /// The text of the hidden-run row drawn above the range, which opens with a
-    /// lead when it holds a [`LEAD_END`].
+    /// lead when it holds a [`LEAD_END`] or a [`LIVE_LEAD_END`].
     pub label_above: Option<Arc<str>>,
 }
 
