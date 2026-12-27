@@ -6889,6 +6889,222 @@ fn the_query_finder_and_the_history_draw_as_the_board() {
     expect_checks(&history, &mut home, &checks, "query_history");
 }
 
+/// A query that does not parse marks its token at fault and says why under its
+/// chip row, over the text it leaves as it was, as the board JsonQueryErrors
+/// draws them.
+///
+/// The keys type `filter status = "paid"` on the Query Editor's one line and
+/// return to the text. The `=` is the 15th character of the line, in the 9 px
+/// from x 165. The error's ground fills its cell on the pixel rows 40 to 57,
+/// and the glyph leaves the first six of them bare. A wave in the danger color
+/// runs along the cell's foot, with most of its ink on the pixel rows 55 to 57.
+/// It is 1 px thick, so the scene tells it by its hue.
+///
+/// The chip row takes the pixel rows 63 to 88 behind a 2 px edge in the danger
+/// color at x 9 and 10. The refusal's line follows on the pixel rows 96 to 113.
+/// It opens with a dot and `parse` in the danger color from x 49 and ends in
+/// the fix chip, a box 128 px wide from x 530 on the pixel rows 98 to 111.
+///
+/// The text starts at pixel row 126, under a row of the pane's ground. A query
+/// with no message starts it at pixel row 94.
+#[test]
+fn a_parse_refusal_reads_under_its_token() {
+    let mut home = support::scratch_home();
+    let shot = errors_frame(
+        home.path(),
+        "<Space>Tqifilter status = \"paid\"<Esc><Esc>",
+        "the refusal's fix chip",
+        |shot| message_holds(shot, TINT_INTERNAL),
+    );
+
+    expect_region(
+        &shot,
+        &mut home,
+        (165, 40, 9, 7),
+        ERROR_GROUND,
+        "parse_token",
+    );
+    expect_color_box(
+        &shot,
+        &mut home,
+        ERROR_GROUND,
+        36..126,
+        (165, 40, 173, 57),
+        "parse_token_ground",
+    );
+    expect_color_box(
+        &shot,
+        &mut home,
+        TINT_INTERNAL,
+        90..126,
+        (530, 98, 657, 111),
+        "parse_fix_chip",
+    );
+
+    let red = |[r, g, b]: [u8; 3]| r > g.saturating_add(40) && r > b.saturating_add(40);
+    let wave = |x, width| pixels_where(&shot, (x, 55, width, 3), red);
+    let danger = |x, width| pixels_of(&shot, (x, 96, width, 18), DANGER);
+    let checks = [
+        ("the wave under the token", wave(165, 9) > 0),
+        (
+            "no wave beside the token",
+            wave(11, 150) == 0 && wave(180, 1179) == 0,
+        ),
+        (
+            "the red edge of the chip row",
+            bar_columns(&shot, (63, 26), DANGER) == [9, 10],
+        ),
+        (
+            "the danger color at the line's start alone",
+            danger(49, 60) > 0 && danger(109, 1250) == 0,
+        ),
+        (
+            "the text from pixel row 126, under the base",
+            text_top(&shot) == Some(126) && pixel(&shot, 700, 125) == BASE,
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "parse_refusal");
+}
+
+/// The records that a filter could not judge show among its matches on demand,
+/// and the footer counts them, as the board JsonQueryErrors draws them.
+///
+/// The filter compares the totals with a number, and the three totals that are
+/// strings stand on the lines 3, 11 and 19 of the file. With those records
+/// shown, no record hides, so each of the file's 26 lines keeps its place in
+/// the text from pixel row 94 on. A skipped total stands on the error's ground,
+/// in the 63 px from x 801, and its line ends in a note in the danger color.
+///
+/// The footer closes the pane, with a rule across the pane at pixel row 829.
+/// Its first line takes the pixel rows 834 to 851 and counts the skipped
+/// records in the warning color. The second takes the pixel rows 852 to 869 and
+/// gives the keys in the info color.
+#[test]
+fn skipped_records_show_with_their_footer() {
+    let mut home = support::scratch_home();
+    let shot = shown_skips_frame(home.path());
+
+    expect_color_box(
+        &shot,
+        &mut home,
+        ERROR_GROUND,
+        94..274,
+        (801, 130, 863, 147),
+        "first_skipped_total",
+    );
+
+    let text_rows = |color| -> Vec<u32> {
+        (94..562)
+            .step_by(18)
+            .filter(|&y| lines_inked(&shot, [y], 18, color) == [true])
+            .collect()
+    };
+    let checks = [
+        (
+            "the footer's rule alone at the pane's foot",
+            foot_rules(&shot) == [829],
+        ),
+        (
+            "the skipped records' count on the first line alone",
+            lines_inked(&shot, [834, 852], 18, WARNING) == [true, false],
+        ),
+        (
+            "the keys on the second line alone",
+            lines_inked(&shot, [834, 852], 18, INFO) == [false, true],
+        ),
+        (
+            "the error's ground on the lines of the skipped totals alone",
+            text_rows(ERROR_GROUND) == [130, 274, 418],
+        ),
+        (
+            "the notes in the danger color on those lines alone",
+            text_rows(DANGER) == [130, 274, 418],
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "shown_skips");
+}
+
+/// A query that keeps no record counts what each of its steps left, down to the
+/// one that left none, as the board JsonQueryErrors draws it.
+///
+/// The keys type `filter status == "paid" | filter customer.tier == "platinum"`
+/// on the Query Editor's one line and return to the text. The source and the
+/// two filters take a line of 20 px each from pixel row 96. The counts end in a
+/// column whose right edge is x 420, 372 px past the steps' left at x 49. The
+/// last one is a zero in the danger color. It is a single glyph with thin
+/// strokes, so the scene tells it by its hue.
+///
+/// The line under them, from pixel row 156, lists the tiers that the paid
+/// orders do have, in the green of a string. The text starts at pixel row 188.
+#[test]
+fn no_match_counts_its_steps() {
+    let mut home = support::scratch_home();
+    let shot = errors_frame(
+        home.path(),
+        "<Space>Tqifilter status == \"paid\" | filter customer.tier == \"platinum\"<Esc><Esc>",
+        "the tiers of the paid orders",
+        |shot| message_holds(shot, SUCCESS),
+    );
+
+    let red = |[r, g, b]: [u8; 3]| r > g.saturating_add(40) && r > b.saturating_add(40);
+    let lines = [96, 116, 136, 156];
+    let checks = [
+        (
+            "the red zero at the end of its column on the third line alone",
+            lines.map(|y| last_column_where(&shot, (9, y, 1350, 20), red))
+                == [None, None, Some(418), None],
+        ),
+        (
+            "the green values on the closing line alone",
+            lines_inked(&shot, lines, 20, SUCCESS) == [false, false, false, true],
+        ),
+        ("the text from pixel row 188", text_top(&shot) == Some(188)),
+    ];
+    expect_checks(&shot, &mut home, &checks, "no_match");
+}
+
+/// A test for null counts the records that lack its path and offers the filter
+/// that keeps them too, as the board JsonQueryErrors draws it.
+///
+/// The keys type `filter shipped_at == null` on the Query Editor's one line and
+/// return to the text. Three orders have a null there, and three have no
+/// `shipped_at` at all. The first line of the message, on the pixel rows 96 to
+/// 113, counts the latter in the warning color. The second, on the pixel rows
+/// 114 to 131, reads the filter that keeps both, its keywords in the special
+/// color. It ends in the fix chip, a box 127 px wide from x 783 on the pixel
+/// rows 116 to 129. The text starts at pixel row 144.
+#[test]
+fn a_null_test_names_what_is_missing() {
+    let mut home = support::scratch_home();
+    let shot = errors_frame(
+        home.path(),
+        "<Space>Tqifilter shipped_at == null<Esc><Esc>",
+        "the message's fix chip",
+        |shot| message_holds(shot, TINT_INTERNAL),
+    );
+
+    expect_color_box(
+        &shot,
+        &mut home,
+        TINT_INTERNAL,
+        90..144,
+        (783, 116, 909, 129),
+        "missing_fix_chip",
+    );
+    let checks = [
+        (
+            "the records without the path on the first line alone",
+            lines_inked(&shot, [96, 114], 18, WARNING) == [true, false],
+        ),
+        (
+            "the filter's keywords on the second line alone",
+            lines_inked(&shot, [96, 114], 18, SPECIAL) == [false, true],
+        ),
+        ("the text from pixel row 144", text_top(&shot) == Some(144)),
+    ];
+    expect_checks(&shot, &mut home, &checks, "missing_path");
+}
+
 /// A filter over nested items keeps the orders that hold a match and marks the
 /// values that matched, as the first pane of the board JsonQueryNested draws
 /// them.
@@ -7979,6 +8195,89 @@ fn into_session(home: &Path, target: &str) -> HeadlessSession {
     );
     play(&mut session, &keys);
     session
+}
+
+/// The frame the `json-query-errors` scene settles on with `orders.json` open
+/// as Structured Text, once `keys` type a query and return to the text and
+/// `landed` holds of the frame, where `what` shows.
+///
+/// The query's run lands a debounce after the last edit, which can be after
+/// the frame settles, so `landed` asks for a mark that the run alone draws. The
+/// session ends before this returns, as in [`settled_frame`].
+fn errors_frame(
+    home: &Path,
+    keys: &str,
+    what: &str,
+    landed: impl Fn(&Snapshot) -> bool,
+) -> Snapshot {
+    let mut session = structured_session(home, "json-query-errors", "orders.json");
+    play(&mut session, keys);
+    wait_for(&mut session, what, landed);
+    session.snapshot().expect("a snapshot")
+}
+
+/// The frame the `json-query-errors` scene settles on with `orders.json` open
+/// as Structured Text, once a filter of the totals over 50 has run and
+/// `space T k` shows the records it skipped.
+///
+/// The chord finds no skipped record before the run has ended. The footer that
+/// counts them stands from then on, so the scene waits for its rule and plays
+/// the chord after it. Nothing else in the text stands on the error's ground, so
+/// the scene then waits for a pixel of that ground on the text rows. The session
+/// ends before this returns, as in [`settled_frame`].
+fn shown_skips_frame(home: &Path) -> Snapshot {
+    let mut session = structured_session(home, "json-query-errors", "orders.json");
+    play(&mut session, "<Space>Tqifilter total > 50<Esc><Esc>");
+    wait_for(&mut session, "the footer's rule", |shot| {
+        !foot_rules(shot).is_empty()
+    });
+
+    play(&mut session, "<Space>Tk");
+    wait_for(&mut session, "a skipped total", |shot| {
+        pixels_of(shot, (9, 94, 1350, 700), ERROR_GROUND) > 0
+    });
+    session.snapshot().expect("a snapshot")
+}
+
+/// The pixel rows from 700 to 879 of `shot`, the foot of its lone pane, that a
+/// rule takes across the pane.
+fn foot_rules(shot: &Snapshot) -> Vec<u32> {
+    (700..880)
+        .filter(|&y| longest_run(shot, (9, y, 1350), DIVIDER) == 1350)
+        .collect()
+}
+
+/// The pixel row that the text starts on in `shot`, a frame of a file's text
+/// under a one-line query, or `None` while the query has the keys.
+///
+/// The cursor stands on the text's first row, and its fill shows while the text
+/// has the keys. A message between the chip row and the text moves that row
+/// down. No message reaches x 1000, so past it the fill stands alone.
+///
+/// A text that holds the result of an earlier run fades under a query that does
+/// not parse. That moves the fill by 3 a channel at most, which [`near`] allows.
+fn text_top(shot: &Snapshot) -> Option<u32> {
+    (90..860).find(|&y| longest_run(shot, (1000, y, 300), DATA_CURSOR_LINE) == 300)
+}
+
+/// Whether the message between the chip row and the text of `shot`, a frame that
+/// [`text_top`] reads, holds a pixel of exactly `color`.
+///
+/// The answer is `false` while the query has the keys, so a script that ends by
+/// returning them to the text has been read to its end once it is `true`.
+fn message_holds(shot: &Snapshot, color: [u8; 3]) -> bool {
+    text_top(shot).is_some_and(|top| pixels_of(shot, (9, 90, 1350, top - 90), color) > 0)
+}
+
+/// Whether each of the lines of `shot` that start at the pixel rows `tops`, each
+/// `height` px tall, holds ink of `color` in the lone pane's 1350 px.
+fn lines_inked<const N: usize>(
+    shot: &Snapshot,
+    tops: [u32; N],
+    height: u32,
+    color: [u8; 3],
+) -> [bool; N] {
+    tops.map(|y| pixels_where(shot, (9, y, 1350, height), |pixel| near(pixel, color)) > 0)
 }
 
 /// A session of the `fixture` scene with `file` open as Structured Text, once

@@ -89,6 +89,10 @@ pub const FIXTURES: &[(&str, &str)] = &[
         "orders with saved queries and a gold file, for writing query results",
     ),
     (
+        "json-query-errors",
+        "24 orders, some with string totals or no shipped_at, for the errors of a JSON query",
+    ),
+    (
         "duck-table",
         "a sales csv and a stoat.duckdb that holds it as a table",
     ),

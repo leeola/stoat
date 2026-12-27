@@ -29,6 +29,7 @@ use stoat_state::test_fixture::table::{
     FORMATS_RON, FORMATS_YAML, SALES_HEAD, SALES_WORK, SETTINGS_HEAD, SETTINGS_WORK,
 };
 
+mod json_query_errors;
 mod walkthrough;
 
 pub mod harness;
@@ -1045,6 +1046,10 @@ pub enum FixtureError {
 ///   saved queries under `.stoat/queries`, by the names, sources, and steps the JsonQueryInto board
 ///   lists. The board's query writes the 14 paid orders of gold customers, and `orders-gold.json`
 ///   is the target that needs a mode.
+/// - `json-query-errors`: one commit of `orders.json`, 24 orders one to a line, for the messages of
+///   the JsonQueryErrors board. Three totals are strings, which a comparison with a number skips.
+///   Three orders have a null `shipped_at` and three have none, which a test for null tells apart.
+///   The 18 paid ones are of three tiers, so a filter that asks them for a fourth keeps none.
 /// - `duck-table`: one commit of the `data-view` fixture's `data/sales.csv`, then an untracked
 ///   `stoat.duckdb` whose `main.sales` table holds the csv's 59 orders in typed columns, with the
 ///   comment `imported from data/sales.csv`. The database opens as a relation's table view. SQL
@@ -1132,6 +1137,7 @@ pub fn materialize(name: &str, dest: &Path) -> Result<(), FixtureError> {
         "json-query-nested" => materialize_json_query_nested(dest),
         "json-query-group" => materialize_json_query_group(dest),
         "json-query-into" => materialize_json_query_into(dest),
+        "json-query-errors" => json_query_errors::materialize(dest),
         "duck-table" => materialize_duck_table(dest),
         "duck-nested" => materialize_duck_nested(dest),
         "duck-catalog" => materialize_duck_catalog(dest),
