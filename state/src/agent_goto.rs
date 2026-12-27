@@ -11,7 +11,7 @@ use crate::{
     app::{MessageKind, Stoat},
     buffer_lifecycle,
     buffer_registry::OpenOrigin,
-    jumplist,
+    fold_reveal, jumplist,
     pane::{Axis, PaneId, View},
     paths::display_name,
     table::{self, derived},
@@ -38,6 +38,8 @@ use stoat_text::{Bias, Rope, SelectionGoal};
 /// in front of the text, with the range selected beneath. A table that shows in
 /// place of the text moves its cursor to the cell of the range's last byte, unless
 /// a cell's editor is open, as [`table::follow_jumps`] has it.
+///
+/// The folds that hide the end of the range open, so the range shows.
 ///
 /// A pane that showed an editor records where it was on its jumplist, so a
 /// backward jump there returns to it.
@@ -101,7 +103,10 @@ pub fn goto(stoat: &mut Stoat, path: &Path, spec: RangeSpec) -> Value {
         false,
         SelectionGoal::None,
     );
-    walkthrough::frame_lines(editor, selected, scrolloff, false);
+    fold_reveal::reveal_cursors(ws, editor_id);
+    if let Some(editor) = ws.editors.get_mut(editor_id) {
+        walkthrough::frame_lines(editor, selected, scrolloff, false);
+    }
 
     json!({
         "reply": "goto",

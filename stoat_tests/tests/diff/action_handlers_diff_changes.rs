@@ -17,7 +17,7 @@ use stoat::{
     apc_emit,
     app::{UpdateEffect, focused_editor_mut},
     buffer::BufferId,
-    buffer_lifecycle, diff_changes,
+    buffer_lifecycle, cursor_motion, diff_changes,
     diff_changes::{DiffChangesId, DiffChangesState, ExcerptStats, RevealFlash, StackStamp},
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, TokenDetail},
     display_map::{DisplayPoint, InlayPoint},
@@ -34,7 +34,7 @@ use stoat::{
     window::MAIN_WINDOW_NAME,
     workspace::{Workspace, view_kind},
 };
-use stoat_action::Action;
+use stoat_action::{Action, ExtendLineBelow};
 use stoat_config::MinimapMode;
 use stoat_text::{Point, cursor_offset};
 use tokio::sync::mpsc;
@@ -1500,6 +1500,32 @@ fn the_revealed_rows_fold_again_once_the_cursor_leaves() {
     let revealed = focused_excerpt_rows(&mut h);
     h.type_keys("Escape k k k k");
     assert_eq!([revealed, focused_excerpt_rows(&mut h)], [rows + 4, rows]);
+}
+
+/// A changes view opens its folds itself, once a key or a preview is done. So a
+/// jump into a fold, lines selected onto one, and the matches of a regex
+/// selection in one leave the folds as the view cut them.
+#[test]
+fn only_the_view_itself_opens_a_fold_of_its_stack() {
+    let rows = |keys: &str, way: fn(&mut TestHarness)| {
+        let mut h = folded_long_files();
+        h.type_keys(keys);
+        let cut = focused_excerpt_rows(&mut h);
+        way(&mut h);
+        (cut, focused_excerpt_rows(&mut h))
+    };
+    let cut_and_left = [
+        rows("", |h| {
+            cursor_motion::jump_to_offset(&mut h.stoat, 30);
+        }),
+        rows("", |h| {
+            put_cursor(h, 43);
+            dispatch(&mut h.stoat, &ExtendLineBelow);
+            dispatch(&mut h.stoat, &ExtendLineBelow);
+        }),
+        rows("% s", |h| h.type_keys("9")),
+    ];
+    assert_eq!(cut_and_left, cut_and_left.map(|(cut, _)| (cut, cut)));
 }
 
 /// [`long_files`] in a changes view, settled and painted, so both excerpts

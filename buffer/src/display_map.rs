@@ -23,10 +23,10 @@ pub use block_map::{
 pub use crease_map::{
     Crease, CreaseId, CreaseMap, CreaseMetadata, CreaseSnapshot, RenderToggleFn, RenderTrailerFn,
 };
-use fold_map::{Fold, ValuePreview};
+use fold_map::ValuePreview;
 pub use fold_map::{
-    FoldEnd, FoldId, FoldMap, FoldMetadata, FoldOffset, FoldPlaceholder, FoldPoint, FoldScope,
-    FoldSnapshot, ScopeMark,
+    Fold, FoldEnd, FoldId, FoldMap, FoldMetadata, FoldOffset, FoldPlaceholder, FoldPoint,
+    FoldScope, FoldSnapshot, ScopeMark,
 };
 use highlights::{AnchorResolver, HighlightVersions};
 pub use highlights::{
@@ -2145,7 +2145,7 @@ impl DisplaySnapshot {
     ///
     /// A fold holds the offsets from its start up to its end, so the one inlay
     /// column at the offset meets exactly the folds that hold it.
-    fn folds_holding(&self, offset: usize) -> Vec<&Fold> {
+    pub fn folds_holding(&self, offset: usize) -> Vec<&Fold> {
         let point = self.buffer_snapshot().rope().offset_to_point(offset);
         let Some(row) = self.layer_row(point.row) else {
             return Vec::new();

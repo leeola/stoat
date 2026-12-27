@@ -2236,6 +2236,24 @@ fn enter_centers_a_value_below_the_editor_s_rows() {
     );
 }
 
+/// A value in a container the reader folded lands with that fold open, and so in
+/// the place it has in the open text.
+#[test]
+fn enter_opens_the_fold_over_the_value() {
+    let landed = ["", "g g z a g g"].map(|fold| {
+        let mut h = grid_in(TestHarness::with_size(160, 12), SETTINGS_FILE);
+        h.type_keys(fold);
+        toggle(&mut h);
+        h.type_keys("4 ] g enter");
+        h.snapshot();
+        let point = editor::focused_cursor_point(&mut h.stoat);
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("the editor");
+        (point, editor.scroll_row, editor.display_map.line_count())
+    });
+
+    assert_eq!(landed[1], landed[0]);
+}
+
 /// The diff toggle on a structured file shown as Text opens its text diff.
 #[test]
 fn the_toggle_on_structured_text_shown_as_text_opens_the_text_diff() {

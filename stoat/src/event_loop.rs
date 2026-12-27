@@ -24,6 +24,7 @@ use crate::{
     debounce, double_click,
     editor_state::ScrollGlide,
     editor_view,
+    fold_reveal::{self, FoldWatch},
     git_jobs::{self},
     host::ClipboardKind,
     input_parse::InputStep,
@@ -2505,6 +2506,7 @@ fn update_key(stoat: &mut Stoat, key: KeyEvent) -> UpdateEffect {
     }
 
     let before = stoat.focused_cursor_pos();
+    let folds_before = FoldWatch::start(stoat);
     let workspace_before = stoat.active_workspace;
     let window_before = stoat.windows.focused;
     let focus_before = stoat.active_workspace().focus;
@@ -2525,17 +2527,21 @@ fn update_key(stoat: &mut Stoat, key: KeyEvent) -> UpdateEffect {
     // cursor rather than stranding it on the edge. A keyboard scroll
     // (z j / z k) never moves the cursor, so its view stays put. A
     // changes view scrolls its stack, since each excerpt paints at
-    // the stack rows the layout gives it. It first opens a fold
-    // that hides the cursor, which moves the rows the follow reads.
+    // the stack rows the layout gives it. Both first open the folds
+    // that hide a cursor, which moves the rows the follow reads. An
+    // editor also opens a fold at a cursor whose text the key changed.
     let scrolled = if stoat.active_workspace().focused_diff_changes_id().is_some() {
         let revealed = crate::diff_changes::reveal_cursor(stoat);
         let scrolled = cursor_moved && crate::diff_changes::follow_cursor(stoat, scrolloff);
         revealed || scrolled
     } else {
-        match focused_editor_mut(stoat) {
-            Some(editor) => cursor_moved && editor_view::follow_jump(editor, scrolloff),
-            None => false,
-        }
+        let edited = folds_before.is_some_and(|folds| folds.reveal(stoat));
+        let opened = fold_reveal::reveal_focused_cursors(stoat) || edited;
+        let followed = match focused_editor_mut(stoat) {
+            Some(editor) if cursor_moved || opened => editor_view::follow_jump(editor, scrolloff),
+            _ => false,
+        };
+        opened || followed
     };
 
     if scrolled || popup_closed {

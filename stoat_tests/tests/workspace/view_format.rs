@@ -1,13 +1,16 @@
-use crossterm::event::{MouseButton, MouseEventKind};
-use std::{path::PathBuf, sync::Arc};
+use crossterm::event::{Event, KeyCode, MouseButton, MouseEventKind};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use stoat::{
     EventLoop,
     action_handlers::{self, lsp},
-    app,
+    app, cursor_motion,
     display_map::GutterNumbering,
     structured, table,
     test_fixture::mouse_event,
-    test_harness::{TestHarness, editor},
+    test_harness::{TestHarness, editor, keys},
     theme::scope,
 };
 use stoat_action::{CollapseSelection, DeleteSelection, SaveBuffer, ShowText};
@@ -514,6 +517,107 @@ fn z_a_on_a_chip_opens_it_behind_a_typed_entry() {
     );
 }
 
+/// A cursor on a chip leaves its container folded, also where the container's text
+/// starts with blanks that the layout hides. One step further opens it, laid out as
+/// before.
+#[test]
+fn a_step_past_a_chip_opens_its_container() {
+    for text in [RESPONSE, LINKS] {
+        let (mut h, _) = open("order.json", text);
+        if text == LINKS {
+            h.type_keys("space T v");
+            h.settle();
+        }
+        let laid_out = rows(&mut h);
+        place_cursor(&mut h, text.find("\"links\":{").expect("in the text") + 8);
+        h.type_keys("z a");
+        h.settle();
+        let folded = rows(&mut h);
+
+        let stepped = ["l", "l"].map(|key| {
+            h.type_keys(key);
+            h.settle();
+            rows(&mut h)
+        });
+        assert_eq!(stepped, [folded, laid_out]);
+    }
+}
+
+/// An edit of the text under a chip opens its container, though all of it stands
+/// on one line of the text.
+#[test]
+fn an_edit_of_the_text_under_a_chip_opens_its_container() {
+    let edited = ["z a l d", "l d"].map(|keys| {
+        let (mut h, _) = open("response.json", RESPONSE);
+        place_cursor(&mut h, RESPONSE.find("{\"self\"").expect("in the text"));
+        h.type_keys(keys);
+        rows(&mut h)
+    });
+    assert_eq!(edited[0], edited[1]);
+}
+
+/// A cursor that lands deep in a folded container finds the container laid out,
+/// so the view comes to rest where it does over the open container. The keys, a
+/// prompt's preview, and the answer of a language server all land so.
+#[test]
+fn a_landing_in_a_folded_container_rests_where_it_does_in_the_open_one() {
+    let text = long_links();
+    let deep = text.find("\"x80\"").expect("in the text");
+    let landings: [fn(&mut TestHarness, &Path, usize); 4] = [
+        |h, _, deep| {
+            let count = deep.to_string();
+            let digits: Vec<&str> = count.split("").collect();
+            h.type_keys(&format!("{} l", digits.join(" ")));
+        },
+        |h, _, _| h.type_keys("/ x"),
+        |h, _, _| h.type_keys("/ k 8 enter n n"),
+        |h, path, deep| lsp::apply_jump(&mut h.stoat, path, deep, None),
+    ];
+
+    let landed = |fold: &str| {
+        landings.map(|land| {
+            let (mut h, path) = open("links.json", &text);
+            place_cursor(&mut h, "{\"links\":".len());
+            h.type_keys(fold);
+            h.type_keys("g g");
+            h.settle();
+            h.snapshot();
+            land(&mut h, &path, deep);
+            h.settle();
+            h.snapshot();
+
+            let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+            (editor.scroll_row, editor.display_map.line_count())
+        })
+    };
+    assert_eq!(landed("z a"), landed(""));
+}
+
+/// Escape folds again the container that a search opened, ahead of the next
+/// layout, and the view stands on the row it left.
+#[test]
+fn a_closed_search_leaves_the_view_below_a_folded_container() {
+    let text = long_links();
+    let (mut h, _) = open("links.json", &text);
+    place_cursor(&mut h, "{\"links\":".len());
+    h.type_keys("z a");
+    place_cursor(&mut h, text.find("\"z70\"").expect("in the text"));
+    h.type_keys("l");
+    h.settle();
+    h.snapshot();
+
+    let view = |h: &mut TestHarness| {
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+        (editor.scroll_row, editor.display_map.line_count())
+    };
+    let left = view(&mut h);
+    h.type_keys("/ x");
+    let searched = view(&mut h);
+    h.stoat.update(Event::Key(keys::key(KeyCode::Esc)));
+
+    assert_eq!((view(&mut h), searched == left), (left, false));
+}
+
 /// Each row that opens a container the layout breaks holds an open arrow,
 /// and the rows of the two item records the layout keeps inline hold none.
 #[test]
@@ -825,6 +929,21 @@ fn an_lsp_jump_into_the_run_lands_after_it() {
     assert_eq!(editor::focused_cursor_point(&mut h.stoat), Point::new(0, 6));
 }
 
+/// A change of the folds wraps the whole file again, so a jump onto a blank that
+/// the layout hides opens nothing.
+#[test]
+fn a_jump_into_the_run_changes_no_fold() {
+    let (mut h, _) = open("pair.json", SPACED);
+    let version = |h: &mut TestHarness| {
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+        editor.display_map.snapshot().version()
+    };
+    let laid_out = version(&mut h);
+    cursor_motion::jump_to_offset(&mut h.stoat, 4);
+
+    assert_eq!(version(&mut h), laid_out);
+}
+
 /// A press on the `2`, on the indent the layout draws before it, or past the
 /// end of the row above, where the line break the blanks lie under draws,
 /// puts the cursor on the `2`, where a jump lands.
@@ -916,6 +1035,17 @@ fn press_arrow(h: &mut TestHarness, row: usize) {
         h.stoat.update(mouse_event(kind, cell(column), cell(row)));
     }
     h.settle();
+}
+
+/// One line with 90 members in `links`, the one at 80 named `x80` among keys that
+/// start with `k`, and 90 more members after it.
+fn long_links() -> String {
+    let members = |name: &str| {
+        let members = (0..90).map(|n| format!("\"{name}{n}\":{n}"));
+        members.collect::<Vec<_>>().join(",")
+    };
+    let links = members("k").replace("k80", "x80");
+    format!("{{\"links\":{{{links}}},{}}}", members("z"))
 }
 
 /// Places the focused editor's cursor on byte `offset` of its one-line

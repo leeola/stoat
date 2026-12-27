@@ -6,6 +6,7 @@ use crate::{
     diff_changes,
     editor_state::{EditorId, EditorState, ScrollGlide},
     editor_view,
+    fold_reveal::PeekedFolds,
     input_history::InputHistory,
     input_view::{InputView, SubmitTarget},
     jumplist,
@@ -17,7 +18,7 @@ use crate::{
     workspace::Workspace,
 };
 use regex_cursor::Input;
-use std::{collections::HashSet, ops::Range, sync::Arc};
+use std::{collections::HashSet, mem, ops::Range, sync::Arc};
 use stoat_text::{Anchor, Rope, Selection, char_is_word};
 
 pub(super) fn open_search_input(stoat: &mut Stoat) -> UpdateEffect {
@@ -63,6 +64,7 @@ fn open_input(stoat: &mut Stoat, direction: SearchDirection) -> UpdateEffect {
         previewed: None,
         origin_buffer,
         displaced: None,
+        peeked: PeekedFolds::default(),
     });
     UpdateEffect::Redraw
 }
@@ -90,9 +92,10 @@ pub(super) fn restore_origin(
     stoat: &mut Stoat,
     selections: Arc<[Selection<Anchor>]>,
     view: (u32, f32),
+    peeked: PeekedFolds,
 ) {
     restore_origin_selections(stoat, selections);
-    restore_origin_view(stoat, view);
+    restore_origin_view(stoat, view, peeked);
 }
 
 /// Put the pane editor's selections back where the open prompt found them.
@@ -104,13 +107,23 @@ pub(super) fn restore_origin_selections(stoat: &mut Stoat, selections: Arc<[Sele
     }
 }
 
-/// Put the pane editor's view back where the open prompt found it.
+/// Put the pane editor's view back where the open prompt found it, with the
+/// folds that a preview opened folded again.
+///
+/// The row of `view` counts the rows that show with them folded, so neither
+/// goes back without the other.
 ///
 /// The view goes back as a glide rather than a jump, which
 /// [`crate::app::Stoat::tick_scroll_anim`] eases and snaps past its
 /// three-viewport bound.
-pub(super) fn restore_origin_view(stoat: &mut Stoat, view: (u32, f32)) {
-    let Some(editor) = pane_editor(stoat) else {
+pub(super) fn restore_origin_view(stoat: &mut Stoat, view: (u32, f32), peeked: PeekedFolds) {
+    let ws = stoat.active_workspace_mut();
+    let Some((id, _)) = pane_editor_ids(ws) else {
+        return;
+    };
+    peeked.close(ws, id);
+
+    let Some(editor) = ws.editors.get_mut(id) else {
         return;
     };
     let (row, offset) = view;
@@ -122,6 +135,22 @@ pub(super) fn restore_origin_view(stoat: &mut Stoat, view: (u32, f32)) {
     }
 }
 
+/// Open the folds that hide a cursor of the pane editor, and fold again those of
+/// `peeked` that hide none.
+///
+/// A caller that brings the view to the cursor does so after this, because the
+/// folds move the rows the view scrolls by. Over a changes view this changes
+/// nothing, since that view opens its own folds.
+pub(super) fn follow_folds(stoat: &mut Stoat, peeked: &mut PeekedFolds) {
+    let ws = stoat.active_workspace_mut();
+    if ws.focused_diff_changes_id().is_some() {
+        return;
+    }
+    if let Some((id, _)) = pane_editor_ids(ws) {
+        peeked.follow(ws, id);
+    }
+}
+
 /// Bring the open search prompt's live preview up to date with what is typed.
 ///
 /// A no-op when no prompt is open, or when the query has not changed since the
@@ -129,6 +158,9 @@ pub(super) fn restore_origin_view(stoat: &mut Stoat, view: (u32, f32)) {
 /// open, so the preview shown is always the one that query alone produces. The
 /// view lands as [`editor_view::land_jump`] lands a jump, so a keystroke that
 /// keeps its match inside the padding band moves nothing on screen.
+///
+/// A match in folded text shows, because the folds over it open. The next
+/// keystroke folds again the ones that its preview leaves.
 ///
 /// Over a changes view, the preview opens the fold that hides its cursor and
 /// scrolls the stack to it, as a key that moves the cursor does. So the stack
@@ -138,7 +170,7 @@ pub(super) fn restore_origin_view(stoat: &mut Stoat, view: (u32, f32)) {
 /// The preview is deliberately silent. A query that wraps, matches nothing, or
 /// does not compile yet is an ordinary state mid-typing, so none of them raises
 /// a status message the way a submit does. A query with no usable match
-/// restores the origin view as well.
+/// restores the origin view and the folds as well.
 ///
 /// Runs from `drive_background` rather than the paint, so the preview lands in
 /// the same frame as the keystroke that caused it.
@@ -166,6 +198,7 @@ pub fn sync_search_preview(stoat: &mut Stoat) {
     let view = state.origin_view;
     let origin_buffer = state.origin_buffer;
     let displaced = state.displaced.take();
+    let mut peeked = mem::take(&mut state.peeked);
 
     return_to_origin(stoat, origin_buffer, displaced);
     restore_origin_selections(stoat, selections);
@@ -186,9 +219,17 @@ pub fn sync_search_preview(stoat: &mut Stoat) {
     let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
     let over_stack = stoat.active_workspace().focused_diff_changes_id().is_some();
     if !outcome.moved() {
-        restore_origin_view(stoat, view);
-    } else if !over_stack && let Some(editor) = pane_editor(stoat) {
-        editor_view::land_jump(editor, scrolloff);
+        restore_origin_view(stoat, view, peeked);
+    } else if !over_stack {
+        follow_folds(stoat, &mut peeked);
+        if let Some(editor) = pane_editor(stoat) {
+            editor_view::land_jump(editor, scrolloff);
+        }
+        stoat
+            .search_input
+            .as_mut()
+            .expect("prompt still open")
+            .peeked = peeked;
     }
 
     // The key epilogue opens the fold over a changes view's cursor and scrolls
@@ -208,8 +249,8 @@ pub fn sync_search_preview(stoat: &mut Stoat) {
 /// from the preview's landing. Repeated from the origin it finds the same match
 /// again, where a search on from the preview skips past it to the next one.
 ///
-/// The view stays where the preview left it. It glides back to the origin only
-/// when the query names no match.
+/// The view stays where the preview left it, and the folds over the match stay
+/// open. Both go back to the origin only when the query names no match.
 ///
 /// A query that compiles records the origin on the jumplist, so a jump back
 /// returns to where the search started, even after a query that matched
@@ -221,6 +262,7 @@ pub(crate) fn search_submit(stoat: &mut Stoat) -> bool {
     let query = state.input.text(stoat.active_workspace());
     let direction = state.direction;
     let extend = state.extend;
+    let mut peeked = state.peeked;
     let ws = stoat.active_workspace_mut();
     state.input.dispose(ws);
 
@@ -228,7 +270,7 @@ pub(crate) fn search_submit(stoat: &mut Stoat) -> bool {
     restore_origin_selections(stoat, state.origin_selections);
 
     if query.is_empty() {
-        restore_origin_view(stoat, state.origin_view);
+        restore_origin_view(stoat, state.origin_view, peeked);
         return true;
     }
 
@@ -243,8 +285,9 @@ pub(crate) fn search_submit(stoat: &mut Stoat) -> bool {
         .as_ref()
         .map(|regex| jump_to_match(stoat, regex, direction, extend).0);
     let moved = outcome.is_some_and(SearchOutcome::moved);
-    if !moved {
-        restore_origin_view(stoat, state.origin_view);
+    match moved {
+        true => follow_folds(stoat, &mut peeked),
+        false => restore_origin_view(stoat, state.origin_view, peeked),
     }
     if last.regex.is_some()
         && let Some(entry) = state.origin_jump
@@ -309,7 +352,12 @@ pub(crate) fn search_cancel(stoat: &mut Stoat) -> bool {
     state.input.dispose(ws);
 
     return_to_origin(stoat, state.origin_buffer, state.displaced);
-    restore_origin(stoat, state.origin_selections, state.origin_view);
+    restore_origin(
+        stoat,
+        state.origin_selections,
+        state.origin_view,
+        state.peeked,
+    );
     true
 }
 

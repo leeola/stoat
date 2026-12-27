@@ -8,6 +8,7 @@ use crate::{
     app::{Stoat, UpdateEffect, with_focused_editor},
     display_map::{DisplayPoint, DisplaySnapshot},
     editor_state::EditorState,
+    fold_reveal,
     multi_buffer::MultiBufferSnapshot,
     selection::{ResolvedRead, SelectionsCollection, SpanLanding, land_block_cursor},
 };
@@ -244,9 +245,15 @@ fn rope_matches_at(rope: &Rope, offset: usize, limit: usize, token: &str) -> boo
 /// Land every selection of the focused editor as a 1-wide block cursor on
 /// `offset`, for a caller that holds no editor.
 ///
+/// The folds that hide the landing open with it, so a caller that brings the
+/// view to the cursor next scrolls by the rows they leave. Over a changes view
+/// they stay, since that view opens its own.
+///
 /// Returns [`UpdateEffect::None`] when no editor has focus.
 pub fn jump_to_offset(stoat: &mut Stoat, offset: usize) -> UpdateEffect {
-    with_focused_editor(stoat, |editor| jump_editor_to_offset(editor, offset))
+    let effect = with_focused_editor(stoat, |editor| jump_editor_to_offset(editor, offset));
+    fold_reveal::reveal_focused_cursors(stoat);
+    effect
 }
 
 /// Land every selection of `editor` as a 1-wide block cursor on `offset`,

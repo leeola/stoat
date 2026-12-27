@@ -11,8 +11,8 @@
 //! they agree about what a pattern matches.
 
 use crate::{
-    app::Stoat, buffer::BufferId, editor_state::EditorId, input_view::InputView,
-    jumplist::JumpEntry,
+    app::Stoat, buffer::BufferId, editor_state::EditorId, fold_reveal::PeekedFolds,
+    input_view::InputView, jumplist::JumpEntry,
 };
 use regex_cursor::{engines::meta, regex_automata::util::syntax};
 use serde::{Deserialize, Serialize};
@@ -194,6 +194,11 @@ pub struct SearchInputState {
     /// runs again from the origin, so a preview leaves no trace in a file it
     /// moves away from.
     pub displaced: Option<Displaced>,
+    /// The folds that the last preview opened to show its landing.
+    ///
+    /// The next keystroke folds again the ones that its preview leaves, and
+    /// Escape folds all of them. Enter leaves the ones over its landing open.
+    pub peeked: PeekedFolds,
 }
 
 /// Whether the regex modal splits selections at matches or replaces them with
@@ -238,6 +243,9 @@ pub struct SplitSelectionInputState {
     /// A Backspace back to an earlier pattern installs the set that pattern
     /// showed rather than scanning the selections again.
     pub shown: VecDeque<ShownPreview>,
+    /// The folds that the last preview opened to show its landing, as
+    /// [`SearchInputState::peeked`] holds them for a search.
+    pub peeked: PeekedFolds,
 }
 
 /// The set that one pattern's preview installed, kept for a return to the

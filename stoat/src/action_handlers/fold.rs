@@ -3,7 +3,10 @@
 //! A crease is a range of the text the editor may fold, such as a language
 //! server's folding range. A fold hides its range behind the crease's
 //! placeholder. It holds anchors, so it follows its text through edits until a
-//! toggle opens it again.
+//! toggle opens it again, or a key that goes into its text.
+//!
+//! See also:
+//! - [`crate::fold_reveal`] for the folds that a key opens on its way.
 
 use super::focused_editor_mut;
 use crate::{

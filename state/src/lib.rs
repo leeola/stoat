@@ -50,6 +50,7 @@ pub mod emoji_expand;
 pub mod file_content;
 pub mod file_finder;
 pub mod file_tag;
+pub mod fold_reveal;
 pub mod fuzzy;
 pub mod git_jobs;
 pub mod git_status;

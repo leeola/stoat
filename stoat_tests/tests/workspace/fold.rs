@@ -1,18 +1,21 @@
-use crossterm::event::{MouseButton, MouseEventKind};
+use crate::agent_goto::goto;
+use crossterm::event::{Event, KeyCode, MouseButton, MouseEventKind};
 use std::{
     ops::Range,
     path::{Path, PathBuf},
 };
 use stoat::{
-    EventLoop, action_handlers,
+    EventLoop,
+    action_handlers::{self, lsp},
     app::{self, UpdateEffect},
     buffer::BufferId,
     data_view::Presentation,
     display_map::{Crease, CreaseId, FoldPlaceholder, InlayPoint, PreviewPart, PreviewText},
     editor_state::ScrollGlide,
+    host::ShellOutput,
     table::TABLE_RUN_DEBOUNCE,
     test_fixture::mouse_event,
-    test_harness::{TestHarness, editor},
+    test_harness::{TestHarness, editor, keys},
     workspace::diff,
 };
 use stoat_action::{ShowText, TableView};
@@ -38,6 +41,14 @@ const TAGGED: &str = "{\n  \"tags\": [\n    \"gift\",\n    \"vip\"\n  ]\n}";
 
 /// A list of two records, each over three lines.
 const TWO_RECORDS: &str = "[\n  {\n    \"a\": 1\n  },\n  {\n    \"b\": 2\n  }\n]";
+
+/// A record `m` that a fold hides from the middle of one line to the middle of
+/// the next, so its row draws text on both sides of the label.
+const MIXED: &str = "{\n  \"m\": {\"n\": 1,\n    \"o\": 2}, \"z\": 3\n}";
+
+/// A block around two more, the first holding `cat` and the second named `car`,
+/// with a line after it.
+const TWO_BLOCKS: &str = "a {\n  b {\n    cat\n  }\n  car {\n    e\n  }\n}\nz";
 
 /// The size notes Data View draws for [`ORDERS`], the array's and then each
 /// record's, in line order.
@@ -190,6 +201,436 @@ fn typing_at_a_label_leaves_the_hidden_text_alone() {
         ["\"\"", "\"x\":2,", "", "\"\n    ", ""]
             .map(|ahead| text.replace("{\"n\"", &format!("{{{ahead}\"n\""))),
     );
+}
+
+/// The first step onto a label leaves its fold, since text typed there goes in
+/// front of the fold. A key that takes the cursor into the hidden text opens
+/// the fold, and it stays open once the cursor leaves it.
+#[test]
+fn a_fold_opens_for_a_cursor_in_its_text_and_not_for_one_on_its_label() {
+    let inside = ["l l", "l l g g", "l a", "g l", "3 g g", "/ o enter"];
+
+    assert_eq!(mixed_after("l"), folded_around(MIXED));
+    assert_eq!(inside.map(mixed_after), inside.map(|_| shown_whole(MIXED)));
+}
+
+/// An edit of the text under a label opens its fold, from on the label, from
+/// either side of it, and from further off where it reaches the hidden text.
+#[test]
+fn an_edit_into_the_text_under_a_label_opens_its_fold() {
+    let edits = [
+        ("l d", "\"n\"", "n\""),
+        ("l i delete", "\"n\"", "n\""),
+        ("1 9 l i backspace", "2}", "}"),
+        ("1 9 l i ctrl-u", "\"o\": 2}", "}"),
+        ("g h i ctrl-k", "  \"m\": {\"n\": 1,", ""),
+        ("g h alt-j", ",\n   ", ","),
+    ];
+
+    assert_eq!(
+        edits.map(|(keys, ..)| mixed_after(keys)),
+        edits.map(|(_, taken, left)| shown_whole(&MIXED.replace(taken, left))),
+    );
+}
+
+/// A command piped over text under a label opens its fold as an edit by hand
+/// does, since the prompt leaves the pane its editor.
+#[test]
+fn a_pipe_over_the_text_under_a_label_opens_its_fold() {
+    let mut h = open_data("order.json", MIXED);
+    h.fake_shell.set_response(
+        "cat",
+        ShellOutput {
+            stdout: b"N".to_vec(),
+            stderr: Vec::new(),
+            exit_code: 0,
+        },
+    );
+    h.type_keys("j 7 l z a l | c a t enter");
+
+    let piped = (h.focused_buffer_text(), display_lines(&mut h));
+    assert_eq!(piped, shown_whole(&MIXED.replace("\"n\"", "Nn\"")));
+}
+
+/// An undo from elsewhere in the file puts the cursor on the label, so the text
+/// that it brings back shows.
+#[test]
+fn an_undo_into_the_text_under_a_label_opens_its_fold_from_afar() {
+    let text = "{\n  \"m\": [1,\n    2], \"z\": 3\n}";
+    let mut h = open_data("order.json", text);
+    h.type_keys("j 8 l r 5");
+    h.settle();
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.type_keys("h z a g g");
+    let folded = display_lines(&mut h);
+    h.type_keys("u");
+
+    assert_eq!(
+        (folded, h.focused_buffer_text(), display_lines(&mut h)),
+        (
+            lines("{\n  \"m\": [ 2 items ], \"z\": 3\n}"),
+            text.to_owned(),
+            lines(text),
+        ),
+    );
+}
+
+/// A fold that opens above the cursor moves the cursor's row down, and the view
+/// goes with it. It does so for a key that leaves the cursor on its byte, and
+/// for a prompt whose first letter lands the preview.
+#[test]
+fn a_fold_that_opens_above_the_cursor_takes_the_view_along() {
+    let members: String = (0..200)
+        .map(|n| format!("    \"k{n}\": {n},\n").replace("k180", "x180"))
+        .collect();
+    let text = format!(
+        "{{\n  \"m\": {{\n{}\n  }}\n}}",
+        members.trim_end_matches(",\n")
+    );
+    let below = [
+        ("j z a f } ; i", "backspace", 202),
+        ("j z a f } l", "x", 202),
+        ("j z a f } l", "X", 202),
+        ("2 0 2 g g v j 2 l z a", "~", 202),
+        ("j z a g g /", "x", 182),
+        ("j z a % s", "x", 182),
+    ];
+
+    let shown = below.map(|(folding, opening, _)| {
+        let mut h = open_data("order.json", &text);
+        h.type_keys(folding);
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+        editor.scroll_row = 0;
+        h.snapshot();
+        h.type_keys(opening);
+        h.snapshot();
+
+        let cursor = editor::focused_cursor_point(&mut h.stoat);
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+        let row = editor.display_map.snapshot().buffer_to_display(cursor).row;
+        let rows = editor.viewport_rows.expect("a painted editor");
+        (
+            row,
+            row.checked_sub(editor.scroll_row)
+                .is_some_and(|down| down < rows),
+        )
+    });
+    assert_eq!(shown, below.map(|(.., row)| (row, true)));
+}
+
+/// Text typed on either side of a label stays outside the fold, and an edit
+/// elsewhere on its row leaves its text alone. The fold key folds again from
+/// inside. An edit that takes the hidden text whole leaves nothing to show, and
+/// its undo brings the fold back.
+#[test]
+fn a_fold_stays_while_the_keys_stay_off_its_text() {
+    let kept = [
+        ("a space", "{\"n\"", "{ \"n\""),
+        ("1 9 l i space", "2}", "2 }"),
+        ("g h d", "  \"m\"", " \"m\""),
+        ("l l z a", "", ""),
+        ("f } d u", "", ""),
+        ("1 9 l T { d u", "", ""),
+    ];
+
+    assert_eq!(
+        kept.map(|(keys, ..)| mixed_after(keys)),
+        kept.map(|(_, taken, left)| folded_around(&MIXED.replace(taken, left))),
+    );
+}
+
+/// Another pane over the same file has folds of its own, so an edit there of
+/// the text this pane folds leaves the fold of this pane.
+#[test]
+fn an_edit_in_a_second_pane_leaves_the_fold_of_the_first() {
+    let mut h = open_data("records.json", TWO_RECORDS);
+    h.type_keys("j 2 l z a l");
+    h.type_action("SplitRight()");
+    h.type_keys("3 g g d");
+    h.type_action("FocusLeft()");
+    h.type_keys("h l");
+
+    let edited = TWO_RECORDS.replace("    \"a\"", "   \"a\"");
+    let folded = "[\n  { $[0] \u{b7} 1 key },\n  {\n    \"b\": 2\n  }\n]";
+    assert_eq!(
+        (h.focused_buffer_text(), display_lines(&mut h)),
+        (edited, lines(folded)),
+    );
+}
+
+/// An applied `set` writes into many records at once, so it opens none of the
+/// ones the reader folded, not even one whose label the cursor stands on. Its
+/// undo in the text puts the cursor back on that label, and opens that one
+/// alone.
+#[test]
+fn an_applied_set_leaves_the_folded_records_folded() {
+    let mut h = open_data("records.json", TWO_RECORDS);
+    h.type_keys("j z a j z a k 3 l space T q i");
+    h.type_text("set many:true {a = 5}");
+    h.type_keys("escape");
+    for _ in 0..2 {
+        h.settle();
+        h.advance_clock(TABLE_RUN_DEBOUNCE);
+    }
+    h.type_keys("enter");
+
+    let written = (h.focused_buffer_text(), display_lines(&mut h));
+    h.type_keys("escape u");
+    let undone = (h.focused_buffer_text(), display_lines(&mut h));
+
+    let first = "  {\n    \"a\": 1\n  }";
+    let rows = |first: &str| lines(&format!("[\n{first},\n  {{ $[1] \u{b7} 1 key }}\n]"));
+    assert_eq!(
+        (written.0.matches("\"a\": 5").count(), written.1, undone),
+        (
+            2,
+            rows("  { $[0] \u{b7} 1 key }"),
+            (TWO_RECORDS.to_owned(), rows(first)),
+        ),
+    );
+}
+
+/// A value that a preview draws in place of the text is no fold the reader
+/// made, so a cursor in it leaves it.
+#[test]
+fn a_cursor_in_a_previewed_value_leaves_the_preview() {
+    let mut h = open_data("pair.json", "[1234,\n 2]");
+    let five = PreviewText::new([("5", PreviewPart::Number)]);
+    app::focused_editor_mut(&mut h.stoat)
+        .expect("an editor")
+        .set_value_previews(vec![(1..5, five)]);
+    h.type_keys("3 l");
+
+    assert_eq!(display_lines(&mut h), ["[5,", " 2]"]);
+}
+
+/// `x` takes whole lines, and the row of a folded container draws several as
+/// one. So the fold opens and shows the line that `x` took, from in front of
+/// the label and from behind it. It opens too where `Alt-x` cuts a selection
+/// down to some of its lines. Lines that hold the container whole leave it.
+#[test]
+fn a_line_selection_opens_the_fold_it_takes_a_part_of() {
+    let keys = ["x", "X", "f ] ; x", "v f ] alt-; alt-x", "f ] x"];
+    let selected = keys.map(|keys| {
+        let mut h = open_data("order.json", TAGGED);
+        h.type_keys(&format!("j z a {keys}"));
+        (display_lines(&mut h), editor::selection_spans(&mut h.stoat))
+    });
+
+    let (first, last) = ((2, 14, false), (36, 40, false));
+    let folded = lines("{\n  \"tags\": [ 2 items ]\n}");
+    assert_eq!(
+        selected,
+        [
+            (lines(TAGGED), vec![first]),
+            (lines(TAGGED), vec![first]),
+            (lines(TAGGED), vec![last]),
+            (lines(TAGGED), vec![(2, 36, true)]),
+            (folded, vec![(2, 40, false)]),
+        ],
+    );
+}
+
+/// A selection grown down over folded rows leaves each fold whose label its
+/// cursor crosses, so a reader selects the rows as they are drawn.
+#[test]
+fn a_selection_grown_onto_a_label_leaves_its_fold() {
+    let mut h = open_data("orders.json", ORDERS);
+    h.type_keys("3 j z a k 6 l v j");
+
+    assert_eq!(
+        (
+            display_lines(&mut h),
+            editor::focused_cursor_point(&mut h.stoat)
+        ),
+        (lines(ORDERS_THIRD_FOLDED), Point::new(3, 3)),
+    );
+}
+
+/// Each cursor opens the folds over it, and with several cursors each opens its
+/// own.
+#[test]
+fn every_cursor_opens_the_fold_over_it() {
+    let mut h = open_data("records.json", TWO_RECORDS);
+    h.type_keys("j z a j z a % s");
+    h.type_text("\\{");
+    h.type_keys("enter l");
+    let on_the_labels = display_lines(&mut h);
+    h.type_keys("l");
+
+    assert_eq!(
+        [on_the_labels, display_lines(&mut h)],
+        [
+            lines("[\n  { $[0] \u{b7} 1 key },\n  { $[1] \u{b7} 1 key }\n]"),
+            lines(TWO_RECORDS),
+        ],
+    );
+}
+
+/// The preview of a search opens the folds over its match, at each level. The
+/// next keystroke folds again the ones its match leaves. A pattern without a
+/// match folds all of them again, and so does Escape. Enter keeps the ones over
+/// its landing open. The preview of a regex selection does the same.
+#[test]
+fn a_prompts_preview_opens_the_folds_over_its_match_alone() {
+    let shown = ["/", "% s"].map(|prompt| {
+        let mut h = open_with_creases(TWO_BLOCKS, &[(0, 7), (1, 3), (4, 6)]);
+        h.type_keys("j z a j z a g g z a");
+        [
+            format!("{prompt} c a"),
+            "r".to_owned(),
+            "x".to_owned(),
+            "backspace".to_owned(),
+            "escape".to_owned(),
+            format!("{prompt} c a r enter"),
+        ]
+        .map(|keys| {
+            h.type_keys(&keys);
+            display_lines(&mut h)
+        })
+    });
+
+    let folded = lines("a {<0-7>\nz");
+    let outer_open = lines("a {\n  b {<1-3>\n  car {<4-6>\n}\nz");
+    let each = [
+        lines("a {\n  b {\n    cat\n  }\n  car {<4-6>\n}\nz"),
+        outer_open.clone(),
+        folded.clone(),
+        outer_open.clone(),
+        folded,
+        outer_open,
+    ];
+    assert_eq!(shown, [each.clone(), each]);
+}
+
+/// Keys that the program reads in one batch submit a pattern that no preview
+/// has shown. The fold that the last preview opened folds again even so.
+#[test]
+fn a_submit_ahead_of_its_preview_folds_again_what_it_leaves() {
+    let landed = ["/", "% s"].map(|prompt| {
+        let mut h = open_with_creases(TWO_BLOCKS, &[(0, 7), (1, 3), (4, 6)]);
+        h.type_keys(&format!("j z a j z a g g z a {prompt} c a"));
+        for code in [KeyCode::Char('r'), KeyCode::Enter] {
+            h.stoat.update(Event::Key(keys::key(code)));
+        }
+        display_lines(&mut h)
+    });
+
+    let outer_open = lines("a {\n  b {<1-3>\n  car {<4-6>\n}\nz");
+    assert_eq!(landed, [outer_open.clone(), outer_open]);
+}
+
+/// A change of the folds wraps the whole file again, so a keystroke whose match
+/// stays in the fold the preview opened changes none.
+#[test]
+fn a_preview_that_stays_in_an_opened_fold_changes_no_fold() {
+    let mut h = open_data("records.json", &numbers(500));
+    let versions = ["/ 4", "0", "0"].map(|keys| {
+        h.type_keys(keys);
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+        editor.display_map.snapshot().version()
+    });
+
+    assert_eq!(versions, [versions[0]; 3]);
+}
+
+/// A match that ends on the first byte a fold hides, or behind the last one,
+/// stands outside of it, so a fold that the preview opened folds again there.
+#[test]
+fn a_preview_folds_again_what_its_match_leaves_by_a_byte() {
+    let left = [("/ \\ { \" n", "backspace"), ("/ 2", "}")].map(|(into, past)| {
+        [into.to_owned(), format!("{into} {past}")].map(|keys| mixed_after(&keys))
+    });
+    assert_eq!(
+        left,
+        [(); 2].map(|_| [shown_whole(MIXED), folded_around(MIXED)])
+    );
+}
+
+/// A prompt that closes over another file than the one its preview opened a
+/// fold in puts no fold there.
+#[test]
+fn a_prompt_closed_over_another_file_folds_nothing_in_it() {
+    let mut h = open_data("records.json", &numbers(500));
+    h.type_keys("/ 4 0 0");
+    let other = h.write_file("other.json", TWO_RECORDS);
+    goto(&mut h, &other, "1");
+    h.type_keys("escape");
+
+    assert_eq!(display_lines(&mut h), lines(TWO_RECORDS));
+}
+
+/// The ids of editors, buffers, and folds repeat across workspaces. So a key
+/// that switches to another workspace opens nothing for the edits that its file
+/// holds.
+#[test]
+fn a_switch_to_another_workspace_opens_no_fold_there() {
+    let mut h = open_data("order.json", MIXED);
+    h.type_keys("j 9 l r k h h z a");
+    h.type_action("NewWorkspace()");
+    let copy = h.write_file("copy.json", MIXED);
+    h.open_file(&copy);
+    h.settle();
+    h.type_keys("j 7 l z a");
+    h.type_action("SwitchWorkspace()");
+    h.type_keys("enter");
+
+    let shown = (h.focused_buffer_text(), display_lines(&mut h));
+    let folded = lines("{\n  \"m\": { 2 keys }, \"z\": 3\n}");
+    assert_eq!(shown, (MIXED.replace("\"n\"", "\"k\""), folded));
+}
+
+/// A list's tail opens whole for a cursor in it, and for an edit that joins its
+/// first line onto the last one shown. A key that stays on the shown lines
+/// leaves it, also one that takes the last of them whole.
+#[test]
+fn a_list_tail_opens_for_a_cursor_in_it_and_for_an_edit_into_it() {
+    let after = |keys: &str| {
+        let mut h = open_data("records.json", &numbers(500));
+        h.type_keys(&format!("3 j {keys}"));
+        tails(&mut h)
+    };
+    let opened = ["5 l", "x x", "8 g g", "A delete", "alt-j", "/ 4 0 0 enter"].map(after);
+    let kept = ["4 l", "x", "x d", "A space", "j j", "/ 4 0 0 escape"].map(after);
+
+    assert_eq!(
+        (opened, kept),
+        ([(); 6].map(|_| vec![]), [(); 6].map(|_| vec![(500, 3)]))
+    );
+}
+
+/// A landing in a folded tail opens the tail ahead of the view, so the view
+/// comes to rest where it does over the open list. The preview of a prompt, the
+/// answer of a language server, and an agent's goto all land after a key.
+#[test]
+fn a_landing_in_a_folded_tail_rests_where_it_does_in_the_open_list() {
+    let landings: [fn(&mut TestHarness, &Path); 4] = [
+        |h, _| h.type_keys("/ 4 0 0"),
+        |h, _| h.type_keys("% s 4 0 0"),
+        |h, path| {
+            let item = numbers(500).find("400").expect("in the list");
+            lsp::apply_jump(&mut h.stoat, path, item, None);
+        },
+        |h, path| {
+            goto(h, path, "401");
+        },
+    ];
+    let landed = |opening: &str| {
+        landings.map(|land| {
+            let mut h = open_data("records.json", &numbers(500));
+            h.type_keys(opening);
+            h.snapshot();
+            let path = editor::focused_buffer_path(&h.stoat);
+            land(&mut h, &path);
+
+            let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+            (editor.scroll_row, editor.display_map.line_count())
+        })
+    };
+
+    let folded = landed("");
+    assert_eq!(folded, landed("3 j z a g g"));
+    assert_eq!(folded.map(|(row, _)| row > 380), [true; 4]);
 }
 
 /// An array's fold takes its fresh count alone, so the record folded around
@@ -672,6 +1113,25 @@ fn open_data(name: &str, text: &str) -> TestHarness {
     h.open_file(&path);
     h.settle();
     h
+}
+
+/// The text of [`MIXED`] and the rows the editor lays out for it, once `m` is
+/// folded with the cursor on its bracket and `keys` follow.
+fn mixed_after(keys: &str) -> (String, Vec<String>) {
+    let mut h = open_data("order.json", MIXED);
+    h.type_keys(&format!("j 7 l z a {keys}"));
+    (h.focused_buffer_text(), display_lines(&mut h))
+}
+
+/// `text`, an edit of [`MIXED`], and its rows while the fold of `m` stands.
+fn folded_around(text: &str) -> (String, Vec<String>) {
+    let folded = text.replace("\"n\": 1,\n    \"o\": 2", " 2 keys ");
+    (text.to_owned(), lines(&folded))
+}
+
+/// `text` and its rows with no fold in it.
+fn shown_whole(text: &str) -> (String, Vec<String>) {
+    (text.to_owned(), lines(text))
 }
 
 fn focused_buffer(h: &TestHarness) -> BufferId {

@@ -1193,13 +1193,16 @@ pub fn sync_edits(ws: &mut Workspace) -> bool {
     marks_went
 }
 
-/// Lays the text of editor `id` out again over the ranges it shows, when the
-/// editor draws View Format.
+/// Lays the text of editor `id` out again over the ranges and the folds it
+/// shows, when the editor draws View Format.
 ///
 /// A layout draws nothing outside the shown ranges, so a change of the ranges
 /// brings out text that still draws as written. [`pump`] would lay that text
 /// out a turn later, and nothing wakes the run loop for that turn. Code that
 /// changes the ranges after the pump runs this in the same turn.
+///
+/// It draws nothing in a fold either, so code that opens a fold and then scrolls
+/// to a cursor in its text runs this in between.
 pub(crate) fn lay_out_shown(ws: &mut Workspace, id: EditorId) {
     let Workspace {
         editors,
@@ -1769,10 +1772,7 @@ fn tail_fold(snapshot: &DisplaySnapshot, tail: &ListTailFold) -> Option<FoldId> 
     folds
         .folds_in_range(everything)
         .into_iter()
-        .find(|fold| {
-            fold.placeholder.type_tag == Some(TypeId::of::<ListTail>())
-                && offset(fold.range.start) == start
-        })
+        .find(|fold| is_list_tail(&fold.placeholder) && offset(fold.range.start) == start)
         .map(|fold| fold.id)
 }
 
@@ -1841,6 +1841,17 @@ fn take_folds(editor: &mut EditorState) {
     editor
         .display_map
         .retain_folds(|_, placeholder| !tags.contains(&placeholder.type_tag));
+}
+
+/// Whether a fold under `placeholder` hides the tail of a long list.
+pub(crate) fn is_list_tail(placeholder: &FoldPlaceholder) -> bool {
+    placeholder.type_tag == Some(TypeId::of::<ListTail>())
+}
+
+/// Whether a fold under `placeholder` hides blanks that View Format draws its
+/// own blank text in place of.
+pub(crate) fn is_layout_fold(placeholder: &FoldPlaceholder) -> bool {
+    placeholder.type_tag == Some(TypeId::of::<LayoutFold>())
 }
 
 /// The placeholder of a data fold that reads `label`.
@@ -2078,7 +2089,7 @@ fn fold_layout(editor: &mut EditorState, snapshot: &DisplaySnapshot, drawn: &[Dr
         .filter(|(_, hide, _)| !hide.is_empty())
         .map(|(_, hide, gap)| (hide, gap.as_ref()))
         .collect();
-    let standing = snapshot.fold_spans(|placeholder| placeholder.type_tag == tag);
+    let standing = snapshot.fold_spans(is_layout_fold);
     if hidden.iter().map(|&(hide, _)| hide).eq(&standing) {
         return;
     }

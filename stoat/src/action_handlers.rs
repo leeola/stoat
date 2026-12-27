@@ -69,6 +69,7 @@ use crate::{
     diff_changes::ExpandDir,
     display_map::syntax_theme::SyntaxStyles,
     editor_state::EditorState,
+    editor_view, fold_reveal,
     input_history::InputHistory,
     jumplist::JumpList,
     keymap_state::{self, ActiveModal, StoatKeymapState},
@@ -1567,6 +1568,14 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         editor.confine_selections(carets.as_ref());
         editor.leave_hidden_runs(carets.as_ref(), insert_follows);
     }
+    if selects_whole_lines(action.kind()) && fold_reveal::reveal_selected_lines(stoat) {
+        // A fold in front of the cursor moves its row down without moving it in the
+        // text, and the key's own follow watches only the text offset.
+        let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
+        if let Some(editor) = focused_editor_mut(stoat) {
+            editor_view::follow_jump(editor, scrolloff);
+        }
+    }
     if matches!(effect, UpdateEffect::Redraw) && is_picker_open_kind(action.kind()) {
         stoat.last_picker_action = Some(action.def().name());
     }
@@ -1787,6 +1796,17 @@ fn end_action_group(stoat: &mut Stoat, buffer_id: Option<BufferId>) {
     };
 
     buffer.seal_group(after);
+}
+
+/// Whether `kind` turns each selection into whole lines of the text, which a
+/// fold can draw as one row.
+fn selects_whole_lines(kind: ActionKind) -> bool {
+    matches!(
+        kind,
+        ActionKind::ExtendLineBelow
+            | ActionKind::ExtendToLineBounds
+            | ActionKind::ShrinkToLineBounds
+    )
 }
 
 /// Action kinds whose handlers open a top-level picker modal.
