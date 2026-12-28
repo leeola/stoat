@@ -31,8 +31,8 @@ use crate::{
     git_status::{GitStatusPanel, StatusView},
     help::Help,
     host::{
-        DuckHost, EnvHost, FsEventKind, FsHost, FsWatchHost, GitHost, LocalDuck, LocalEnv, LocalFs,
-        LocalGit, LspHost, NoopFsWatcher,
+        DuckHost, EnvHost, FsEventKind, FsHost, FsWatchHost, GitHost, GitRepo, LocalDuck, LocalEnv,
+        LocalFs, LocalGit, LspHost, NoopFsWatcher,
     },
     input_view::InputView,
     keymap::{Keymap, ResolvedAction, StateValue},
@@ -81,7 +81,7 @@ use crate::{
     window::{MAIN_WINDOW, PaneRef, Window, WindowId, Windows},
     window_state::{self, RememberedWindow, WindowMemory, WindowsStateV1},
     workspace::{
-        LayoutSlot, ParseRestyle, SaveGate, Workspace, WorkspaceId, WorkspaceUid,
+        GitDirs, LayoutSlot, ParseRestyle, SaveGate, Workspace, WorkspaceId, WorkspaceUid,
         diff::PendingChangedFileJump,
     },
     workspace_picker::WorkspacePicker,
@@ -469,21 +469,29 @@ fn config_errors_status(
 /// directories, enough to exhaust the platform's watch limit and so leave the
 /// workspace unwatched entirely.
 ///
-/// `.git` and its `refs` tree are added back on purpose. `HEAD`, `index`,
-/// `packed-refs`, and branch-tip writes all land in them, and those are what
-/// stale every diff base.
+/// The directories in `git_dirs` and the `refs` tree are added back on purpose.
+/// `HEAD`, `index`, `packed-refs`, and branch-tip writes all land in them, and
+/// those are what stale every diff base. In a linked worktree and a submodule
+/// they lie outside `root`.
 ///
-/// `.git` itself is watched flat, so the object store below it costs no
+/// The git directories are watched flat, so the object store below them costs no
 /// watches. The `refs` tree is watched whole, because a branch ref lives at the
 /// depth of its name. The ref of a `lee/topic` branch sits in `refs/heads/lee`.
 ///
 /// Reads the tree, so it belongs on the blocking pool rather than the run loop.
 /// Failures are counted rather than reported one by one, since a watch limit
 /// reached partway through fails for every remaining directory.
-fn watch_workspace_dirs(fs: &dyn FsHost, watcher: &dyn FsWatchHost, root: &Path) {
-    let git_dir = root.join(".git");
-    let refs = git_dir.join("refs");
-    let dirs = fs.walk_workspace_dirs(root).into_iter().chain([git_dir]);
+fn watch_workspace_dirs(
+    fs: &dyn FsHost,
+    watcher: &dyn FsWatchHost,
+    root: &Path,
+    git_dirs: &GitDirs,
+) {
+    let refs = git_dirs.common.join("refs");
+    let dirs = fs
+        .walk_workspace_dirs(root)
+        .into_iter()
+        .chain([git_dirs.own.clone(), git_dirs.common.clone()]);
 
     let (mut watched, mut failed) = (0usize, 0usize);
     for dir in dirs {
@@ -521,6 +529,30 @@ fn repo_tree_root(root: &Path, workdir: Option<&Path>) -> PathBuf {
         .find(|ancestor| Some(*ancestor) == workdir)
         .unwrap_or(root)
         .to_path_buf()
+}
+
+/// Where `repo`, whose working tree root is `tree`, keeps its git files.
+///
+/// Where `.git` in `tree` is a directory, it answers in the spelling of `tree`,
+/// for the reason that [`repo_tree_root`] gives. A linked worktree and a
+/// submodule have a file there, and git resolves where it points.
+///
+/// A bare repository has its git files in `tree` itself, where a reader opens
+/// them like any other file. No diff compares with them, so none of them counts.
+fn repo_git_dirs(fs: &dyn FsHost, repo: &dyn GitRepo, tree: &Path) -> GitDirs {
+    let dot_git = tree.join(".git");
+    let is_dir = matches!(fs.metadata(&dot_git), Ok(Some(meta)) if meta.is_dir);
+    if is_dir || repo.workdir().is_none() {
+        return GitDirs {
+            own: dot_git.clone(),
+            common: dot_git,
+        };
+    }
+
+    GitDirs {
+        own: repo.git_dir(),
+        common: repo.common_dir(),
+    }
 }
 
 /// Whether an index drain that has merged `drained` updates in `elapsed` has
@@ -4840,7 +4872,7 @@ impl Stoat {
     /// watched costs nothing. A root outside a repository gets no watch, for
     /// the reason [`Self::start_index_build`] gives.
     pub fn watch_active_root(&mut self) -> bool {
-        let Some(tree) = self.resolve_repo_root() else {
+        let Some((tree, git_dirs)) = self.resolve_repo_root() else {
             return false;
         };
         if !self.watched_roots.insert(tree.clone()) {
@@ -4853,7 +4885,7 @@ impl Stoat {
             .spawn_blocking({
                 let watcher = self.fs_watch_host.clone();
                 let fs = self.fs_host.clone();
-                move || watch_workspace_dirs(fs.as_ref(), watcher.as_ref(), &tree)
+                move || watch_workspace_dirs(fs.as_ref(), watcher.as_ref(), &tree, &git_dirs)
             })
             .detach();
         true
@@ -4892,24 +4924,26 @@ impl Stoat {
     }
 
     /// Records the working tree root of the repository that holds the active
-    /// workspace's root as [`Workspace::repo_root`], and returns it.
+    /// workspace's root as [`Workspace::repo_root`], and where it keeps its git
+    /// files as [`Workspace::git_dirs`]. Returns both.
     ///
     /// `None` when the root is in no repository. Either way the root counts as
     /// resolved. [`Self::sync_repo_root`] skips it until it moves, or for a miss
     /// until [`REPO_RETRY`] passes.
-    fn resolve_repo_root(&mut self) -> Option<PathBuf> {
+    fn resolve_repo_root(&mut self) -> Option<(PathBuf, GitDirs)> {
         let root = self.active_workspace().git_root.clone();
-        let tree = self
-            .git_host
-            .discover(&root)
-            .map(|repo| repo_tree_root(&root, repo.workdir().as_deref()));
+        let found = self.git_host.discover(&root).map(|repo| {
+            let tree = repo_tree_root(&root, repo.workdir().as_deref());
+            let git_dirs = repo_git_dirs(&*self.fs_host, &*repo, &tree);
+            (tree, git_dirs)
+        });
 
         let now = self.executor.now();
         let ws = self.active_workspace_mut();
-        ws.repo_root = tree.clone();
+        (ws.repo_root, ws.git_dirs) = found.clone().unzip();
         ws.repo_root_for = Some(root);
         ws.repo_root_at = Some(now);
-        tree
+        found
     }
 
     /// Kick off a background cold build of the active workspace's code index.
@@ -8894,13 +8928,21 @@ mod tests {
             ("/repo/.git/refs/heads/main", "sha".as_bytes()),
             ("/repo/.git/refs/heads/lee/topic", "sha".as_bytes()),
             ("/repo/.git/objects/ab/cdef", "obj".as_bytes()),
+            ("/side/.git", "gitdir: /repo/.git/worktrees/side".as_bytes()),
+            ("/side/src/a.rs", "fn a() {}".as_bytes()),
         ]);
-        let watcher = FakeFsWatcher::new();
-
-        watch_workspace_dirs(&fs, &watcher, Path::new("/repo"));
+        let watches = |root: &str, own: &str| {
+            let watcher = FakeFsWatcher::new();
+            let git_dirs = GitDirs {
+                own: PathBuf::from(own),
+                common: PathBuf::from("/repo/.git"),
+            };
+            watch_workspace_dirs(&fs, &watcher, Path::new(root), &git_dirs);
+            (watcher.watched_paths(), watcher.recursive_paths())
+        };
 
         assert_eq!(
-            (watcher.watched_paths(), watcher.recursive_paths()),
+            watches("/repo", "/repo/.git"),
             (
                 vec![
                     PathBuf::from("/repo"),
@@ -8914,6 +8956,20 @@ mod tests {
             "the source tree, .git flat for HEAD and the index, and the whole \
                  refs tree for every branch tip, with nothing from a built tree or \
                  the object store",
+        );
+        assert_eq!(
+            watches("/side", "/repo/.git/worktrees/side"),
+            (
+                vec![
+                    PathBuf::from("/repo/.git"),
+                    PathBuf::from("/repo/.git/refs"),
+                    PathBuf::from("/repo/.git/worktrees/side"),
+                    PathBuf::from("/side"),
+                    PathBuf::from("/side/src"),
+                ],
+                vec![PathBuf::from("/repo/.git/refs")],
+            ),
+            "a linked worktree should watch its own git directory and the branches it shares",
         );
     }
 

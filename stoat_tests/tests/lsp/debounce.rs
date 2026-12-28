@@ -892,6 +892,54 @@ fn a_git_write_above_the_workspace_root_stales_the_diffs() {
     );
 }
 
+/// A linked worktree has its index below the main checkout's git directory, and
+/// shares the branches there. The index beside them is the main checkout's.
+#[test]
+fn a_git_write_of_a_linked_worktree_stales_the_diffs() {
+    let stales = |written: &str| {
+        let mut h = ignored_dir_harness();
+        h.fake_git()
+            .add_repo("/side")
+            .git_dirs("/repo/.git/worktrees/side", "/repo/.git");
+        h.stoat.active_workspace_mut().git_root = PathBuf::from("/side");
+        h.stoat.sync_repo_root();
+
+        h.fake_fs_watcher()
+            .inject(Path::new(written), FsEventKind::Renamed);
+        drain_fs_watch_events(&mut h.stoat);
+        h.stoat.pending_diff_refresh.is_some()
+    };
+
+    assert_eq!(
+        [
+            "/side/.git",
+            "/repo/.git/worktrees/side/index",
+            "/repo/.git/refs/heads/side",
+            "/repo/.git/packed-refs",
+            "/repo/.git/config",
+            "/repo/.git/index",
+        ]
+        .map(stales),
+        [true, true, true, true, true, false],
+    );
+}
+
+/// The git files of a bare repository lie in the workspace root itself, among
+/// the files that a reader opens there.
+#[test]
+fn a_write_in_a_bare_repository_is_no_git_write() {
+    let mut h = ignored_dir_harness();
+    h.fake_git().add_repo("/bare").bare();
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/bare");
+    h.stoat.sync_repo_root();
+
+    h.fake_fs_watcher()
+        .inject(Path::new("/bare/hooks/update"), FsEventKind::Modified);
+    drain_fs_watch_events(&mut h.stoat);
+
+    assert!(h.stoat.pending_diff_refresh.is_none());
+}
+
 /// A tracked file that another tool writes moves the repository's counts,
 /// which the changes view and the status bar read.
 #[test]

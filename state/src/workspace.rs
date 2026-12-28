@@ -214,6 +214,9 @@ pub struct Workspace {
     /// and the follow of external writes read this root. The finder and the
     /// code index stay on `git_root`.
     pub repo_root: Option<PathBuf>,
+    /// Where the repository of [`Self::repo_root`] keeps its git files, resolved
+    /// together with it.
+    pub(crate) git_dirs: Option<GitDirs>,
     /// The [`Self::git_root`] that [`Self::repo_root`] was resolved for, or
     /// `None` before the first resolution.
     ///
@@ -588,6 +591,35 @@ pub struct Workspace {
     pub editor_bridge_waiters: HashMap<BufferId, Vec<BridgeWaiter>>,
 }
 
+/// The directories that a commit, a `git add` and a branch switch write to.
+///
+/// A plain checkout has both in its one `.git`. A linked worktree has a
+/// directory of its own below the main checkout's `.git`, and shares the
+/// branches there.
+#[derive(Clone, Debug)]
+pub(crate) struct GitDirs {
+    /// Holds HEAD and the index of the checkout.
+    pub(crate) own: PathBuf,
+    /// Holds the branches, `packed-refs` and `config`.
+    pub(crate) common: PathBuf,
+}
+
+impl GitDirs {
+    /// Whether `path` is a git file that the checkout reads.
+    ///
+    /// [`Self::common`] also holds HEAD and the index of the main checkout, which
+    /// a linked worktree does not read. Only the branches, `packed-refs`, and the
+    /// `config` with their upstreams count there.
+    pub(crate) fn hold(&self, path: &Path) -> bool {
+        path.starts_with(&self.own)
+            || path.strip_prefix(&self.common).is_ok_and(|rest| {
+                ["refs", "packed-refs", "config"]
+                    .iter()
+                    .any(|shared| rest.starts_with(shared))
+            })
+    }
+}
+
 /// One command parked on a buffer until the buffer closes.
 pub struct BridgeWaiter {
     /// The connection that parked this waiter, which
@@ -690,6 +722,7 @@ impl Workspace {
             git_root,
             last_active: executor.system_now(),
             repo_root: None,
+            git_dirs: None,
             repo_root_for: None,
             repo_root_at: None,
             env: crate::project_env::WorkspaceEnv::default(),

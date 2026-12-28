@@ -670,6 +670,22 @@ impl<'a> FakeRepoBuilder<'a> {
         self
     }
 
+    /// Report `own` as [`GitRepo::git_dir`] and `common` as
+    /// [`GitRepo::common_dir`], as a linked worktree does. Both are the `.git`
+    /// under the workdir otherwise.
+    pub fn git_dirs(&mut self, own: impl Into<PathBuf>, common: impl Into<PathBuf>) -> &mut Self {
+        let dirs = (own.into(), common.into());
+        self.mutate_repo(|state| state.git_dirs = Some(dirs));
+        self
+    }
+
+    /// Make the repository bare, so [`GitRepo::workdir`] reports none and its git
+    /// files lie in the directory it was added at.
+    pub fn bare(&mut self) -> &mut Self {
+        self.mutate_repo(|state| state.bare = true);
+        self.git_dirs(self.workdir.clone(), self.workdir.clone())
+    }
+
     /// Seed a root (no-parent) commit identified by `sha` with the given
     /// tree. `files` is a slice of `(rel_path, content)` pairs; entries
     /// are stored as the commit's full tree snapshot.
@@ -1092,6 +1108,13 @@ struct FakeRepoState {
     /// Absolute paths [`GitRepo::is_path_ignored`] reports as gitignored, seeded
     /// via [`FakeRepoBuilder::ignored`]. Empty by default.
     ignored: HashSet<PathBuf>,
+    /// What [`GitRepo::git_dir`] and [`GitRepo::common_dir`] report, seeded via
+    /// [`FakeRepoBuilder::git_dirs`]. `None` stands for the `.git` under the
+    /// workdir.
+    git_dirs: Option<(PathBuf, PathBuf)>,
+    /// Whether the repository has no working tree, seeded via
+    /// [`FakeRepoBuilder::bare`].
+    bare: bool,
     /// What [`GitRepo::rebase_in_progress`] reports, seeded via
     /// [`FakeRepoBuilder::set_rebase_in_progress`]. False by default.
     rebase_in_progress: bool,
@@ -1455,11 +1478,24 @@ struct FakeCommit {
 
 impl GitRepo for FakeGitRepo {
     fn workdir(&self) -> Option<PathBuf> {
-        Some(self.workdir.clone())
+        let state = self.state.lock().expect("FakeGitRepo lock poisoned");
+        (!state.bare).then(|| self.workdir.clone())
     }
 
     fn git_dir(&self) -> PathBuf {
-        self.workdir.join(".git")
+        let state = self.state.lock().expect("FakeGitRepo lock poisoned");
+        match &state.git_dirs {
+            Some((own, _)) => own.clone(),
+            None => self.workdir.join(".git"),
+        }
+    }
+
+    fn common_dir(&self) -> PathBuf {
+        let state = self.state.lock().expect("FakeGitRepo lock poisoned");
+        match &state.git_dirs {
+            Some((_, common)) => common.clone(),
+            None => self.workdir.join(".git"),
+        }
     }
 
     fn is_path_ignored(&self, path: &Path) -> bool {

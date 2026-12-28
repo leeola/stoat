@@ -342,6 +342,12 @@ pub trait GitRepo: Send + Sync {
     /// `.git`.
     fn git_dir(&self) -> PathBuf;
 
+    /// The directory that holds the branches, `packed-refs` and `config`.
+    ///
+    /// A linked worktree shares the one of its main repository. Everywhere else
+    /// it is [`Self::git_dir`].
+    fn common_dir(&self) -> PathBuf;
+
     fn changed_files(&self) -> Vec<ChangedFile>;
 
     /// The working tree diffed against the tree of commit `base_sha`.

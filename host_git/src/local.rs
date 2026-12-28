@@ -83,6 +83,11 @@ impl GitRepo for LocalGitRepo {
         repo.path().to_path_buf()
     }
 
+    fn common_dir(&self) -> PathBuf {
+        let repo = self.repo.lock().expect("git repo lock");
+        repo.commondir().to_path_buf()
+    }
+
     fn is_path_ignored(&self, path: &Path) -> bool {
         let repo = self.repo.lock().expect("git repo lock");
         let rel = repo
@@ -3988,6 +3993,29 @@ mod tests {
         assert_eq!(
             Some(git.git_dir()),
             git.workdir().map(|workdir| workdir.join(".git"))
+        );
+    }
+
+    /// Git keeps HEAD and the index of a linked worktree below the main
+    /// repository's git directory, and its branches beside the main ones.
+    #[test]
+    fn a_linked_worktree_shares_the_common_dir() {
+        let (main, repo, _shas) = seeded_repo();
+        let holder = tempfile::tempdir().unwrap();
+        let side = holder.path().join("side");
+        repo.worktree("side", &side, None).unwrap();
+
+        let dirs = |path: &Path| {
+            let git = LocalGit::new().discover(path).unwrap();
+            (git.git_dir(), git.common_dir())
+        };
+        let dot_git = discover(&main).workdir().unwrap().join(".git");
+        assert_eq!(
+            [dirs(main.path()), dirs(&side)],
+            [
+                (dot_git.clone(), dot_git.clone()),
+                (dot_git.join("worktrees/side"), dot_git),
+            ],
         );
     }
 

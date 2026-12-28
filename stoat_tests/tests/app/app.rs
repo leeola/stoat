@@ -4981,6 +4981,47 @@ fn a_root_below_the_repository_watches_the_whole_working_tree() {
     );
 }
 
+/// A linked worktree has a file for its `.git`, and a root below a symlinked
+/// repository has none beside it, so git answers where its files lie. A
+/// directory keeps the root's own spelling, which its events carry.
+#[test]
+fn the_watch_follows_git_out_of_the_working_tree() {
+    use stoat::host::{FakeFs, FakeFsWatcher, FakeGit};
+
+    let watched = |file: &str| {
+        let (mut stoat, scheduler) = stoat_rooted("/side");
+        let fs = Arc::new(FakeFs::new());
+        fs.insert_file(file, "");
+        stoat.set_fs_host(fs);
+        let git = FakeGit::new();
+        git.add_repo("/side")
+            .git_dirs("/main/.git/worktrees/side", "/main/.git");
+        stoat.set_git_host(Arc::new(git));
+        let watcher = Arc::new(FakeFsWatcher::new());
+        stoat.set_fs_watch_host(watcher.clone());
+
+        stoat.watch_active_root();
+        scheduler.run_until_parked();
+        watcher.watched_paths()
+    };
+
+    let linked = [
+        "/main/.git",
+        "/main/.git/refs",
+        "/main/.git/worktrees/side",
+        "/side",
+    ]
+    .map(PathBuf::from)
+    .to_vec();
+    let plain = ["/side", "/side/.git", "/side/.git/refs"]
+        .map(PathBuf::from)
+        .to_vec();
+    assert_eq!(
+        ["/side/.git", "/side/a.rs", "/side/.git/HEAD"].map(watched),
+        [linked.clone(), linked, plain],
+    );
+}
+
 #[test]
 fn a_repository_made_under_the_root_binds_git_after_the_retry() {
     let mut h = stoat::test_harness::TestHarness::default();

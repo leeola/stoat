@@ -224,7 +224,9 @@ impl<'a> DepartedPaths<'a> {
 ///
 /// The follow test, the ignore verdict, and the `.git` test read
 /// [`repo_root`](crate::workspace::Workspace::repo_root), and the finder and
-/// the index read the workspace root, which sits at or below it.
+/// the index read the workspace root, which sits at or below it. A linked
+/// worktree and a submodule keep their git files outside it, so the `.git` test
+/// takes those too.
 pub fn drain_fs_watch_events(stoat: &mut Stoat) {
     let host = stoat.fs_watch_host.clone();
     let mut events: Vec<(PathBuf, FsEventKind)> = Vec::new();
@@ -261,7 +263,8 @@ pub fn drain_fs_watch_events(stoat: &mut Stoat) {
         (ws.git_root.clone(), repo_root)
     };
     let lsp_root = stoat.workspaces[stoat.lsp_workspace].git_root.clone();
-    let git_dir = repo_root.join(".git");
+    let dot_git = repo_root.join(".git");
+    let git_dirs = stoat.active_workspace().git_dirs.clone();
     // Opened at most once for the batch, and only where a verdict is needed.
     let mut repo: Option<Option<Arc<dyn GitRepo>>> = None;
     let mut finder_changes = Vec::new();
@@ -273,7 +276,8 @@ pub fn drain_fs_watch_events(stoat: &mut Stoat) {
             continue;
         }
 
-        let in_git_dir = path.starts_with(&git_dir);
+        let in_git_dir =
+            path.starts_with(&dot_git) || git_dirs.as_ref().is_some_and(|dirs| dirs.hold(&path));
         let is_ignore_file = path
             .file_name()
             .is_some_and(|name| fs::IGNORE_FILE_NAMES.iter().any(|ignore| name == *ignore));
@@ -892,8 +896,8 @@ pub(crate) fn drain_pending_code_search(stoat: &mut Stoat) -> bool {
     progressed
 }
 
-/// Schedule a debounced diff invalidation after a git-state change under
-/// `<git_root>/.git`.
+/// Schedule a debounced diff invalidation after a git-state change of the
+/// active workspace's repository.
 ///
 /// The debounce is single-slot rather than per-path, so re-arming drops the
 /// prior task, which cancels its future at the [`Executor::timer`] await. A
