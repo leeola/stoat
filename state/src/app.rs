@@ -772,6 +772,9 @@ pub struct PendingWorkspaceRestore {
     )>,
 }
 
+/// What the command line asks a start to open, such as its files.
+pub type StartOpen = Box<dyn FnOnce(&mut Stoat)>;
+
 /// A message from the window-event socket reader task to the main loop.
 ///
 /// The socket connection lives on a background task. Connection state and each
@@ -2299,6 +2302,12 @@ pub struct Stoat {
     /// Shared rather than returned because the restore runs detached on
     /// [`Self::executor`] and cannot borrow `self`, like [`Self::pending_env`].
     pub pending_workspace_restore: Arc<std::sync::Mutex<Option<PendingWorkspaceRestore>>>,
+    /// What the command line asks to open, held while the start restores a
+    /// session into the workspace beside it.
+    ///
+    /// A restore installs only into a workspace that nobody has touched, so an
+    /// open ahead of it drops the session.
+    pub start_open: Option<(WorkspaceId, StartOpen)>,
     /// In-flight session-state writes, one slot per workspace.
     ///
     /// Holding the task is what keeps the write scheduled. Keying by workspace
@@ -3189,6 +3198,7 @@ impl Stoat {
             command_events: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_specs: std::collections::HashMap::new(),
             pending_workspace_restore: Arc::new(std::sync::Mutex::new(None)),
+            start_open: None,
             pending_workspace_saves: std::collections::HashMap::new(),
             windows_save_gate: Arc::default(),
             pending_workspace_autosave: None,

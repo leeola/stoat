@@ -16,7 +16,8 @@
 //! And input after a resize depends on the real binary, which blocks SIGWINCH
 //! on every thread and takes it on one. No unit test controls that. A
 //! termination signal reaches only a real process, so the quit it causes shows
-//! only here.
+//! only here. The program's own startup decides what becomes of a session and of
+//! the files that one command line asks for, so a start with both runs here too.
 
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize};
 use std::{
@@ -67,13 +68,17 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 /// What a spawned session must not inherit.
 ///
 /// A test that runs inside stoatty carries every marker of it, and a child that
-/// inherits one makes a claim that no one honors. The XDG overrides go too, so
-/// config, data, and state resolve under the scratch home.
-const ISOLATED_VARS: [&str; 7] = [
+/// inherits one makes a claim that no one honors. A test that runs in a shell of
+/// stoat's own carries the socket of that instance, which takes the files that a
+/// child is asked to open. The XDG overrides go too, so config, data, and state
+/// resolve under the scratch home.
+const ISOLATED_VARS: [&str; 9] = [
     "STOATTY",
     "STOATTY_VERSION",
     "STOATTY_LOG_ID",
     "STOATTY_WINDOW_SOCKET",
+    "STOAT_AGENT_SOCK",
+    "STOAT_TERM_ID",
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
     "XDG_STATE_HOME",
@@ -622,6 +627,55 @@ fn an_attach_paints_the_new_terminal_and_reads_its_keys() {
         ),
         (true, true, true, true, true),
         "the attached screen and its keys:\n{screen}",
+    );
+}
+
+/// A start that asks for a session and for a file shows both.
+///
+/// `--resume` roots the session in a folder above the one the command was typed
+/// in. The file of the command line is still the one of that folder.
+#[test]
+fn a_resumed_session_shows_the_file_of_the_command_line() {
+    let (repo_dir, home_dir, root, home) = fixture_workspace();
+    let below = root.join("below");
+    std::fs::create_dir(&below).expect("create the folder below the root");
+    for (name, text) in [
+        ("left.txt", "left text"),
+        ("right.txt", "right text"),
+        ("below/new.txt", "new text"),
+    ] {
+        std::fs::write(root.join(name), text).expect("write a file");
+    }
+
+    let mut saving = Session::spawn_in(
+        120,
+        40,
+        (repo_dir, home_dir, root, home.clone()),
+        &["left.txt", "right.txt"],
+    );
+    let opened = saving.settles_within(STARTUP_TIMEOUT, |screen| {
+        screen.contains("left text") && screen.contains("right text")
+    });
+    assert!(opened, "the first screen:\n{}", saving.screen_text());
+    saving.send(":quit-all\r");
+    let (_, _, (repo_dir, home_dir)) = saving.wait();
+
+    let resumed = Session::spawn_in(
+        120,
+        40,
+        (repo_dir, home_dir, below, home),
+        &["--resume", "new.txt"],
+    );
+    let shown = resumed.settles_within(STARTUP_TIMEOUT, |screen| {
+        screen.contains("left text") && screen.contains("new text")
+    });
+    let screen = resumed.screen_text();
+    let (status, _) = resumed.quit();
+
+    assert_eq!(
+        (shown, status.success()),
+        (true, true),
+        "the resumed screen:\n{screen}",
     );
 }
 

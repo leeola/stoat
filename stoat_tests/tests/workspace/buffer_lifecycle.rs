@@ -735,9 +735,8 @@ fn a_large_file_shows_after_what_was_in_front_of_it_closed() {
     );
 }
 
-/// `stoat --continue big.txt` asks for a session and for a file. The restore
-/// replaces the pane that asked, and the pane that has the focus then takes the
-/// file.
+/// A reader can ask for a file while the session restores. The restore replaces
+/// the pane that asked, and the pane that has the focus then takes the file.
 #[test]
 fn a_large_file_shows_in_the_session_that_is_restored_while_it_reads() {
     let mut h = TestHarness::with_size(80, 24);
@@ -768,6 +767,53 @@ fn a_large_file_shows_in_the_session_that_is_restored_while_it_reads() {
         [
             (Some("/left.txt".into()), false),
             (Some("/test/big.txt".into()), true)
+        ],
+    );
+}
+
+/// `stoat --continue new.txt` asks for a session and for a file. The restore
+/// installs only into a workspace that nobody has touched, so the file waits for
+/// it. A session that cannot be read costs the reader no file.
+#[test]
+fn what_a_start_opens_shows_in_the_session_that_it_restores() {
+    let shown = |session: &str| {
+        let mut h = TestHarness::with_size(80, 24);
+        h.open_side_by_side(("/left.txt", "left\n"), ("/right.txt", "right\n"));
+        h.stoat
+            .active_workspace()
+            .save_state(Path::new("/state/session.ron"), &*h.stoat.fs_host)
+            .expect("save state");
+        let new = h.write_file("new.txt", "new\n");
+
+        let restored = h.create_workspace();
+        h.set_active_workspace(restored);
+        h.stoat
+            .spawn_workspace_restore(restored, PathBuf::from(session));
+        h.stoat.start_open = Some((restored, Box::new(move |stoat| stoat.open_file(&new))));
+        h.settle();
+        h.stoat.drive_background();
+
+        let ws = h.stoat.active_workspace();
+        ws.panes
+            .split_panes()
+            .map(|(id, pane)| {
+                let View::Editor(editor) = pane.view else {
+                    panic!("a pane shows no text");
+                };
+                let path = ws.buffers.path_for(ws.editors[editor].buffer_id);
+                (path.map(Path::to_path_buf), id == ws.panes.focus())
+            })
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        [shown("/state/session.ron"), shown("/state/none.ron")],
+        [
+            vec![
+                (Some("/left.txt".into()), false),
+                (Some("/test/new.txt".into()), true)
+            ],
+            vec![(Some("/test/new.txt".into()), true)],
         ],
     );
 }

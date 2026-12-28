@@ -657,8 +657,8 @@ impl Workspace {
     /// seated before the install is seated again with its restored layout.
     ///
     /// The pane that has the focus there takes on the wait of the one that had it
-    /// before the install. A start that continues a session and opens a large file
-    /// then shows both.
+    /// before the install. A reader who asks for a large file while the session
+    /// restores then gets both.
     ///
     /// Requires `self.buffers` to already hold the restored registry.
     fn install_restored_parts(&mut self, state: WorkspaceStateV1, executor: &Executor) {

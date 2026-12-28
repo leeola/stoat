@@ -1,5 +1,6 @@
 use std::{collections::HashMap, mem, path::Path};
 use stoat::{
+    EventLoop,
     action_handlers::conflict_view,
     buffer_lifecycle,
     conflict_session::{self, ConflictHover},
@@ -496,6 +497,30 @@ fn conflict_on_the_per_file_diff_closes_to_the_plain_file() {
     assert_eq!(
         (diffed, opened, h.stoat.current_view()),
         (Some("diff"), Some("conflict"), Some("file")),
+    );
+}
+
+/// The session that a start restores can have the focus on a shell, which is no
+/// text for the view to close to.
+#[test]
+fn stoat_conflict_opens_over_a_shell_and_keeps_it() {
+    let mut h = TestHarness::default();
+    seed_conflict(&mut h);
+    let shell = h.open_shell();
+
+    h.stoat.open_conflict_view();
+    h.settle();
+    let opened = h.stoat.current_view();
+    dispatch_conflict(&mut h);
+
+    let panes = &h.stoat.active_workspace().panes;
+    assert_eq!(
+        (
+            opened,
+            h.stoat.current_view(),
+            &panes.pane(panes.focus()).prev_view
+        ),
+        (Some("conflict"), Some("file"), &Some(View::Terminal(shell))),
     );
 }
 

@@ -955,7 +955,7 @@ fn next_change_crosses_into_a_lone_changed_file_from_an_unchanged_buffer() {
     h.stoat.set_diff_warm_auto(true);
 
     // The focused editor is the pathless scratch, absent from the changed
-    // list, mirroring the `stoat review` startup on a one-file working tree.
+    // list.
     focused_editor_mut(&mut h.stoat)
         .expect("editor")
         .set_diff_view(true);

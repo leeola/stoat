@@ -545,6 +545,9 @@ fn run_tui(
     }
 
     let cwd = std::env::current_dir().unwrap_or_default();
+    // Absolute before the root is chosen, because `--resume` can root the
+    // session in a folder above the one the command was typed in.
+    let files: Vec<PathBuf> = files.iter().map(|file| cwd.join(file)).collect();
     let initial_git_root = if resume {
         stoat::workspace::find_resume_anchor(&cwd, &LocalFs)
             .ok()
@@ -659,7 +662,7 @@ fn run_tui(
             ),
         }
 
-        match start {
+        let open_start = move |stoat: &mut Stoat| match start {
             TuiStart::Review => stoat.open_working_tree_diff(),
             TuiStart::Conflict => stoat.open_conflict_view(),
             TuiStart::Files => {
@@ -670,6 +673,12 @@ fn run_tui(
                     stoat.open_file(path);
                 }
             },
+        };
+        match restoring {
+            Some(_) => {
+                stoat.start_open = Some((stoat.active_workspace, Box::new(open_start)));
+            },
+            None => open_start(&mut stoat),
         }
 
         let hydrated = match stoat.env_host().var("STOAT_DUMP_LOAD") {

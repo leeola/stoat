@@ -14907,8 +14907,7 @@ fn stoat_review_opens_the_first_changed_file_on_its_first_hunk() {
     h.stage_review_scenario(&workdir, &[("changed.rs", "a\nb\nc\n", "a\nX\nc\n")]);
     h.stoat.set_diff_warm_auto(true);
 
-    // Mirrors the `stoat review` startup, where the diff view opens on the
-    // pathless scratch and then crosses into the sole changed file.
+    // Mirrors the `stoat review` startup on the pathless scratch.
     h.stoat.open_working_tree_diff();
     h.settle();
 
@@ -15052,6 +15051,70 @@ fn stoat_review_with_no_changes_stays_on_the_scratch() {
         Some("no more changes"),
         "the status reports that there are no changes",
     );
+}
+
+/// The session that a start restores can have the focus on a shell, or on a file
+/// that has changes of its own and is not the first.
+#[test]
+fn stoat_review_opens_the_first_changed_file_whatever_has_the_focus() {
+    let shown_over = |focus: fn(&mut stoat::test_harness::TestHarness)| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        h.stage_review_scenario(
+            "/repo",
+            &["a.rs", "b.rs", "c.rs"].map(|name| (name, "head\n", "working\n")),
+        );
+        focus(&mut h);
+        h.stoat.open_working_tree_diff();
+        h.settle();
+
+        let diff_view = app::focused_editor_mut(&mut h.stoat).map(|editor| editor.diff_view);
+        (
+            stoat::test_harness::editor::focused_buffer_path(&h.stoat),
+            diff_view,
+        )
+    };
+
+    let first = (PathBuf::from("/repo/a.rs"), Some(true));
+    assert_eq!(
+        [
+            shown_over(|h| {
+                h.open_shell();
+            }),
+            shown_over(|h| h.open_file(Path::new("/repo/b.rs"))),
+        ],
+        [first.clone(), first],
+    );
+}
+
+#[test]
+fn stoat_review_with_no_changes_leaves_the_restored_panes() {
+    let panes = |h: &stoat::test_harness::TestHarness| {
+        let panes = &h.stoat.active_workspace().panes;
+        let views: Vec<View> = panes
+            .split_panes()
+            .map(|(_, pane)| pane.view.clone())
+            .collect();
+        (views, panes.widened(), panes.focus())
+    };
+
+    for shell_in_focus in [false, true] {
+        let mut h = stoat::test_harness::TestHarness::default();
+        h.stage_review_scenario("/repo", &[]);
+        h.open_side_by_side(("/repo/a.rs", "a\n"), ("/repo/b.rs", "b\n"));
+        if shell_in_focus {
+            h.open_shell();
+        }
+        let restored = panes(&h);
+
+        h.stoat.open_working_tree_diff();
+        h.settle();
+
+        assert_eq!(
+            (panes(&h), h.stoat.pending_message.as_deref()),
+            (restored, Some("no more changes")),
+            "shell in focus: {shell_in_focus}",
+        );
+    }
 }
 
 #[test]

@@ -26,7 +26,7 @@ use crate::{
     },
     workspace::{
         Workspace,
-        diff::{self, ChangedFileJump, DiffBase, DiffLanding, PendingChangedFileJump},
+        diff::{self, ChangedFileJump, DiffBase, DiffLanding, HopLanding, PendingChangedFileJump},
     },
 };
 use std::{
@@ -3830,7 +3830,7 @@ pub fn goto_change_impl(
         return UpdateEffect::Redraw;
     }
 
-    let Some(editor) = focused_editor_mut(stoat) else {
+    let Some((editor_id, editor)) = app::focused_editor_entry(stoat) else {
         tracing::debug!(
             target: "stoat::change_walk",
             ?dir,
@@ -3840,7 +3840,10 @@ pub fn goto_change_impl(
         );
         return UpdateEffect::None;
     };
-    let source_diff_view = editor.diff_view;
+    let landing = HopLanding::Editor {
+        editor: editor_id,
+        diff_view: editor.diff_view,
+    };
     let display_snapshot = editor.display_map.snapshot();
     let buffer_snapshot = display_snapshot.buffer_snapshot();
     let rope = buffer_snapshot.rope();
@@ -3917,7 +3920,7 @@ pub fn goto_change_impl(
             dir,
             unit,
             current_path,
-            source_diff_view,
+            landing,
             diff_walk,
             origin,
         );
@@ -4321,13 +4324,10 @@ fn goto_change_across_files(
     dir: ChangeDir,
     unit: ChangeUnit,
     current_path: Option<PathBuf>,
-    source_diff_view: bool,
+    landing: HopLanding,
     diff_walk: bool,
     origin: Option<JumpEntry>,
 ) -> UpdateEffect {
-    let Some((editor, _)) = app::focused_editor_entry(stoat) else {
-        return UpdateEffect::None;
-    };
     let git_root = stoat.active_workspace().git_root.clone();
     let git_host = stoat.git_host.clone();
     let fs_host = stoat.fs_host.clone();
@@ -4369,14 +4369,30 @@ fn goto_change_across_files(
     stoat.pending_changed_file_jump = Some(PendingChangedFileJump {
         rx,
         _task: task,
-        source_diff_view,
+        landing,
         origin,
         dir,
         unit,
         workspace: stoat.active_workspace,
-        editor,
     });
     UpdateEffect::Redraw
+}
+
+/// Open the first changed file of the repository as a diff, for a start that
+/// asks for the review.
+///
+/// The focused pane takes the file whatever it shows. With no changed file the
+/// pane stays as it is, and the status line says so.
+pub(crate) fn open_first_changed_file(stoat: &mut Stoat) {
+    let (dir, unit) = (ChangeDir::Next, ChangeUnit::Tree);
+    stoat.last_motion = Some(LastMotion::Change {
+        dir,
+        count: 1,
+        unit,
+    });
+
+    let origin = jumplist::live_jump(stoat);
+    goto_change_across_files(stoat, dir, unit, None, HopLanding::Start, true, origin);
 }
 
 /// Whether `a` and `b` name the same file, each resolved through the
@@ -4663,7 +4679,8 @@ fn staged_mark_stops(
 /// The hop lands only while the editor that pressed it has the focus in a split
 /// pane, as each landing in `land_diff_want` acts only where the reader still is.
 /// A switch of pane, tab, window, workspace, or file before the scan lands drops
-/// the hop with no status message.
+/// the hop with no status message. The hop of a start has no such editor and
+/// takes the split pane that has the focus.
 pub(crate) fn pump_changed_file_jump(stoat: &mut Stoat) -> bool {
     let Some(pending) = stoat.pending_changed_file_jump.take() else {
         return false;
@@ -4679,7 +4696,12 @@ pub(crate) fn pump_changed_file_jump(stoat: &mut Stoat) -> bool {
 
     let here = stoat.active_workspace == pending.workspace
         && matches!(stoat.active_workspace().focus, FocusTarget::SplitPane)
-        && app::focused_editor_entry(stoat).is_some_and(|(id, _)| id == pending.editor);
+        && match pending.landing {
+            HopLanding::Editor { editor, .. } => {
+                app::focused_editor_entry(stoat).is_some_and(|(id, _)| id == editor)
+            },
+            HopLanding::Start => true,
+        };
     if !here {
         tracing::debug!(
             target: "stoat::change_walk",
@@ -4731,16 +4753,22 @@ pub(crate) fn pump_changed_file_jump(stoat: &mut Stoat) -> bool {
         editor.viewport_rows = viewport_rows;
     }
 
-    // The hop carries the view of the file it left, so a latched switch that
-    // waits on the landed file's hunks does not decide the view.
-    if pending.source_diff_view
-        && let Some((editor_id, buffer_id)) = stoat.focused_editor_ids()
-    {
-        let ws = stoat.active_workspace_mut();
-        ws.drop_latched_view(buffer_id, editor_id);
-        if let Some(editor) = ws.editors.get_mut(editor_id) {
-            editor.set_diff_view(true);
-        }
+    match pending.landing {
+        // The hop carries the view of the file it left, so a latched switch that
+        // waits on the landed file's hunks does not decide the view.
+        HopLanding::Editor {
+            diff_view: true, ..
+        } => {
+            if let Some((editor_id, buffer_id)) = stoat.focused_editor_ids() {
+                let ws = stoat.active_workspace_mut();
+                ws.drop_latched_view(buffer_id, editor_id);
+                if let Some(editor) = ws.editors.get_mut(editor_id) {
+                    editor.set_diff_view(true);
+                }
+            }
+        },
+        HopLanding::Editor { .. } => {},
+        HopLanding::Start => diff::enter_diff_view(stoat),
     }
 
     // The landing reads its stop from the landed file's own diff map, where

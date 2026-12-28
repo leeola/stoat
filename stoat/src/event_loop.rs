@@ -143,12 +143,11 @@ pub trait EventLoop {
 
     /// Open the working-tree diff for the `stoat review` entry point.
     ///
-    /// `DiffFiles` turns the view on for the current editor. On the pathless
-    /// startup scratch, which has no changes of its own, the toggle crosses
-    /// into the first changed file and lands the cursor on its first hunk with
-    /// the view scrolled to it. The file's diff map lands a frame or more
-    /// later. With no changed files it sets the "no more changes" status and
-    /// stays on the scratch.
+    /// The first changed file opens in the focused pane, whatever the pane
+    /// shows, with the diff view on, the cursor on its first hunk, and the view
+    /// scrolled to it. The scan that finds the file lands a frame or more later.
+    /// With no changed files it sets the "no more changes" status and the pane
+    /// stays as it is.
     fn open_working_tree_diff(&mut self);
 
     /// Open the three-way conflict resolve view for the `stoat conflict` entry
@@ -157,6 +156,9 @@ pub trait EventLoop {
     /// `Conflict` opens the repository's conflicted files in the ours / result /
     /// theirs view. With no index conflicts, the "no merge conflicts" status
     /// shows when the worker's read lands, and the startup files view stays.
+    ///
+    /// The view opens over a text, which its close returns to. A focused pane
+    /// that shows anything else, such as a shell, gets a new scratch for it.
     fn open_conflict_view(&mut self);
 
     /// Open the workspace finder for a bare launch.
@@ -606,10 +608,14 @@ impl EventLoop for Stoat {
     }
 
     fn open_working_tree_diff(&mut self) {
-        action_handlers::dispatch(self, &DiffFiles { rev: None });
+        action_handlers::movement::open_first_changed_file(self);
     }
 
     fn open_conflict_view(&mut self) {
+        let panes = &self.active_workspace().panes;
+        if !matches!(panes.pane(panes.focus()).view, View::Editor(_)) {
+            crate::buffer_lifecycle::show_new_scratch(self);
+        }
         action_handlers::dispatch(self, &Conflict);
     }
 
@@ -2992,10 +2998,35 @@ fn handle_side_buttons(stoat: &mut Stoat, kind: MouseKind, mods: u8) -> Option<U
     })
 }
 
-/// Install a finished workspace restore, or drop it.
+/// Install a finished workspace restore, and open what the command line asked
+/// for on top of it.
 ///
-/// Drains [`Stoat::pending_workspace_restore`], a no-op when nothing
-/// finished. The "restoring session" badge clears regardless of outcome. A
+/// Drains [`Stoat::pending_workspace_restore`], a no-op when nothing finished.
+/// [`Stoat::start_open`] opens whatever became of the restore, so a session that
+/// cannot be read costs no file of the command line.
+fn install_pending_workspace_restore(stoat: &mut Stoat) {
+    let pending = stoat
+        .pending_workspace_restore
+        .lock()
+        .expect("pending workspace restore mutex")
+        .take();
+    let Some(pending) = pending else {
+        return;
+    };
+
+    let workspace = pending.workspace;
+    install_workspace_restore(stoat, pending);
+    if let Some((_, open)) = stoat
+        .start_open
+        .take_if(|(restored, _)| *restored == workspace)
+    {
+        stoat.in_workspace(workspace, open);
+    }
+}
+
+/// Install the workspace restore `pending`, or drop it.
+///
+/// The "restoring session" badge clears regardless of outcome. A
 /// read or parse error logs and leaves the fresh workspace in place. A
 /// target the user edited while the restore ran, no longer
 /// [`Workspace::is_fresh`], is left untouched so live state is never
@@ -3014,20 +3045,12 @@ fn handle_side_buttons(stoat: &mut Stoat, kind: MouseKind, mods: u8) -> Option<U
 ///
 /// A restore that does not install leaves the session file alone. See
 /// [`Stoat::fork_unrestored`].
-fn install_pending_workspace_restore(stoat: &mut Stoat) {
-    let pending = stoat
-        .pending_workspace_restore
-        .lock()
-        .expect("pending workspace restore mutex")
-        .take();
-    let Some(PendingWorkspaceRestore {
+fn install_workspace_restore(stoat: &mut Stoat, pending: PendingWorkspaceRestore) {
+    let PendingWorkspaceRestore {
         workspace,
         path,
         outcome,
-    }) = pending
-    else {
-        return;
-    };
+    } = pending;
 
     if let Some(ws) = stoat.workspaces.get_mut(workspace) {
         ws.badges

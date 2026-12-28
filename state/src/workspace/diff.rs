@@ -1468,9 +1468,7 @@ impl DiffLanding {
 pub struct PendingChangedFileJump {
     pub rx: mpsc::Receiver<ChangedFileJump>,
     pub _task: Task<()>,
-    /// Whether the buffer the hop left was in diff view, which the target
-    /// inherits so the mode survives crossing a file boundary.
-    pub source_diff_view: bool,
+    pub landing: HopLanding,
     /// The jumplist entry for where the hop started, pushed once it lands so a
     /// scan that finds nowhere to go records no jump.
     pub origin: Option<JumpEntry>,
@@ -1481,16 +1479,30 @@ pub struct PendingChangedFileJump {
     /// The stops the walk that armed the hop reads, which the landing in the
     /// target file reads too.
     pub unit: ChangeUnit,
-    /// The workspace whose key armed the hop. The hop lands only while this
+    /// The workspace the hop was armed in. The hop lands only while this
     /// workspace is active.
     pub workspace: WorkspaceId,
-    /// The editor of `workspace` whose key armed the hop. The hop lands only
-    /// while this editor holds the focus, so a switch before the scan lands
-    /// drops it.
+}
+
+/// Where a changed-file hop lands, and the view it shows the file in.
+pub enum HopLanding {
+    /// In the pane of the editor whose key armed the hop.
     ///
-    /// A pane id does not say as much, because each tab and each window counts
-    /// its panes from the same start.
-    pub editor: EditorId,
+    /// The hop lands only while that editor holds the focus, so a switch before
+    /// the scan lands drops it. A pane id does not say as much, because each tab
+    /// and each window counts its panes from the same start.
+    Editor {
+        editor: EditorId,
+        /// Whether the buffer the hop left was in diff view, which the target
+        /// inherits so the mode survives crossing a file boundary.
+        diff_view: bool,
+    },
+    /// In the pane that has the focus by then, which enters the diff view with
+    /// the file.
+    ///
+    /// A start of stoat asks for the review rather than a key, and the session
+    /// it restores can have the focus on a view with no editor, such as a shell.
+    Start,
 }
 
 /// What a changed-file scan decided.
