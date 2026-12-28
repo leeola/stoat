@@ -26,9 +26,10 @@ use lsp_types::{
 };
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 use stoat_text::Rope;
+use tokio::sync::Notify;
 
 /// The language name used to route LSP traffic for `buffer_id`.
 ///
@@ -525,18 +526,19 @@ fn spawn_command_server(
                 &env,
                 &git_root,
                 transcript,
-                wake,
+                wake.clone(),
                 pulls_diagnostics,
             );
             let host: Arc<dyn LspHost> = match spawned {
                 Ok(host) => Arc::new(host),
                 Err(err) => {
                     tracing::warn!(target: "stoat::lsp", ?err, %name, %command, "language server spawn failed");
-                    slot.lock().expect("pending lsp host mutex").push(PendingSpawn {
+                    let failed = PendingSpawn {
                         server: name,
                         scope,
                         result: Err(format!("{command}: {err}")),
-                    });
+                    };
+                    park_spawn(&slot, &wake, failed);
                     return;
                 },
             };
@@ -552,19 +554,22 @@ fn spawn_command_server(
                 },
                 Err(err) => {
                     tracing::warn!(target: "stoat::lsp", ?err, %name, %command, "language server initialize failed");
-                    slot.lock().expect("pending lsp host mutex").push(PendingSpawn {
+                    let failed = PendingSpawn {
                         server: name,
                         scope,
                         result: Err(format!("{command}: {err}")),
-                    });
+                    };
+                    park_spawn(&slot, &wake, failed);
                     return;
                 },
             }
-            slot.lock().expect("pending lsp host mutex").push(PendingSpawn {
+
+            let ready = PendingSpawn {
                 server: name,
                 scope,
                 result: Ok(host),
-            });
+            };
+            park_spawn(&slot, &wake, ready);
         })
         .detach();
 }
@@ -581,9 +586,7 @@ fn command_line(name: &str, argv: Vec<String>) -> (String, Vec<String>) {
 /// Build an in-process language server `name` for `language` on the workspace
 /// executor and park the result.
 ///
-/// There is no subprocess and no environment overlay. An in-process host emits
-/// no server-initiated traffic, so once parked it wakes the redraw loop itself;
-/// otherwise nothing would drive [`Stoat::install_pending_lsp_host`].
+/// There is no subprocess and no environment overlay.
 fn spawn_in_process_server(
     stoat: &mut Stoat,
     name: String,
@@ -607,14 +610,24 @@ fn spawn_in_process_server(
                     Err(format!("{name}: {err}"))
                 },
             };
-            slot.lock().expect("pending lsp host mutex").push(PendingSpawn {
+            let ended = PendingSpawn {
                 server: name,
                 scope,
                 result,
-            });
-            wake.notify_one();
+            };
+            park_spawn(&slot, &wake, ended);
         })
         .detach();
+}
+
+/// Park the outcome of a server's start in `slot`, and wake the run loop, which
+/// drains the slot.
+///
+/// Nothing else is sure to wake the loop for it. A server that has come up can
+/// stay silent until it holds a document, and one that has failed says nothing.
+fn park_spawn(slot: &Mutex<Vec<PendingSpawn>>, wake: &Notify, spawn: PendingSpawn) {
+    slot.lock().expect("pending lsp host mutex").push(spawn);
+    wake.notify_one();
 }
 
 /// A language server's `name@version` identity from its

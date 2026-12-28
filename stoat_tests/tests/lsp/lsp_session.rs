@@ -131,14 +131,12 @@ fn a_buffer_with_no_language_still_spawns_the_globals() {
     );
 }
 
-/// The message of a failed start opens with the program that was tried, so the
-/// test needs no server to run.
-#[test]
-fn a_server_with_a_command_starts_that_program() {
+/// A harness whose settings start a server for the Rust files with a program
+/// that does not exist.
+fn harness_with_a_failing_server() -> TestHarness {
     let mut h = TestHarness::with_size(80, 24);
     h.allow_host_swap();
     h.stoat.set_lsp_host(Arc::new(stoat::host::NoopLsp));
-    h.stoat.set_lsp_auto_spawn(true);
     let settings = &mut h.stoat.settings;
     settings
         .lsp_server_lists
@@ -147,6 +145,15 @@ fn a_server_with_a_command_starts_that_program() {
         "extra-linter".to_string(),
         vec!["/no/such/program".to_string(), "--stdio".to_string()],
     );
+    h
+}
+
+/// The message of a failed start opens with the program that was tried, so the
+/// test needs no server to run.
+#[test]
+fn a_server_with_a_command_starts_that_program() {
+    let mut h = harness_with_a_failing_server();
+    h.stoat.set_lsp_auto_spawn(true);
     let root = seed(&mut h, &[("a.rs", "fn a() {}\n")]);
 
     open_buffer(&mut h, root.join("a.rs"));
@@ -155,6 +162,24 @@ fn a_server_with_a_command_starts_that_program() {
     assert_eq!(
         reported.split(": ").take(2).collect::<Vec<_>>(),
         ["lsp", "/no/such/program"]
+    );
+}
+
+/// A reader who waits for the server presses no key. A server that is up is
+/// handed over the way a failed one is, so the test needs no server to run.
+#[test]
+fn the_end_of_a_start_wakes_the_run_loop() {
+    let mut h = harness_with_a_failing_server();
+    h.stoat.settings.lsp_globals = Some(Vec::new());
+    let root = seed(&mut h, &[("a.rs", "fn a() {}\n")]);
+    open_buffer(&mut h, root.join("a.rs"));
+
+    h.stoat.set_lsp_auto_spawn(true);
+    stoat::lsp::drain::reopen_buffers(&mut h.stoat, None);
+
+    assert!(
+        h.wakes_when_parked(h.stoat.redraw_notify.clone()),
+        "a start that ends should ask for the pass that installs it"
     );
 }
 
