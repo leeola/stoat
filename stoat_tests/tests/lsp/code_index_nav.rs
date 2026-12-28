@@ -3,7 +3,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use std::{ops::Range, path::PathBuf, sync::Arc};
 use stoat::{
     EventLoop,
-    action_handlers::dispatch,
+    action_handlers::{dispatch, workspace},
     app::{Stoat, UpdateEffect},
     code_index::{
         build,
@@ -16,7 +16,7 @@ use stoat::{
     host::FakeFs,
     test_harness::{TestHarness, draw_type_at_full_cell},
 };
-use stoat_action::{GotoDiffCalleeDown, registry};
+use stoat_action::{CloseWorkspace, GotoDiffCalleeDown, NewTab, OpenFile, SplitRight, registry};
 use stoat_config::Settings;
 use stoat_language::SymbolKind;
 use stoat_scheduler::TestScheduler;
@@ -376,6 +376,87 @@ fn a_diff_filtered_hop_lands_when_its_scan_does() {
         h.stoat.pending_diff_nav_jump.is_none(),
         "and the scan is spent once applied",
     );
+}
+
+/// The scan describes the tree of the workspace that the hop was pressed in, so
+/// what it found goes there. The hop is over once the reader has left, also for
+/// a workspace over the same repository, which knows the same symbols.
+#[test]
+fn a_hop_lands_in_no_other_workspace() {
+    let mut h = TestHarness::with_size(40, 20);
+    stage_changed_callee(&mut h);
+    let asker = h.stoat.active_workspace;
+
+    let next = h.create_workspace();
+    h.set_active_workspace(next);
+    stage_changed_callee(&mut h);
+    let baz = 24..42;
+    let known = vec![baz];
+    h.stoat
+        .active_workspace_mut()
+        .changed_ranges
+        .insert(build::file_id("a.rs"), known.clone());
+    h.set_active_workspace(asker);
+
+    dispatch(&mut h.stoat, &GotoDiffCalleeDown);
+    workspace::switch_active_workspace(&mut h.stoat, next);
+    h.settle();
+
+    assert_eq!(
+        symbol_at_cursor(&mut h.stoat),
+        Some(SymbolKey([1u8; 16])),
+        "the other workspace should keep its cursor",
+    );
+    let ranges = |id| h.stoat.workspaces[id].changed_ranges.values().next();
+    assert_eq!(ranges(next), Some(&known), "it should keep its ranges");
+    assert!(ranges(asker).is_some(), "the scan should reach its asker");
+}
+
+/// The hop leaves from the cursor of one text, so it moves no cursor once the
+/// reader has another text in front of them.
+///
+/// Each tab and each window counts its panes from the same start, so the first
+/// pane of a new one has the id of the pane that the hop was pressed in.
+#[test]
+fn a_hop_lands_only_where_it_was_pressed() {
+    let keeps_its_cursor = |place: &str, leave: fn(&mut TestHarness)| {
+        let mut h = TestHarness::with_size(80, 20);
+        stage_changed_callee(&mut h);
+
+        dispatch(&mut h.stoat, &GotoDiffCalleeDown);
+        leave(&mut h);
+        assert!(
+            h.stoat.pending_diff_nav_jump.is_some(),
+            "the scan should outlast the way to {place}"
+        );
+        let cursor = h.stoat.focused_cursor_pos();
+        h.settle();
+
+        assert_eq!(
+            h.stoat.focused_cursor_pos(),
+            cursor,
+            "{place} should keep its cursor"
+        );
+    };
+
+    keeps_its_cursor("a split", |h| {
+        dispatch(&mut h.stoat, &SplitRight);
+    });
+    keeps_its_cursor("a tab", |h| {
+        dispatch(&mut h.stoat, &NewTab);
+    });
+    keeps_its_cursor("a window", |h| {
+        let window = h.open_window("side", 40, 10);
+        h.stoat.focus_window(window);
+    });
+    keeps_its_cursor("a file", |h| {
+        let path = h.write_file("other.rs", "fn other() {}\n");
+        dispatch(&mut h.stoat, &OpenFile { path });
+    });
+    keeps_its_cursor("the workspace that stays open", |h| {
+        h.create_workspace();
+        dispatch(&mut h.stoat, &CloseWorkspace);
+    });
 }
 
 /// Two presses inside one scan window ask the same question of the same

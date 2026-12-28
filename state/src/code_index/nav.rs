@@ -11,12 +11,12 @@ use crate::{
     buffer_registry::OpenOrigin,
     code_index::build,
     cursor_motion,
-    editor_state::EditorState,
+    editor_state::{EditorId, EditorState},
     jumplist,
     nav_list::NavList,
     symbol_finder::{SymbolEntry, SymbolPicker},
     workspace::{
-        Workspace,
+        Workspace, WorkspaceId,
         diff::{ChangedRangesScan, scan_changed_ranges},
     },
 };
@@ -126,6 +126,13 @@ pub fn goto_diff_callee_down(stoat: &mut Stoat) -> UpdateEffect {
 pub struct PendingDiffNavJump {
     rx: mpsc::Receiver<ChangedRangesScan>,
     _task: Task<()>,
+    /// The workspace whose tree the scan reads.
+    workspace: WorkspaceId,
+    /// The editor of `workspace` whose cursor the hop leaves from.
+    ///
+    /// A pane id does not say as much, because each tab and each window counts
+    /// its panes from the same start.
+    editor: EditorId,
     start: SymbolKey,
     dir: Dir,
 }
@@ -141,6 +148,9 @@ pub struct PendingDiffNavJump {
 /// same question about the same tree, so the later one is the whole answer.
 fn goto_nearest_diff(stoat: &mut Stoat, dir: Dir) -> UpdateEffect {
     let Some(start) = symbol_at_cursor(stoat) else {
+        return UpdateEffect::None;
+    };
+    let Some((editor, _)) = app::focused_editor_entry(stoat) else {
         return UpdateEffect::None;
     };
 
@@ -161,6 +171,8 @@ fn goto_nearest_diff(stoat: &mut Stoat, dir: Dir) -> UpdateEffect {
     stoat.pending_diff_nav_jump = Some(PendingDiffNavJump {
         rx,
         _task: task,
+        workspace: stoat.active_workspace,
+        editor,
         start,
         dir,
     });
@@ -173,6 +185,11 @@ fn goto_nearest_diff(stoat: &mut Stoat, dir: Dir) -> UpdateEffect {
 /// The scan is installed whether or not it leads anywhere, so the fresh diff
 /// serves the next hop as well. A hop that finds nothing records no jump,
 /// because [`jump_to_symbol`] is what pushes the jumplist entry.
+///
+/// The jump is made only while the editor that the hop was pressed in has the
+/// focus. A reader who went to another pane, tab, window, workspace, or file
+/// before the scan landed stays there, with no status message. The scan still
+/// goes to the workspace that it ran for.
 pub fn pump_diff_nav_jump(stoat: &mut Stoat) -> bool {
     let Some(pending) = stoat.pending_diff_nav_jump.take() else {
         return false;
@@ -186,8 +203,16 @@ pub fn pump_diff_nav_jump(stoat: &mut Stoat) -> bool {
         Err(mpsc::TryRecvError::Disconnected) => return false,
     };
 
-    stoat.active_workspace_mut().install_changed_ranges(scan);
-    if let Some(target) = nearest_diff_target(stoat.active_workspace(), pending.start, pending.dir)
+    let Some(ws) = stoat.workspaces.get_mut(pending.workspace) else {
+        return false;
+    };
+    ws.install_changed_ranges(scan);
+
+    let here = stoat.active_workspace == pending.workspace
+        && app::focused_editor_entry(stoat).is_some_and(|(id, _)| id == pending.editor);
+    if here
+        && let Some(target) =
+            nearest_diff_target(stoat.active_workspace(), pending.start, pending.dir)
     {
         jump_to_symbol(stoat, target);
     }
