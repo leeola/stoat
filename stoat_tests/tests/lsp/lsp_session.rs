@@ -1,10 +1,12 @@
-use lsp_types::{DiagnosticSeverity, NumberOrString, TextDocumentSyncKind};
-use std::{sync::Arc, time::Duration};
+use lsp_types::{DiagnosticSeverity, NumberOrString, ServerCapabilities, TextDocumentSyncKind};
+use std::{path::Path, sync::Arc, time::Duration};
 use stoat::{
     action_handlers,
     app::{PendingSpawn, SpawnScope},
     completion::{CompletionSource, request::COMPLETION_DEBOUNCE},
-    test_fixture::{open_buffer, open_kit_with_server, open_stcfg_with_server, seed},
+    test_fixture::{
+        install_two_servers, open_buffer, open_kit_with_server, open_stcfg_with_server, seed,
+    },
     test_harness::TestHarness,
     workspace::WorkspaceId,
 };
@@ -652,6 +654,37 @@ fn leaving_the_second_workspace_reopens_the_launch_documents() {
         Some("a.rs".to_string()),
     );
     assert_eq!([leave(false), leave(true)], [left.clone(), left]);
+}
+
+/// A server that hears of no close goes on from the text the reader discarded,
+/// also in what it says about the files that use this one.
+#[test]
+fn closing_a_buffer_reaches_every_server_of_its_language() {
+    let mut h = TestHarness::with_size(80, 24);
+    let (primary, secondary) = install_two_servers(&mut h, ServerCapabilities::default());
+    let root = seed(&mut h, &[("a.rs", "fn a() {}\n")]);
+    open_buffer(&mut h, root.join("a.rs"));
+    h.type_action("CloseBuffer()");
+    h.settle();
+
+    let closed = [primary, secondary].map(|server| {
+        let closes = server.observed_closes();
+        let uris = closes.iter().map(|close| close.text_document.uri.as_str());
+        uris.map(file_name).collect::<Vec<_>>()
+    });
+    assert_eq!(closed, [["a.rs"], ["a.rs"]]);
+}
+
+/// A compressed file stays off the servers, and they take the close of a
+/// document that they do not hold for an error.
+#[test]
+fn closing_a_buffer_that_no_server_holds_reaches_none() {
+    let mut h = TestHarness::with_size(80, 24);
+    let buffers = &mut h.stoat.active_workspace_mut().buffers;
+    let (packed, _) = buffers.open(Path::new("/w/a.rs.gz"), "fn a() {}\n");
+    stoat::buffer_lifecycle::close_buffer_by_id(&mut h.stoat, packed);
+    h.settle();
+    assert_eq!(h.fake_lsp().observed_closes().len(), 0);
 }
 
 /// A buffer that opens in a workspace the servers do not mirror, as a

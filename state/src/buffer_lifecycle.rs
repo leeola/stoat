@@ -1461,6 +1461,9 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
         }
     }
 
+    // A buffer's language decides which servers hold it, and the language goes
+    // with the buffer.
+    let servers = crate::lsp::hosts::hosts_for_buffer(stoat, buffer_id);
     let path = stoat.active_workspace_mut().buffers.remove(buffer_id);
     stoat
         .active_workspace_mut()
@@ -1487,7 +1490,7 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
     if stoat.active_workspace != stoat.lsp_workspace {
         return UpdateEffect::Redraw;
     }
-    stoat.lsp_opened.remove(&buffer_id);
+    let was_opened = stoat.lsp_opened.remove(&buffer_id);
     stoat.lsp_buffer_versions.remove(&buffer_id);
     stoat.lsp_pending_changes.remove(&buffer_id);
     stoat.lsp_doc_versions.remove(&buffer_id);
@@ -1512,13 +1515,14 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
         .retain(|(id, _), _| *id != buffer_id);
     stoat.last_pull_diagnostic_key.remove(&buffer_id);
 
-    if let Some(path) = path
+    if was_opened
+        && let Some(path) = path
         && let Some(uri) = crate::lsp::util::path_to_uri(&path)
     {
         let params = DidCloseTextDocumentParams {
             text_document: TextDocumentIdentifier { uri },
         };
-        for lsp in crate::lsp::hosts::hosts_for_buffer(stoat, buffer_id) {
+        for lsp in servers {
             let params = params.clone();
             stoat
                 .executor
