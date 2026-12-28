@@ -1,6 +1,7 @@
 use crate::{
     alloc_trim,
     buffer::BufferId,
+    buffer_lifecycle::OPEN_SYNC_MAX_BYTES,
     editor_state::{EditorId, EditorState, ScrollGlide},
     file_content::GZIP_MAGIC,
     fuzzy,
@@ -32,7 +33,15 @@ use tokio::sync::{
 
 /// Preview content cap. Keeps preview reads bounded so a stray large or binary
 /// file never stalls the render thread.
+///
+/// [`Preview::sync_at_line`] reads further into a file for a line past the cap.
 pub const PREVIEW_BYTE_LIMIT: usize = 128 * 1024;
+
+/// How much of a file a preview reads for a line that [`PREVIEW_BYTE_LIMIT`]
+/// leaves out.
+///
+/// The read runs on the run loop, so it takes no more than an open reads there.
+const PREVIEW_LINE_BYTE_LIMIT: usize = OPEN_SYNC_MAX_BYTES as usize;
 
 /// How far down a filtered list matched indices are derived eagerly.
 ///
@@ -1957,7 +1966,28 @@ pub enum PreviewSource {
 /// At [`PREVIEW_BYTE_LIMIT`] that is 2 MiB, which is what a reader arrowing
 /// through a list is worth: a walk down and back up re-reads nothing, and a
 /// deliberate scroll past this many files re-reads the ones it left behind.
+///
+/// A text read for a line far down its file holds up to
+/// [`OPEN_SYNC_MAX_BYTES`], so a session holds 16 MiB at most.
 pub const PREVIEW_TEXT_CACHE_CAP: usize = 16;
+
+/// A file's text as a preview read it.
+#[derive(Clone)]
+struct FileText {
+    text: Arc<str>,
+    /// The most bytes that the read could take.
+    limit: usize,
+    /// How many rows start in the text when `limit` cut it, or `None` when a
+    /// longer read adds nothing to it.
+    cut_rows: Option<u32>,
+}
+
+impl FileText {
+    /// Whether `limit` cut the text above 0-based `row`.
+    fn misses(&self, row: u32) -> bool {
+        self.cut_rows.is_some_and(|rows| rows <= row)
+    }
+}
 
 /// One finder session's previewed file texts, least recently used first.
 ///
@@ -1967,17 +1997,34 @@ pub const PREVIEW_TEXT_CACHE_CAP: usize = 16;
 /// afresh in the second.
 #[derive(Default)]
 struct PreviewTextCache {
-    texts: HashMap<PathBuf, Arc<str>>,
+    texts: HashMap<PathBuf, FileText>,
     /// Cached paths, least recently used first, so eviction takes the front.
     recent: VecDeque<PathBuf>,
 }
 
 impl PreviewTextCache {
+    /// `path`'s cached text, read up to [`PREVIEW_BYTE_LIMIT`] when the cache
+    /// holds none.
+    fn get_or_read(&mut self, fs_host: &dyn FsHost, path: &Path) -> FileText {
+        match self.get(path) {
+            Some(file) => file,
+            None => self.read(fs_host, path, PREVIEW_BYTE_LIMIT),
+        }
+    }
+
+    /// Read `path` up to `limit` bytes, and cache that in place of the text held
+    /// for it.
+    fn read(&mut self, fs_host: &dyn FsHost, path: &Path, limit: usize) -> FileText {
+        let file = read_preview(fs_host, path, limit);
+        self.insert(path.to_path_buf(), file.clone());
+        file
+    }
+
     /// `path`'s cached text, marking it most recently used when it is held.
     ///
     /// This is the call a sync makes to decide whether to read, so asking and
     /// recording the use are the same act.
-    fn get(&mut self, path: &Path) -> Option<Arc<str>> {
+    fn get(&mut self, path: &Path) -> Option<FileText> {
         let text = self.texts.get(path)?.clone();
         if let Some(at) = self.recent.iter().position(|held| held == path) {
             self.recent.remove(at);
@@ -1988,7 +2035,7 @@ impl PreviewTextCache {
 
     /// Cache `text` for `path` as the most recently used, dropping the least
     /// recently used when that puts the cache over the cap.
-    fn insert(&mut self, path: PathBuf, text: Arc<str>) {
+    fn insert(&mut self, path: PathBuf, text: FileText) {
         if let Some(at) = self.recent.iter().position(|held| *held == path) {
             self.recent.remove(at);
         }
@@ -2103,15 +2150,8 @@ impl Preview {
         // rope a second time.
         let language = match &source {
             PreviewSource::File(path) => {
-                let text = match self.texts.get(path) {
-                    Some(text) => text,
-                    None => {
-                        let text: Arc<str> = read_preview(fs_host, path).into();
-                        self.texts.insert(path.clone(), text.clone());
-                        text
-                    },
-                };
-                replace_preview_text(ws, self.editor, self.buffer, &text);
+                let file = self.texts.get_or_read(fs_host, path);
+                replace_preview_text(ws, self.editor, self.buffer, &file.text);
                 language_registry.for_path(path)
             },
             // No language: a listing is names, not source, and highlighting it
@@ -2205,6 +2245,13 @@ impl Preview {
     /// third leaves the lines above the match in view as context while keeping
     /// most of the pane for what follows it. The share holds at any pane
     /// height, where a fixed offset drifts with it.
+    ///
+    /// A file is read once more, up to [`OPEN_SYNC_MAX_BYTES`], when the pane
+    /// shows rows that [`PREVIEW_BYTE_LIMIT`] leaves out. A line past that shows
+    /// a placeholder that says so.
+    ///
+    /// The scroll stops at the text's last row, so a pane whose line is not in
+    /// the text shows its end, or the placeholder that stands in for it.
     pub fn sync_at_line(
         &mut self,
         ws: &mut Workspace,
@@ -2214,14 +2261,48 @@ impl Preview {
         line: u32,
         rows: usize,
     ) {
+        let top_row = line.saturating_sub((rows / 3) as u32);
+        let source = match source {
+            PreviewSource::File(path) => {
+                self.file_at_line(fs_host, path, line, top_row.saturating_add(rows as u32))
+            },
+            source => source,
+        };
+
         self.sync(ws, fs_host, language_registry, source);
         self.target_line = Some(line);
         if let Some(editor) = ws.editors.get_mut(self.editor) {
-            let scroll_row = line.saturating_sub((rows / 3) as u32);
+            let last_row = editor.display_map.buffer_snapshot().line_count() - 1;
+            let scroll_row = top_row.min(last_row);
             editor.scroll_row = scroll_row;
             editor.scroll_frac = 0.0;
             editor.scroll_offset = scroll_row as f32;
             editor.scroll_glide = ScrollGlide::None;
+        }
+    }
+
+    /// What shows 0-based `line` of the file at `path` in a pane whose last row
+    /// is the one above `end_row`.
+    fn file_at_line(
+        &mut self,
+        fs_host: &dyn FsHost,
+        path: PathBuf,
+        line: u32,
+        end_row: u32,
+    ) -> PreviewSource {
+        let mut file = self.texts.get_or_read(fs_host, &path);
+        if file.limit < PREVIEW_LINE_BYTE_LIMIT && file.misses(end_row) {
+            file = self.texts.read(fs_host, &path, PREVIEW_LINE_BYTE_LIMIT);
+            // The pane can show this file's shorter text, which `sync` would keep.
+            self.rendered_for = None;
+        }
+
+        match file.misses(line) {
+            true => {
+                let limit = PREVIEW_LINE_BYTE_LIMIT >> 20;
+                PreviewSource::Text(format!("<past the first {limit} MiB>").into())
+            },
+            false => PreviewSource::File(path),
         }
     }
 
@@ -2252,44 +2333,57 @@ impl Preview {
     }
 }
 
-/// Read `path` through `fs_host`, truncating at [`PREVIEW_BYTE_LIMIT`] on a
-/// UTF-8 char boundary. Returns a placeholder for read errors or non-UTF-8
-/// content so the preview pane always renders. Output is run through
+/// Read `path` through `fs_host`, truncating at `limit` bytes on a UTF-8 char
+/// boundary. Returns a placeholder for read errors or non-UTF-8 content so the
+/// preview pane always renders. Output is run through
 /// [`sanitize::sanitize_preview_text`] so unsanitized bytes never reach the
 /// rope.
 ///
 /// A gzip stream, told by its leading bytes, decompresses to at most the same
 /// limit, and a stream that the prefix cut short shows the text before the cut.
-fn read_preview(fs_host: &dyn FsHost, path: &Path) -> String {
+fn read_preview(fs_host: &dyn FsHost, path: &Path, limit: usize) -> FileText {
+    let unreadable = || FileText {
+        text: "<unreadable>".into(),
+        limit,
+        cut_rows: None,
+    };
+
     let mut buf = Vec::new();
-    if fs_host
-        .read_prefix(path, PREVIEW_BYTE_LIMIT, &mut buf)
-        .is_err()
-    {
-        return "<unreadable>".to_string();
+    if fs_host.read_prefix(path, limit, &mut buf).is_err() {
+        return unreadable();
     }
+    let mut cut = buf.len() == limit;
     if buf.starts_with(GZIP_MAGIC) {
         let mut out = Vec::new();
         let decoded = flate2::read::MultiGzDecoder::new(&buf[..])
-            .take(PREVIEW_BYTE_LIMIT as u64)
+            .take(limit as u64)
             .read_to_end(&mut out);
         // A prefix ends the stream early, so the decoder's trailing error is
         // the expected shape of one. Only a stream that yields nothing is
         // corrupt.
         if decoded.is_err() && out.is_empty() {
-            return "<unreadable>".to_string();
+            return unreadable();
         }
+        cut |= out.len() == limit;
         buf = out;
     }
-    let limit = PREVIEW_BYTE_LIMIT.min(buf.len());
-    let raw = match std::str::from_utf8(&buf[..limit]) {
-        Ok(s) => s.to_string(),
+
+    let valid = match std::str::from_utf8(&buf) {
+        Ok(text) => text.len(),
         Err(err) => {
-            let valid = err.valid_up_to();
-            String::from_utf8_lossy(&buf[..valid]).into_owned()
+            // Only a character that the end of the bytes splits has no error
+            // length. Any other invalid byte ends the text of a longer read too.
+            cut &= err.error_len().is_none();
+            err.valid_up_to()
         },
     };
-    sanitize::sanitize_preview_text(&raw)
+    let text = sanitize::sanitize_preview_text(&String::from_utf8_lossy(&buf[..valid]));
+    let cut_rows = cut.then(|| text.lines().count() as u32);
+    FileText {
+        text: text.into(),
+        limit,
+        cut_rows,
+    }
 }
 
 /// Entries a directory listing shows before it stops counting.

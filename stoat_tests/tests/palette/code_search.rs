@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use stoat::{
     code_search::{SearchMatch, SearchMode, ast, ast::AstLang},
     debounce::{CODE_SEARCH_AST_DEBOUNCE, CODE_SEARCH_DEBOUNCE},
+    render::modal_surfaces,
     test_harness::{TestHarness, editor, large_text},
 };
 
@@ -528,6 +529,49 @@ fn enter_opens_the_file_at_the_match() {
         .offset_to_point(offset)
         .row;
     assert_eq!(row, 1, "the cursor lands on beta's line");
+}
+
+/// The preview first reads the start of a file. It reads on for a match further
+/// down, and says so for one past the most that it reads.
+#[test]
+fn the_preview_shows_a_match_far_down_a_closed_file() {
+    let word = |line: usize| match line {
+        10_000 | 60_000 | 66_000 => "needle",
+        _ => "filler",
+    };
+    let text: String = (1..=70_000)
+        .map(|line| format!("{} {line:>8}\n", word(line)))
+        .collect();
+    let mut h = open_over(&[("big.txt", &text)]);
+    h.resize(120, 30);
+    run_query(&mut h, "needle");
+
+    let panes = ["", "down", "down", "up"].map(|key| {
+        h.type_keys(key);
+        let frame = h.snapshot().content.clone();
+        frame
+            .lines()
+            .filter_map(|row| match row.split('│').collect::<Vec<_>>()[..] {
+                [_, _, preview, _] => Some(preview.split_whitespace().collect::<Vec<_>>()),
+                _ => None,
+            })
+            .filter(|words| !words.is_empty())
+            .map(|words| words.join(" "))
+            .collect::<Vec<_>>()
+    });
+
+    let rows = modal_surfaces::modal_preview_rows(&h.stoat).expect("a preview pane");
+    let around = |line: usize| -> Vec<String> {
+        let top = line - rows / 3;
+        (top..top + rows)
+            .map(|line| format!("{line} {} {line}", word(line)))
+            .collect()
+    };
+    let past = vec!["<past the first 1 MiB>".to_owned()];
+    assert_eq!(
+        panes,
+        [around(10_000), around(60_000), past, around(60_000)]
+    );
 }
 
 /// A pick in a large file waits for its text, and a pick in one that can no

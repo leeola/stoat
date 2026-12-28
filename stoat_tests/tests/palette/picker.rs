@@ -201,6 +201,153 @@ fn sync_at_line_records_its_line_and_sync_forgets_it() {
     assert_eq!(targets, [Some(2), None, Some(3), None]);
 }
 
+#[test]
+fn a_preview_with_no_line_stops_at_the_byte_cap() {
+    let text = numbered(10_000);
+    let fs = stoat::host::FakeFs::new();
+    fs.insert_file("/repo/big.txt", &text);
+    assert_eq!(
+        previewed(&fs, "/repo/big.txt").0,
+        text[..PREVIEW_BYTE_LIMIT]
+    );
+}
+
+/// The first read of `big.txt` ends below row 8191, and the longer one below
+/// row 65,535.
+#[test]
+fn a_line_past_the_byte_cap_takes_one_longer_read() {
+    let fs = stoat::host::FakeFs::new();
+    fs.insert_files([
+        ("/repo/big.txt", numbered(70_000)),
+        ("/repo/small.txt", numbered(40)),
+    ]);
+    let big = |line| ("/repo/big.txt", line);
+
+    assert_eq!(
+        aimed(
+            &fs,
+            &[
+                big(8175),
+                big(8177),
+                big(65_535),
+                ("/repo/small.txt", 20),
+                big(50_000),
+                big(65_536),
+                big(9),
+            ],
+        ),
+        [
+            shown("8167", "8175", 1),
+            shown("8169", "8177", 2),
+            shown("65527", "65535", 2),
+            shown("12", "20", 3),
+            shown("49992", "50000", 3),
+            shown("<past the first 1 MiB>", "", 3),
+            shown("1", "9", 3),
+        ],
+    );
+}
+
+/// The byte cap can fall into a line, or into a character. The line still shows
+/// from its start, and the read still goes on past the character.
+#[test]
+fn a_long_line_shows_its_start_and_the_line_after_it() {
+    let wide = format!("a{}\nlast\n", "\u{e9}".repeat(PREVIEW_BYTE_LIMIT));
+    let fs = stoat::host::FakeFs::new();
+    fs.insert_files([
+        ("/repo/endless.txt", "x".repeat(20 * PREVIEW_BYTE_LIMIT)),
+        ("/repo/wide.txt", wide.clone()),
+    ]);
+    let (endless, start) = ("x".repeat(24), wide.chars().take(24).collect::<String>());
+
+    assert_eq!(
+        aimed(&fs, &[("/repo/endless.txt", 0), ("/repo/wide.txt", 1)]),
+        [shown(&endless, &endless, 2), shown(&start, "last", 4)],
+    );
+}
+
+/// A gzip stream is cut in its text or, when it holds the text as it is, in
+/// its own bytes.
+#[test]
+fn a_cut_gzip_stream_takes_the_longer_read_too() {
+    let text = numbered(12_000);
+    let mut stored = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+    for block in text.as_bytes().chunks(0xffff) {
+        let len = block.len() as u16;
+        stored.push(0);
+        stored.extend(len.to_le_bytes());
+        stored.extend((!len).to_le_bytes());
+        stored.extend(block);
+    }
+
+    let fs = stoat::host::FakeFs::new();
+    fs.insert_file(
+        "/repo/packed.gz",
+        stoat::test_harness::gzip(text.as_bytes()),
+    );
+    fs.insert_file("/repo/stored.gz", stored);
+
+    assert_eq!(
+        aimed(&fs, &[("/repo/packed.gz", 9000), ("/repo/stored.gz", 9000)]),
+        [shown("8992", "9000", 2), shown("8992", "9000", 4)],
+    );
+}
+
+/// A longer read adds nothing to a text that ends at a byte that is no UTF-8,
+/// nor to a file that cannot be read. The pane shows the last row that it has,
+/// however large the line number of a language server is.
+#[test]
+fn a_line_past_a_text_that_ends_early_shows_its_last_row() {
+    let fs = stoat::host::FakeFs::new();
+    fs.insert_file(
+        "/repo/latin.txt",
+        [b"caf\xe9\n", numbered(10_000).as_bytes()].concat(),
+    );
+
+    assert_eq!(
+        aimed(
+            &fs,
+            &[("/repo/latin.txt", 9000), ("/repo/gone.txt", u32::MAX)]
+        ),
+        [shown("caf", "", 1), shown("<unreadable>", "", 2)],
+    );
+}
+
+/// `rows` lines of 16 bytes, each with its 0-based number.
+fn numbered(rows: u32) -> String {
+    (0..rows).map(|row| format!("{row:>15}\n")).collect()
+}
+
+/// What a pane of 24 rows shows for each path and 0-based line that a
+/// selection moves to in turn: the text at its top, the text of the line, and
+/// the reads up to then.
+fn aimed(fs: &stoat::host::FakeFs, targets: &[(&str, u32)]) -> Vec<(String, String, usize)> {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let executor = h.stoat.executor.clone();
+    let language_registry = h.stoat.language_registry.clone();
+    let ws = h.stoat.active_workspace_mut();
+    let mut preview = Preview::new(ws, executor);
+
+    let aim = |&(path, line): &(&str, u32)| {
+        let source = PreviewSource::File(p(path));
+        preview.sync_at_line(ws, fs, &language_registry, source, line, 24);
+
+        let top = ws.editors.get(preview.editor).expect("editor").scroll_row;
+        let buffer = ws.buffers.get(preview.buffer).expect("preview buffer");
+        let text = buffer.read().expect("poisoned").rope().to_string();
+        let row = |at: u32| {
+            let row = text.lines().nth(at as usize).unwrap_or_default();
+            row.trim().chars().take(24).collect()
+        };
+        (row(top), row(line), fs.ops().len())
+    };
+    targets.iter().map(aim).collect()
+}
+
+fn shown(top: &str, line: &str, reads: usize) -> (String, String, usize) {
+    (top.to_owned(), line.to_owned(), reads)
+}
+
 /// A picker composes markdown with no file behind it, so the language
 /// comes from the source rather than from a path.
 #[test]
