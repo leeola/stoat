@@ -256,6 +256,23 @@ pub fn release_documents(stoat: &mut Stoat) {
     stoat.pending_inlay_hint_request.clear();
     stoat.pending_document_highlight_request.clear();
     stoat.pending_lsp_jump.clear();
+    close_cursor_answers(stoat);
+    completion::request::end_session(stoat);
+    signature_help::close(stoat);
+}
+
+/// Close the answers that stand at the cursor because a key asked for them, and
+/// give up the requests for more, as every action does.
+///
+/// A pinned hover card stays, because its tour decides when it goes.
+pub fn close_cursor_answers(stoat: &mut Stoat) {
+    if stoat
+        .pending_hover
+        .as_ref()
+        .is_some_and(|popup| !popup.pinned)
+    {
+        stoat.pending_hover = None;
+    }
     stoat.pending_hover_request.clear();
     stoat.pending_prepare_rename.clear();
 
@@ -263,8 +280,6 @@ pub fn release_documents(stoat: &mut Stoat) {
     stoat.pending_code_action_picker = None;
     stoat.pending_symbol_picker_request.clear();
     stoat.pending_symbol_picker = None;
-    completion::request::end_session(stoat);
-    signature_help::close(stoat);
 }
 
 /// Close the document of `buffer_id` on `servers`, and drop what the editor

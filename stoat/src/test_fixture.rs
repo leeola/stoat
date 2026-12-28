@@ -12,11 +12,15 @@ pub use crate::render::test_fixture::{
 use crate::{
     action_handlers,
     app::{ModalKind, modal_split_share, modal_zoom_steps},
+    completion::CompletionPopup,
     editor_state::EditorId,
     event_loop::EventLoop,
     host::lsp::IncomingRequest,
-    lsp::drain,
+    lsp::{
+        drain, hover::HoverPopup, requests::CodeActionPicker, signature_help::SignatureHelpPopup,
+    },
     pane::FocusTarget,
+    symbol_finder::SymbolPicker,
     test_harness::TestHarness,
     walkthrough::{self, Location, Point, Walkthrough},
 };
@@ -183,6 +187,50 @@ pub fn seed(h: &mut TestHarness, files: &[(&str, &str)]) -> PathBuf {
 pub fn open_buffer(h: &mut TestHarness, path: PathBuf) {
     action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
     h.settle();
+}
+
+/// Put a popup of each kind over the text under the cursor. The hover box is the
+/// card of a tour when `pinned`.
+///
+/// See also:
+/// - [`popups`] for which of them still stand.
+pub fn raise_popups(h: &mut TestHarness, pinned: bool) {
+    let (editor_id, _) = h.stoat.focused_editor_ids().expect("a focused editor");
+    h.stoat.pending_hover = Some(HoverPopup {
+        pinned,
+        ..HoverPopup::new(Vec::new(), 0, editor_id)
+    });
+    h.stoat.pending_completion = Some(CompletionPopup::showing(Vec::new()));
+    h.stoat.pending_signature_help = Some(SignatureHelpPopup {
+        label: "f(x)".to_owned(),
+        active_param: None,
+        doc: None,
+        anchor_offset: 0,
+    });
+    h.stoat.pending_code_action_picker = Some(CodeActionPicker {
+        entries: Vec::new(),
+        anchor_offset: 0,
+        selected_idx: 0,
+        server: String::new(),
+        requested_at: None,
+    });
+    h.stoat.pending_symbol_picker = Some(SymbolPicker {
+        entries: Vec::new(),
+        anchor_offset: 0,
+        selected_idx: 0,
+    });
+}
+
+/// Which popups stand over the text, in the order completion, signature, code
+/// actions, symbols, hover.
+pub fn popups(h: &TestHarness) -> [bool; 5] {
+    [
+        h.stoat.pending_completion.is_some(),
+        h.stoat.pending_signature_help.is_some(),
+        h.stoat.pending_code_action_picker.is_some(),
+        h.stoat.pending_symbol_picker.is_some(),
+        h.stoat.pending_hover.is_some(),
+    ]
 }
 
 /// Bring up the in-process stcfg server against an empty `config.stcfg`.

@@ -313,7 +313,9 @@ pub trait EventLoop {
     /// lands shows in the same frame.
     ///
     /// It ends by telling the language servers of each text that the pass
-    /// changed or opened, so they hear of it with no event after the pass.
+    /// changed or opened, so they hear of it with no event after the pass. When
+    /// the pass put another text under the cursor, the popups over the text it
+    /// covers close there too.
     fn drive_background(&mut self);
 
     /// Advance every asynchronous request the editor has out, and report
@@ -1172,10 +1174,7 @@ impl EventLoop for Stoat {
             _ => UpdateEffect::None,
         };
         action_handlers::lsp::follow_texts(self);
-        crate::completion::request::trigger(self);
-        crate::lsp::signature_help::signature_help_trigger(self);
-        crate::lsp::document_highlight::document_highlight_trigger(self);
-        action_handlers::blame::sync_card(self);
+        follow_cursor(self);
         self.log_focus_change(focus_before);
 
         if user_input {
@@ -1974,6 +1973,7 @@ impl EventLoop for Stoat {
                     return UpdateEffect::None;
                 };
                 enter_agent_workspace(self, ws_id);
+                crate::lsp::session::close_cursor_answers(self);
 
                 let executor = self.executor.clone();
                 let (target, shell) = {
@@ -2085,6 +2085,7 @@ impl EventLoop for Stoat {
                     None => false,
                 };
                 let _ = done.send(held);
+                follow_cursor(self);
                 UpdateEffect::Redraw
             },
             AgentControl::Goto {
@@ -2103,7 +2104,9 @@ impl EventLoop for Stoat {
                     return UpdateEffect::None;
                 };
                 enter_agent_workspace(self, ws_id);
+                crate::lsp::session::close_cursor_answers(self);
                 let _ = reply.send(crate::agent_goto::goto(self, &path, spec));
+                follow_cursor(self);
                 UpdateEffect::Redraw
             },
             AgentControl::Act { uid, expr, reply } => {
@@ -2127,6 +2130,7 @@ impl EventLoop for Stoat {
                 enter_agent_workspace(self, ws_id);
                 let name = action.name.clone();
                 let effect = self.run_bound_actions(&Arc::from([action]), None, false);
+                follow_cursor(self);
                 let _ = reply.send(json!({ "reply": "act", "action": name }));
                 effect.merge(UpdateEffect::Redraw)
             },
@@ -2250,6 +2254,8 @@ impl EventLoop for Stoat {
     }
 
     fn drive_background(&mut self) {
+        let focused = self.focused_editor_ids();
+
         crate::project_env::ensure_loaded(self);
         crate::project_env::install_pending(self);
         install_pending_workspace_restore(self);
@@ -2277,6 +2283,13 @@ impl EventLoop for Stoat {
         button_repeat::drain(self);
         table::follow_jumps(self.active_workspace_mut());
         action_handlers::lsp::follow_texts(self);
+
+        // The user goes on working while a file is read or a server looks for a
+        // jump, so a popup can come up after the action that asked.
+        if self.focused_editor_ids() != focused {
+            crate::lsp::session::close_cursor_answers(self);
+            follow_cursor(self);
+        }
         crate::lsp::document_highlight::follow_moved_cursor(self);
     }
 
@@ -3430,6 +3443,19 @@ fn enter_agent_workspace(stoat: &mut Stoat, ws_id: WorkspaceId) {
 
     stoat.save_workspace(stoat.active_workspace);
     action_handlers::workspace::switch_active_workspace(stoat, ws_id);
+}
+
+/// Bring the popups over the text in line with the cursor, and ask the language
+/// servers about the place it stands on.
+///
+/// The end of an event calls this. A request from outside and a pass of the
+/// background work can put another text under the cursor between two events, so
+/// they call it too.
+fn follow_cursor(stoat: &mut Stoat) {
+    crate::completion::request::trigger(stoat);
+    crate::lsp::signature_help::signature_help_trigger(stoat);
+    crate::lsp::document_highlight::document_highlight_trigger(stoat);
+    action_handlers::blame::sync_card(stoat);
 }
 
 /// Apply a run or terminal notification to the active workspace.

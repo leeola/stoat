@@ -17,13 +17,10 @@ use std::{
 use stoat::{
     action_handlers,
     app::{PendingSpawn, SpawnScope},
-    completion::{
-        CompletionPopup, CompletionSource, request::COMPLETION_DEBOUNCE, snippet::ActiveSnippet,
-    },
-    lsp::{requests::CodeActionPicker, signature_help::SignatureHelpPopup},
-    symbol_finder::SymbolPicker,
+    completion::{CompletionSource, request::COMPLETION_DEBOUNCE, snippet::ActiveSnippet},
     test_fixture::{
-        install_two_servers, open_buffer, open_kit_with_server, open_stcfg_with_server, seed,
+        install_two_servers, open_buffer, open_kit_with_server, open_stcfg_with_server, popups,
+        raise_popups, seed,
     },
     test_harness::TestHarness,
     workspace::WorkspaceId,
@@ -1020,41 +1017,17 @@ fn a_switch_of_the_workspace_gives_up_the_requests_in_flight() {
 fn a_switch_of_the_workspace_closes_the_popups_over_the_text() {
     let mut h = TestHarness::with_size(60, 12);
     let next = h.create_workspace();
-    h.stoat.pending_completion = Some(CompletionPopup::showing(Vec::new()));
+    raise_popups(&mut h, false);
     h.stoat.active_snippet = Some(ActiveSnippet {
         groups: Default::default(),
         exit: Vec::new(),
-    });
-    h.stoat.pending_signature_help = Some(SignatureHelpPopup {
-        label: "f(x)".to_string(),
-        active_param: None,
-        doc: None,
-        anchor_offset: 0,
-    });
-    h.stoat.pending_code_action_picker = Some(CodeActionPicker {
-        entries: Vec::new(),
-        anchor_offset: 0,
-        selected_idx: 0,
-        server: String::new(),
-        requested_at: None,
-    });
-    h.stoat.pending_symbol_picker = Some(SymbolPicker {
-        entries: Vec::new(),
-        anchor_offset: 0,
-        selected_idx: 0,
     });
 
     action_handlers::workspace::switch_active_workspace(&mut h.stoat, next);
 
     assert_eq!(
-        [
-            h.stoat.pending_completion.is_some(),
-            h.stoat.active_snippet.is_some(),
-            h.stoat.pending_signature_help.is_some(),
-            h.stoat.pending_code_action_picker.is_some(),
-            h.stoat.pending_symbol_picker.is_some(),
-        ],
-        [false; 5]
+        (popups(&h), h.stoat.active_snippet.is_some()),
+        ([false; 5], false)
     );
 }
 

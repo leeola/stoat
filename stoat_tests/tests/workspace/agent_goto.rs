@@ -9,8 +9,8 @@ use stoat::{
     jumplist::JumpView,
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, PaneId, View},
     session_report,
-    test_fixture::{open_buffer, seed},
-    test_harness::{TestHarness, editor},
+    test_fixture::{open_buffer, popups, raise_popups, seed},
+    test_harness::{self, TestHarness, editor},
     walkthrough,
     window::MAIN_WINDOW_NAME,
 };
@@ -496,6 +496,67 @@ fn an_open_beside_the_conflict_view_tells_of_no_file_in_sight() {
             },
         ],
     );
+}
+
+/// The [`popups`] left of one of each kind after `request` for `a.rs`.
+fn popups_after(pinned: bool, request: impl FnOnce(&mut TestHarness, PathBuf)) -> [bool; 5] {
+    let (mut h, root) = two_files();
+    h.type_keys("i");
+    raise_popups(&mut h, pinned);
+    request(&mut h, root.join("a.rs"));
+    popups(&h)
+}
+
+/// A popup holds an offset of the text it came up over. No event follows a
+/// request from outside, so the request itself closes what it covers.
+#[test]
+fn a_request_that_shows_a_file_closes_the_popups_it_covers() {
+    let popups = [
+        popups_after(false, |h, path| drop(goto(h, &path, "1"))),
+        popups_after(false, |h, path| open_with_no_terminal(h, vec![path], false)),
+        popups_after(false, |h, path| {
+            h.stoat.handle_agent_control(AgentControl::Act {
+                uid: h.stoat.active_workspace().uid,
+                expr: format!("OpenFile({path:?})"),
+                reply: oneshot::channel().0,
+            });
+        }),
+    ];
+    assert_eq!(popups, [[false; 5]; 3], "goto, open, act");
+}
+
+/// The user goes on working while a file is read in the background, which a
+/// `.gz` name asks for whatever the size. So a popup can come up between the
+/// request and the file.
+#[test]
+fn a_file_that_lands_later_closes_the_popups_it_covers() {
+    let landed = |split: bool| {
+        popups_after(false, |h, path| {
+            let path = path.with_extension("rs.gz");
+            h.fake_fs()
+                .insert_file(&path, test_harness::gzip(b"fn a() {}\n"));
+            open_with_no_terminal(h, vec![path], split);
+            if split {
+                h.stoat.active_workspace_mut().panes.focus_next();
+            }
+
+            raise_popups(h, false);
+            h.settle();
+            h.stoat.drive_background();
+        })
+    };
+    assert_eq!(
+        [landed(false), landed(true)],
+        [[false; 5], [true; 5]],
+        "over the text, in a pane beside it",
+    );
+}
+
+/// The tour decides when its card goes.
+#[test]
+fn a_goto_leaves_the_card_of_a_tour() {
+    let popups = popups_after(true, |h, path| drop(goto(h, &path, "1")));
+    assert_eq!(popups, [false, false, false, false, true]);
 }
 
 /// No pane has an area ahead of the first layout, and nothing covers one.

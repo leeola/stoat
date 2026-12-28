@@ -18,7 +18,7 @@ use stoat::{
     symbol_finder::{SymbolFinderScope, SymbolTarget},
     test_fixture::{
         diag, enable_document_symbols, enable_document_symbols_and_hover, enable_workspace_symbols,
-        flat_symbol, install_two_servers, open_buffer, seed,
+        flat_symbol, install_two_servers, open_buffer, popups, raise_popups, seed,
     },
     test_harness::TestHarness,
 };
@@ -1073,6 +1073,27 @@ fn a_jump_into_another_file_centers_in_the_rows_its_pane_paints() {
         [[103, 103, 102]; 2],
         "the middle row of the block, and the line of a target with no block",
     );
+}
+
+/// The user goes on working until a slow server answers, so a popup can come up
+/// before the jump lands.
+#[test]
+fn a_jump_that_lands_later_closes_the_popups_it_covers() {
+    let mut h = TestHarness::with_size(80, 24);
+    enable_goto_definition(&h);
+    let files = [("main.rs", "target();\n"), ("lib.rs", "fn target() {}\n")];
+    let root = seed(&mut h, &files);
+    let (from, to) = (root.join("main.rs"), root.join("lib.rs"));
+    let (from_file, to_file) = (from.to_str().unwrap(), to.to_str().unwrap());
+    h.fake_lsp().set_definition(from_file, 0, 0, to_file, 0, 3);
+    open_buffer(&mut h, from);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
+    raise_popups(&mut h, false);
+    h.run_until_parked();
+    h.stoat.drive_background();
+
+    assert_eq!(popups(&h), [false; 5]);
 }
 
 fn enable_goto_declaration(h: &TestHarness) {

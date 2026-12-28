@@ -8,6 +8,7 @@ use std::{
 use stoat::{
     EventLoop,
     action_handlers::{blame::BLAME_CARD_REST, dispatch},
+    agent_ipc::AgentControl,
     app,
     badge::BadgeSource,
     blame::LineBlame,
@@ -35,6 +36,7 @@ use stoatty_protocol::{
     PROTOCOL_VERSION,
     command::{BorderStyle, Command, decode_stream},
 };
+use tokio::sync::oneshot;
 
 /// `space h a` sets the flag of the focused pane, and a second press
 /// clears it.
@@ -121,6 +123,21 @@ fn k_opens_the_card_on_the_cursor_line_and_its_details_land() {
             ],
         ),
     );
+}
+
+/// No event follows a request from outside, so the request itself looks after
+/// the card.
+#[test]
+fn a_move_from_outside_closes_the_card() {
+    let mut h = blamed_repo("one\ntwo\n");
+    h.type_keys("K");
+    let opened = h.stoat.blame_card.is_some();
+    h.stoat.handle_agent_control(AgentControl::Act {
+        uid: h.stoat.active_workspace().uid,
+        expr: "MoveDown()".to_owned(),
+        reply: oneshot::channel().0,
+    });
+    assert_eq!((opened, h.stoat.blame_card.is_some()), (true, false));
 }
 
 /// The card closes when the cursor leaves its line.
