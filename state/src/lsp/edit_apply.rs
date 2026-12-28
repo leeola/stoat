@@ -18,12 +18,13 @@
 //!
 //! Buffer resolution: an unopened path is read through [`FsHost::read`]
 //! and seeded into [`crate::buffer_registry::BufferRegistry`] before the
-//! edit fires. A `Rename` op also updates the registry's path mapping so
-//! the buffer remains addressable by its new path.
+//! edit fires. A `Rename` op also moves the open documents at or below its
+//! path, in the registry and on their language servers, so each buffer
+//! remains addressable by its new path.
 
 use crate::{
     app::Stoat, buffer::BufferId, buffer_registry::ReadOnly, edit_landing,
-    file_content::OpenContent, lsp::util::lsp_range_to_byte_range,
+    file_content::OpenContent, host::FsHost, lsp::util::lsp_range_to_byte_range,
 };
 use lsp_types::{
     DocumentChangeOperation, DocumentChanges, ResourceOp, TextEdit, Uri, WorkspaceEdit,
@@ -71,6 +72,13 @@ pub enum WorkspaceEditError {
         location: snafu::Location,
     },
 
+    #[snafu(display("{} exists", path.display()))]
+    TargetExists {
+        path: PathBuf,
+        #[snafu(implicit)]
+        location: snafu::Location,
+    },
+
     #[snafu(display("Failed to delete file {}", path.display()))]
     ResourceDelete {
         source: std::io::Error,
@@ -98,6 +106,10 @@ pub struct WorkspaceEditOutcome {
 /// `changes` map carries no version information and no resource ops,
 /// matching `Some(DocumentChanges::Edits(...))`'s behaviour without the
 /// version.
+///
+/// A file operation whose target exists fails the whole edit before any part of
+/// it applies, unless its options say `overwrite` or `ignoreIfExists`.
+///
 /// `encoding` is what the server that produced `edit` reads positions in. Two
 /// servers on one buffer can differ, and a rename or code action routed back to
 /// the one that produced it has to be converted in that one's units.
@@ -137,7 +149,7 @@ pub fn apply_workspace_edit(
                         validate_uris(std::iter::once(&tde.text_document.uri))?;
                     }
                 }
-                for op in ops {
+                for op in settle_targets(stoat, ops)? {
                     match op {
                         DocumentChangeOperation::Edit(tde) => {
                             let path = uri_to_path(&tde.text_document.uri)?;
@@ -186,6 +198,106 @@ where
         uri_to_path(uri)?;
     }
     Ok(())
+}
+
+/// The operations of `ops` that run, settled while nothing is applied yet.
+///
+/// Only `overwrite` lets an operation take the place of a file. One that says
+/// `ignoreIfExists` gives way to the file and drops out. One that says neither
+/// fails the whole edit, so no text changes for a move that cannot happen.
+///
+/// Each operation meets what the ones before it leave. A path that one of them
+/// deletes or moves away is free, and one that they fill is taken.
+fn settle_targets(
+    stoat: &Stoat,
+    ops: Vec<DocumentChangeOperation>,
+) -> Result<Vec<DocumentChangeOperation>, WorkspaceEditError> {
+    let mut left: Vec<(PathBuf, bool)> = Vec::new();
+    let mut settled = Vec::with_capacity(ops.len());
+    for op in ops {
+        let (from, to, options) = match &op {
+            DocumentChangeOperation::Op(ResourceOp::Create(create)) => (
+                None,
+                Some(&create.uri),
+                create
+                    .options
+                    .as_ref()
+                    .map(|options| (options.overwrite, options.ignore_if_exists)),
+            ),
+            DocumentChangeOperation::Op(ResourceOp::Rename(rename)) => (
+                Some(&rename.old_uri),
+                Some(&rename.new_uri),
+                rename
+                    .options
+                    .as_ref()
+                    .map(|options| (options.overwrite, options.ignore_if_exists)),
+            ),
+            DocumentChangeOperation::Op(ResourceOp::Delete(delete)) => {
+                (Some(&delete.uri), None, None)
+            },
+            DocumentChangeOperation::Edit(_) => (None, None, None),
+        };
+        let from = from.map(uri_to_path).transpose()?;
+        let to = to.map(uri_to_path).transpose()?;
+        let (overwrite, ignore_if_exists) = options.unwrap_or_default();
+
+        let before = left.len();
+        left.extend(from.map(|path| (path, false)));
+        if let Some(path) = to {
+            if overwrite != Some(true) && is_taken(stoat, &left, &path) {
+                if ignore_if_exists == Some(true) {
+                    left.truncate(before);
+                    continue;
+                }
+                return TargetExistsSnafu { path }.fail();
+            }
+            left.push((path, true));
+        }
+        settled.push(op);
+    }
+    Ok(settled)
+}
+
+/// Whether a file or a folder stands at `path` once the operations behind
+/// `left` have run.
+///
+/// Each entry of `left` is a path that an operation filled, or emptied with all
+/// below it, in the order the operations run.
+///
+/// Unsaved text counts as a file, since a file that takes its place closes it.
+fn is_taken(stoat: &Stoat, left: &[(PathBuf, bool)], path: &Path) -> bool {
+    let last = left.iter().rev().find(|(touched, filled)| match filled {
+        true => touched == path,
+        false => path.starts_with(touched),
+    });
+    if let Some((_, filled)) = last {
+        return *filled;
+    }
+
+    let unsaved = stoat.active_workspace().buffers.dirty_buffers();
+    if unsaved
+        .iter()
+        .filter_map(|buffer| buffer.path.as_deref())
+        .any(|unsaved| unsaved.starts_with(path))
+    {
+        return true;
+    }
+
+    let fs = &*stoat.fs_host;
+    fs.exists(path)
+        && !left
+            .iter()
+            .any(|(touched, filled)| !filled && is_same_file(fs, touched, path))
+}
+
+/// Whether `path` is another name of the file at `emptied`.
+///
+/// A file system that ignores case knows `Old.rs` as `old.rs` too. A link is
+/// never the file it leads to, which stays when the link goes.
+fn is_same_file(fs: &dyn FsHost, emptied: &Path, path: &Path) -> bool {
+    let is_link = matches!(fs.metadata(emptied), Ok(Some(meta)) if meta.is_symlink);
+    !is_link
+        && matches!((fs.canonicalize(emptied), fs.canonicalize(path)), (Ok(a), Ok(b)) if a == b)
 }
 
 fn uri_to_path(uri: &Uri) -> Result<PathBuf, WorkspaceEditError> {
@@ -459,36 +571,31 @@ fn apply_resource_op(
     match op {
         ResourceOp::Create(create) => {
             let path = uri_to_path(&create.uri)?;
-            let overwrite = create
-                .options
-                .as_ref()
-                .and_then(|o| o.overwrite)
-                .unwrap_or(false);
-            let ignore_if_exists = create
-                .options
-                .as_ref()
-                .and_then(|o| o.ignore_if_exists)
-                .unwrap_or(false);
-            if !overwrite && ignore_if_exists && stoat.fs_host.exists(&path) {
-                return Ok(());
-            }
-            stoat
-                .fs_host
-                .write(&path, b"")
+            create_parent(&*stoat.fs_host, &path)
+                .and_then(|()| stoat.fs_host.write(&path, b""))
                 .with_context(|_| ResourceCreateSnafu { path: path.clone() })?;
             outcome.files_created.push(path);
         },
         ResourceOp::Rename(rename) => {
             let from = uri_to_path(&rename.old_uri)?;
             let to = uri_to_path(&rename.new_uri)?;
-            stoat
-                .fs_host
-                .rename(&from, &to)
-                .with_context(|_| ResourceRenameSnafu {
-                    from: from.clone(),
-                    to: to.clone(),
-                })?;
-            stoat.active_workspace_mut().buffers.rename_path(&from, &to);
+            // A file that was never saved has a document and nothing on disk.
+            let unsaved = !stoat.fs_host.exists(&from)
+                && stoat
+                    .active_workspace()
+                    .buffers
+                    .open_paths()
+                    .iter()
+                    .any(|path| path.starts_with(&from));
+            if !unsaved {
+                create_parent(&*stoat.fs_host, &to)
+                    .and_then(|()| stoat.fs_host.rename(&from, &to))
+                    .with_context(|_| ResourceRenameSnafu {
+                        from: from.clone(),
+                        to: to.clone(),
+                    })?;
+            }
+            crate::lsp::session::move_documents(stoat, &from, &to);
             outcome.files_renamed.push((from, to));
         },
         ResourceOp::Delete(delete) => {
@@ -501,4 +608,13 @@ fn apply_resource_op(
         },
     }
     Ok(())
+}
+
+/// Create the folder that `path` goes into, when it is missing.
+///
+/// rust-analyzer moves `a.rs` to `a/mod.rs` and creates `a/b.rs` without an
+/// operation for the folder, since the protocol has none.
+fn create_parent(fs: &dyn FsHost, path: &Path) -> std::io::Result<()> {
+    path.parent()
+        .map_or(Ok(()), |parent| fs.create_dir_all(parent))
 }

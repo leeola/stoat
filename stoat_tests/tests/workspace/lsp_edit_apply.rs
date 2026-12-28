@@ -4,19 +4,22 @@
 #![allow(clippy::mutable_key_type)]
 
 use lsp_types::{
-    CreateFile, DeleteFile, DocumentChangeOperation, DocumentChanges, OneOf,
-    OptionalVersionedTextDocumentIdentifier, Position, Range, RenameFile, ResourceOp,
-    TextDocumentEdit, TextEdit, Uri, WorkspaceEdit,
+    CreateFile, CreateFileOptions, DeleteFile, DocumentChangeOperation, DocumentChanges, OneOf,
+    OptionalVersionedTextDocumentIdentifier, Position, Range, RenameFile, RenameFileOptions,
+    ResourceOp, TextDocumentEdit, TextDocumentSyncKind, TextEdit, Uri, WorkspaceEdit,
 };
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     str::FromStr,
+    sync::Arc,
+    time::Duration,
 };
 use stoat::{
     buffer_registry::ReadOnly,
-    host::{FsHost, OffsetEncoding},
+    host::{FsHost, LocalFs, OffsetEncoding},
     lsp::edit_apply::{WorkspaceEditError, apply_workspace_edit},
+    test_fixture::{open_buffer, seed},
     test_harness,
     test_harness::TestHarness,
 };
@@ -624,6 +627,321 @@ fn applies_rename_file_resource_op() {
             .id_for_path(&from)
             .is_none()
     );
+}
+
+/// A server knows a document by its path, so a document that moves closes under
+/// the old name and opens under the new one, and the next edit is told of that.
+///
+/// A gzip file reaches no server, since its text is not what the file holds.
+#[test]
+fn a_moved_file_moves_its_document() {
+    let told = |file: &str, from: &str, to: &str| {
+        let mut h = TestHarness::with_size(80, 24);
+        h.fake_lsp()
+            .set_text_document_sync(TextDocumentSyncKind::FULL);
+        let root = seed(&mut h, &[]);
+        let text = b"fn a() {}\n";
+        let bytes = match file.ends_with(".gz") {
+            true => test_harness::gzip(text),
+            false => text.to_vec(),
+        };
+        h.fake_fs().insert_file(root.join(file), bytes);
+        h.open_file(&root.join(file));
+
+        run_operations(&mut h, vec![rename(&root.join(from), &root.join(to), None)]).expect("runs");
+        h.type_keys("i x escape");
+        h.advance_clock(Duration::from_millis(60));
+
+        let base = file_uri(&root);
+        let name = |uri: &Uri| uri.as_str().replacen(base.as_str(), "", 1);
+        let held = h.stoat.active_workspace().buffers.open_paths();
+        let held = held.iter().map(|path| name(&file_uri(path)));
+        let server = h.fake_lsp();
+        let opens = server.observed_opens().into_iter().map(|open| {
+            let document = open.text_document;
+            format!("{} {}", document.language_id, name(&document.uri))
+        });
+        let closes = server.observed_closes();
+        let closes = closes.iter().map(|close| name(&close.text_document.uri));
+        let changes = server.observed_changes();
+        let changes = changes.iter().map(|change| name(&change.text_document.uri));
+        [
+            held.collect(),
+            opens.collect(),
+            closes.collect(),
+            changes.collect::<Vec<_>>(),
+        ]
+    };
+    assert_eq!(
+        [
+            told("old.rs", "old.rs", "new.rs"),
+            told("old/a.rs", "old", "new"),
+            told("old.txt", "old.txt", "new.rs"),
+            told("old.rs", "old.rs", "new.bak"),
+            told("old/a.rs.gz", "old", "new"),
+        ],
+        [
+            [
+                vec!["/new.rs"],
+                vec!["rust /old.rs", "rust /new.rs"],
+                vec!["/old.rs"],
+                vec!["/new.rs"]
+            ],
+            [
+                vec!["/new/a.rs"],
+                vec!["rust /old/a.rs", "rust /new/a.rs"],
+                vec!["/old/a.rs"],
+                vec!["/new/a.rs"]
+            ],
+            [
+                vec!["/new.rs"],
+                vec!["plaintext /old.txt", "rust /new.rs"],
+                vec!["/old.txt"],
+                vec!["/new.rs"]
+            ],
+            [
+                vec!["/new.bak"],
+                vec!["rust /old.rs", "rust /new.bak"],
+                vec!["/old.rs"],
+                vec!["/new.bak"]
+            ],
+            [vec!["/new/a.rs.gz"], vec![], vec![], vec![]],
+        ]
+    );
+}
+
+/// Two buffers of one path would each write over the other's text.
+#[test]
+fn a_moved_file_closes_the_document_it_replaces() {
+    let mut h = TestHarness::with_size(80, 24);
+    let root = seed(&mut h, &[("old.rs", "old\n"), ("new.rs", "new\n")]);
+    let (old, new) = (root.join("old.rs"), root.join("new.rs"));
+    open_buffer(&mut h, new.clone());
+    open_buffer(&mut h, old.clone());
+
+    let options = RenameFileOptions {
+        overwrite: Some(true),
+        ignore_if_exists: None,
+    };
+    run_operations(&mut h, vec![rename(&old, &new, Some(options))]).expect("runs");
+    h.settle();
+
+    let closes = h.fake_lsp().observed_closes();
+    let closes: Vec<Uri> = closes
+        .into_iter()
+        .map(|close| close.text_document.uri)
+        .collect();
+    let text = h.buffer_text_at(&new);
+    assert_eq!(
+        (
+            h.stoat.active_workspace().buffers.open_paths(),
+            text.as_str(),
+            closes
+        ),
+        (
+            vec![new.clone()],
+            "old\n",
+            vec![file_uri(&new), file_uri(&old)]
+        ),
+    );
+}
+
+/// Only `overwrite` lets an operation take the place of a file. One that says
+/// nothing about it fails the whole edit, and every text stays as it was.
+#[test]
+fn an_operation_onto_an_existing_file_follows_its_options() {
+    let (old, new) = (PathBuf::from("/ws/old.rs"), PathBuf::from("/ws/new.rs"));
+    let landed = |op: &dyn Fn(Option<bool>, Option<bool>) -> ResourceOp, overwrite, ignore| {
+        let mut h = TestHarness::with_size(80, 24);
+        let main = PathBuf::from("/ws/main.rs");
+        open_buffer_with_text(&mut h, &main, "mod old;\n");
+        h.fake_fs().insert_files([(&old, "old\n"), (&new, "new\n")]);
+        let text = DocumentChangeOperation::Edit(TextDocumentEdit {
+            text_document: OptionalVersionedTextDocumentIdentifier {
+                uri: file_uri(&main),
+                version: None,
+            },
+            edits: vec![OneOf::Left(text_edit(0, 4, 7, "new"))],
+        });
+        let ops = vec![text, DocumentChangeOperation::Op(op(overwrite, ignore))];
+        let edit = WorkspaceEdit {
+            document_changes: Some(DocumentChanges::Operations(ops)),
+            ..Default::default()
+        };
+
+        let failure = apply_workspace_edit(&mut h.stoat, edit, OffsetEncoding::Utf16)
+            .err()
+            .map(|err| err.to_string());
+        let mut file = Vec::new();
+        h.fake_fs().read(&new, &mut file).expect("the target");
+        let file = String::from_utf8(file).expect("utf-8");
+        [failure.unwrap_or_default(), h.buffer_text_at(&main), file]
+    };
+
+    let moves = |overwrite, ignore_if_exists| {
+        let options = RenameFileOptions {
+            overwrite,
+            ignore_if_exists,
+        };
+        rename(&old, &new, Some(options))
+    };
+    let creates = |overwrite, ignore_if_exists| {
+        create(
+            &new,
+            Some(CreateFileOptions {
+                overwrite,
+                ignore_if_exists,
+            }),
+        )
+    };
+    let refused = ["/ws/new.rs exists", "mod old;\n", "new\n"];
+    let kept = ["", "mod new;\n", "new\n"];
+    assert_eq!(
+        [
+            landed(&moves, None, None),
+            landed(&moves, None, Some(true)),
+            landed(&moves, Some(true), Some(true)),
+            landed(&creates, None, None),
+            landed(&creates, None, Some(true)),
+            landed(&creates, Some(true), Some(true)),
+        ],
+        [
+            refused,
+            kept,
+            ["", "mod new;\n", "old\n"],
+            refused,
+            kept,
+            ["", "mod new;\n", ""],
+        ]
+    );
+}
+
+/// The operations of one edit run in order, so a path is free once an earlier
+/// one empties it and taken once an earlier one fills it.
+#[test]
+fn an_operation_meets_what_the_earlier_ones_leave() {
+    let path = |name: &str| Path::new("/ws").join(name);
+    let failure = |ops: Vec<ResourceOp>| {
+        let mut h = TestHarness::with_size(80, 24);
+        let files = ["a.rs", "b.rs", "dir/c.rs"].map(|name| (path(name), "text\n"));
+        h.fake_fs().insert_files(files);
+        run_operations(&mut h, ops).err()
+    };
+    let moves = |from: &str, to: &str| rename(&path(from), &path(to), None);
+    let gives_way = RenameFileOptions {
+        overwrite: None,
+        ignore_if_exists: Some(true),
+    };
+
+    let taken = |name: &str| Some(format!("{} exists", path(name).display()));
+    assert_eq!(
+        [
+            failure(vec![delete(&path("b.rs")), moves("a.rs", "b.rs")]),
+            failure(vec![moves("dir", "new"), create(&path("dir/c.rs"), None)]),
+            failure(vec![moves("a.rs", "new.rs"), moves("b.rs", "new.rs")]),
+            failure(vec![
+                rename(&path("a.rs"), &path("b.rs"), Some(gives_way)),
+                create(&path("a.rs"), None),
+            ]),
+        ],
+        [None, None, taken("new.rs"), taken("a.rs")]
+    );
+}
+
+/// The link stands in for a file system that ignores case, where `Old.rs` is
+/// there under the name `old.rs` too. A link that moves onto the file it leads
+/// to would leave a link to itself and no file.
+#[test]
+fn a_file_that_takes_another_name_of_its_own_moves() {
+    let (file, link) = (PathBuf::from("/ws/Old.rs"), PathBuf::from("/ws/old.rs"));
+    let failure = |from: &Path, to: &Path| {
+        let mut h = TestHarness::with_size(80, 24);
+        h.fake_fs().insert_file(&file, b"text\n");
+        h.fake_fs().insert_symlink(&link, &file);
+        run_operations(&mut h, vec![rename(from, to, None)]).err()
+    };
+    assert_eq!(
+        [failure(&file, &link), failure(&link, &file)],
+        [None, Some("/ws/Old.rs exists".to_string())]
+    );
+}
+
+/// Text that was never saved stands for the file that it will be. So nothing
+/// takes its place, and it moves with nothing on disk to move.
+#[test]
+fn a_file_that_was_never_saved_moves_as_a_file_does() {
+    let mut h = TestHarness::with_size(80, 24);
+    let root = seed(&mut h, &[("saved/a.rs", "a\n")]);
+    let [saved, typed, moved] = ["saved", "typed", "moved"].map(|name| root.join(name));
+    open_buffer(&mut h, typed.join("b.rs"));
+    h.type_keys("i x escape");
+
+    let failures = [(&saved, &typed), (&typed, &moved)]
+        .map(|(from, to)| run_operations(&mut h, vec![rename(from, to, None)]).err());
+    assert_eq!(
+        (failures, h.stoat.active_workspace().buffers.open_paths()),
+        (
+            [Some(format!("{} exists", typed.display())), None],
+            vec![moved.join("b.rs")]
+        )
+    );
+}
+
+/// The protocol has no operation for a folder. The fake file system makes a
+/// missing one by itself, so only a real one shows that the editor has to.
+#[test]
+fn an_operation_makes_the_folder_that_its_file_goes_into() {
+    let mut h = TestHarness::with_size(80, 24);
+    h.allow_host_swap();
+    h.stoat.set_fs_host(Arc::new(LocalFs));
+    let root = tempfile::tempdir().expect("a folder");
+    let path = |name: &str| root.path().join(name);
+    LocalFs.write(&path("a.rs"), b"text\n").expect("a file");
+
+    let ops = vec![
+        rename(&path("a.rs"), &path("a/mod.rs"), None),
+        create(&path("a/b/c.rs"), None),
+    ];
+    run_operations(&mut h, ops).expect("runs");
+
+    let stands = ["a.rs", "a/mod.rs", "a/b/c.rs"].map(|name| LocalFs.exists(&path(name)));
+    assert_eq!(stands, [false, true, true]);
+}
+
+fn create(path: &Path, options: Option<CreateFileOptions>) -> ResourceOp {
+    ResourceOp::Create(CreateFile {
+        uri: file_uri(path),
+        options,
+        annotation_id: None,
+    })
+}
+
+fn rename(from: &Path, to: &Path, options: Option<RenameFileOptions>) -> ResourceOp {
+    ResourceOp::Rename(RenameFile {
+        old_uri: file_uri(from),
+        new_uri: file_uri(to),
+        options,
+        annotation_id: None,
+    })
+}
+
+fn delete(path: &Path) -> ResourceOp {
+    ResourceOp::Delete(DeleteFile {
+        uri: file_uri(path),
+        options: None,
+    })
+}
+
+/// Apply `ops` as one edit, or answer the message it fails with.
+fn run_operations(h: &mut TestHarness, ops: Vec<ResourceOp>) -> Result<(), String> {
+    let ops = ops.into_iter().map(DocumentChangeOperation::Op).collect();
+    let edit = WorkspaceEdit {
+        document_changes: Some(DocumentChanges::Operations(ops)),
+        ..Default::default()
+    };
+    apply_workspace_edit(&mut h.stoat, edit, OffsetEncoding::Utf16)
+        .map(|_| ())
+        .map_err(|err| err.to_string())
 }
 
 #[test]

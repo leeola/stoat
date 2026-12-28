@@ -25,24 +25,24 @@ use lsp_types::{
     DocumentDiagnosticReportResult, DocumentFormattingParams, DocumentHighlight,
     DocumentHighlightParams, DocumentLink, DocumentLinkParams, DocumentRangeFormattingParams,
     DocumentSymbolClientCapabilities, DocumentSymbolParams, DocumentSymbolResponse,
-    DynamicRegistrationClientCapabilities, ExecuteCommandParams, FoldingRange, FoldingRangeParams,
-    GeneralClientCapabilities, GotoCapability, GotoDefinitionParams, GotoDefinitionResponse, Hover,
-    HoverClientCapabilities, HoverParams, InitializeParams, InitializeResult, InitializedParams,
-    InlayHint, InlayHintClientCapabilities, InlayHintParams, Location, LogMessageParams,
-    MarkupKind, NumberOrString, PositionEncodingKind, PrepareRenameResponse, ProgressParams,
-    ProgressParamsValue, ProgressToken, PublishDiagnosticsClientCapabilities,
-    PublishDiagnosticsParams, ReferenceClientCapabilities, ReferenceParams,
-    RenameClientCapabilities, RenameFilesParams, RenameParams, SelectionRange,
-    SelectionRangeParams, SemanticToken, SemanticTokens, SemanticTokensDelta,
-    SemanticTokensDeltaParams, SemanticTokensEdit, SemanticTokensFullDeltaResult,
-    SemanticTokensParams, SemanticTokensRangeParams, SemanticTokensRangeResult,
-    SemanticTokensResult, SemanticTokensWorkspaceClientCapabilities, ServerCapabilities,
-    ShowMessageParams, ShowMessageRequestClientCapabilities, SignatureHelp, SignatureHelpParams,
-    TagSupport, TextDocumentClientCapabilities, TextDocumentPositionParams, TextEdit,
-    TypeHierarchyItem, TypeHierarchyPrepareParams, TypeHierarchySubtypesParams,
+    DynamicRegistrationClientCapabilities, ExecuteCommandParams, FailureHandlingKind, FoldingRange,
+    FoldingRangeParams, GeneralClientCapabilities, GotoCapability, GotoDefinitionParams,
+    GotoDefinitionResponse, Hover, HoverClientCapabilities, HoverParams, InitializeParams,
+    InitializeResult, InitializedParams, InlayHint, InlayHintClientCapabilities, InlayHintParams,
+    Location, LogMessageParams, MarkupKind, NumberOrString, PositionEncodingKind,
+    PrepareRenameResponse, ProgressParams, ProgressParamsValue, ProgressToken,
+    PublishDiagnosticsClientCapabilities, PublishDiagnosticsParams, ReferenceClientCapabilities,
+    ReferenceParams, RenameClientCapabilities, RenameFilesParams, RenameParams,
+    ResourceOperationKind, SelectionRange, SelectionRangeParams, SemanticToken, SemanticTokens,
+    SemanticTokensDelta, SemanticTokensDeltaParams, SemanticTokensEdit,
+    SemanticTokensFullDeltaResult, SemanticTokensParams, SemanticTokensRangeParams,
+    SemanticTokensRangeResult, SemanticTokensResult, SemanticTokensWorkspaceClientCapabilities,
+    ServerCapabilities, ShowMessageParams, ShowMessageRequestClientCapabilities, SignatureHelp,
+    SignatureHelpParams, TagSupport, TextDocumentClientCapabilities, TextDocumentPositionParams,
+    TextEdit, TypeHierarchyItem, TypeHierarchyPrepareParams, TypeHierarchySubtypesParams,
     TypeHierarchySupertypesParams, Uri, WindowClientCapabilities, WorkDoneProgress,
-    WorkspaceClientCapabilities, WorkspaceEdit, WorkspaceSymbolClientCapabilities,
-    WorkspaceSymbolParams, WorkspaceSymbolResponse,
+    WorkspaceClientCapabilities, WorkspaceEdit, WorkspaceEditClientCapabilities,
+    WorkspaceSymbolClientCapabilities, WorkspaceSymbolParams, WorkspaceSymbolResponse,
 };
 use serde::{
     Deserialize, Deserializer, Serialize,
@@ -1462,6 +1462,16 @@ fn client_capabilities() -> ClientCapabilities {
         workspace: Some(WorkspaceClientCapabilities {
             configuration: Some(true),
             apply_edit: Some(true),
+            workspace_edit: Some(WorkspaceEditClientCapabilities {
+                document_changes: Some(true),
+                resource_operations: Some(vec![
+                    ResourceOperationKind::Create,
+                    ResourceOperationKind::Rename,
+                    ResourceOperationKind::Delete,
+                ]),
+                failure_handling: Some(FailureHandlingKind::Abort),
+                ..Default::default()
+            }),
             workspace_folders: Some(true),
             execute_command: Some(DynamicRegistrationClientCapabilities {
                 dynamic_registration: Some(false),
@@ -2396,6 +2406,22 @@ mod tests {
             .expect("tag_support")
             .value_set;
         assert_eq!(tags, vec![DiagnosticTag::UNNECESSARY]);
+    }
+
+    /// rust-analyzer refuses to rename a module for a client that moves no files.
+    #[test]
+    fn client_capabilities_claim_file_operations() {
+        let workspace = client_capabilities()
+            .workspace
+            .expect("workspace capabilities");
+        assert_eq!(
+            serde_json::to_value(workspace.workspace_edit).expect("serializes"),
+            json!({
+                "documentChanges": true,
+                "resourceOperations": ["create", "rename", "delete"],
+                "failureHandling": "abort",
+            })
+        );
     }
 
     /// A server that finds no such claim keeps its refresh to itself.

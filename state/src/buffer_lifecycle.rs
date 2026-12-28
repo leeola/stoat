@@ -31,7 +31,6 @@ use crate::{
     },
     workspace::{BridgeWaiter, Workspace, WorkspaceId, diff::DiffLanding},
 };
-use lsp_types::{DidCloseTextDocumentParams, TextDocumentIdentifier};
 use std::{
     borrow::Cow,
     path::{Path, PathBuf},
@@ -1485,58 +1484,7 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
     stoat.marks.retain(|(id, _), _| *id != buffer_id);
     SearchText::forget(&mut stoat.search_text, buffer_id);
 
-    // The servers mirror one workspace. A buffer of any other was never opened
-    // on them, and its id names another workspace's document in their state.
-    if stoat.active_workspace != stoat.lsp_workspace {
-        return UpdateEffect::Redraw;
-    }
-    let was_opened = stoat.lsp_opened.remove(&buffer_id);
-    stoat.lsp_buffer_versions.remove(&buffer_id);
-    stoat.lsp_pending_changes.remove(&buffer_id);
-    stoat.lsp_doc_versions.remove(&buffer_id);
-    stoat
-        .lsp_last_delivered_text
-        .lock()
-        .expect("lsp text mutex")
-        .remove(&buffer_id);
-    stoat
-        .lsp_last_delivered_buffer_version
-        .lock()
-        .expect("lsp version mutex")
-        .remove(&buffer_id);
-
-    // Dropping the task cancels the request, so no answer arrives for a
-    // buffer the workspace no longer holds.
-    stoat
-        .pull_diagnostic_result_ids
-        .retain(|(id, _), _| *id != buffer_id);
-    stoat
-        .pending_pull_diagnostics
-        .retain(|(id, _), _| *id != buffer_id);
-    stoat.last_pull_diagnostic_key.remove(&buffer_id);
-    if let Some(path) = &path {
-        stoat.diagnostics.forget_pulled(path);
-    }
-
-    if was_opened
-        && let Some(path) = path
-        && let Some(uri) = crate::lsp::util::path_to_uri(&path)
-    {
-        let params = DidCloseTextDocumentParams {
-            text_document: TextDocumentIdentifier { uri },
-        };
-        for lsp in servers {
-            let params = params.clone();
-            stoat
-                .executor
-                .spawn(async move {
-                    if let Err(err) = lsp.did_close(params).await {
-                        tracing::warn!(target: "stoat::lsp", ?err, "did_close notification failed");
-                    }
-                })
-                .detach();
-        }
-    }
+    crate::lsp::session::close_document(stoat, buffer_id, path.as_deref(), servers);
     UpdateEffect::Redraw
 }
 

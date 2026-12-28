@@ -5016,6 +5016,7 @@ dependencies = [
  "stoat_text",
  "stoat_widgets",
  "stoatty_protocol",
+ "tempfile",
  "time",
  "tokio",
 ]

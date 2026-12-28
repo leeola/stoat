@@ -14,6 +14,7 @@
 use crate::{
     app::{PendingSpawn, SpawnScope, Stoat, UpdateEffect},
     buffer::BufferId,
+    buffer_lifecycle,
     buffer_registry::BufferRegistry,
     host::{LanguageServerFeature, LocalLsp, LspHost, LspTranscript},
     lsp::{hosts, servers::ServerSource, util},
@@ -23,7 +24,10 @@ use lsp_types::{
     DidCloseTextDocumentParams, DidOpenTextDocumentParams, ServerInfo, TextDocumentIdentifier,
     TextDocumentItem, Uri,
 };
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use stoat_text::Rope;
 
 /// The language name used to route LSP traffic for `buffer_id`.
@@ -237,6 +241,133 @@ pub fn release_documents(stoat: &mut Stoat) {
     stoat.last_folding_range_key = None;
     stoat.last_inlay_hint_key = None;
     stoat.last_document_highlight_key = None;
+}
+
+/// Close the document of `buffer_id` on `servers`, and drop what the editor
+/// holds about it for them.
+///
+/// `path` is the file the servers know it by. The caller looks up `servers`
+/// while the buffer still has its language.
+pub(crate) fn close_document(
+    stoat: &mut Stoat,
+    buffer_id: BufferId,
+    path: Option<&Path>,
+    servers: Vec<Arc<dyn LspHost>>,
+) {
+    // The servers mirror one workspace. A buffer of any other was never opened
+    // on them, and its id names another workspace's document in their state.
+    if stoat.active_workspace != stoat.lsp_workspace {
+        return;
+    }
+    let was_opened = stoat.lsp_opened.remove(&buffer_id);
+    stoat.lsp_buffer_versions.remove(&buffer_id);
+    stoat.lsp_pending_changes.remove(&buffer_id);
+    stoat.lsp_doc_versions.remove(&buffer_id);
+    stoat
+        .lsp_last_delivered_text
+        .lock()
+        .expect("lsp text mutex")
+        .remove(&buffer_id);
+    stoat
+        .lsp_last_delivered_buffer_version
+        .lock()
+        .expect("lsp version mutex")
+        .remove(&buffer_id);
+
+    // Dropping the task cancels the request, so no answer arrives for a
+    // document that is closed.
+    stoat
+        .pull_diagnostic_result_ids
+        .retain(|(id, _), _| *id != buffer_id);
+    stoat
+        .pending_pull_diagnostics
+        .retain(|(id, _), _| *id != buffer_id);
+    stoat.last_pull_diagnostic_key.remove(&buffer_id);
+
+    let Some(path) = path else {
+        return;
+    };
+    stoat.diagnostics.forget_pulled(path);
+    let Some(uri) = util::path_to_uri(path).filter(|_| was_opened) else {
+        return;
+    };
+    let params = DidCloseTextDocumentParams {
+        text_document: TextDocumentIdentifier { uri },
+    };
+    for lsp in servers {
+        let params = params.clone();
+        stoat
+            .executor
+            .spawn(async move {
+                if let Err(err) = lsp.did_close(params).await {
+                    tracing::warn!(target: "stoat::lsp", ?err, "did_close notification failed");
+                }
+            })
+            .detach();
+    }
+}
+
+/// Give each open file that moved with `from` its path under `to`, in the
+/// editor and on its servers.
+///
+/// `from` is where a file or a folder stood before the move. rust-analyzer moves
+/// the folder of a module along with the module's file.
+pub(crate) fn move_documents(stoat: &mut Stoat, from: &Path, to: &Path) {
+    let moved: Vec<(PathBuf, PathBuf)> = stoat
+        .active_workspace()
+        .buffers
+        .open_paths()
+        .into_iter()
+        .filter_map(|path| {
+            let below = path.strip_prefix(from).ok()?;
+            let target = match below.as_os_str().is_empty() {
+                true => to.to_path_buf(),
+                false => to.join(below),
+            };
+            Some((path, target))
+        })
+        .collect();
+    for (from, to) in moved {
+        move_document(stoat, &from, &to);
+    }
+}
+
+/// Give the open file `from` the path `to`, in the editor and on its servers.
+///
+/// A server knows a document by its path. So the file closes under the old one
+/// and opens under the new one, on the servers of the language that its new name
+/// calls for. A name that calls for none keeps the language that the file has.
+///
+/// The file takes the place of one that is open at `to`, whose buffer closes.
+fn move_document(stoat: &mut Stoat, from: &Path, to: &Path) {
+    let buffers = &stoat.active_workspace().buffers;
+    let Some(id) = buffers.id_for_path(from) else {
+        return;
+    };
+    if let Some(replaced) = buffers.id_for_path(to).filter(|replaced| *replaced != id) {
+        buffer_lifecycle::close_buffer_by_id(stoat, replaced);
+    }
+
+    let was_opened = stoat.lsp_opened.contains(&id);
+    let servers = hosts::hosts_for_buffer(stoat, id);
+    close_document(stoat, id, Some(from), servers);
+
+    let language = stoat.language_registry.for_path(to);
+    let workspace = stoat.active_workspace;
+    let buffers = &mut stoat.workspaces[workspace].buffers;
+    buffers.rename_path(from, to);
+    if let Some(language) = language
+        && buffers
+            .language_for(id)
+            .is_none_or(|held| held.name != language.name)
+    {
+        buffers.set_language(id, language);
+    }
+
+    if was_opened && let Some(buffer) = buffers.get(id) {
+        let text = buffer.read().expect("buffer lock").rope().clone();
+        notify_buffer_opened(stoat, workspace, id, to, text);
+    }
 }
 
 /// Point the language servers at workspace `next`, closing the documents of the

@@ -36,3 +36,4 @@ slotmap.workspace = true
 ast-grep-core.workspace = true
 ron.workspace = true
 time.workspace = true
+tempfile.workspace = true
