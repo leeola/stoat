@@ -4,7 +4,7 @@ use crate::{
     action_handlers::{
         focused_editor_mut, input_target_editor_mut, pane_editor_ids, with_focused_editor,
     },
-    app::{Stoat, UpdateEffect},
+    app::{self, Stoat, UpdateEffect},
     buffer_registry::OpenOrigin,
     cursor_motion::{
         block_cursor_landings, clip_to_goal, extend_head_to_cursor, first_nonwhitespace,
@@ -4325,6 +4325,9 @@ fn goto_change_across_files(
     diff_walk: bool,
     origin: Option<JumpEntry>,
 ) -> UpdateEffect {
+    let Some((editor, _)) = app::focused_editor_entry(stoat) else {
+        return UpdateEffect::None;
+    };
     let git_root = stoat.active_workspace().git_root.clone();
     let git_host = stoat.git_host.clone();
     let fs_host = stoat.fs_host.clone();
@@ -4371,7 +4374,7 @@ fn goto_change_across_files(
         dir,
         unit,
         workspace: stoat.active_workspace,
-        pane: stoat.active_workspace().panes.focus(),
+        editor,
     });
     UpdateEffect::Redraw
 }
@@ -4657,9 +4660,10 @@ fn staged_mark_stops(
 
 /// Apply a landed changed-file hop, opening the target and landing on its hunk.
 ///
-/// The hop lands only in the split pane that pressed it, as each landing in
-/// `land_diff_want` acts only where the reader still is. A switch of pane, tab,
-/// or workspace before the scan lands drops the hop with no status message.
+/// The hop lands only while the editor that pressed it has the focus in a split
+/// pane, as each landing in `land_diff_want` acts only where the reader still is.
+/// A switch of pane, tab, window, workspace, or file before the scan lands drops
+/// the hop with no status message.
 pub(crate) fn pump_changed_file_jump(stoat: &mut Stoat) -> bool {
     let Some(pending) = stoat.pending_changed_file_jump.take() else {
         return false;
@@ -4675,12 +4679,12 @@ pub(crate) fn pump_changed_file_jump(stoat: &mut Stoat) -> bool {
 
     let here = stoat.active_workspace == pending.workspace
         && matches!(stoat.active_workspace().focus, FocusTarget::SplitPane)
-        && stoat.active_workspace().panes.focus() == pending.pane;
+        && app::focused_editor_entry(stoat).is_some_and(|(id, _)| id == pending.editor);
     if !here {
         tracing::debug!(
             target: "stoat::change_walk",
             dir = ?pending.dir,
-            "file hop dropped, the focus left its pane"
+            "file hop dropped, the focus left its editor"
         );
         return true;
     }

@@ -1484,9 +1484,13 @@ pub struct PendingChangedFileJump {
     /// The workspace whose key armed the hop. The hop lands only while this
     /// workspace is active.
     pub workspace: WorkspaceId,
-    /// The split pane whose key armed the hop. The hop lands only while this
-    /// pane holds the focus, so a switch before the scan lands drops it.
-    pub pane: PaneId,
+    /// The editor of `workspace` whose key armed the hop. The hop lands only
+    /// while this editor holds the focus, so a switch before the scan lands
+    /// drops it.
+    ///
+    /// A pane id does not say as much, because each tab and each window counts
+    /// its panes from the same start.
+    pub editor: EditorId,
 }
 
 /// What a changed-file scan decided.

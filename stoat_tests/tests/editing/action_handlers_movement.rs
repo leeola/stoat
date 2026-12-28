@@ -331,15 +331,68 @@ fn a_file_hop_that_lands_after_a_pane_switch_opens_nothing() {
     );
 }
 
-/// Each workspace keys its own panes, so the new workspace's first pane
-/// carries the same key as the pane that pressed the hop. The workspace check
-/// alone keeps the hop out of it.
+/// Each tab and each window counts its panes from the same start, so the first
+/// pane of a new one has the id of the pane that pressed the hop. A file opened
+/// over the text of the press stays in front as well, since the hop leaves from
+/// that text.
+#[test]
+fn a_file_hop_opens_nothing_once_its_text_is_out_of_focus() {
+    let opens_nothing = |place: &str, leave: fn(&mut TestHarness)| {
+        let mut h = TestHarness::with_size(80, 20);
+        let workdir = armed_file_hop(&mut h);
+        leave(&mut h);
+        assert!(
+            h.stoat.pending_changed_file_jump.is_some(),
+            "the scan should outlast the way to {place}"
+        );
+        let shown = h.stoat.focused_editor_ids();
+        h.settle();
+
+        assert_eq!(
+            (
+                h.stoat.focused_editor_ids(),
+                h.stoat.pending_changed_file_jump.is_none(),
+                opened_anywhere(&h, &workdir.join("b.rs")),
+            ),
+            (shown, true, false),
+            "{place} should keep what it shows"
+        );
+    };
+
+    opens_nothing("a tab", |h| {
+        dispatch(&mut h.stoat, &stoat_action::NewTab);
+    });
+    opens_nothing("a window", |h| {
+        let window = h.open_window("side", 40, 10);
+        h.stoat.focus_window(window);
+    });
+    opens_nothing("a file", |h| {
+        let path = h.write_file("other.rs", "fn other() {}\n");
+        dispatch(&mut h.stoat, &stoat_action::OpenFile { path });
+    });
+}
+
+/// Each workspace keys its own editors, so the same file opened in another one
+/// has an editor with the key of the one that pressed the hop. The workspace
+/// check alone keeps the hop out of it.
 #[test]
 fn a_file_hop_that_lands_after_a_workspace_switch_opens_nothing() {
     let mut h = TestHarness::with_size(40, 20);
     let workdir = armed_file_hop(&mut h);
     let pressed = h.stoat.active_workspace;
+    let editor = h.stoat.focused_editor_ids().map(|(editor, _)| editor);
     dispatch(&mut h.stoat, &stoat_action::NewWorkspace);
+    dispatch(
+        &mut h.stoat,
+        &stoat_action::OpenFile {
+            path: workdir.join("a.rs"),
+        },
+    );
+    assert_eq!(
+        h.stoat.focused_editor_ids().map(|(editor, _)| editor),
+        editor,
+        "the two editors should share a key"
+    );
     h.settle();
 
     assert_eq!(
@@ -353,31 +406,37 @@ fn a_file_hop_that_lands_after_a_workspace_switch_opens_nothing() {
 }
 
 /// The split pane that pressed the hop keeps the split focus while a dock
-/// takes the keys, so the focus target alone keeps the hop out of the pane.
+/// takes the keys. The focus target alone keeps the hop out of the pane when
+/// the dock shows the pane's own editor.
 #[test]
 fn a_file_hop_that_lands_after_a_dock_takes_the_focus_opens_nothing() {
-    let mut h = TestHarness::with_size(40, 20);
-    let workdir = armed_file_hop(&mut h);
-    let ws = h.stoat.active_workspace_mut();
-    let dock = ws.docks.insert(DockPanel {
-        view: View::Label("dock".into()),
-        side: DockSide::Right,
-        visibility: DockVisibility::Open { width: 10 },
-        default_width: 10,
-        window: MAIN_WINDOW_NAME.to_owned(),
-        area: Default::default(),
-    });
-    ws.focus = FocusTarget::Dock(dock);
-    h.settle();
+    let after_a_dock = |shows_the_text: bool| {
+        let mut h = TestHarness::with_size(40, 20);
+        let workdir = armed_file_hop(&mut h);
+        let ws = h.stoat.active_workspace_mut();
+        let view = match shows_the_text {
+            true => ws.panes.pane(ws.panes.focus()).view.clone(),
+            false => View::Label("dock".into()),
+        };
+        let dock = ws.docks.insert(DockPanel {
+            view,
+            side: DockSide::Right,
+            visibility: DockVisibility::Open { width: 10 },
+            default_width: 10,
+            window: MAIN_WINDOW_NAME.to_owned(),
+            area: Default::default(),
+        });
+        ws.focus = FocusTarget::Dock(dock);
+        h.settle();
 
-    assert_eq!(
         (
-            h.stoat.active_workspace().focus,
+            h.stoat.active_workspace().focus == FocusTarget::Dock(dock),
             h.stoat.pending_changed_file_jump.is_none(),
             opened_anywhere(&h, &workdir.join("b.rs")),
-        ),
-        (FocusTarget::Dock(dock), true, false),
-    );
+        )
+    };
+
+    assert_eq!([false, true].map(after_a_dock), [(true, true, false); 2]);
 }
 
 /// Press `n` on a.rs's only hunk, which arms a hop to b.rs whose scan has not
