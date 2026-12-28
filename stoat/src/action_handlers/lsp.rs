@@ -717,7 +717,8 @@ fn request_inlay_hints(stoat: &mut Stoat, debounce: Duration) -> bool {
         if !debounce.is_zero() {
             executor.timer(debounce).await;
         }
-        match host.range_inlay_hint(params).await {
+        let ask = || host.range_inlay_hint(params.clone());
+        match crate::lsp::retry::until_settled(&executor, ask).await {
             Ok(Some(hints)) => Some((buffer_id, convert_inlay_hints(hints, &rope, encoding))),
             Ok(None) => None,
             Err(err) => {

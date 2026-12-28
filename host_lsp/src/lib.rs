@@ -144,6 +144,10 @@ pub enum IncomingRequest {
     /// once it has loaded the project, and after each edit and cargo check.
     /// Reply `null` and pull again.
     DiagnosticRefresh { id: NumberOrString },
+    /// `workspace/inlayHint/refresh`, by which a server says that the inlay
+    /// hints it gave are out of date. rust-analyzer sends it once it has loaded
+    /// the project, and after each edit. Reply `null` and ask for them again.
+    InlayHintRefresh { id: NumberOrString },
     /// Fallback for methods this host has not yet been taught
     /// about. `params` carries the raw wire JSON; the editor can
     /// surface the request without forcing a host update for every
@@ -169,6 +173,7 @@ impl IncomingRequest {
             | Self::WorkspaceApplyEdit { id, .. }
             | Self::SemanticTokensRefresh { id }
             | Self::DiagnosticRefresh { id }
+            | Self::InlayHintRefresh { id }
             | Self::Unknown { id, .. } => id,
         }
     }

@@ -18,7 +18,7 @@ use crate::{
     display_map::{HighlightKey, HighlightLayer, HighlightStyle, syntax_theme},
     editor_state::EditorState,
     host::{LanguageServerFeature, OffsetEncoding},
-    lsp::util,
+    lsp::{retry, util},
     theme::scope,
 };
 use lsp_types::{
@@ -141,7 +141,8 @@ fn request_document_highlights(stoat: &mut Stoat) -> bool {
     let executor = stoat.executor.clone();
     let task = stoat.spawn_woken(async move {
         executor.timer(DOCUMENT_HIGHLIGHT_DEBOUNCE).await;
-        match host.document_highlight(params).await {
+        let ask = || host.document_highlight(params.clone());
+        match retry::until_settled(&executor, ask).await {
             Ok(highlights) => Some((
                 buffer_id,
                 convert_document_highlights(highlights.unwrap_or_default(), &rope, encoding),

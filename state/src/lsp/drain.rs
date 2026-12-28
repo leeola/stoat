@@ -188,6 +188,12 @@ fn drain_incoming_requests_from(stoat: &mut Stoat, host: &Arc<dyn LspHost>) {
                 pull_diagnostics::pull_every_file(stoat, host);
                 Ok(Value::Null)
             },
+            IncomingRequest::InlayHintRefresh { .. } => {
+                tracing::debug!(target: "stoat::lsp", "workspace/inlayHint/refresh");
+                // The trigger of the frame that drains this asks again.
+                stoat.last_inlay_hint_key = None;
+                Ok(Value::Null)
+            },
             IncomingRequest::Unknown { method, .. } => {
                 tracing::debug!(target: "stoat::lsp", %method, "unhandled server->client request");
                 Err(LspResponseError {

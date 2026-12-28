@@ -1,5 +1,5 @@
 use futures::channel::oneshot;
-use lsp_types::{DocumentSymbol, DocumentSymbolResponse};
+use lsp_types::{DocumentSymbol, DocumentSymbolResponse, NumberOrString};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -7,7 +7,7 @@ use std::{
 use stoat::{
     EventLoop,
     diff_changes::DiffChangesState,
-    host::OffsetEncoding,
+    host::{OffsetEncoding, lsp::IncomingRequest},
     location_picker::LocationEntry,
     multi_buffer::ShownRange,
     symbol_finder::{SymbolFinderScope, SymbolTarget},
@@ -4651,6 +4651,34 @@ fn inlay_hints_refresh_after_edit() {
     h.type_keys("escape");
     h.advance_clock(Duration::from_millis(150));
     assert_eq!(hint_ids_len(&mut h), 2);
+}
+
+/// rust-analyzer has no hints while it loads its files, and says so once it has
+/// loaded them. No edit of the text announces that.
+#[test]
+fn a_refresh_asks_for_the_inlay_hints_again() {
+    let mut h = TestHarness::with_size(40, 8);
+    enable_inlay_hints(&h);
+    let root = seed(&mut h, &[("main.rs", "let x = 1\n")]);
+    let path = root.join("main.rs");
+    open_buffer(&mut h, path.clone());
+    h.capture("prime");
+    h.type_keys("space l h");
+    h.advance_clock(Duration::from_millis(150));
+    let loading = hint_ids_len(&mut h);
+
+    let server = h.fake_lsp();
+    server.set_range_inlay_hints(
+        path.to_str().expect("utf8 path"),
+        vec![type_hint(0, 5, ": u32")],
+    );
+    server.push_incoming_request(IncomingRequest::InlayHintRefresh {
+        id: NumberOrString::Number(9),
+    });
+    h.stoat.drive_background();
+    h.advance_clock(Duration::from_millis(150));
+
+    assert_eq!((loading, hint_ids_len(&mut h)), (0, 1));
 }
 
 #[test]

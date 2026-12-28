@@ -29,12 +29,12 @@ use lsp_types::{
     FoldingRangeParams, GeneralClientCapabilities, GotoCapability, GotoDefinitionParams,
     GotoDefinitionResponse, Hover, HoverClientCapabilities, HoverParams, InitializeParams,
     InitializeResult, InitializedParams, InlayHint, InlayHintClientCapabilities, InlayHintParams,
-    Location, LogMessageParams, MarkupKind, NumberOrString, PositionEncodingKind,
-    PrepareRenameResponse, ProgressParams, ProgressParamsValue, ProgressToken,
-    PublishDiagnosticsClientCapabilities, PublishDiagnosticsParams, ReferenceClientCapabilities,
-    ReferenceParams, RenameClientCapabilities, RenameFilesParams, RenameParams,
-    ResourceOperationKind, SelectionRange, SelectionRangeParams, SemanticToken, SemanticTokens,
-    SemanticTokensDelta, SemanticTokensDeltaParams, SemanticTokensEdit,
+    InlayHintWorkspaceClientCapabilities, Location, LogMessageParams, MarkupKind, NumberOrString,
+    PositionEncodingKind, PrepareRenameResponse, ProgressParams, ProgressParamsValue,
+    ProgressToken, PublishDiagnosticsClientCapabilities, PublishDiagnosticsParams,
+    ReferenceClientCapabilities, ReferenceParams, RenameClientCapabilities, RenameFilesParams,
+    RenameParams, ResourceOperationKind, SelectionRange, SelectionRangeParams, SemanticToken,
+    SemanticTokens, SemanticTokensDelta, SemanticTokensDeltaParams, SemanticTokensEdit,
     SemanticTokensFullDeltaResult, SemanticTokensParams, SemanticTokensRangeParams,
     SemanticTokensRangeResult, SemanticTokensResult, SemanticTokensWorkspaceClientCapabilities,
     ServerCapabilities, ShowMessageParams, ShowMessageRequestClientCapabilities, SignatureHelp,
@@ -1359,6 +1359,7 @@ fn classify_incoming(id: NumberOrString, method: &str, params: &RawValue) -> Inc
         }),
         "workspace/semanticTokens/refresh" => IncomingRequest::SemanticTokensRefresh { id },
         "workspace/diagnostic/refresh" => IncomingRequest::DiagnosticRefresh { id },
+        "workspace/inlayHint/refresh" => IncomingRequest::InlayHintRefresh { id },
         _ => IncomingRequest::Unknown {
             id,
             method: method.to_owned(),
@@ -1495,6 +1496,9 @@ fn client_capabilities() -> ClientCapabilities {
                 relative_pattern_support: Some(true),
             }),
             semantic_tokens: Some(SemanticTokensWorkspaceClientCapabilities {
+                refresh_support: Some(true),
+            }),
+            inlay_hint: Some(InlayHintWorkspaceClientCapabilities {
                 refresh_support: Some(true),
             }),
             ..Default::default()
@@ -2455,16 +2459,16 @@ mod tests {
 
     /// A server that finds no such claim keeps its refresh to itself.
     #[test]
-    fn client_capabilities_claim_the_token_refresh() {
+    fn client_capabilities_claim_the_refreshes() {
         let workspace = client_capabilities()
             .workspace
             .expect("workspace capabilities");
         assert_eq!(
-            workspace
-                .semantic_tokens
-                .expect("semantic_tokens")
-                .refresh_support,
-            Some(true)
+            (
+                workspace.semantic_tokens.and_then(|it| it.refresh_support),
+                workspace.inlay_hint.and_then(|it| it.refresh_support),
+            ),
+            (Some(true), Some(true))
         );
     }
 
@@ -2498,6 +2502,12 @@ mod tests {
         assert!(matches!(
             refresh("workspace/diagnostic/refresh"),
             Routed::Incoming(IncomingRequest::DiagnosticRefresh {
+                id: NumberOrString::Number(5)
+            })
+        ));
+        assert!(matches!(
+            refresh("workspace/inlayHint/refresh"),
+            Routed::Incoming(IncomingRequest::InlayHintRefresh {
                 id: NumberOrString::Number(5)
             })
         ));

@@ -24,7 +24,7 @@ use crate::{
         HighlightStyleId, SemanticTokenHighlight, highlights::BufferSemanticTokens, syntax_theme,
     },
     host::{LspHost, OffsetEncoding},
-    lsp::{self, LspSymbolKind, hosts, util},
+    lsp::{self, LspSymbolKind, hosts, retry, util},
 };
 use lsp_types::{
     Position, SemanticToken, SemanticTokenType, SemanticTokensDeltaParams, SemanticTokensEdit,
@@ -32,6 +32,7 @@ use lsp_types::{
     SemanticTokensResult, SemanticTokensServerCapabilities, TextDocumentIdentifier,
 };
 use std::{path::Path, sync::Arc, time::Duration};
+use stoat_scheduler::Executor;
 use stoat_text::{Bias, Rope};
 
 /// Debounce before requesting semantic tokens, so a burst of edits collapses into
@@ -173,8 +174,10 @@ pub fn semantic_tokens_trigger(stoat: &mut Stoat) {
                 None => (None, None),
             };
             let reply = match previous_result_id {
-                Some(result_id) => pull_token_delta(host.as_ref(), &params, result_id).await?,
-                None => pull_tokens_full(host.as_ref(), params.clone()).await?,
+                Some(result_id) => {
+                    pull_token_delta(&executor, host.as_ref(), &params, result_id).await?
+                },
+                None => pull_tokens_full(&executor, host.as_ref(), &params).await?,
             };
 
             // A whole file's tokens, patched, decoded and then anchored, is one
@@ -204,7 +207,7 @@ pub fn semantic_tokens_trigger(stoat: &mut Stoat) {
                         target: "stoat::lsp",
                         "semantic tokens delta did not fit the retained stream, pulling in full",
                     );
-                    let reply = pull_tokens_full(host.as_ref(), params).await?;
+                    let reply = pull_tokens_full(&executor, host.as_ref(), &params).await?;
                     executor
                         .spawn_blocking(move || decode.build(reply, None))
                         .await?
@@ -308,8 +311,13 @@ impl Decode {
 }
 
 /// The whole token stream and the result id the server named it by.
-async fn pull_tokens_full(host: &dyn LspHost, params: SemanticTokensParams) -> Option<TokenReply> {
-    match host.semantic_tokens_full(params).await {
+async fn pull_tokens_full(
+    executor: &Executor,
+    host: &dyn LspHost,
+    params: &SemanticTokensParams,
+) -> Option<TokenReply> {
+    let ask = || host.semantic_tokens_full(params.clone());
+    match retry::until_settled(executor, ask).await {
         Ok(Some(SemanticTokensResult::Tokens(tokens))) => Some(TokenReply::Full {
             result_id: tokens.result_id,
             data: tokens.data,
@@ -331,6 +339,7 @@ async fn pull_tokens_full(host: &dyn LspHost, params: SemanticTokensParams) -> O
 /// partial delta it streams elsewhere or no reply at all. A delta that does not
 /// fit the retained stream is caught where it is applied.
 async fn pull_token_delta(
+    executor: &Executor,
     host: &dyn LspHost,
     params: &SemanticTokensParams,
     previous_result_id: String,
@@ -361,7 +370,7 @@ async fn pull_token_delta(
         // A partial delta streams its edits elsewhere, and no reply at all means
         // the server declined. Neither leaves anything to patch with.
         Some(SemanticTokensFullDeltaResult::PartialTokensDelta { .. }) | None => {
-            pull_tokens_full(host, params.clone()).await
+            pull_tokens_full(executor, host, params).await
         },
     }
 }

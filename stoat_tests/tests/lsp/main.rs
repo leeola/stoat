@@ -12,6 +12,7 @@ mod lsp_hosts;
 mod lsp_hover;
 mod lsp_pending;
 mod lsp_pull_diagnostics;
+mod lsp_retry;
 mod lsp_semantic_tokens;
 mod lsp_session;
 mod lsp_signature_help;

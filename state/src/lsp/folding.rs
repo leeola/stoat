@@ -16,7 +16,7 @@ use crate::{
     display_map::FoldingRanges,
     editor_state::EditorState,
     lsp,
-    lsp::{hosts, util},
+    lsp::{hosts, retry, util},
     multi_buffer::MultiBufferSnapshot,
 };
 use lsp_types::{FoldingRange, FoldingRangeParams, TextDocumentIdentifier};
@@ -63,7 +63,8 @@ pub fn folding_ranges_trigger(stoat: &mut Stoat) {
     let executor = stoat.executor.clone();
     let task = stoat.spawn_woken(async move {
         executor.timer(FOLDING_RANGE_DEBOUNCE).await;
-        let ranges = match host.folding_range(params).await {
+        let ask = || host.folding_range(params.clone());
+        let ranges = match retry::until_settled(&executor, ask).await {
             Ok(Some(ranges)) => ranges,
             Ok(None) => return None,
             Err(err) => {
