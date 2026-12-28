@@ -15,7 +15,7 @@ use crate::{
     app::{PendingSpawn, SpawnScope, Stoat, UpdateEffect},
     buffer::BufferId,
     buffer_registry::BufferRegistry,
-    host::{LocalLsp, LspHost, LspTranscript},
+    host::{LanguageServerFeature, LocalLsp, LspHost, LspTranscript},
     lsp::{hosts, servers::ServerSource, util},
     workspace::WorkspaceId,
 };
@@ -175,11 +175,12 @@ fn send_did_open(
 /// Close every document the language servers hold for
 /// [`Stoat::lsp_workspace`], and drop the per-buffer state that tracks them.
 ///
-/// Each buffer the servers opened gets a didClose to its language's hosts when
-/// the workspace still holds its path. The version, delivery, and
-/// pull-diagnostic state goes for every buffer either way, and the request keys
-/// reset. State kept for a buffer id that the next workspace reuses skips that
-/// buffer's didOpen and sends its edits against another file's text.
+/// Each buffer the servers opened gets a didClose to its language's hosts, and
+/// loses its pulled diagnostics, when the workspace still holds its path. The
+/// version, delivery, and pull-diagnostic state goes for every buffer either
+/// way, and the request keys reset. State kept for a buffer id that the next
+/// workspace reuses skips that buffer's didOpen and sends its edits against
+/// another file's text.
 ///
 /// The semantic tokens stay for the frame on which the workspace shows again,
 /// marked as out of date. A server refreshes only the documents it holds.
@@ -191,7 +192,11 @@ pub fn release_documents(stoat: &mut Stoat) {
     if let Some(ws) = stoat.workspaces.get_mut(stoat.lsp_workspace) {
         for id in opened {
             ws.buffers.expire_lsp_tokens(id);
-            let Some(uri) = ws.buffers.path_for(id).and_then(util::path_to_uri) else {
+            let Some(path) = ws.buffers.path_for(id) else {
+                continue;
+            };
+            stoat.diagnostics.forget_pulled(path);
+            let Some(uri) = util::path_to_uri(path) else {
                 continue;
             };
             let language = lsp_language_name(&ws.buffers, id).unwrap_or_default();
@@ -334,9 +339,14 @@ pub(crate) fn maybe_spawn_language_server(
 /// executor, parking the ready host or the failure in
 /// [`Stoat::pending_lsp_host`].
 fn spawn_server(stoat: &mut Stoat, server: crate::lsp::servers::ResolvedServer, scope: SpawnScope) {
+    let pulls_diagnostics = server
+        .to_selector()
+        .has_feature(LanguageServerFeature::PullDiagnostics);
     let crate::lsp::servers::ResolvedServer { name, source, .. } = server;
     match source {
-        ServerSource::Command(argv) => spawn_command_server(stoat, name, argv, scope),
+        ServerSource::Command(argv) => {
+            spawn_command_server(stoat, name, argv, scope, pulls_diagnostics)
+        },
         ServerSource::InProcess(construct) => {
             spawn_in_process_server(stoat, name, construct, scope)
         },
@@ -345,7 +355,17 @@ fn spawn_server(stoat: &mut Stoat, server: crate::lsp::servers::ResolvedServer, 
 
 /// Spawn a subprocess language server `command` with `argv`, initialize it under
 /// the workspace environment, and park the result.
-fn spawn_command_server(stoat: &mut Stoat, command: String, argv: Vec<String>, scope: SpawnScope) {
+///
+/// `pulls_diagnostics` says whether the settings let a pull go to this server. It
+/// publishes none of what it expects to be asked for, so one that nobody asks has
+/// to know.
+fn spawn_command_server(
+    stoat: &mut Stoat,
+    command: String,
+    argv: Vec<String>,
+    scope: SpawnScope,
+    pulls_diagnostics: bool,
+) {
     let git_root = stoat.active_workspace().git_root.clone();
     let env = stoat.active_workspace().env.diff.clone();
     let root_uri = util::path_to_uri(&git_root);
@@ -368,19 +388,27 @@ fn spawn_command_server(stoat: &mut Stoat, command: String, argv: Vec<String>, s
     stoat
         .executor
         .spawn(async move {
-            let host: Arc<dyn LspHost> =
-                match LocalLsp::spawn(&command, &args, &env, &git_root, transcript, wake) {
-                    Ok(host) => Arc::new(host),
-                    Err(err) => {
-                        tracing::warn!(target: "stoat::lsp", ?err, %command, "language server spawn failed");
-                        slot.lock().expect("pending lsp host mutex").push(PendingSpawn {
-                            server: command.clone(),
-                            scope: scope.clone(),
-                            result: Err(format!("{command}: {err}")),
-                        });
-                        return;
-                    },
-                };
+            let spawned = LocalLsp::spawn(
+                &command,
+                &args,
+                &env,
+                &git_root,
+                transcript,
+                wake,
+                pulls_diagnostics,
+            );
+            let host: Arc<dyn LspHost> = match spawned {
+                Ok(host) => Arc::new(host),
+                Err(err) => {
+                    tracing::warn!(target: "stoat::lsp", ?err, %command, "language server spawn failed");
+                    slot.lock().expect("pending lsp host mutex").push(PendingSpawn {
+                        server: command.clone(),
+                        scope: scope.clone(),
+                        result: Err(format!("{command}: {err}")),
+                    });
+                    return;
+                },
+            };
             match host.initialize(root_uri).await {
                 Ok(result) => {
                     tracing::info!(

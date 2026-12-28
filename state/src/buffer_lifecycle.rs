@@ -1514,6 +1514,9 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
         .pending_pull_diagnostics
         .retain(|(id, _), _| *id != buffer_id);
     stoat.last_pull_diagnostic_key.remove(&buffer_id);
+    if let Some(path) = &path {
+        stoat.diagnostics.forget_pulled(path);
+    }
 
     if was_opened
         && let Some(path) = path

@@ -137,6 +137,11 @@ pub enum IncomingRequest {
     /// semantic tokens it gave are out of date. rust-analyzer sends it once
     /// it has loaded the project. Reply `null` and ask for them again.
     SemanticTokensRefresh { id: NumberOrString },
+    /// `workspace/diagnostic/refresh`, by which a server says that what it
+    /// answered a diagnostics pull with is out of date. rust-analyzer sends it
+    /// once it has loaded the project, and after each edit and cargo check.
+    /// Reply `null` and pull again.
+    DiagnosticRefresh { id: NumberOrString },
     /// Fallback for methods this host has not yet been taught
     /// about. `params` carries the raw wire JSON; the editor can
     /// surface the request without forcing a host update for every
@@ -161,6 +166,7 @@ impl IncomingRequest {
             | Self::WorkspaceConfiguration { id, .. }
             | Self::WorkspaceApplyEdit { id, .. }
             | Self::SemanticTokensRefresh { id }
+            | Self::DiagnosticRefresh { id }
             | Self::Unknown { id, .. } => id,
         }
     }

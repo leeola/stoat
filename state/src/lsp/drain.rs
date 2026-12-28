@@ -9,7 +9,8 @@
 //!
 //! A server that has just finished starting up also lands here. Installing it
 //! reopens every buffer of its language, since those were announced to whatever
-//! placeholder was standing in.
+//! placeholder was standing in. The editor then asks it about them at once,
+//! because a reader who waits for the server presses no key.
 //!
 //! Both drains take a per-pass cap. A server that floods would otherwise starve
 //! the event loop, and whatever is left drains on the next pass.
@@ -19,7 +20,7 @@ use crate::{
     buffer::BufferId,
     buffer_registry::ReadOnly,
     host::LspHost,
-    lsp::{folding, hosts, semantic_tokens, util, watched_files},
+    lsp::{folding, hosts, pull_diagnostics, semantic_tokens, util, watched_files},
     sanitize,
 };
 use lsp_types::{Registration, Unregistration};
@@ -177,9 +178,12 @@ fn drain_incoming_requests_from(stoat: &mut Stoat, host: &Arc<dyn LspHost>) {
             },
             IncomingRequest::SemanticTokensRefresh { .. } => {
                 tracing::debug!(target: "stoat::lsp", "workspace/semanticTokens/refresh");
-                let documents = hosts::documents_of(stoat, host);
-                semantic_tokens::refresh_semantic_tokens(stoat, &documents);
-                folding::refresh_folding_ranges(stoat, &documents);
+                refresh_tokens_and_folds(stoat, host);
+                Ok(Value::Null)
+            },
+            IncomingRequest::DiagnosticRefresh { .. } => {
+                tracing::debug!(target: "stoat::lsp", "workspace/diagnostic/refresh");
+                pull_diagnostics::pull_every_file(stoat, host);
                 Ok(Value::Null)
             },
             IncomingRequest::Unknown { method, .. } => {
@@ -202,6 +206,14 @@ fn drain_incoming_requests_from(stoat: &mut Stoat, host: &Arc<dyn LspHost>) {
             })
             .detach();
     }
+}
+
+/// Ask `host` again for the semantic tokens of its documents, and for the
+/// folding ranges, which no server announces by themselves.
+fn refresh_tokens_and_folds(stoat: &mut Stoat, host: &Arc<dyn LspHost>) {
+    let documents = hosts::documents_of(stoat, host);
+    semantic_tokens::refresh_semantic_tokens(stoat, &documents);
+    folding::refresh_folding_ranges(stoat, &documents);
 }
 
 /// Hold the file watchers among `registrations` for the server of `host`.
@@ -286,8 +298,12 @@ fn server_name(stoat: &Stoat, host: &Arc<dyn LspHost>) -> Option<String> {
 /// [`crate::lsp::session::notify_buffer_opened`] park ready
 /// [`crate::host::LocalLsp`] hosts in [`pending_lsp_host`]. This
 /// drains the queue. Each ready host is registered via
-/// [`install_ready_server`], and a failed spawn surfaces in the
-/// message row while its language keeps the [`NoopLsp`] placeholder.
+/// [`install_ready_server`] and asked about the open files, and a
+/// failed spawn surfaces in the message row while its language keeps
+/// the [`NoopLsp`] placeholder.
+///
+/// The requests go out here because the triggers otherwise run at the
+/// end of an event, and no event tells of a server that came up.
 pub fn install_pending_lsp_host(stoat: &mut Stoat) {
     let pending = std::mem::take(
         &mut *stoat
@@ -297,7 +313,11 @@ pub fn install_pending_lsp_host(stoat: &mut Stoat) {
     );
     for spawn in pending {
         match spawn.result {
-            Ok(host) => install_ready_server(stoat, spawn.server, spawn.scope, host),
+            Ok(host) => {
+                install_ready_server(stoat, spawn.server, spawn.scope, Arc::clone(&host));
+                pull_diagnostics::pull_diagnostics_trigger(stoat);
+                refresh_tokens_and_folds(stoat, &host);
+            },
             Err(msg) => {
                 // The server never came up, so its language keeps the noop
                 // placeholder and the failure surfaces in the status bar

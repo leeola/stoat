@@ -4,7 +4,8 @@
 //!
 //! Each path's diagnostics are keyed by the reporting server, so several
 //! servers on one file (rust-analyzer plus a linter) contribute layered
-//! diagnostics that merge on read rather than clobbering each other.
+//! diagnostics that merge on read rather than clobbering each other. What one
+//! server publishes and what it answers a pull with are two such layers.
 
 use lsp_types::{Diagnostic, DiagnosticSeverity};
 use std::{
@@ -31,7 +32,22 @@ pub struct PublishedSpan {
     pub anchors: Option<(Anchor, Anchor)>,
 }
 
-/// One server's published diagnostics for a path, with each one's span.
+/// How a set of diagnostics reached the editor.
+///
+/// A server that answers pulls still publishes what it finds apart from them,
+/// as rust-analyzer does with the errors of a cargo check. Each channel carries
+/// a full set of its own, so a set replaces only the one before it in its
+/// channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Channel {
+    /// `textDocument/publishDiagnostics`.
+    Published,
+    /// The answer to a `textDocument/diagnostic` request.
+    Pulled,
+}
+
+/// One server's diagnostics for a path from one [`Channel`], with each one's
+/// span.
 #[derive(Debug, Default, Clone)]
 struct ServerPublish {
     diagnostics: Vec<Diagnostic>,
@@ -39,11 +55,11 @@ struct ServerPublish {
     spans: Vec<PublishedSpan>,
 }
 
-/// A path's diagnostics grouped by the server that published them, plus their
-/// merged list cached so reads hand out a borrow without re-merging.
+/// A path's diagnostics grouped by the server and the channel they came from,
+/// plus their merged list cached so reads hand out a borrow without re-merging.
 #[derive(Debug, Default, Clone)]
 struct PathDiagnostics {
-    by_server: BTreeMap<String, ServerPublish>,
+    by_server: BTreeMap<(String, Channel), ServerPublish>,
     merged: Vec<Diagnostic>,
     /// Spans for [`Self::merged`], in the same order, kept beside it so the two
     /// are built by one traversal and cannot fall out of step.
@@ -60,8 +76,8 @@ struct PathDiagnostics {
 impl PathDiagnostics {
     /// The merged diagnostic list for this path.
     ///
-    /// A single server's slice is its own merge, so it is read straight from
-    /// `by_server`; `merged` is materialized only while more than one server
+    /// A single slice is its own merge, so it is read straight from
+    /// `by_server`. `merged` is materialized only while more than one slice
     /// contributes, sparing a full clone on the common single-server publish.
     fn merged(&self) -> &[Diagnostic] {
         if self.by_server.len() == 1 {
@@ -69,7 +85,7 @@ impl PathDiagnostics {
                 .by_server
                 .values()
                 .next()
-                .expect("one server")
+                .expect("one slice")
                 .diagnostics
         } else {
             &self.merged
@@ -79,7 +95,7 @@ impl PathDiagnostics {
     /// Spans for [`Self::merged`], in the same order, read the same way.
     fn merged_spans(&self) -> &[PublishedSpan] {
         if self.by_server.len() == 1 {
-            &self.by_server.values().next().expect("one server").spans
+            &self.by_server.values().next().expect("one slice").spans
         } else {
             &self.merged_spans
         }
@@ -89,7 +105,8 @@ impl PathDiagnostics {
 /// Maps each known file path to its per-server diagnostics. Each server
 /// publishes a full snapshot per `textDocument/publishDiagnostics`, replacing
 /// only its own slice for the path. An empty slice clears that server's
-/// contribution.
+/// contribution. The answer to a pull is a snapshot apart from the published
+/// one.
 #[derive(Debug, Default, Clone)]
 pub struct DiagnosticSet {
     by_path: HashMap<PathBuf, PathDiagnostics>,
@@ -141,8 +158,8 @@ impl DiagnosticSet {
         Self::default()
     }
 
-    /// Replaces `server`'s diagnostics for `path`, leaving other servers'
-    /// contributions intact.
+    /// Replaces the diagnostics `server` published for `path`, leaving other
+    /// servers' contributions intact.
     ///
     /// A server publishes a full snapshot per `textDocument/publishDiagnostics`,
     /// so its prior slice for the path is dropped. An empty slice clears its
@@ -153,10 +170,57 @@ impl DiagnosticSet {
     /// text the publish was measured for. The caller has the rope and the
     /// server's offset encoding. The store has neither, and by the time anything
     /// reads these the text has usually moved on.
+    ///
+    /// See also:
+    /// - [`Self::replace_pulled`] for what the server answers a pull with.
     pub fn replace_from_server(
         &mut self,
         path: PathBuf,
         server: String,
+        diagnostics: Vec<Diagnostic>,
+        spans: Vec<PublishedSpan>,
+    ) {
+        self.replace_slice(path, (server, Channel::Published), diagnostics, spans);
+    }
+
+    /// Replaces the diagnostics `server` answered the last pull of `path` with,
+    /// leaving everything published for the path intact.
+    ///
+    /// `diagnostics` and `spans` are as for [`Self::replace_from_server`]. No
+    /// server clears this slice when the file closes, so whoever closes it calls
+    /// [`Self::forget_pulled`].
+    pub fn replace_pulled(
+        &mut self,
+        path: PathBuf,
+        server: String,
+        diagnostics: Vec<Diagnostic>,
+        spans: Vec<PublishedSpan>,
+    ) {
+        self.replace_slice(path, (server, Channel::Pulled), diagnostics, spans);
+    }
+
+    /// Drops the diagnostics that any server answered a pull of `path` with.
+    ///
+    /// A pull describes an open file, so its answer ends with the file's close.
+    /// A path without one keeps its version.
+    pub fn forget_pulled(&mut self, path: &Path) {
+        let pulled: Vec<String> = self
+            .by_path
+            .get(path)
+            .into_iter()
+            .flat_map(|entry| entry.by_server.keys())
+            .filter(|(_, channel)| *channel == Channel::Pulled)
+            .map(|(server, _)| server.clone())
+            .collect();
+        for server in pulled {
+            self.replace_pulled(path.to_path_buf(), server, Vec::new(), Vec::new());
+        }
+    }
+
+    fn replace_slice(
+        &mut self,
+        path: PathBuf,
+        source: (String, Channel),
         diagnostics: Vec<Diagnostic>,
         spans: Vec<PublishedSpan>,
     ) {
@@ -165,11 +229,11 @@ impl DiagnosticSet {
         *self.versions.entry(path.clone()).or_default() += 1;
         let entry = self.by_path.entry(path.clone()).or_default();
         if diagnostics.is_empty() {
-            entry.by_server.remove(&server);
+            entry.by_server.remove(&source);
         } else {
             entry
                 .by_server
-                .insert(server, ServerPublish { diagnostics, spans });
+                .insert(source, ServerPublish { diagnostics, spans });
         }
         if entry.by_server.is_empty() {
             self.by_path.remove(&path);
@@ -188,8 +252,8 @@ impl DiagnosticSet {
                 .flat_map(|publish| publish.spans.iter().cloned())
                 .collect();
         } else {
-            // A single server's slice is read directly by `merged()`, so skip
-            // the clone. Drop any stale multi-server copy so it never lingers.
+            // A single slice is read directly by `merged()`, so skip the clone.
+            // Drop any stale merged copy so it never lingers.
             entry.merged = Vec::new();
             entry.merged_spans = Vec::new();
         }
@@ -227,15 +291,15 @@ impl DiagnosticSet {
             .unwrap_or(&[])
     }
 
-    /// Iterate `path`'s diagnostics paired with the server that published each,
-    /// in the same order [`Self::get`] yields.
+    /// Iterate `path`'s diagnostics paired with the server each is from, in the
+    /// same order [`Self::get`] yields.
     ///
     /// A consumer converting an LSP position to a byte offset needs the encoding
     /// the publishing server negotiated, which `get()` discards. Empty when the
     /// path is unknown.
     pub fn attributed(&self, path: &Path) -> impl Iterator<Item = (&str, &Diagnostic)> {
         self.by_path.get(path).into_iter().flat_map(|entry| {
-            entry.by_server.iter().flat_map(|(server, publish)| {
+            entry.by_server.iter().flat_map(|((server, _), publish)| {
                 publish
                     .diagnostics
                     .iter()
@@ -249,18 +313,21 @@ impl DiagnosticSet {
     /// picker uses this to convert each position with the right encoding.
     pub fn iter_attributed(&self) -> impl Iterator<Item = (&Path, &str, &Diagnostic)> {
         self.by_path.iter().flat_map(|(path, entry)| {
-            entry.by_server.iter().flat_map(move |(server, publish)| {
-                publish
-                    .diagnostics
-                    .iter()
-                    .map(move |diag| (path.as_path(), server.as_str(), diag))
-            })
+            entry
+                .by_server
+                .iter()
+                .flat_map(move |((server, _), publish)| {
+                    publish
+                        .diagnostics
+                        .iter()
+                        .map(move |diag| (path.as_path(), server.as_str(), diag))
+                })
         })
     }
 
-    /// Monotonic counter bumped on every [`Self::replace_from_server`]. A
-    /// render-side cache keyed off this can skip recomputing while the
-    /// diagnostics are unchanged.
+    /// Monotonic counter bumped on every change of the set, whichever channel it
+    /// came by. A render-side cache keyed off this can skip recomputing while
+    /// the diagnostics are unchanged.
     pub fn version(&self) -> u64 {
         self.version
     }
@@ -501,6 +568,52 @@ mod tests {
         // Clearing the last server drops the path entirely.
         set.replace_from_server(path.clone(), "clippy".into(), vec![], no_spans(0));
         assert!(set.get(&path).is_empty());
+    }
+
+    /// rust-analyzer publishes the errors of a cargo check and answers a pull
+    /// with its own, so neither set stands for the other.
+    #[test]
+    fn a_pulled_set_stands_beside_the_published_one() {
+        let mut set = DiagnosticSet::new();
+        let path = PathBuf::from("/ws/a.rs");
+        let shown = |set: &DiagnosticSet| -> Vec<String> {
+            set.attributed(&path)
+                .map(|(server, diag)| format!("{server} {}", diag.message))
+                .collect()
+        };
+        let one = |message| vec![diag(DiagnosticSeverity::ERROR, message)];
+
+        set.replace_from_server(path.clone(), "ra".into(), one("check"), no_spans(1));
+        set.replace_pulled(path.clone(), "ra".into(), one("native"), no_spans(1));
+        assert_eq!(
+            (shown(&set), set.summarize(&path).error),
+            (vec!["ra check".to_string(), "ra native".to_string()], 2),
+            "both sets should show"
+        );
+
+        set.replace_pulled(path.clone(), "ra".into(), one("fresh"), no_spans(1));
+        assert_eq!(shown(&set), ["ra check", "ra fresh"]);
+        set.replace_from_server(path.clone(), "ra".into(), vec![], no_spans(0));
+        assert_eq!(shown(&set), ["ra fresh"]);
+    }
+
+    #[test]
+    fn forgetting_a_paths_pulls_keeps_what_was_published() {
+        let mut set = DiagnosticSet::new();
+        let path = PathBuf::from("/ws/a.rs");
+        let one = |message| vec![diag(DiagnosticSeverity::ERROR, message)];
+        set.replace_from_server(path.clone(), "ra".into(), one("check"), no_spans(1));
+        set.replace_pulled(path.clone(), "ra".into(), one("native"), no_spans(1));
+        set.replace_pulled(path.clone(), "typos".into(), one("typo"), no_spans(1));
+
+        set.forget_pulled(&path);
+        let version = set.version();
+        set.forget_pulled(&path);
+        assert_eq!(
+            (set.get(&path), set.version()),
+            (one("check").as_slice(), version),
+            "a path without pulls should keep its version"
+        );
     }
 
     /// A check run publishes the whole workspace, and an editor showing one

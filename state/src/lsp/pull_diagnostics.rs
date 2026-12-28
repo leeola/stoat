@@ -2,16 +2,18 @@
 //!
 //! A server that supports it answers `textDocument/diagnostic` on demand, which
 //! reports a file the moment it is opened instead of after the server gets round
-//! to publishing. The two channels share one store, so a pulled set replaces
-//! what that same server published.
+//! to publishing. Such a server still publishes what it finds apart from a pull,
+//! as rust-analyzer does with the errors of a cargo check. So the two channels
+//! share one store, and each replaces only its own set in it.
 //!
 //! This one fans out per buffer rather than per focused editor, and asks each of
 //! the buffer's servers that answers pulls. So the in-flight requests live in a
 //! map keyed by buffer and server, and the pump polls the whole map. That is why
 //! it holds its own waker instead of a [`crate::lsp::pending::Pending`] slot.
 //!
-//! No key reaches this. A trigger fires from the post-event fan-out, and a pump
-//! collects the replies, both of them background work the user never asks for.
+//! No key reaches this. A trigger fires from the post-event fan-out, when a
+//! server comes up, and when it says that its answers are out of date. A pump
+//! collects the replies. Both are background work the user never asks for.
 
 use crate::{
     app::Stoat,
@@ -110,8 +112,12 @@ fn has_inter_file_dependencies(host: &Arc<dyn LspHost>) -> bool {
     }
 }
 
-/// Pull from `host` for every open buffer it answers for.
-fn pull_every_file(stoat: &mut Stoat, host: &Arc<dyn LspHost>) {
+/// Pull from `host` for every open buffer it answers for, whether or not the
+/// text has changed since the last pull.
+///
+/// The diagnostics of a file follow from the whole project, so a server has
+/// others for the same text once it has loaded more of it.
+pub(crate) fn pull_every_file(stoat: &mut Stoat, host: &Arc<dyn LspHost>) {
     let answered: Vec<(BufferId, String)> = stoat
         .lsp_opened
         .iter()
@@ -232,9 +238,9 @@ pub fn pump_lsp_pull_diagnostics(stoat: &mut Stoat) -> bool {
 /// workspace switches away from it, before the answer lands.
 ///
 /// Both cases leave the answer unusable. The spans resolve against the
-/// active workspace's buffers, and the close already sent `did_close`. No
-/// server publishes over a set applied here again, so a set applied for a
-/// closed path stays until the process exits.
+/// active workspace's buffers, and the close already dropped the path's
+/// pulled sets. No server publishes over a set applied here, so a set
+/// applied for a closed path stays until the process exits.
 ///
 /// Dropping the key lets the next trigger tick re-pull a buffer that is
 /// still open in another workspace.
@@ -264,7 +270,7 @@ pub fn apply_pull_diagnostics(
             );
             stoat
                 .diagnostics
-                .replace_from_server(path, server.clone(), diagnostics, spans);
+                .replace_pulled(path, server.clone(), diagnostics, spans);
             match result_id {
                 Some(result_id) => {
                     stoat.pull_diagnostic_result_ids.insert(source, result_id);

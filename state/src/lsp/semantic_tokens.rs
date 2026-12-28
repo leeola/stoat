@@ -11,9 +11,9 @@
 //! that does not fit the retained stream costs a full pull rather than a
 //! silently shifted highlight.
 //!
-//! No key reaches this. A trigger fires from the post-event fan-out, and when
-//! the server says that its tokens are out of date. A pump collects the reply.
-//! Both are background work the user never asks for.
+//! No key reaches this. A trigger fires from the post-event fan-out, when a
+//! server comes up, and when it says that its tokens are out of date. A pump
+//! collects the reply. Both are background work the user never asks for.
 
 use crate::{
     app,

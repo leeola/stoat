@@ -1,20 +1,27 @@
 use futures::channel::oneshot;
 use lsp_types::{
-    Diagnostic, DiagnosticOptions, DiagnosticServerCapabilities, DocumentDiagnosticReport,
-    DocumentDiagnosticReportResult, PositionEncodingKind, ServerCapabilities,
+    DiagnosticOptions, DiagnosticServerCapabilities, DocumentDiagnosticReport,
+    DocumentDiagnosticReportResult, NumberOrString, PositionEncodingKind, ServerCapabilities,
     request::DocumentDiagnosticRequest,
 };
-use std::{ops::Range, path::PathBuf, sync::Arc, time::Duration};
+use serde_json::Value;
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use stoat::{
-    action_handlers, app,
-    host::{FakeLsp, LspHost, OffsetEncoding},
+    EventLoop, action_handlers, app,
+    host::{FakeLsp, LspHost, LspNotification, OffsetEncoding, lsp::IncomingRequest},
     lsp::{
         pull_diagnostics::{
             PullDiagnosticsOutcome, apply_pull_diagnostics, pump_lsp_pull_diagnostics,
         },
         registry::ServerSelector,
+        util,
     },
-    test_fixture::{diag, install_two_servers, open_buffer, seed},
+    test_fixture::{diag, full_report, install_two_servers, open_buffer, seed},
     test_harness::TestHarness,
 };
 use stoat_action::CloseBuffer;
@@ -33,19 +40,6 @@ fn pull_capabilities(inter_file_dependencies: bool) -> ServerCapabilities {
         })),
         ..Default::default()
     }
-}
-
-fn full_report(diagnostics: Vec<Diagnostic>, result_id: &str) -> DocumentDiagnosticReportResult {
-    use lsp_types::{FullDocumentDiagnosticReport, RelatedFullDocumentDiagnosticReport};
-    DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(
-        RelatedFullDocumentDiagnosticReport {
-            related_documents: None,
-            full_document_diagnostic_report: FullDocumentDiagnosticReport {
-                result_id: Some(result_id.to_string()),
-                items: diagnostics,
-            },
-        },
-    ))
 }
 
 fn unchanged_report(result_id: &str) -> DocumentDiagnosticReportResult {
@@ -132,9 +126,93 @@ fn pull_diagnostics_unchanged_keeps_set() {
     assert_eq!(h.stoat.diagnostics.get(&path)[0].message, "unused");
 }
 
-/// The pull outlives the buffer. `close_buffer` sends `did_close`, so no
-/// server publishes an empty set for the path again, and a set applied
-/// after the close would show a file nobody has open.
+/// Open `main.rs` with one error that its server published, as rust-analyzer
+/// does after a cargo check, and one that it answered a pull with.
+fn open_over_a_check(h: &mut TestHarness) -> PathBuf {
+    enable_pull_diagnostics(h);
+    let root = seed(h, &[("main.rs", "let x = 1\n")]);
+    let path = root.join("main.rs");
+    open_buffer(h, path.clone());
+    h.fake_lsp()
+        .push_notification(LspNotification::Diagnostics {
+            uri: util::path_to_uri(&path).expect("file uri"),
+            diagnostics: vec![diag(0, 0, "check")],
+            version: None,
+        });
+    h.fake_lsp().set_document_diagnostic(
+        path.to_str().expect("utf-8 path"),
+        full_report(vec![diag(0, 4, "native")], "rev-1"),
+    );
+    h.type_keys("escape");
+    h.advance_clock(Duration::from_millis(350));
+    path
+}
+
+fn messages(h: &TestHarness, path: &Path) -> Vec<String> {
+    let shown = h.stoat.diagnostics.get(path);
+    shown.iter().map(|diag| diag.message.clone()).collect()
+}
+
+#[test]
+fn a_pull_leaves_what_the_server_published() {
+    let mut h = TestHarness::with_size(80, 24);
+    let path = open_over_a_check(&mut h);
+    assert_eq!(messages(&h, &path), ["check", "native"]);
+}
+
+/// Closing the file and leaving its workspace both close the document, and a
+/// server answers no pull for a closed one.
+#[test]
+fn a_closed_document_loses_its_pulled_diagnostics() {
+    let after = |action: &str| {
+        let mut h = TestHarness::with_size(80, 24);
+        let path = open_over_a_check(&mut h);
+        h.type_action(action);
+        messages(&h, &path)
+    };
+    assert_eq!(
+        [after("CloseBuffer()"), after("NewWorkspace()")],
+        [["check"], ["check"]]
+    );
+}
+
+/// Have `server` say that its answers to a pull are out of date, with no key
+/// pressed.
+fn ask_for_refresh(h: &mut TestHarness, server: &FakeLsp) {
+    server.push_incoming_request(IncomingRequest::DiagnosticRefresh {
+        id: NumberOrString::Number(9),
+    });
+    h.stoat.drive_background();
+}
+
+/// A server that has loaded its project, or has checked it, finds other faults
+/// in the same text.
+#[test]
+fn a_refresh_pulls_again_without_a_key() {
+    let mut h = TestHarness::with_size(80, 24);
+    let path = open_over_a_check(&mut h);
+    let server = h.fake_lsp().clone();
+    server.set_document_diagnostic(
+        path.to_str().expect("utf-8 path"),
+        full_report(vec![diag(0, 4, "loaded")], "rev-2"),
+    );
+
+    ask_for_refresh(&mut h, &server);
+    let asked = messages(&h, &path);
+    h.advance_clock(Duration::from_millis(350));
+
+    assert_eq!(
+        [asked, messages(&h, &path)],
+        [["check", "native"], ["check", "loaded"]]
+    );
+    assert_eq!(
+        server.observed_replies(),
+        [(NumberOrString::Number(9), Ok(Value::Null))]
+    );
+}
+
+/// The pull outlives the buffer. A close drops the path's pulled diagnostics,
+/// and a set applied after it would show a file nobody has open.
 #[test]
 fn a_pull_answer_for_a_closed_buffer_lands_nowhere() {
     let mut h = TestHarness::with_size(80, 24);
@@ -161,9 +239,8 @@ fn a_pull_answer_for_a_closed_buffer_lands_nowhere() {
     action_handlers::dispatch(&mut h.stoat, &CloseBuffer);
     apply_pull_diagnostics(&mut h.stoat, source, outcome("stale"));
 
-    let held = h.stoat.diagnostics.get(&path);
-    assert_eq!(held.len(), 1, "the closed buffer adds nothing");
-    assert_eq!(held[0].message, "unused", "the answer replaced nothing");
+    let held = messages(&h, &path);
+    assert!(held.is_empty(), "a closed file should show none: {held:?}");
     assert!(h.stoat.pull_diagnostic_result_ids.is_empty(), "result ids");
 }
 
@@ -339,6 +416,18 @@ fn a_file_that_opens_pulls_for_itself_alone() {
     assert_eq!(
         pulls_under_way(&h),
         ["other.rs primary", "other.rs secondary"]
+    );
+}
+
+/// Every open file has diagnostics, whether or not it has the focus.
+#[test]
+fn a_refresh_pulls_for_each_open_file_of_the_asking_server() {
+    let mut h = TestHarness::with_size(80, 24);
+    let (_, [_, secondary]) = open_a_caller_and_its_function(&mut h);
+    ask_for_refresh(&mut h, &secondary);
+    assert_eq!(
+        pulls_under_way(&h),
+        ["caller.rs secondary", "main.rs secondary"]
     );
 }
 

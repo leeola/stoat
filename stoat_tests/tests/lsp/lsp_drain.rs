@@ -1,10 +1,14 @@
 use lsp_types::{
-    GlobPattern, MessageType, NumberOrString, Unregistration, UnregistrationParams,
+    DiagnosticOptions, DiagnosticServerCapabilities, FoldingRangeProviderCapability, GlobPattern,
+    MessageType, NumberOrString, SemanticTokensFullOptions, SemanticTokensOptions,
+    ServerCapabilities, Unregistration, UnregistrationParams,
     notification::{DidChangeWatchedFiles, Notification},
+    request::{FoldingRangeRequest, SemanticTokensFullRequest},
 };
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use stoat::{
     app::{PendingSpawn, SpawnScope, Stoat},
@@ -14,7 +18,7 @@ use stoat::{
         drain_host_notifications, drain_lsp_incoming_requests, install_pending_lsp_host,
         reopen_buffers,
     },
-    test_fixture,
+    test_fixture::{self, diag, full_report, open_buffer, seed},
     test_harness::{TestHarness, draw_type_at_full_cell},
 };
 use stoat_config::Settings;
@@ -109,6 +113,62 @@ fn lsp_spawn_failure_surfaces_in_message_row() {
     assert!(
         stoat::lsp::hosts::lsp_host(&stoat).is_noop(),
         "the placeholder stays after a spawn failure"
+    );
+}
+
+/// The other requests about an open file go out at the end of a key press or
+/// another event, and a reader who waits for the server makes none.
+#[test]
+fn a_server_that_comes_up_is_asked_about_the_open_file() {
+    let mut h = TestHarness::with_size(40, 6);
+    let root = seed(&mut h, &[("main.rs", "fn main() {\n}\n")]);
+    let path = root.join("main.rs");
+    open_buffer(&mut h, path.clone());
+
+    let server = Arc::new(FakeLsp::new());
+    server.set_capabilities(ServerCapabilities {
+        diagnostic_provider: Some(DiagnosticServerCapabilities::Options(
+            DiagnosticOptions::default(),
+        )),
+        semantic_tokens_provider: Some(
+            SemanticTokensOptions {
+                full: Some(SemanticTokensFullOptions::Bool(true)),
+                ..Default::default()
+            }
+            .into(),
+        ),
+        folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
+        ..Default::default()
+    });
+    server.set_document_diagnostic(
+        path.to_str().expect("utf-8 path"),
+        full_report(vec![diag(0, 3, "unused")], "rev-1"),
+    );
+    server.set_pending_mode::<SemanticTokensFullRequest>(true);
+    server.set_pending_mode::<FoldingRangeRequest>(true);
+
+    let ready = PendingSpawn {
+        server: "rust-analyzer".to_string(),
+        scope: SpawnScope::Language("rust".to_string()),
+        result: Ok(server.clone()),
+    };
+    let parked = h.stoat.pending_lsp_host.clone();
+    parked.lock().expect("pending lsp host mutex").push(ready);
+    h.settle();
+    h.advance_clock(Duration::from_millis(550));
+
+    let found = h.stoat.diagnostics.get(&path).iter();
+    assert_eq!(
+        found.map(|diag| &diag.message).collect::<Vec<_>>(),
+        ["unused"]
+    );
+    assert_eq!(
+        [
+            "textDocument/semanticTokens/full",
+            "textDocument/foldingRange"
+        ]
+        .map(|method| server.pending_count(method)),
+        [1, 1]
     );
 }
 

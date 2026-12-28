@@ -31,8 +31,10 @@ use crate::{
 };
 use crossterm::event::{Event, KeyModifiers, MouseEvent, MouseEventKind};
 use lsp_types::{
-    Diagnostic, DiagnosticSeverity, DidChangeWatchedFilesRegistrationOptions, FileSystemWatcher,
-    GlobPattern, Position, Range, Registration, SymbolInformation, SymbolKind, WatchKind,
+    Diagnostic, DiagnosticSeverity, DidChangeWatchedFilesRegistrationOptions,
+    DocumentDiagnosticReport, DocumentDiagnosticReportResult, FileSystemWatcher,
+    FullDocumentDiagnosticReport, GlobPattern, Position, Range, Registration,
+    RelatedFullDocumentDiagnosticReport, SymbolInformation, SymbolKind, WatchKind,
     notification::{DidChangeWatchedFiles, Notification},
 };
 use std::sync::Arc;
@@ -139,6 +141,23 @@ pub fn diag(line: u32, col: u32, message: &str) -> Diagnostic {
         tags: None,
         data: None,
     }
+}
+
+/// The answer to a diagnostics pull that lists all of `diagnostics`, under the
+/// `result_id` that the next pull hands back.
+pub fn full_report(
+    diagnostics: Vec<Diagnostic>,
+    result_id: &str,
+) -> DocumentDiagnosticReportResult {
+    DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(
+        RelatedFullDocumentDiagnosticReport {
+            related_documents: None,
+            full_document_diagnostic_report: FullDocumentDiagnosticReport {
+                result_id: Some(result_id.to_string()),
+                items: diagnostics,
+            },
+        },
+    ))
 }
 
 /// A synthetic mouse event at a screen cell, for a test driving the router

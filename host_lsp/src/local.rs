@@ -186,6 +186,9 @@ pub struct LocalLsp {
     notif_rx: TokioMutex<UnboundedReceiver<LspNotification>>,
     incoming_rx: TokioMutex<UnboundedReceiver<IncomingRequest>>,
     capabilities: Mutex<Arc<ServerCapabilities>>,
+    /// Whether the editor asks this server for its diagnostics, which the
+    /// handshake tells it.
+    pulls_diagnostics: bool,
     /// Outgoing-frame transcript, `Some` when `text_proto_log` is on.
     tx_transcript: Option<TextProtoLog>,
     /// Incoming-frame transcript, `Some` when `text_proto_log` is on.
@@ -202,6 +205,10 @@ impl LocalLsp {
     /// environment. Each `Some` sets the variable, each `None` unsets it, which
     /// is how the workspace's project environment reaches the server.
     ///
+    /// `pulls_diagnostics` says whether the caller will ask the server for its
+    /// diagnostics, and the handshake passes it on. A server publishes none of
+    /// what it expects to be asked for.
+    ///
     /// Starts the reader thread (stdout to the channels) and a stderr thread
     /// (server logs to the `stoat::lsp` tracing target). The reader signals
     /// `wake` on server-pushed traffic so the run loop drains it promptly. The
@@ -214,6 +221,7 @@ impl LocalLsp {
         cwd: &Path,
         transcript: Option<LspTranscript>,
         wake: Arc<Notify>,
+        pulls_diagnostics: bool,
     ) -> io::Result<Self> {
         let mut cmd = Command::new(command);
         cmd.args(args)
@@ -266,6 +274,7 @@ impl LocalLsp {
             notif_rx: TokioMutex::new(notif_rx),
             incoming_rx: TokioMutex::new(incoming_rx),
             capabilities: Mutex::new(Arc::new(ServerCapabilities::default())),
+            pulls_diagnostics,
             tx_transcript,
             rx_transcript,
         })
@@ -486,16 +495,7 @@ impl LspHost for LocalLsp {
     }
 
     async fn initialize(&self, root_uri: Option<Uri>) -> io::Result<InitializeResult> {
-        // root_uri is deprecated upstream in favor of workspace_folders, but it
-        // is the field this trait's contract hands us and every server still
-        // accepts it.
-        #[allow(deprecated)]
-        let params = InitializeParams {
-            process_id: Some(std::process::id()),
-            root_uri,
-            capabilities: client_capabilities(),
-            ..Default::default()
-        };
+        let params = initialize_params(root_uri, self.pulls_diagnostics)?;
         let result: InitializeResult = self.request("initialize", params).await?;
         *self.capabilities.lock().expect("lsp capabilities poisoned") =
             Arc::new(result.capabilities.clone());
@@ -1350,6 +1350,7 @@ fn classify_incoming(id: NumberOrString, method: &str, params: &RawValue) -> Inc
             IncomingRequest::WorkspaceApplyEdit { id, params }
         }),
         "workspace/semanticTokens/refresh" => IncomingRequest::SemanticTokensRefresh { id },
+        "workspace/diagnostic/refresh" => IncomingRequest::DiagnosticRefresh { id },
         _ => IncomingRequest::Unknown {
             id,
             method: method.to_owned(),
@@ -1423,6 +1424,37 @@ fn classify_notification(method: &str, params: Option<&RawValue>) -> Option<LspN
         },
         _ => None,
     }
+}
+
+/// The params of the handshake.
+///
+/// The claims about pulled diagnostics go only to a server that the editor asks
+/// for them. A server that finds them waits to be asked, so without a pull its
+/// diagnostics would never show.
+fn initialize_params(root_uri: Option<Uri>, pulls_diagnostics: bool) -> serde_json::Result<Value> {
+    // root_uri is deprecated upstream in favor of workspace_folders, but it
+    // is the field this trait's contract hands us and every server still
+    // accepts it.
+    #[allow(deprecated)]
+    let params = InitializeParams {
+        process_id: Some(std::process::id()),
+        root_uri,
+        capabilities: client_capabilities(),
+        ..Default::default()
+    };
+
+    let mut params = serde_json::to_value(params)?;
+    if pulls_diagnostics {
+        let claims = &mut params["capabilities"];
+        claims["textDocument"]["diagnostic"] =
+            json!({"dynamicRegistration": false, "relatedDocumentSupport": false});
+        // The protocol's key is `diagnostics`. lsp_types spells it `diagnostic`,
+        // which is where a server built on that crate looks for the claim.
+        for key in ["diagnostics", "diagnostic"] {
+            claims["workspace"][key] = json!({"refreshSupport": true});
+        }
+    }
+    Ok(params)
 }
 
 /// The client capabilities stoat advertises during initialization, matching the
@@ -1559,8 +1591,8 @@ mod tests {
         Notify, NumberOrString, Ordering, Path, PendingMap, REAP_TIMEOUT, Receiver, Routed,
         SHUTDOWN_REQUEST_TIMEOUT, SemanticTokensFullDeltaResult, SemanticTokensResult,
         ServerCapabilities, Stdio, TextProtoLog, TokioMutex, WRITE_STALL_THRESHOLD,
-        client_capabilities, io, mpsc, oneshot, reader_loop, reap_child, transcript_slug,
-        transcript_stem, unbounded_channel, wakes_for, write_framed, writer_loop,
+        client_capabilities, initialize_params, io, mpsc, oneshot, reader_loop, reap_child,
+        transcript_slug, transcript_stem, unbounded_channel, wakes_for, write_framed, writer_loop,
     };
     use crate::{IncomingRequest, LspHost, LspNotification};
     use serde_json::{Value, json};
@@ -1718,6 +1750,7 @@ mod tests {
             notif_rx: TokioMutex::new(notif_rx),
             incoming_rx: TokioMutex::new(incoming_rx),
             capabilities: Mutex::new(Arc::new(ServerCapabilities::default())),
+            pulls_diagnostics: true,
             tx_transcript: None,
             rx_transcript: None,
         };
@@ -2353,15 +2386,35 @@ mod tests {
     }
 
     #[test]
+    fn only_a_server_that_is_asked_for_diagnostics_hears_of_pulls() {
+        let claims = |pulls_diagnostics| {
+            let params = initialize_params(None, pulls_diagnostics).expect("serializes");
+            let claims = &params["capabilities"];
+            [
+                claims["textDocument"]["diagnostic"].clone(),
+                claims["workspace"]["diagnostics"].clone(),
+                claims["workspace"]["diagnostic"].clone(),
+            ]
+        };
+
+        let pull = json!({"dynamicRegistration": false, "relatedDocumentSupport": false});
+        let refresh = json!({"refreshSupport": true});
+        assert_eq!(claims(true), [pull, refresh.clone(), refresh]);
+        assert_eq!(claims(false), [Value::Null, Value::Null, Value::Null]);
+    }
+
+    #[test]
     fn classify_routes_a_refresh_request_without_params() {
-        let message = json!({
-            "jsonrpc": "2.0",
-            "id": 5,
-            "method": "workspace/semanticTokens/refresh",
-        });
+        let refresh = |method: &str| classify(json!({"jsonrpc": "2.0", "id": 5, "method": method}));
         assert!(matches!(
-            classify(message),
+            refresh("workspace/semanticTokens/refresh"),
             Routed::Incoming(IncomingRequest::SemanticTokensRefresh {
+                id: NumberOrString::Number(5)
+            })
+        ));
+        assert!(matches!(
+            refresh("workspace/diagnostic/refresh"),
+            Routed::Incoming(IncomingRequest::DiagnosticRefresh {
                 id: NumberOrString::Number(5)
             })
         ));
