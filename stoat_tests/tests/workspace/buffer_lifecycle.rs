@@ -6,7 +6,7 @@ use stoat::{
     buffer::BufferId,
     buffer_lifecycle::{
         OPEN_SYNC_MAX_BYTES, defer_excerpt_open, install_pending_opens, open_buffer_unshown,
-        open_file_in_pane, show_revision, show_scratch_with_text,
+        open_file, open_file_in_pane, open_file_now, show_revision, show_scratch_with_text,
     },
     buffer_registry::{OpenOrigin, ReadOnly},
     conflict_session,
@@ -352,6 +352,27 @@ fn a_script_with_no_extension_opens_in_its_shebang_language() {
     );
 }
 
+/// A shebang that was typed into an open script selects the script's language
+/// when it is opened again.
+#[test]
+fn a_typed_shebang_selects_the_language_on_the_next_open() {
+    let mut h = TestHarness::with_size(80, 24);
+    let path = h.write_file("run", "echo hi\n");
+    let open = |h: &mut TestHarness| {
+        dispatch(&mut h.stoat, &OpenFile { path: path.clone() });
+        let id = focused_buffer_id(&mut h.stoat);
+        let buffers = &h.stoat.active_workspace().buffers;
+        let language = buffers.language_for(id).map(|language| language.name);
+        (language, buffers.get(id).expect("buffer"))
+    };
+
+    let (plain, buffer) = open(&mut h);
+    buffer.write().expect("poisoned").edit(0..0, "#!/bin/sh\n");
+    let (typed, _) = open(&mut h);
+
+    assert_eq!((plain, typed), (None, Some("bash")));
+}
+
 /// A file the process lacks write access to opens tagged with the
 /// permission, and unlike a compressed one it still reaches the server.
 #[test]
@@ -402,6 +423,87 @@ fn a_buffer_opens_with_no_pane_to_show_it() {
             again,
         ),
         (Some(id), true, false, Some(id)),
+    );
+}
+
+/// A file that is open shows again at once, whatever its size, and nothing asks
+/// the disk for it. That holds for a jump into it too, and for an open that
+/// shows it in no pane.
+#[test]
+fn an_open_file_shows_again_with_no_read() {
+    let mut h = TestHarness::with_size(80, 24);
+    let large_path = ask_for_a_large_file(&mut h);
+    h.settle();
+    install_pending_opens(&mut h.stoat);
+    let large = focused_buffer_id(&mut h.stoat);
+    let small_path = h.write_file("small.txt", "small\n");
+    let small = open_file(&mut h.stoat, &small_path, OpenOrigin::Named).expect("the file opens");
+
+    let opened = h.fake_fs().ops().len();
+    let mut show = |open: fn(&mut Stoat, &Path, OpenOrigin) -> Option<BufferId>, path: &Path| {
+        open(&mut h.stoat, path, OpenOrigin::Named);
+        focused_buffer_id(&mut h.stoat)
+    };
+    let shown = [
+        show(open_file, &large_path),
+        show(open_file, &small_path),
+        show(open_file_now, &large_path),
+    ];
+    let workspace = h.stoat.active_workspace;
+    let unshown = open_buffer_unshown(&mut h.stoat, workspace, &small_path, OpenOrigin::Named)
+        .map(|(id, _)| id);
+
+    assert_eq!(
+        (shown, unshown, h.fake_fs().ops().split_off(opened)),
+        ([large, small, large], Some(small), vec![]),
+    );
+}
+
+/// The jump back from an open file that shows again returns to the file whose
+/// place it took.
+#[test]
+fn the_jump_back_from_an_open_file_returns_to_the_one_before_it() {
+    let mut h = TestHarness::default();
+    let (a, b) = open_two(&mut h);
+    let again = open_named(&mut h, "a.txt");
+
+    dispatch(&mut h.stoat, &JumpBackward);
+
+    assert_eq!((again, focused_buffer_id(&mut h.stoat)), (a, b));
+}
+
+/// A file can be opened another way while a read of it runs on the pool. Its
+/// buffer keeps what that open found on the disk, which a save is checked
+/// against.
+#[test]
+fn a_late_read_of_an_open_file_leaves_its_buffer_as_it_is() {
+    let mut h = TestHarness::with_size(80, 24);
+    let path = ask_for_a_large_file(&mut h);
+    h.fake_fs().insert_file(&path, b"short\r\n");
+    h.fake_fs().set_read_only(&path, true);
+    let found = h.fake_fs().metadata(&path).expect("metadata");
+    let id = open_file_now(&mut h.stoat, &path, OpenOrigin::Visited).expect("the file opens");
+
+    let reading = h.stoat.pending_file_opens.len();
+    h.settle();
+    install_pending_opens(&mut h.stoat);
+
+    let buffers = &h.stoat.active_workspace().buffers;
+    let buffer = buffers.get(id).expect("buffer");
+    let text = buffer.read().expect("poisoned").rope().to_string();
+    assert_eq!(
+        (
+            (reading, h.stoat.pending_file_opens.len()),
+            (text.as_str(), buffers.line_ending(id)),
+            buffers.read_only(id),
+            buffers.disk_mtime(id).zip(buffers.disk_len(id)),
+        ),
+        (
+            (1, 0),
+            ("short\n", LineEnding::Crlf),
+            Some(ReadOnly::Permission),
+            found.map(|meta| (meta.modified, meta.len)),
+        ),
     );
 }
 

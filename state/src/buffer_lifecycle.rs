@@ -20,6 +20,7 @@ use crate::{
     file_content::{OpenContent, read_open_content},
     host::FsMetadata,
     jumplist,
+    lsp::session,
     pane::{FocusTarget, Pane, PaneId, View},
     paths::display_name,
     table::{self, SourceFormat, catalog, derived, relation},
@@ -31,7 +32,6 @@ use crate::{
     workspace::{BridgeWaiter, Workspace, WorkspaceId, diff::DiffLanding},
 };
 use std::{
-    borrow::Cow,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -45,12 +45,11 @@ use stoat_text::{LineEnding, Rope};
 /// not stall input before first paint.
 pub const OPEN_SYNC_MAX_BYTES: u64 = 1 << 20;
 
-/// The most of a rope's first row an open copies to look for a shebang.
+/// The most of a buffer's first row an open copies to look for a shebang.
 ///
-/// A rope arrives for a file over [`OPEN_SYNC_MAX_BYTES`] and for a gzip file,
-/// and its first row runs the length of the file when the file is one long
-/// line. Linux reads no more than 256 bytes of a shebang line, so an
-/// interpreter named past the bound never runs there.
+/// The row runs the length of the file when the file is one long line. Linux
+/// reads no more than 256 bytes of a shebang line, so an interpreter named past
+/// the bound never runs there.
 const SHEBANG_MAX_CHARS: usize = 256;
 
 /// A large file reading on the blocking pool, awaiting install.
@@ -113,8 +112,9 @@ pub fn open_file_now(stoat: &mut Stoat, path: &Path, origin: OpenOrigin) -> Opti
 /// Open `path` in pane `target`, recording `origin` as how the buffer was
 /// reached, which decides whether the buffer picker lists it.
 ///
-/// A file over `OPEN_SYNC_MAX_BYTES` reads in the background and installs
-/// later, so this answers `None` for it at once. The pane awaits the file, as
+/// A file that is open shows its buffer again, and nothing is read. Any other
+/// file over `OPEN_SYNC_MAX_BYTES` reads in the background and installs later, so
+/// this answers `None` for it at once. The pane awaits the file, as
 /// [`Pane::awaits`] has it, and shows it then unless something else was asked for
 /// there. A caller that moves the cursor into the file right after takes
 /// [`open_file_in_pane_now`] instead.
@@ -187,7 +187,8 @@ pub fn open_file_in_pane_now(
 ///
 /// For a view that draws a file's buffer without a pane of its own. The buffer
 /// registers and reaches the language server as it does for a pane open, and no
-/// pane switch or editor swap follows. A path already open answers its buffer.
+/// pane switch or editor swap follows. A path already open answers its buffer,
+/// and nothing is read.
 ///
 /// The read blocks for the size of the file. A missing file opens empty, as it
 /// does in a pane. A read error sets the status and answers [`None`], and so
@@ -199,6 +200,10 @@ pub fn open_buffer_unshown(
     origin: OpenOrigin,
 ) -> Option<(BufferId, SharedBuffer)> {
     let absolute = absolute_path(stoat, path);
+    if let Some(open) = reach_open_buffer(stoat, workspace, &absolute, origin) {
+        return Some(open);
+    }
+
     let meta = stoat.fs_host.metadata(&absolute).ok().flatten();
     let content = read_or_report(stoat, &absolute)?;
     register_content(stoat, workspace, &absolute, content, meta, origin)
@@ -295,6 +300,13 @@ fn open_file_in_pane_with(
         return None;
     }
 
+    let workspace = stoat.active_workspace;
+    if let Some((buffer_id, buffer)) = reach_open_buffer(stoat, workspace, &absolute, origin) {
+        let executor = stoat.executor.clone();
+        jumplist::record_pane_switch(stoat, workspace, target, buffer_id);
+        return show_buffer_in_pane(stoat, workspace, target, buffer_id, buffer, executor);
+    }
+
     let meta = stoat.fs_host.metadata(&absolute).ok().flatten();
     if defer_large && reads_on_pool(meta, &absolute) {
         let pane = stoat.active_workspace_mut().panes.pane_mut(target);
@@ -304,7 +316,6 @@ fn open_file_in_pane_with(
     }
 
     let content = read_or_report(stoat, &absolute)?;
-    let workspace = stoat.active_workspace;
     install_content(stoat, workspace, target, &absolute, content, meta, origin)
 }
 
@@ -738,10 +749,14 @@ fn finish_open(
 /// Register `content` as the buffer for `absolute` in `workspace`, the half of
 /// an open that needs no pane.
 ///
-/// It registers the buffer (deduping on path), logs a file it newly registers
-/// with the pane `target` names, records `origin` on it, applies the mtime and
-/// the length `disk` read and the language, and notifies LSP unless the file
-/// was compressed. A workspace that is gone answers [`None`].
+/// The buffer records the mtime and the length in `disk`, and the log shows the
+/// file with pane `target`. [`reach_open_buffer`] does the rest. A workspace that
+/// is gone answers [`None`].
+///
+/// A file can be opened another way while a background read of it runs. That
+/// buffer stays as it is, and all that the read found is dropped. The mtime
+/// matters most. A save compares the recorded one with the disk, so it has to
+/// belong to the text that the buffer holds.
 fn register_open(
     stoat: &mut Stoat,
     workspace: WorkspaceId,
@@ -751,89 +766,94 @@ fn register_open(
     disk: Option<FsMetadata>,
     origin: OpenOrigin,
 ) -> Option<(BufferId, SharedBuffer)> {
-    let lang = {
-        let first_row = match &content {
-            OpenBody::Text { text, .. } => Cow::Borrowed(text.lines().next().unwrap_or("")),
-            OpenBody::Rope { rope, .. } => Cow::Owned(
-                rope.chars()
-                    .take_while(|&c| c != '\n')
-                    .take(SHEBANG_MAX_CHARS)
-                    .collect(),
-            ),
-        };
-        stoat.language_registry.for_file(absolute, &first_row)
+    if let Some(open) = reach_open_buffer(stoat, workspace, absolute, origin) {
+        return Some(open);
+    }
+
+    let buffers = &mut stoat.workspaces.get_mut(workspace)?.buffers;
+    let (ending, read_only, (buffer_id, _)) = match content {
+        OpenBody::Text { text, read_only } => (
+            LineEnding::detect(text),
+            read_only,
+            buffers.open(absolute, &LineEnding::normalize(text)),
+        ),
+        OpenBody::Rope {
+            rope,
+            ending,
+            read_only,
+        } => (ending, read_only, buffers.open_rope(absolute, rope)),
     };
 
-    let (buffer_id, buffer, read_only, existed) = {
-        let ws = stoat.workspaces.get_mut(workspace)?;
-        // Opening a path already registered hands back the existing buffer and
-        // discards `content`. Everything read alongside it describes a file the
-        // buffer never took, so none of it may replace what is already recorded.
-        // The mtime matters most. Adopting it would move the change-guard's
-        // baseline onto a write the buffer never saw, leaving the guard
-        // comparing that write against itself.
-        let existed = ws.buffers.id_for_path(absolute).is_some();
-        let (ending, read_only, (buffer_id, buffer)) = match content {
-            OpenBody::Text { text, read_only } => (
-                LineEnding::detect(text),
-                read_only,
-                ws.buffers.open(absolute, &LineEnding::normalize(text)),
-            ),
-            OpenBody::Rope {
-                rope,
-                ending,
-                read_only,
-            } => (ending, read_only, ws.buffers.open_rope(absolute, rope)),
-        };
-        ws.buffers.note_origin(buffer_id, origin);
-        if !existed {
-            ws.buffers.set_line_ending(buffer_id, ending);
-            if let Some(meta) = disk {
-                ws.buffers.set_disk_mtime(buffer_id, meta.modified);
-                ws.buffers.set_disk_len(buffer_id, meta.len);
-            }
-            ws.buffers.set_read_only(buffer_id, read_only);
-        }
-        if let Some(lang) = lang
-            && ws.buffers.language_for(buffer_id).is_none()
-        {
-            ws.buffers.set_language(buffer_id, lang);
-        }
-        (buffer_id, buffer, ws.buffers.read_only(buffer_id), existed)
-    };
+    buffers.set_line_ending(buffer_id, ending);
+    if let Some(meta) = disk {
+        buffers.set_disk_mtime(buffer_id, meta.modified);
+        buffers.set_disk_len(buffer_id, meta.len);
+    }
+    buffers.set_read_only(buffer_id, read_only);
 
-    if !existed {
-        // One guard for both counts. Two guards in one macro call live until the
-        // statement ends. A second read of a std `RwLock` on the same thread then
-        // blocks behind any waiting writer, and that writer waits on the first
-        // guard.
-        let (lines, bytes) = {
-            let buffer = buffer.read().expect("buffer lock");
-            (buffer.line_count(), buffer.rope().len())
-        };
-        let ws = &stoat.workspaces[workspace];
-        tracing::info!(
-            target: "stoat::file",
-            path = %absolute.display(),
-            ?buffer_id,
-            lines,
-            bytes,
-            lang = ?ws.buffers.language_for(buffer_id).map(|l| l.name),
-            ?origin,
-            ?read_only,
-            pane = ?target.map(|pane| ws.panes.pane(pane).index),
-            "opened file"
-        );
+    let (_, buffer) = reach_open_buffer(stoat, workspace, absolute, origin)?;
+
+    // One guard for both counts. Two guards in one macro call live until the
+    // statement ends. A second read of a std `RwLock` on the same thread then
+    // blocks behind any waiting writer, and that writer waits on the first
+    // guard.
+    let (lines, bytes) = {
+        let buffer = buffer.read().expect("buffer lock");
+        (buffer.line_count(), buffer.rope().len())
+    };
+    let ws = &stoat.workspaces[workspace];
+    tracing::info!(
+        target: "stoat::file",
+        path = %absolute.display(),
+        ?buffer_id,
+        lines,
+        bytes,
+        lang = ?ws.buffers.language_for(buffer_id).map(|l| l.name),
+        ?origin,
+        ?read_only,
+        pane = ?target.map(|pane| ws.panes.pane(pane).index),
+        "opened file"
+    );
+
+    Some((buffer_id, buffer))
+}
+
+/// Answer the buffer that `absolute` is open as in `workspace`, and record that
+/// an open from `origin` reached it. `None` when the file is not open.
+///
+/// Nothing is read, so the buffer keeps its text. A write on the disk that the
+/// buffer has not taken is left to [`crate::auto_reload`].
+///
+/// A buffer without a language takes the one that its path or its first row
+/// selects, since an edit can change that row after the open. The language server
+/// hears of the buffer when it has not yet.
+fn reach_open_buffer(
+    stoat: &mut Stoat,
+    workspace: WorkspaceId,
+    absolute: &Path,
+    origin: OpenOrigin,
+) -> Option<(BufferId, SharedBuffer)> {
+    let buffers = &mut stoat.workspaces.get_mut(workspace)?.buffers;
+    let buffer_id = buffers.id_for_path(absolute)?;
+    let buffer = buffers.get(buffer_id)?;
+    let rope = buffer.read().expect("buffer lock").rope().clone();
+
+    buffers.note_origin(buffer_id, origin);
+    if buffers.language_for(buffer_id).is_none() {
+        let first_row: String = rope
+            .chars()
+            .take_while(|&c| c != '\n')
+            .take(SHEBANG_MAX_CHARS)
+            .collect();
+        if let Some(language) = stoat.language_registry.for_file(absolute, &first_row) {
+            buffers.set_language(buffer_id, language);
+        }
     }
 
     // The server indexes the gzip bytes under this path, and the text handed to
     // it disagrees with the file, so a compressed buffer stays out of LSP.
-    if read_only != Some(ReadOnly::Compressed) {
-        // The buffer's own rope, not the text just read from disk. An
-        // already-open buffer keeps what it holds, so its rope is what the
-        // server needs to see.
-        let rope = buffer.read().expect("buffer lock").rope().clone();
-        crate::lsp::session::notify_buffer_opened(stoat, workspace, buffer_id, absolute, rope);
+    if buffers.read_only(buffer_id) != Some(ReadOnly::Compressed) {
+        session::notify_buffer_opened(stoat, workspace, buffer_id, absolute, rope);
     }
 
     Some((buffer_id, buffer))
@@ -1532,7 +1552,7 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
         .active_workspace_mut()
         .release_bridge_waiters(buffer_id, outcome);
 
-    crate::lsp::session::close_document(stoat, buffer_id, path.as_deref(), servers);
+    session::close_document(stoat, buffer_id, path.as_deref(), servers);
     UpdateEffect::Redraw
 }
 
