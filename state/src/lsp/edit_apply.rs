@@ -24,7 +24,7 @@
 
 use crate::{
     app::Stoat, buffer::BufferId, buffer_registry::ReadOnly, edit_landing,
-    file_content::OpenContent, host::FsHost, lsp::util::lsp_range_to_byte_range,
+    file_content::OpenContent, host::FsHost, lsp::util::lsp_range_to_byte_range, paths,
 };
 use lsp_types::{
     DocumentChangeOperation, DocumentChanges, ResourceOp, TextEdit, Uri, WorkspaceEdit,
@@ -47,7 +47,7 @@ pub enum WorkspaceEditError {
         location: snafu::Location,
     },
 
-    #[snafu(display("Failed to read {} for WorkspaceEdit application", path.display()))]
+    #[snafu(display("Failed to read {} for WorkspaceEdit application: {source}", path.display()))]
     PathReadFailed {
         source: std::io::Error,
         path: PathBuf,
@@ -55,7 +55,7 @@ pub enum WorkspaceEditError {
         location: snafu::Location,
     },
 
-    #[snafu(display("Failed to create file {}", path.display()))]
+    #[snafu(display("Failed to create file {}: {source}", path.display()))]
     ResourceCreate {
         source: std::io::Error,
         path: PathBuf,
@@ -63,7 +63,7 @@ pub enum WorkspaceEditError {
         location: snafu::Location,
     },
 
-    #[snafu(display("Failed to rename {} -> {}", from.display(), to.display()))]
+    #[snafu(display("Failed to rename {} -> {}: {source}", from.display(), to.display()))]
     ResourceRename {
         source: std::io::Error,
         from: PathBuf,
@@ -79,13 +79,33 @@ pub enum WorkspaceEditError {
         location: snafu::Location,
     },
 
-    #[snafu(display("Failed to delete file {}", path.display()))]
+    #[snafu(display("Failed to delete file {}: {source}", path.display()))]
     ResourceDelete {
         source: std::io::Error,
         path: PathBuf,
         #[snafu(implicit)]
         location: snafu::Location,
     },
+}
+
+impl WorkspaceEditError {
+    /// The error as the status row shows it, with each file by its name alone.
+    ///
+    /// The row cuts a long message at its end, and that is where the reason
+    /// stands.
+    pub fn status_text(&self) -> String {
+        let files: &[&PathBuf] = match self {
+            Self::UriNotFile { .. } => &[],
+            Self::ResourceRename { from, to, .. } => &[from, to],
+            Self::PathReadFailed { path, .. }
+            | Self::ResourceCreate { path, .. }
+            | Self::TargetExists { path, .. }
+            | Self::ResourceDelete { path, .. } => &[path],
+        };
+        files.iter().fold(self.to_string(), |text, path| {
+            text.replace(&*path.to_string_lossy(), &paths::display_name(path))
+        })
+    }
 }
 
 #[derive(Debug, Default, Clone)]

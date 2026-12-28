@@ -2405,7 +2405,7 @@ pub struct Stoat {
     /// In-flight `textDocument/prepareRename` request. On response,
     /// `pump_lsp_prepare_rename` opens
     /// [`Self::rename_input`] seeded with the symbol placeholder.
-    pub pending_prepare_rename: Pending<Option<RenamePrep>>,
+    pub pending_prepare_rename: Pending<Result<RenamePrep, String>>,
 
     /// One-line input modal for entering a new symbol name. Created
     /// by the prepare-rename pump after a successful prepare response;
@@ -2421,10 +2421,11 @@ pub struct Stoat {
 
     /// In-flight `textDocument/rename` request issued after the user
     /// submits the rename input. Polled by
-    /// `pump_lsp_rename`; on `Ready(Some(edit))`
+    /// `pump_lsp_rename`; on `Ready(Ok(Some(edit)))`
     /// the edit is applied via
-    /// [`crate::lsp::edit_apply::apply_workspace_edit`].
-    pub pending_rename: StampedPending<Option<lsp_types::WorkspaceEdit>>,
+    /// [`crate::lsp::edit_apply::apply_workspace_edit`]. An `Err` holds what
+    /// the status row says of a refusal.
+    pub pending_rename: StampedPending<Result<Option<lsp_types::WorkspaceEdit>, String>>,
 
     /// In-flight `textDocument/documentSymbol` request. Polled by
     /// `pump_lsp_symbol_picker`, which installs the

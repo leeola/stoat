@@ -2536,6 +2536,108 @@ fn a_rename_reply_is_dropped_when_the_buffer_moved_under_it() {
     );
 }
 
+/// rust-analyzer refuses a place that holds no name, and a name that is no
+/// identifier. Other servers answer nothing for the first.
+#[test]
+fn a_refused_rename_says_why() {
+    use lsp_types::{Position as LspPosition, PrepareRenameResponse, Range as LspRange};
+    use stoat::host::lsp::LspResponseError;
+    let said = |refused: Option<(&str, &str)>| {
+        let mut h = TestHarness::with_size(80, 24);
+        enable_rename(&h);
+        let root = seed(&mut h, &[("main.rs", "fn foo() {}\n")]);
+        let path = root.join("main.rs");
+        open_buffer(&mut h, path.clone());
+        if let Some((method, message)) = refused {
+            let symbol = LspRange::new(LspPosition::new(0, 3), LspPosition::new(0, 6));
+            let answer = PrepareRenameResponse::Range(symbol);
+            h.fake_lsp()
+                .set_prepare_rename(path.to_str().expect("utf-8 path"), 0, 0, answer);
+            let refusal = LspResponseError {
+                code: -32602,
+                message: message.to_string(),
+                data: None,
+            };
+            h.fake_lsp().refuse_next_request(method, refusal);
+        }
+
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::RenameSymbol);
+        h.settle();
+        stoat::action_handlers::lsp::rename_input_submit(&mut h.stoat);
+        h.settle();
+        h.stoat.pending_message.clone().unwrap_or_default()
+    };
+
+    let place = "No references found at position";
+    let name = "Invalid name `1x`: not an identifier";
+    assert_eq!(
+        [
+            said(None),
+            said(Some(("textDocument/prepareRename", place))),
+            said(Some(("textDocument/rename", name))),
+        ],
+        ["nothing to rename here", place, name].map(|why| format!("lsp: rename refused, {why}")),
+    );
+}
+
+/// rust-analyzer moves a module onto a file that exists without asking for it.
+#[test]
+fn an_edit_onto_an_existing_file_says_why_it_fails() {
+    use lsp_types::{
+        CodeAction, CodeActionOrCommand, CodeActionProviderCapability, DocumentChangeOperation,
+        DocumentChanges, OneOf, Position as LspPosition, PrepareRenameResponse, Range as LspRange,
+        RenameFile, ResourceOp, ServerCapabilities, WorkspaceEdit,
+    };
+    let mut h = TestHarness::with_size(80, 24);
+    let server = h.fake_lsp().clone();
+    server.set_capabilities(ServerCapabilities {
+        rename_provider: Some(OneOf::Left(true)),
+        code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
+        ..Default::default()
+    });
+    let root = seed(
+        &mut h,
+        &[("main.rs", "mod a;\n"), ("a.rs", ""), ("b.rs", "")],
+    );
+    let path = root.join("main.rs");
+    open_buffer(&mut h, path.clone());
+
+    let uri = |path: &Path| stoat::lsp::util::path_to_uri(path).expect("file uri");
+    let op = DocumentChangeOperation::Op(ResourceOp::Rename(RenameFile {
+        old_uri: uri(&root.join("a.rs")),
+        new_uri: uri(&root.join("b.rs")),
+        options: None,
+        annotation_id: None,
+    }));
+    let edit = WorkspaceEdit {
+        document_changes: Some(DocumentChanges::Operations(vec![op])),
+        ..Default::default()
+    };
+    let file = path.to_str().expect("utf-8 path");
+    let symbol = LspRange::new(LspPosition::new(0, 4), LspPosition::new(0, 5));
+    server.set_prepare_rename(file, 0, 0, PrepareRenameResponse::Range(symbol));
+    server.set_rename(file, 0, 0, edit.clone());
+    let action = CodeAction {
+        title: "Move".to_string(),
+        edit: Some(edit),
+        ..Default::default()
+    };
+    server.set_code_actions(file, vec![CodeActionOrCommand::CodeAction(action)]);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::RenameSymbol);
+    h.settle();
+    stoat::action_handlers::lsp::rename_input_submit(&mut h.stoat);
+    h.settle();
+    let renamed = h.stoat.pending_message.clone();
+    h.type_keys("space l a");
+    h.settle();
+    h.type_keys("enter");
+    let acted = h.stoat.pending_message.clone();
+
+    let said = |what: &str| Some(format!("lsp: {what} failed, b.rs exists"));
+    assert_eq!([renamed, acted], [said("rename"), said("code action")]);
+}
+
 #[test]
 fn rename_cancel_discards_modal() {
     use lsp_types::{Position as LspPosition, PrepareRenameResponse, Range as LspRange};

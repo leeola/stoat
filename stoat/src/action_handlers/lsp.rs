@@ -17,7 +17,7 @@ use crate::{
     display_map::InlayKind,
     editor_state::{EditorState, PendingLanding, ScrollGlide},
     editor_view,
-    host::{FsHost, LanguageServerFeature, LspHost, OffsetEncoding},
+    host::{FsHost, LanguageServerFeature, LspHost, OffsetEncoding, lsp::LspResponseError},
     input_view::{InputView, SubmitTarget},
     location_picker::{LocationEntry, LocationPicker, line_text, location_haystack},
     lsp::{
@@ -45,7 +45,7 @@ use lsp_types::{
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
-    ops,
+    io, ops,
     path::{Path, PathBuf},
     pin::Pin,
     sync::Arc,
@@ -1109,7 +1109,9 @@ fn skipped_as_stale(stoat: &mut Stoat, stamp: &DocumentStamp, what: &str) -> boo
     true
 }
 
-/// Apply a code-action [`WorkspaceEdit`] and log+swallow any error.
+/// Apply a code-action [`WorkspaceEdit`], and say in the status row why one
+/// fails.
+///
 /// Code actions arrive from the server and may fail to apply for
 /// reasons orthogonal to user action (URI scheme, missing buffer);
 /// crashing the app on a server-driven failure is the wrong shape.
@@ -1119,6 +1121,10 @@ fn apply_code_action_edit(stoat: &mut Stoat, edit: WorkspaceEdit, encoding: Offs
             target: "stoat::lsp",
             ?err,
             "code_action workspace edit failed to apply",
+        );
+        crate::lsp::session::set_lsp_status(
+            stoat,
+            format!("lsp: code action failed, {}", err.status_text()),
         );
     }
 }
@@ -1300,10 +1306,10 @@ pub(crate) fn rename_symbol(stoat: &mut Stoat) -> UpdateEffect {
         }
         let response = match host.prepare_rename(params).await {
             Ok(Some(resp)) => resp,
-            Ok(None) => return None,
+            Ok(None) => return Err("nothing to rename here".to_string()),
             Err(err) => {
                 tracing::warn!(target: "stoat::lsp", ?err, "prepare_rename request failed");
-                return None;
+                return Err(refusal_text(&err));
             },
         };
         let placeholder = match response {
@@ -1314,7 +1320,7 @@ pub(crate) fn rename_symbol(stoat: &mut Stoat) -> UpdateEffect {
             PrepareRenameResponse::RangeWithPlaceholder { placeholder, .. } => placeholder,
             PrepareRenameResponse::DefaultBehavior { .. } => String::new(),
         };
-        Some(RenamePrep {
+        Ok(RenamePrep {
             source_uri,
             symbol_position: position,
             placeholder,
@@ -1326,16 +1332,17 @@ pub(crate) fn rename_symbol(stoat: &mut Stoat) -> UpdateEffect {
     UpdateEffect::None
 }
 
-/// Poll any in-flight prepare-rename task and, on `Ready(Some)`, open
+/// Poll any in-flight prepare-rename task and, on `Ready(Ok)`, open
 /// the input modal seeded with the placeholder text. The input is born
 /// in insert mode so typing routes through `handle_insert_key` into the
-/// modal's [`InputView`].
+/// modal's [`InputView`]. A refusal opens nothing, and the status row says
+/// why.
 pub(crate) fn pump_lsp_prepare_rename(stoat: &mut Stoat) -> bool {
     let Some(outcome) = stoat.pending_prepare_rename.poll(&stoat.redraw_notify) else {
         return false;
     };
     match outcome {
-        Some(prep) => {
+        Ok(prep) => {
             let anchor_offset = {
                 let Some(editor) = crate::action_handlers::focused_editor_mut(stoat) else {
                     return true;
@@ -1366,7 +1373,10 @@ pub(crate) fn pump_lsp_prepare_rename(stoat: &mut Stoat) -> bool {
             });
             true
         },
-        None => true,
+        Err(reason) => {
+            report_refused_rename(stoat, &reason);
+            true
+        },
     }
 }
 
@@ -1415,17 +1425,29 @@ pub fn rename_input_submit(stoat: &mut Stoat) -> bool {
         });
     let encoding = lsp.offset_encoding();
     let task = stoat.spawn_woken(async move {
-        match lsp.rename(params).await {
-            Ok(edit) => edit,
-            Err(err) => {
-                tracing::warn!(target: "stoat::lsp", ?err, "rename request failed");
-                None
-            },
-        }
+        lsp.rename(params).await.map_err(|err| {
+            tracing::warn!(target: "stoat::lsp", ?err, "rename request failed");
+            refusal_text(&err)
+        })
     });
     let stamp = DocumentStamp::take(stoat, rename_state.buffer_id, encoding);
     stoat.pending_rename.arm(stamp, task);
     true
+}
+
+/// Say in the status row that the server refused a rename.
+fn report_refused_rename(stoat: &mut Stoat, reason: &str) {
+    crate::lsp::session::set_lsp_status(stoat, format!("lsp: rename refused, {reason}"));
+}
+
+/// What a failed request tells the reader.
+///
+/// A server that refuses one says why in a sentence of its own, which stands
+/// without the protocol's number for the error.
+fn refusal_text(err: &io::Error) -> String {
+    err.get_ref()
+        .and_then(|err| err.downcast_ref::<LspResponseError>())
+        .map_or_else(|| err.to_string(), |refusal| refusal.message.clone())
 }
 
 /// Cancel the rename input modal without firing rename. Disposes the
@@ -1441,9 +1463,13 @@ pub fn rename_input_cancel(stoat: &mut Stoat) -> bool {
 
 /// Poll any in-flight rename task and apply its [`WorkspaceEdit`].
 pub(crate) fn pump_lsp_rename(stoat: &mut Stoat) -> bool {
-    let Some((requested_at, edit)) = stoat.pending_rename.poll(&stoat.redraw_notify) else {
+    let Some((requested_at, answer)) = stoat.pending_rename.poll(&stoat.redraw_notify) else {
         return false;
     };
+    let edit = answer.unwrap_or_else(|reason| {
+        report_refused_rename(stoat, &reason);
+        None
+    });
     if let Some(edit) = edit
         && !skipped_as_stale(stoat, &requested_at, "rename")
     {
@@ -1454,11 +1480,17 @@ pub(crate) fn pump_lsp_rename(stoat: &mut Stoat) -> bool {
                 files = outcome.buffers_edited.len(),
                 "rename applied"
             ),
-            Err(err) => tracing::warn!(
-                target: "stoat::lsp",
-                ?err,
-                "rename workspace edit failed to apply",
-            ),
+            Err(err) => {
+                tracing::warn!(
+                    target: "stoat::lsp",
+                    ?err,
+                    "rename workspace edit failed to apply",
+                );
+                crate::lsp::session::set_lsp_status(
+                    stoat,
+                    format!("lsp: rename failed, {}", err.status_text()),
+                );
+            },
         }
         // The pump runs outside the input loop that arms the change debounce.
         crate::lsp::sync::notify_buffer_changes_pending(stoat);

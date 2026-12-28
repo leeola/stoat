@@ -908,6 +908,33 @@ fn an_operation_makes_the_folder_that_its_file_goes_into() {
     assert_eq!(stands, [false, true, true]);
 }
 
+/// The status row cuts a long message at its end, so the row gets the files
+/// without their folders.
+#[test]
+fn a_failed_operation_gives_the_cause() {
+    let mut h = TestHarness::with_size(80, 24);
+    let (old, new) = (Path::new("/ws/old.rs"), Path::new("/ws/new.rs"));
+    h.fake_fs().insert_file(old, b"x\n");
+    h.fake_fs()
+        .fail_next_rename(old, std::io::ErrorKind::PermissionDenied);
+
+    let op = DocumentChangeOperation::Op(rename(old, new, None));
+    let edit = WorkspaceEdit {
+        document_changes: Some(DocumentChanges::Operations(vec![op])),
+        ..Default::default()
+    };
+    let failure = apply_workspace_edit(&mut h.stoat, edit, OffsetEncoding::Utf16)
+        .expect_err("the move fails the edit");
+
+    assert_eq!(
+        [failure.to_string(), failure.status_text()],
+        [
+            "Failed to rename /ws/old.rs -> /ws/new.rs: /ws/old.rs -> /ws/new.rs: injected rename failure",
+            "Failed to rename old.rs -> new.rs: old.rs -> new.rs: injected rename failure",
+        ]
+    );
+}
+
 fn create(path: &Path, options: Option<CreateFileOptions>) -> ResourceOp {
     ResourceOp::Create(CreateFile {
         uri: file_uri(path),
