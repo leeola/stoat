@@ -16,7 +16,7 @@ use crate::{
     app::Stoat,
     buffer::BufferId,
     display_map::{HighlightKey, HighlightLayer, HighlightStyle, syntax_theme},
-    editor_state::EditorState,
+    editor_state::{EditorId, EditorState},
     host::{LanguageServerFeature, OffsetEncoding},
     lsp::{retry, util},
     theme::scope,
@@ -32,34 +32,39 @@ use stoat_text::{Anchor, Bias, Rope};
 /// cursor lights up only once cursor motion settles.
 const DOCUMENT_HIGHLIGHT_DEBOUNCE: Duration = Duration::from_millis(200);
 
-/// A completed document-highlight request's payload. It carries the buffer the
-/// request targeted and each occurrence as a byte-offset range paired with
-/// whether the server marked it a write.
-pub(crate) type DocumentHighlightResponse = (BufferId, Vec<(std::ops::Range<usize>, bool)>);
+/// A completed document-highlight request's payload. It carries the editor that
+/// asked, the buffer and the version of the text the request targeted, and each
+/// occurrence as a byte-offset range paired with whether the server marked it a
+/// write.
+pub(crate) type DocumentHighlightResponse =
+    (EditorId, BufferId, u64, Vec<(std::ops::Range<usize>, bool)>);
 
-/// The `(buffer_id, version, cursor_offset)` document-highlight dedupe key of
-/// `editor`.
+/// The `(editor_id, buffer_id, version, cursor_offset)` document-highlight dedupe
+/// key of `editor`.
 ///
 /// Mirrors [`build_document_highlight_request`]'s editor read without cloning
 /// the rope, so the trigger can bail before host resolution.
-fn document_highlight_key(editor: &mut EditorState) -> (BufferId, u64, usize) {
+fn document_highlight_key(
+    (editor_id, editor): (EditorId, &mut EditorState),
+) -> (EditorId, BufferId, u64, usize) {
     let buf_snap = editor.display_map.buffer_snapshot();
     let sel = editor.selections.newest_anchor();
     let tail_off = buf_snap.resolve_anchor(&sel.tail());
     let head_off = buf_snap.resolve_anchor(&sel.head());
     let offset = stoat_text::cursor_offset(buf_snap.rope(), tail_off, head_off);
-    (editor.buffer_id, buf_snap.version(), offset)
+    (editor_id, editor.buffer_id, buf_snap.version(), offset)
 }
 
 /// Highlight the occurrences of the symbol under the focused editor's cursor when
 /// the server supports it and the cursor rests in normal mode.
 ///
-/// Leaving normal mode, or a change to the `(buffer, version, cursor offset)`
-/// key, clears the current highlights immediately and re-arms a debounced
-/// request. Occurrences therefore vanish while navigating and reappear once the
-/// cursor settles. [`pump_lsp_document_highlight`] applies the response.
+/// Leaving normal mode, or a change to the
+/// `(editor, buffer, version, cursor offset)` key, clears the current highlights
+/// immediately and re-arms a debounced request. Occurrences therefore vanish
+/// while navigating and reappear once the cursor settles.
+/// [`pump_lsp_document_highlight`] applies the response.
 pub fn document_highlight_trigger(stoat: &mut Stoat) {
-    let key = app::focused_editor_mut(stoat).map(document_highlight_key);
+    let key = app::focused_editor_entry(stoat).map(document_highlight_key);
     stoat.seen_document_highlight_key = key;
 
     if stoat.focused_mode() != "normal" {
@@ -83,15 +88,16 @@ pub fn document_highlight_trigger(stoat: &mut Stoat) {
     }
 }
 
-/// Run [`document_highlight_trigger`] when the cursor has moved since its last
-/// run.
+/// Run [`document_highlight_trigger`] when the cursor or the focus has moved
+/// since its last run.
 ///
 /// A frame calls this. The cursor moves between two events when a server's
-/// answer lands a jump, and when a file opens that was read in the background.
-/// The trigger itself resolves the mode, which walks the modal stack, so a frame
-/// over a cursor at rest leaves it alone.
+/// answer lands a jump, and when a file opens that was read in the background. A
+/// request from outside splits a pane or moves the focus with no event. The
+/// trigger itself resolves the mode, which walks the modal stack, so a frame over
+/// a cursor at rest leaves it alone.
 pub fn follow_moved_cursor(stoat: &mut Stoat) {
-    let key = app::focused_editor_mut(stoat).map(document_highlight_key);
+    let key = app::focused_editor_entry(stoat).map(document_highlight_key);
     if key != stoat.seen_document_highlight_key {
         document_highlight_trigger(stoat);
     }
@@ -106,11 +112,15 @@ pub fn follow_moved_cursor(stoat: &mut Stoat) {
 ///
 /// What is lit stays until the answer replaces it. A server refreshes after an
 /// edit as well, and the symbol would blink each time.
+///
+/// An editor that asked and has lost the focus since asks again once it has the
+/// focus back.
 pub(crate) fn refresh_document_highlights(stoat: &mut Stoat) {
-    let key = app::focused_editor_mut(stoat).map(document_highlight_key);
+    let key = app::focused_editor_entry(stoat).map(document_highlight_key);
     if key == stoat.last_document_highlight_key {
         request_document_highlights(stoat);
     } else {
+        stoat.last_document_highlight_key = None;
         document_highlight_trigger(stoat);
     }
 }
@@ -131,12 +141,12 @@ fn request_document_highlights(stoat: &mut Stoat) -> bool {
         return false;
     };
     let encoding = host.offset_encoding();
-    let Some((buffer_id, version, offset, rope, params)) =
+    let Some((editor_id, buffer_id, version, offset, rope, params)) =
         build_document_highlight_request(stoat, encoding)
     else {
         return false;
     };
-    stoat.last_document_highlight_key = Some((buffer_id, version, offset));
+    stoat.last_document_highlight_key = Some((editor_id, buffer_id, version, offset));
 
     let executor = stoat.executor.clone();
     let task = stoat.spawn_woken(async move {
@@ -144,7 +154,9 @@ fn request_document_highlights(stoat: &mut Stoat) -> bool {
         let ask = || host.document_highlight(params.clone());
         match retry::until_settled(&executor, ask).await {
             Ok(highlights) => Some((
+                editor_id,
                 buffer_id,
+                version,
                 convert_document_highlights(highlights.unwrap_or_default(), &rope, encoding),
             )),
             Err(err) => {
@@ -160,15 +172,23 @@ fn request_document_highlights(stoat: &mut Stoat) -> bool {
 fn build_document_highlight_request(
     stoat: &mut Stoat,
     encoding: OffsetEncoding,
-) -> Option<(BufferId, u64, usize, Rope, DocumentHighlightParams)> {
-    let (buffer_id, version, offset, rope) = {
-        let editor = app::focused_editor_mut(stoat)?;
+) -> Option<(
+    EditorId,
+    BufferId,
+    u64,
+    usize,
+    Rope,
+    DocumentHighlightParams,
+)> {
+    let (editor_id, buffer_id, version, offset, rope) = {
+        let (editor_id, editor) = app::focused_editor_entry(stoat)?;
         let buf_snap = editor.display_map.buffer_snapshot();
         let sel = editor.selections.newest_anchor();
         let tail_off = buf_snap.resolve_anchor(&sel.tail());
         let head_off = buf_snap.resolve_anchor(&sel.head());
         let offset = stoat_text::cursor_offset(buf_snap.rope(), tail_off, head_off);
         (
+            editor_id,
             editor.buffer_id,
             buf_snap.version(),
             offset,
@@ -191,7 +211,7 @@ fn build_document_highlight_request(
         work_done_progress_params: Default::default(),
         partial_result_params: Default::default(),
     };
-    Some((buffer_id, version, offset, rope, params))
+    Some((editor_id, buffer_id, version, offset, rope, params))
 }
 
 /// Convert LSP document highlights into `(byte range, is_write)` pairs using the
@@ -218,7 +238,7 @@ fn convert_document_highlights(
 }
 
 /// Poll any in-flight document-highlight request and paint the results as read
-/// and write text highlights on the focused editor. Returns true when state
+/// and write text highlights on the editor that asked. Returns true when state
 /// changed.
 pub fn pump_lsp_document_highlight(stoat: &mut Stoat) -> bool {
     let Some(response) = stoat
@@ -227,26 +247,23 @@ pub fn pump_lsp_document_highlight(stoat: &mut Stoat) -> bool {
     else {
         return false;
     };
-    if let Some((buffer_id, items)) = response {
-        apply_document_highlights(stoat, buffer_id, items);
+    if let Some(response) = response {
+        apply_document_highlights(stoat, response);
     }
     true
 }
 
 fn apply_document_highlights(
     stoat: &mut Stoat,
-    buffer_id: BufferId,
-    items: Vec<(std::ops::Range<usize>, bool)>,
+    (editor_id, buffer_id, version, items): DocumentHighlightResponse,
 ) {
     let read_style = document_highlight_style(stoat, scope::UI_HIGHLIGHT_READ);
     let write_style = document_highlight_style(stoat, scope::UI_HIGHLIGHT_WRITE);
 
-    let Some(editor) = app::focused_editor_mut(stoat) else {
+    let Some(editor) = crate::lsp::requesting_editor_at(stoat, editor_id, buffer_id, version)
+    else {
         return;
     };
-    if editor.buffer_id != buffer_id {
-        return;
-    }
 
     let (read, write) = {
         let buf_snap = editor.display_map.buffer_snapshot();

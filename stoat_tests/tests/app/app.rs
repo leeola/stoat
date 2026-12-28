@@ -12961,7 +12961,7 @@ fn a_wheel_glide_requests_inlay_hints_once_at_the_settle() {
         .expect("the settle requested once");
     assert_ne!(landed, resting, "the landed viewport is what finally asks",);
     assert_eq!(
-        landed.2,
+        landed.3,
         app::focused_editor_mut(&mut h.stoat)
             .expect("focused editor")
             .scroll_row,

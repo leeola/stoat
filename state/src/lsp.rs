@@ -1,4 +1,8 @@
-use crate::{app::Stoat, editor_state::EditorState};
+use crate::{
+    app::Stoat,
+    buffer::BufferId,
+    editor_state::{EditorId, EditorState},
+};
 
 pub mod document_highlight;
 pub mod drain;
@@ -57,10 +61,47 @@ impl LspSymbolKind {
 
 /// The current buffer-snapshot version of `editor`.
 ///
-/// Lets a trigger check its `(buffer_id, version)` dedupe key without the rope
-/// clone its request builder does.
+/// Lets a trigger check the version in its dedupe key without the rope clone its
+/// request builder does.
 pub(crate) fn buffer_version(editor: &mut EditorState) -> u64 {
     editor.display_map.buffer_snapshot().version()
+}
+
+/// The editor `id` that asked a server about `buffer`, while it shows that file.
+///
+/// An answer belongs to the pane that asked, which can have lost the focus since.
+/// A file that is shown again gets another editor, and a closed file leaves a
+/// scratch text in the editor it had. Neither one waits for the answer.
+///
+/// Every workspace numbers its editors from the same start. A switch gives up the
+/// requests in flight through [`session::release_documents`], so `id` belongs to
+/// the active workspace.
+///
+/// See also:
+/// - [`requesting_editor_at`] for an answer in offsets of the text.
+pub(crate) fn requesting_editor(
+    stoat: &mut Stoat,
+    id: EditorId,
+    buffer: BufferId,
+) -> Option<&mut EditorState> {
+    let editor = stoat.active_workspace_mut().editors.get_mut(id)?;
+    (editor.buffer_id == buffer).then_some(editor)
+}
+
+/// The editor `id` that asked a server about `buffer`, while it shows the text of
+/// `version`.
+///
+/// An answer in offsets of that text would mark the wrong words of a changed one.
+/// The focused editor asks again after each change of its text, and any other
+/// editor asks once it has the focus back, so nothing is lost with a late answer.
+pub fn requesting_editor_at(
+    stoat: &mut Stoat,
+    id: EditorId,
+    buffer: BufferId,
+    version: u64,
+) -> Option<&mut EditorState> {
+    let editor = requesting_editor(stoat, id, buffer)?;
+    (buffer_version(editor) == version).then_some(editor)
 }
 
 /// The label for the highest-priority explicit LSP request in flight, or

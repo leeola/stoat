@@ -1,12 +1,17 @@
 use futures::channel::oneshot;
-use lsp_types::{DocumentSymbol, DocumentSymbolResponse, NumberOrString};
+use lsp_types::{
+    DocumentHighlight, DocumentSymbol, DocumentSymbolResponse, FoldingRange,
+    FoldingRangeProviderCapability, NumberOrString,
+    request::{DocumentHighlightRequest, FoldingRangeRequest, InlayHintRequest, Request},
+};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
 use stoat::{
-    EventLoop,
+    EventLoop, buffer_lifecycle,
     diff_changes::DiffChangesState,
+    display_map::{HighlightKey, HighlightLayer},
     host::{OffsetEncoding, lsp::IncomingRequest},
     location_picker::LocationEntry,
     multi_buffer::ShownRange,
@@ -4710,6 +4715,208 @@ fn a_refresh_asks_for_the_inlay_hints_again() {
     h.advance_clock(Duration::from_millis(150));
 
     assert_eq!((loading, hint_ids_len(&mut h)), (0, 1));
+}
+
+/// A file that is shown again, or in a second pane, gets an editor of its own.
+#[test]
+fn a_file_shown_again_has_its_inlay_hints() {
+    let hints_after = |show: fn(&mut TestHarness)| {
+        let mut h = TestHarness::with_size(80, 8);
+        enable_inlay_hints(&h);
+        let root = seed(&mut h, &[("main.rs", "let x = 1\n")]);
+        let path = root.join("main.rs");
+        h.fake_lsp().set_range_inlay_hints(
+            path.to_str().expect("utf8 path"),
+            vec![type_hint(0, 5, ": u32")],
+        );
+        open_buffer(&mut h, path);
+        h.capture("prime");
+        h.type_keys("space l h");
+        h.settle();
+
+        show(&mut h);
+        h.capture("shown");
+        h.advance_clock(Duration::from_millis(150));
+        h.capture("answered");
+        h.rendered_text().matches("x: u32").count()
+    };
+
+    let reopened = hints_after(|h| {
+        let root = seed(h, &[("README.md", "read me\n")]);
+        open_buffer(h, root.join("README.md"));
+        open_buffer(h, root.join("main.rs"));
+    });
+    let split = hints_after(|h| {
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+    });
+
+    assert_eq!([reopened, split], [1, 2]);
+}
+
+/// `main.rs` beside README.md, which no server reads. A request for the hints,
+/// the folds and the highlights of `main.rs` each wait for an answer, and
+/// `main.rs` has the focus.
+fn asking_from_main_rs() -> (TestHarness, std::sync::Arc<stoat::host::FakeLsp>) {
+    let mut h = TestHarness::with_size(80, 12);
+    let server = h.install_lsp_server("rust", "ra");
+    hold_answers(&server);
+
+    h.open_side_by_side(
+        ("/p/main.rs", "foo bar foo\nbaz\n"),
+        ("/p/README.md", "read me\n"),
+    );
+    h.type_action("FocusLeft()");
+    h.type_keys("space l h");
+    h.advance_clock(Duration::from_millis(600));
+    (h, server)
+}
+
+/// Offer hints, folds and highlights, and hold every answer back.
+fn hold_answers(server: &stoat::host::FakeLsp) {
+    use lsp_types::{OneOf, ServerCapabilities};
+    server.set_capabilities(ServerCapabilities {
+        inlay_hint_provider: Some(OneOf::Left(true)),
+        folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
+        document_highlight_provider: Some(OneOf::Left(true)),
+        ..Default::default()
+    });
+    server.set_pending_mode::<InlayHintRequest>(true);
+    server.set_pending_mode::<FoldingRangeRequest>(true);
+    server.set_pending_mode::<DocumentHighlightRequest>(true);
+}
+
+/// How many requests for hints, folds and highlights wait for an answer.
+fn unanswered(server: &stoat::host::FakeLsp) -> [usize; 3] {
+    [
+        InlayHintRequest::METHOD,
+        FoldingRangeRequest::METHOD,
+        DocumentHighlightRequest::METHOD,
+    ]
+    .map(|method| server.pending_count(method))
+}
+
+/// Answer the requests of [`asking_from_main_rs`] with a hint, a fold and the
+/// two `foo`.
+fn answer_all(h: &mut TestHarness, server: &stoat::host::FakeLsp) {
+    use lsp_types::{Position, Range};
+    let (_, hints) = server
+        .take_pending::<InlayHintRequest>()
+        .expect("a request for hints");
+    let (_, folds) = server
+        .take_pending::<FoldingRangeRequest>()
+        .expect("a request for folds");
+    let (_, highlights) = server
+        .take_pending::<DocumentHighlightRequest>()
+        .expect("a request for highlights");
+
+    let fold = FoldingRange {
+        end_line: 1,
+        ..Default::default()
+    };
+    let foos = [0, 8].map(|col| DocumentHighlight {
+        range: Range::new(Position::new(0, col), Position::new(0, col + 3)),
+        kind: None,
+    });
+    hints
+        .send(Some(vec![type_hint(0, 3, ": u32")]))
+        .expect("an open request");
+    folds.send(Some(vec![fold])).expect("an open request");
+    highlights
+        .send(Some(foos.to_vec()))
+        .expect("an open request");
+    h.settle();
+}
+
+/// How many hints, folds and highlights the editor `id` holds.
+fn marks(h: &mut TestHarness, id: stoat::editor_state::EditorId) -> [usize; 3] {
+    let editor = h
+        .stoat
+        .active_workspace_mut()
+        .editors
+        .get_mut(id)
+        .expect("editor");
+    let snapshot = editor.display_map.snapshot();
+    let lit = HighlightKey::layer(HighlightLayer::DocumentHighlightRead);
+    [
+        editor.hint_inlay_ids.len(),
+        snapshot.crease_snapshot().creases().count(),
+        snapshot
+            .text_highlights()
+            .get(&lit)
+            .map_or(0, |ranges| ranges.1.len()),
+    ]
+}
+
+/// A click or a request from outside moves the focus with no chord, so the pane
+/// stays in normal mode and every request in flight.
+///
+/// Nothing asks again once `main.rs` has the focus back, because its text and
+/// its cursor are where they were.
+#[test]
+fn an_answer_reaches_the_pane_that_asked_for_it() {
+    let (mut h, server) = asking_from_main_rs();
+    let asker = focused_editor_id(&h);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FocusRight);
+    h.stoat.drive_background();
+    answer_all(&mut h, &server);
+
+    assert_eq!(marks(&mut h, asker), [1, 1, 2]);
+}
+
+/// A reload changes the text of a pane without the focus. Hints and highlights
+/// arrive as offsets of the text that was asked about, and folds are anchored in
+/// it.
+#[test]
+fn an_answer_about_an_older_text_is_asked_for_again() {
+    let (mut h, server) = asking_from_main_rs();
+    let (asker, buffer) = h.stoat.focused_editor_ids().expect("an editor");
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FocusRight);
+    let text = h.stoat.active_workspace().buffers.get(buffer);
+    text.expect("a buffer")
+        .write()
+        .expect("poisoned")
+        .edit(0..0, "// c\n");
+    answer_all(&mut h, &server);
+    let landed = marks(&mut h, asker);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FocusLeft);
+    h.stoat.drive_background();
+    h.advance_clock(Duration::from_millis(600));
+
+    assert_eq!((landed, unanswered(&server)), ([0, 1, 0], [1, 1, 1]));
+}
+
+/// A closed file leaves an empty text in the editor that showed it.
+#[test]
+fn an_answer_about_a_closed_file_is_dropped() {
+    let (mut h, server) = asking_from_main_rs();
+    let (asker, buffer) = h.stoat.focused_editor_ids().expect("an editor");
+
+    buffer_lifecycle::close_buffer_by_id(&mut h.stoat, buffer);
+    answer_all(&mut h, &server);
+
+    assert_eq!(marks(&mut h, asker), [0, 0, 0]);
+}
+
+/// A prompt takes the keys, and the file under it stays as it was. The server
+/// here answers for every language, and so for the text of the prompt too.
+#[test]
+fn a_prompt_over_a_file_asks_for_nothing_again() {
+    let mut h = TestHarness::with_size(80, 12);
+    let server = h.fake_lsp().clone();
+    hold_answers(&server);
+    let root = seed(&mut h, &[("main.rs", "foo bar foo\n")]);
+    open_buffer(&mut h, root.join("main.rs"));
+    h.capture("prime");
+    h.type_keys("space l h");
+    h.advance_clock(Duration::from_millis(600));
+    let asked = unanswered(&server);
+
+    h.type_keys(":");
+    h.advance_clock(Duration::from_millis(600));
+
+    assert_eq!([asked, unanswered(&server)], [[1, 1, 1]; 2]);
 }
 
 #[test]

@@ -1,11 +1,12 @@
 use lsp_types::{FoldingRange, NumberOrString, ServerCapabilities};
 use std::time::Duration;
 use stoat::{
-    EventLoop, app,
+    EventLoop, action_handlers, app,
     host::{LspHost, lsp::IncomingRequest},
     test_fixture::{install_two_servers, open_buffer, seed},
     test_harness::TestHarness,
 };
+use stoat_action::SplitRight;
 use stoat_text::{Anchor, Point};
 
 fn enable_folding_range(h: &TestHarness) {
@@ -150,6 +151,33 @@ fn the_first_server_that_offers_folds_gives_them() {
         crease_point_ranges(&mut h),
         [Point::new(0, 8)..Point::new(2, 1)]
     );
+}
+
+/// A file that is shown again, or in a second pane, gets an editor of its own.
+#[test]
+fn a_file_shown_again_has_its_folds() {
+    let folds_after = |show: fn(&mut TestHarness)| {
+        let mut h = harness_with_one_fold(None);
+        h.type_keys("escape");
+        h.advance_clock(Duration::from_millis(550));
+
+        show(&mut h);
+        h.stoat.drive_background();
+        h.advance_clock(Duration::from_millis(550));
+        crease_point_ranges(&mut h)
+    };
+
+    let reopened = folds_after(|h| {
+        let root = seed(h, &[("README.md", "read me\n")]);
+        open_buffer(h, root.join("README.md"));
+        open_buffer(h, root.join("main.rs"));
+    });
+    let split = folds_after(|h| {
+        action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    });
+
+    let fold = vec![Point::new(0, 8)..Point::new(2, 1)];
+    assert_eq!([reopened, split], [fold.clone(), fold]);
 }
 
 /// A reply's lines name the text the request measured. An edit that lands

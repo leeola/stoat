@@ -15,7 +15,7 @@ use stoat::{
     test_fixture::{open_buffer, seed},
     test_harness::TestHarness,
 };
-use stoat_action::GotoDefinition;
+use stoat_action::{FocusLeft, FocusRight, GotoDefinition, SplitRight};
 
 /// The two `foo` of [`open_on_foo`]'s file.
 const FOOS: [(u32, u32, u32, DocumentHighlightKind); 2] = [
@@ -226,6 +226,59 @@ fn a_refresh_keeps_the_symbol_lit_until_the_answer() {
     h.settle();
 
     assert_eq!((asked, lit(&mut h)), (2, 0));
+}
+
+/// A file that is shown again, or in a second pane, gets an editor of its own. A
+/// request from outside splits the pane with no event.
+#[test]
+fn a_file_shown_again_lights_the_symbol_under_the_cursor() {
+    let lit_after = |show: fn(&mut TestHarness)| {
+        let mut h = TestHarness::with_size(60, 6);
+        enable_document_highlight(&h);
+        let path = open_on_foo(&mut h);
+        light_foos(h.fake_lsp(), &path);
+        h.advance_clock(Duration::from_millis(250));
+
+        show(&mut h);
+        run_a_frame(&mut h);
+        lit(&mut h)
+    };
+
+    let reopened = lit_after(|h| {
+        let root = seed(h, &[("README.md", "read me\n")]);
+        open_buffer(h, root.join("README.md"));
+        open_buffer(h, root.join("main.rs"));
+    });
+    let split = lit_after(|h| {
+        action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    });
+
+    assert_eq!([reopened, split], [2, 2]);
+}
+
+/// No server reads README.md, so nothing is asked while it has the focus.
+#[test]
+fn a_server_that_loads_behind_another_file_lights_the_symbol_later() {
+    let mut h = TestHarness::with_size(60, 6);
+    let server = h.install_lsp_server("rust", "ra");
+    server.set_capabilities(highlight_capabilities());
+    h.open_side_by_side(
+        ("/p/main.rs", "foo bar foo\n"),
+        ("/p/README.md", "read me\n"),
+    );
+    h.type_action("FocusLeft()");
+    h.advance_clock(Duration::from_millis(250));
+    action_handlers::dispatch(&mut h.stoat, &FocusRight);
+
+    light_foos(&server, Path::new("/p/main.rs"));
+    server.push_incoming_request(IncomingRequest::SemanticTokensRefresh {
+        id: NumberOrString::Number(9),
+    });
+    run_a_frame(&mut h);
+    action_handlers::dispatch(&mut h.stoat, &FocusLeft);
+    run_a_frame(&mut h);
+
+    assert_eq!(lit(&mut h), 2);
 }
 
 /// Every workspace numbers its buffers from the same start, so the two files

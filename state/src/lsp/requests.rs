@@ -5,8 +5,8 @@
 //! pump installs for render to paint.
 
 use crate::{
-    buffer::BufferId, display_map::InlayKind, host::OffsetEncoding, input_view::InputView,
-    lsp::stamp::DocumentStamp,
+    buffer::BufferId, display_map::InlayKind, editor_state::EditorId, host::OffsetEncoding,
+    input_view::InputView, lsp::stamp::DocumentStamp,
 };
 use lsp_types::{Position, SymbolKind, TextEdit, Uri, WorkspaceEdit};
 use std::path::PathBuf;
@@ -15,9 +15,10 @@ use std::path::PathBuf;
 /// byte offset in the request-time buffer with the rendered text and the kind.
 pub type InlayHintItem = (usize, String, InlayKind);
 
-/// A completed inlay-hint request's payload. It carries the buffer the request
-/// targeted and the hints resolved for its viewport.
-pub(crate) type InlayHintResponse = (BufferId, Vec<InlayHintItem>);
+/// A completed inlay-hint request's payload. It carries the editor that asked,
+/// the buffer and the version of the text the request targeted, and the hints
+/// resolved for its viewport.
+pub(crate) type InlayHintResponse = (EditorId, BufferId, u64, Vec<InlayHintItem>);
 
 /// One actionable entry in [`CodeActionPicker`]. Variants reflect
 /// how the entry's effect is obtained: applied from a directly

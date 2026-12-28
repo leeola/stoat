@@ -11,12 +11,12 @@
 
 use crate::{
     action_handlers::textobject,
-    app::{Stoat, UpdateEffect},
+    app::{self, Stoat, UpdateEffect},
     buffer::BufferId,
     buffer_registry::OpenOrigin,
     cursor_motion,
     display_map::InlayKind,
-    editor_state::{EditorState, PendingLanding, ScrollGlide},
+    editor_state::{EditorId, EditorState, PendingLanding, ScrollGlide},
     editor_view,
     host::{FsHost, LanguageServerFeature, LspHost, OffsetEncoding, lsp::LspResponseError},
     input_view::{InputView, SubmitTarget},
@@ -600,10 +600,11 @@ fn goto_candidates(response: GotoDefinitionResponse) -> Vec<(Uri, Position, Opti
 /// collapses into a single viewport request.
 const INLAY_HINT_DEBOUNCE: Duration = Duration::from_millis(100);
 
-/// Everything a viewport inlay-hint request carries. It names the target buffer
-/// and version, the visible display-row window, the rope for offset conversion,
-/// and the built request params.
+/// Everything a viewport inlay-hint request carries. It holds the editor that
+/// asks, the target buffer and version, the visible display-row window, the rope
+/// for offset conversion, and the built request params.
 pub struct InlayHintRequest {
+    editor_id: EditorId,
     buffer_id: BufferId,
     version: u64,
     scroll_row: u32,
@@ -632,9 +633,10 @@ pub(crate) fn follow_texts(stoat: &mut Stoat) {
 }
 
 /// Request inlay hints for the focused editor's viewport when enabled, the
-/// server supports them, and the (buffer, version, visible rows) key changed
-/// since the last request. Buffer edits and scrolls change the key and
-/// re-request. The response is applied by [`pump_lsp_inlay_hints`].
+/// server supports them, and the (editor, buffer, version, visible rows) key
+/// changed since the last request. A newly-focused editor, buffer edits and
+/// scrolls change the key and re-request. The response is applied by
+/// [`pump_lsp_inlay_hints`].
 pub fn inlay_hints_trigger(stoat: &mut Stoat) {
     if !stoat.inlay_hints_enabled {
         return;
@@ -642,18 +644,26 @@ pub fn inlay_hints_trigger(stoat: &mut Stoat) {
     request_inlay_hints(stoat, INLAY_HINT_DEBOUNCE);
 }
 
-/// The `(buffer_id, version, scroll_row, end_row)` inlay-hint dedupe key of
-/// `editor`, or `None` when it has no viewport.
+/// The `(editor_id, buffer_id, version, scroll_row, end_row)` inlay-hint dedupe
+/// key of `editor`, or `None` when it has no viewport.
 ///
 /// Mirrors [`build_inlay_hint_request`]'s editor read without cloning the rope,
 /// so the trigger can bail before host resolution.
-fn inlay_hint_key(editor: &mut EditorState) -> Option<(BufferId, u64, u32, u32)> {
+fn inlay_hint_key(
+    (editor_id, editor): (EditorId, &mut EditorState),
+) -> Option<(EditorId, BufferId, u64, u32, u32)> {
     let viewport = editor.viewport_rows?;
     let scroll_row = editor.scroll_row;
     let snapshot = editor.display_map.snapshot();
     let buf_snap = snapshot.buffer_snapshot();
     let end_row = (scroll_row + viewport).min(snapshot.line_count());
-    Some((editor.buffer_id, buf_snap.version(), scroll_row, end_row))
+    Some((
+        editor_id,
+        editor.buffer_id,
+        buf_snap.version(),
+        scroll_row,
+        end_row,
+    ))
 }
 
 /// Issue a viewport inlay-hint request for the focused editor, waiting
@@ -663,8 +673,8 @@ fn inlay_hint_key(editor: &mut EditorState) -> Option<(BufferId, u64, u32, u32)>
 ///
 /// A capable server still returns `true` without spawning when the request is
 /// not viable yet (no viewport, a review view, a scroll glide still in flight)
-/// or when the (buffer, version, visible rows) key has not moved. The caller
-/// treats inlay hints as available either way, and the per-frame trigger
+/// or when the (editor, buffer, version, visible rows) key has not moved. The
+/// caller treats inlay hints as available either way, and the per-frame trigger
 /// requests once viable. The response is applied by [`pump_lsp_inlay_hints`].
 fn request_inlay_hints(stoat: &mut Stoat, debounce: Duration) -> bool {
     let Some((_, buffer_id)) = stoat.focused_editor_ids() else {
@@ -679,8 +689,7 @@ fn request_inlay_hints(stoat: &mut Stoat, debounce: Duration) -> bool {
     {
         return true;
     }
-    let Some(key) = crate::action_handlers::focused_editor_mut(stoat).and_then(inlay_hint_key)
-    else {
+    let Some(key) = app::focused_editor_entry(stoat).and_then(inlay_hint_key) else {
         return true;
     };
     if stoat.last_inlay_hint_key == Some(key) {
@@ -700,6 +709,7 @@ fn request_inlay_hints(stoat: &mut Stoat, debounce: Duration) -> bool {
     };
 
     stoat.last_inlay_hint_key = Some((
+        request.editor_id,
         request.buffer_id,
         request.version,
         request.scroll_row,
@@ -707,7 +717,9 @@ fn request_inlay_hints(stoat: &mut Stoat, debounce: Duration) -> bool {
     ));
 
     let InlayHintRequest {
+        editor_id,
         buffer_id,
+        version,
         rope,
         params,
         ..
@@ -719,7 +731,12 @@ fn request_inlay_hints(stoat: &mut Stoat, debounce: Duration) -> bool {
         }
         let ask = || host.range_inlay_hint(params.clone());
         match crate::lsp::retry::until_settled(&executor, ask).await {
-            Ok(Some(hints)) => Some((buffer_id, convert_inlay_hints(hints, &rope, encoding))),
+            Ok(Some(hints)) => Some((
+                editor_id,
+                buffer_id,
+                version,
+                convert_inlay_hints(hints, &rope, encoding),
+            )),
             Ok(None) => None,
             Err(err) => {
                 tracing::warn!(target: "stoat::lsp", ?err, "inlay_hint request failed");
@@ -754,8 +771,8 @@ pub fn build_inlay_hint_request(
     stoat: &mut Stoat,
     encoding: OffsetEncoding,
 ) -> Option<InlayHintRequest> {
-    let (buffer_id, version, scroll_row, end_row, rope, start_offset, end_offset) = {
-        let editor = crate::action_handlers::focused_editor_mut(stoat)?;
+    let (editor_id, buffer_id, version, scroll_row, end_row, rope, start_offset, end_offset) = {
+        let (editor_id, editor) = app::focused_editor_entry(stoat)?;
         let viewport = editor.viewport_rows?;
         let scroll_row = editor.scroll_row;
         let snapshot = editor.display_map.snapshot();
@@ -776,6 +793,7 @@ pub fn build_inlay_hint_request(
             .max()
             .unwrap_or(rope.len());
         (
+            editor_id,
             editor.buffer_id,
             buf_snap.version(),
             scroll_row,
@@ -803,6 +821,7 @@ pub fn build_inlay_hint_request(
     };
 
     Some(InlayHintRequest {
+        editor_id,
         buffer_id,
         version,
         scroll_row,
@@ -846,26 +865,22 @@ fn inlay_hint_text(hint: &InlayHint) -> String {
     text
 }
 
-/// Poll any in-flight inlay-hint request and splice the results into the focused
-/// editor's display map, replacing the buffer's previous hint inlays. Returns
-/// true when state changed.
+/// Poll any in-flight inlay-hint request and splice the results into the display
+/// map of the editor that asked, replacing its previous hint inlays. Returns true
+/// when state changed.
 pub(crate) fn pump_lsp_inlay_hints(stoat: &mut Stoat) -> bool {
     let Some(response) = stoat.pending_inlay_hint_request.poll(&stoat.redraw_notify) else {
         return false;
     };
-    if let Some((buffer_id, items)) = response
-        && let Some(editor) = crate::action_handlers::focused_editor_mut(stoat)
+    if let Some((editor_id, buffer_id, version, items)) = response
+        && let Some(editor) = crate::lsp::requesting_editor_at(stoat, editor_id, buffer_id, version)
     {
-        apply_inlay_hints(editor, buffer_id, items);
+        apply_inlay_hints(editor, items);
     }
     true
 }
 
-fn apply_inlay_hints(editor: &mut EditorState, buffer_id: BufferId, items: Vec<InlayHintItem>) {
-    if editor.buffer_id != buffer_id {
-        return;
-    }
-
+fn apply_inlay_hints(editor: &mut EditorState, items: Vec<InlayHintItem>) {
     let inserts: Vec<(Anchor, String, InlayKind)> = {
         let snapshot = editor.display_map.snapshot();
         let buf_snap = snapshot.buffer_snapshot();
@@ -882,9 +897,8 @@ fn apply_inlay_hints(editor: &mut EditorState, buffer_id: BufferId, items: Vec<I
 /// Remove every inlay hint from every editor's display map, across all
 /// workspaces.
 ///
-/// A hint is spliced into whichever editor was focused when its response
-/// applied, so with splits or after switching buffers, hints outlive the moment
-/// they were requested and sit in editors that are no longer focused. Once the
+/// A hint is spliced into the editor that asked for it, so with splits or after
+/// a change of the focus, hints sit in editors that are not focused. Once the
 /// toggle is off the trigger returns early and never runs again, so a
 /// focused-only clear would strand those hints forever. The sweep must reach
 /// every editor.

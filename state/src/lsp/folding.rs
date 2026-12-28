@@ -14,7 +14,7 @@ use crate::{
     app::Stoat,
     buffer::BufferId,
     display_map::FoldingRanges,
-    editor_state::EditorState,
+    editor_state::EditorId,
     host::LanguageServerFeature,
     lsp,
     lsp::{hosts, retry, util},
@@ -28,24 +28,27 @@ use stoat_text::{Bias, Point, Rope};
 /// a single request once typing settles.
 const FOLDING_RANGE_DEBOUNCE: Duration = Duration::from_millis(500);
 
-/// A completed folding-range request's payload. It carries the buffer and each
-/// foldable region, anchored against the snapshot the request measured.
-pub(crate) type FoldingRangesOutcome = (BufferId, FoldingRanges);
+/// A completed folding-range request's payload. It carries the editor that
+/// asked, the buffer, and each foldable region, anchored against the snapshot the
+/// request measured.
+pub(crate) type FoldingRangesOutcome = (EditorId, BufferId, FoldingRanges);
 
 /// Request folding ranges for the focused editor from the first server that
-/// offers them, when the `(buffer, version)` key changed.
+/// offers them, when the `(editor, buffer, version)` key changed.
 ///
-/// A newly-focused buffer and each edit re-request behind a 500ms debounce.
+/// A newly-focused editor and each edit re-request behind a 500ms debounce.
 /// [`pump_lsp_folding_ranges`] feeds the response into the display map's
 /// `set_lsp_folding_ranges` hook, which replaces the buffer's foldable creases.
 pub fn folding_ranges_trigger(stoat: &mut Stoat) {
     let Some((_, buffer_id)) = stoat.focused_editor_ids() else {
         return;
     };
-    let Some(version) = app::focused_editor_mut(stoat).map(lsp::buffer_version) else {
+    let Some(key) = app::focused_editor_entry(stoat)
+        .map(|(id, editor)| (id, editor.buffer_id, lsp::buffer_version(editor)))
+    else {
         return;
     };
-    if stoat.last_folding_range_key == Some((buffer_id, version)) {
+    if stoat.last_folding_range_key == Some(key) {
         return;
     }
 
@@ -57,12 +60,12 @@ pub fn folding_ranges_trigger(stoat: &mut Stoat) {
         return;
     };
 
-    let Some((buffer_id, version, snapshot, params)) = build_folding_range_request(stoat) else {
+    let Some((snapshot, params)) = build_folding_range_request(stoat) else {
         return;
     };
 
-    let key = (buffer_id, version);
     stoat.last_folding_range_key = Some(key);
+    let (editor_id, buffer_id, _) = key;
 
     let executor = stoat.executor.clone();
     let task = stoat.spawn_woken(async move {
@@ -83,7 +86,7 @@ pub fn folding_ranges_trigger(stoat: &mut Stoat) {
         let anchored = executor
             .spawn_blocking(move || anchored_folding_ranges(ranges, &snapshot))
             .await;
-        Some((buffer_id, anchored))
+        Some((editor_id, buffer_id, anchored))
     });
     stoat.pending_folding_ranges.arm(task);
 }
@@ -97,7 +100,7 @@ pub fn folding_ranges_trigger(stoat: &mut Stoat) {
 pub(crate) fn refresh_folding_ranges(stoat: &mut Stoat, documents: &[BufferId]) {
     if stoat
         .last_folding_range_key
-        .is_some_and(|(id, _)| documents.contains(&id))
+        .is_some_and(|(_, id, _)| documents.contains(&id))
     {
         stoat.last_folding_range_key = None;
     }
@@ -106,13 +109,12 @@ pub(crate) fn refresh_folding_ranges(stoat: &mut Stoat, documents: &[BufferId]) 
 
 fn build_folding_range_request(
     stoat: &mut Stoat,
-) -> Option<(BufferId, u64, MultiBufferSnapshot, FoldingRangeParams)> {
+) -> Option<(MultiBufferSnapshot, FoldingRangeParams)> {
     let (buffer_id, snapshot) = {
         let editor = app::focused_editor_mut(stoat)?;
         let snapshot = editor.display_map.snapshot();
         (editor.buffer_id, snapshot.buffer_snapshot().clone())
     };
-    let version = snapshot.version();
 
     let path = stoat
         .active_workspace()
@@ -125,7 +127,7 @@ fn build_folding_range_request(
         work_done_progress_params: Default::default(),
         partial_result_params: Default::default(),
     };
-    Some((buffer_id, version, snapshot, params))
+    Some((snapshot, params))
 }
 
 /// Anchor a server's folding ranges, as [`convert_folding_ranges`] spans them,
@@ -171,22 +173,15 @@ fn convert_folding_ranges(
 }
 
 /// Poll any in-flight folding-range request and install the results as foldable
-/// creases on the focused editor. Returns true when state changed.
+/// creases on the editor that asked. Returns true when state changed.
 pub fn pump_lsp_folding_ranges(stoat: &mut Stoat) -> bool {
     let Some(outcome) = stoat.pending_folding_ranges.poll(&stoat.redraw_notify) else {
         return false;
     };
-    if let Some((buffer_id, ranges)) = outcome
-        && let Some(editor) = app::focused_editor_mut(stoat)
+    if let Some((editor_id, buffer_id, ranges)) = outcome
+        && let Some(editor) = lsp::requesting_editor(stoat, editor_id, buffer_id)
     {
-        apply_folding_ranges(editor, buffer_id, ranges);
+        editor.display_map.set_lsp_folding_ranges(buffer_id, ranges);
     }
     true
-}
-
-fn apply_folding_ranges(editor: &mut EditorState, buffer_id: BufferId, ranges: FoldingRanges) {
-    if editor.buffer_id != buffer_id {
-        return;
-    }
-    editor.display_map.set_lsp_folding_ranges(buffer_id, ranges);
 }

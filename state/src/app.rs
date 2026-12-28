@@ -1529,22 +1529,22 @@ pub struct Stoat {
     /// `inlay_hints_trigger` behind a debounce and
     /// applied by `pump_lsp_inlay_hints`.
     pub pending_inlay_hint_request: Pending<Option<InlayHintResponse>>,
-    /// `(buffer, version, first row, last row)` the inlay-hint trigger last
-    /// requested for, so an unchanged tick does not re-request.
-    pub last_inlay_hint_key: Option<(BufferId, u64, u32, u32)>,
+    /// `(editor, buffer, version, first row, last row)` the inlay-hint trigger
+    /// last requested for, so an unchanged tick does not re-request.
+    pub last_inlay_hint_key: Option<(EditorId, BufferId, u64, u32, u32)>,
     /// In-flight document-highlight request, armed by
     /// [`crate::lsp::document_highlight::document_highlight_trigger`] behind a
     /// debounce and applied by
     /// [`crate::lsp::document_highlight::pump_lsp_document_highlight`].
     pub(crate) pending_document_highlight_request:
         Pending<Option<crate::lsp::document_highlight::DocumentHighlightResponse>>,
-    /// `(buffer, version, cursor offset)` the document-highlight trigger last
-    /// requested for, so an unchanged tick does not re-request.
-    pub(crate) last_document_highlight_key: Option<(BufferId, u64, usize)>,
-    /// `(buffer, version, cursor offset)` at the document-highlight trigger's
-    /// last run, with or without a request, so a frame can tell that the cursor
-    /// has moved since.
-    pub(crate) seen_document_highlight_key: Option<(BufferId, u64, usize)>,
+    /// `(editor, buffer, version, cursor offset)` the document-highlight trigger
+    /// last requested for, so an unchanged tick does not re-request.
+    pub(crate) last_document_highlight_key: Option<(EditorId, BufferId, u64, usize)>,
+    /// `(editor, buffer, version, cursor offset)` at the document-highlight
+    /// trigger's last run, with or without a request, so a frame can tell that
+    /// the cursor or the focus has moved since.
+    pub(crate) seen_document_highlight_key: Option<(EditorId, BufferId, u64, usize)>,
     /// The timer that opens the Blame Card once the cursor rests on a line of a
     /// blamed pane, armed by `sync_card` and polled by
     /// `pump_rest`.
@@ -1584,9 +1584,9 @@ pub struct Stoat {
     /// [`crate::lsp::folding::folding_ranges_trigger`] behind a debounce and
     /// applied by [`crate::lsp::folding::pump_lsp_folding_ranges`].
     pub(crate) pending_folding_ranges: Pending<Option<crate::lsp::folding::FoldingRangesOutcome>>,
-    /// `(buffer, version)` the folding-range trigger last requested for, so an
-    /// unchanged tick does not re-request.
-    pub(crate) last_folding_range_key: Option<(BufferId, u64)>,
+    /// `(editor, buffer, version)` the folding-range trigger last requested for,
+    /// so an unchanged tick does not re-request.
+    pub(crate) last_folding_range_key: Option<(EditorId, BufferId, u64)>,
     pub render_tick: u64,
     /// The completion popup's geometry for the frame being painted, so the
     /// paint and the pool emit compute it once between them. Stamped with the
@@ -8418,6 +8418,14 @@ pub fn focused_selection_snapshot(stoat: &Stoat, buffer_id: BufferId) -> Arc<[Se
 /// the reword-pause override. Shared by every movement handler plus the
 /// move-navigation summary lookup.
 pub fn focused_editor_mut(stoat: &mut Stoat) -> Option<&mut EditorState> {
+    focused_editor_entry(stoat).map(|(_, editor)| editor)
+}
+
+/// The editor of [`focused_editor_mut`], with its id in the active workspace.
+///
+/// [`Stoat::focused_editor_ids`] answers the input of an open prompt ahead of
+/// the pane, so its id does not go with the text that a caller reads here.
+pub fn focused_editor_entry(stoat: &mut Stoat) -> Option<(EditorId, &mut EditorState)> {
     use crate::rebase::RebasePause;
     let ws = stoat.active_workspace_mut();
 
@@ -8433,7 +8441,7 @@ pub fn focused_editor_mut(stoat: &mut Stoat) -> Option<&mut EditorState> {
             _ => None,
         })
     {
-        return ws.editors.get_mut(editor_id);
+        return Some((editor_id, ws.editors.get_mut(editor_id)?));
     }
 
     let view = match ws.focus {
@@ -8446,21 +8454,13 @@ pub fn focused_editor_mut(stoat: &mut Stoat) -> Option<&mut EditorState> {
             dock.view.clone()
         },
     };
-    match view {
-        View::Editor(id) => {
-            let editor_id = ws.pane_editor(id)?;
-            ws.editors.get_mut(editor_id)
-        },
-        View::DiffChanges(id) => {
-            let editor_id = ws.diff_changes_views.get(id)?.focused_excerpt()?.editor_id;
-            ws.editors.get_mut(editor_id)
-        },
-        View::Table(id) => {
-            let editor_id = ws.tables.get(id)?.focused_editor()?;
-            ws.editors.get_mut(editor_id)
-        },
-        _ => None,
-    }
+    let editor_id = match view {
+        View::Editor(id) => ws.pane_editor(id)?,
+        View::DiffChanges(id) => ws.diff_changes_views.get(id)?.focused_excerpt()?.editor_id,
+        View::Table(id) => ws.tables.get(id)?.focused_editor()?,
+        _ => return None,
+    };
+    Some((editor_id, ws.editors.get_mut(editor_id)?))
 }
 
 /// The editor that the focused split pane's editing keys act on, and the buffer
