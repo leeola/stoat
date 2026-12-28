@@ -3762,6 +3762,77 @@ fn format_no_response_is_noop() {
     assert_eq!(h.buffer_text_at(&path), "fn  foo (){}\n");
 }
 
+/// rust-analyzer refuses a format when it finds no formatter to run.
+#[test]
+fn a_refused_format_says_why() {
+    use stoat::host::lsp::LspResponseError;
+    let said = |action: &dyn stoat_action::Action, method: &str| {
+        let mut h = TestHarness::with_size(80, 24);
+        enable_format(&h);
+        let root = seed(&mut h, &[("main.rs", "fn  foo (){}\n")]);
+        open_buffer(&mut h, root.join("main.rs"));
+        let refusal = LspResponseError {
+            code: -32900,
+            message: "no formatter".to_string(),
+            data: None,
+        };
+        h.fake_lsp().refuse_next_request(method, refusal);
+
+        stoat::action_handlers::dispatch(&mut h.stoat, action);
+        h.settle();
+        h.stoat.pending_message.clone().unwrap_or_default()
+    };
+
+    assert_eq!(
+        [
+            said(&stoat_action::Format, "textDocument/formatting"),
+            said(
+                &stoat_action::FormatSelections,
+                "textDocument/rangeFormatting"
+            ),
+        ],
+        ["lsp: format refused, no formatter"; 2],
+    );
+}
+
+/// A server can format a document and no part of one, as rust-analyzer does with
+/// its default settings. It says so with a false, or by leaving ranges out.
+#[test]
+fn a_range_goes_to_the_first_formatter_that_takes_one() {
+    use lsp_types::{
+        DocumentRangeFormattingOptions, OneOf, ServerCapabilities, WorkDoneProgressOptions,
+    };
+    let formatter = |ranges| ServerCapabilities {
+        document_formatting_provider: Some(OneOf::Left(true)),
+        document_range_formatting_provider: ranges,
+        ..Default::default()
+    };
+    let takes_ranges = OneOf::Right(DocumentRangeFormattingOptions {
+        work_done_progress_options: WorkDoneProgressOptions::default(),
+    });
+
+    let mut h = TestHarness::with_size(80, 24);
+    let (whole, ranged) = install_two_servers(&mut h, formatter(None));
+    ranged.set_capabilities(formatter(Some(takes_ranges)));
+    let root = seed(&mut h, &[("main.rs", "fn  foo (){}\n")]);
+    open_buffer(&mut h, root.join("main.rs"));
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FormatSelections);
+    h.settle();
+    ranged.set_capabilities(formatter(Some(OneOf::Left(false))));
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FormatSelections);
+    h.settle();
+
+    assert_eq!(
+        [&whole, &ranged].map(|server| server.observed_range_formatting().len()),
+        [0, 1],
+    );
+    assert_eq!(
+        h.stoat.pending_message.as_deref(),
+        Some("lsp: server does not support range formatting"),
+    );
+}
+
 #[test]
 fn format_applies_returned_edits() {
     let mut h = TestHarness::with_size(80, 24);
@@ -3956,6 +4027,24 @@ fn a_format_reply_is_dropped_when_the_buffer_moved_under_it() {
         h.stoat.pending_message.as_deref(),
         Some("lsp: format skipped, buffer changed"),
     );
+}
+
+#[test]
+fn an_answer_without_edits_is_quiet_when_the_buffer_moved_under_it() {
+    let mut h = TestHarness::with_size(80, 24);
+    enable_format(&h);
+    let root = seed(&mut h, &[("main.rs", "fn foo() {}\n")]);
+    let path = root.join("main.rs");
+    open_buffer(&mut h, path.clone());
+    h.fake_lsp()
+        .set_formatting(path.to_str().expect("utf-8 path"), Vec::new());
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Format);
+    edit_focused_buffer_directly(&mut h, "x");
+    h.settle();
+
+    assert_eq!(h.fake_lsp().observed_formatting().len(), 1);
+    assert_eq!(h.stoat.pending_message, None);
 }
 
 #[test]

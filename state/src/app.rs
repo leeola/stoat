@@ -2442,12 +2442,13 @@ pub struct Stoat {
     /// merged entries into the finder.
     pub pending_workspace_symbol_request: Pending<Vec<WorkspaceSymbolEntry>>,
 
-    /// In-flight `textDocument/rangeFormatting` request triggered by
-    /// `FormatSelections`. Polled by
-    /// `pump_lsp_format`; on `Ready(Some)`
+    /// In-flight `textDocument/formatting` or `textDocument/rangeFormatting`
+    /// request, triggered by `Format` and by `FormatSelections`. Polled by
+    /// `pump_lsp_format`; on `Ready(Ok(Some))`
     /// the returned text edits are applied via
-    /// [`crate::lsp::edit_apply::apply_workspace_edit`].
-    pub pending_format_request: StampedPending<Option<FormatResponse>>,
+    /// [`crate::lsp::edit_apply::apply_workspace_edit`]. An `Err` holds what
+    /// the status row says of a refusal.
+    pub pending_format_request: StampedPending<Result<Option<FormatResponse>, String>>,
     /// In-flight format-on-save requests, one per buffer that a save formats.
     ///
     /// A save with `format_on_save` enabled arms a formatting request bounded

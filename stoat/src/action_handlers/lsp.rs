@@ -2157,9 +2157,9 @@ fn workspace_symbol_entries(
 /// [`pump_lsp_format`] on the next render tick.
 ///
 /// No-op when the focused pane is not an editor or the buffer has no
-/// path. When the server does not advertise
-/// [`LanguageServerFeature::Format`], reports the language-server state
-/// to the status bar instead.
+/// path. A server can format a document and no part of one, so the request
+/// goes to the first formatter that takes a range. Without one, reports the
+/// language-server state to the status bar instead.
 pub(crate) fn format_selections(stoat: &mut Stoat) -> UpdateEffect {
     let (range_byte, buffer_id, source_rope) = {
         let Some(editor) = crate::action_handlers::focused_editor_mut(stoat) else {
@@ -2181,12 +2181,17 @@ pub(crate) fn format_selections(stoat: &mut Stoat) -> UpdateEffect {
     let Some((_, host)) =
         crate::lsp::hosts::feature_hosts(stoat, buffer_id, LanguageServerFeature::Format)
             .into_iter()
-            .next()
+            .find(|(_, host)| {
+                matches!(
+                    host.capabilities().document_range_formatting_provider,
+                    Some(OneOf::Left(true) | OneOf::Right(_))
+                )
+            })
     else {
         return crate::lsp::session::report_lsp_unavailable(
             stoat,
             LanguageServerFeature::Format,
-            "format",
+            "range formatting",
         );
     };
     let encoding = host.offset_encoding();
@@ -2224,17 +2229,7 @@ pub(crate) fn format_selections(stoat: &mut Stoat) -> UpdateEffect {
         if let Some(pending_change) = pending_change {
             pending_change.await;
         }
-        match host.range_formatting(params).await {
-            Ok(Some(edits)) if !edits.is_empty() => Some(FormatResponse {
-                uri: source_uri,
-                edits,
-            }),
-            Ok(_) => None,
-            Err(err) => {
-                tracing::warn!(target: "stoat::lsp", ?err, "range_formatting request failed");
-                None
-            },
-        }
+        format_answer(source_uri, host.range_formatting(params).await)
     });
     let stamp = DocumentStamp::take(stoat, buffer_id, encoding);
     stoat.pending_format_request.arm(stamp, task);
@@ -2307,32 +2302,44 @@ pub(crate) fn format_document(stoat: &mut Stoat) -> UpdateEffect {
         if let Some(pending_change) = pending_change {
             pending_change.await;
         }
-        match host.formatting(params).await {
-            Ok(Some(edits)) if !edits.is_empty() => Some(FormatResponse {
-                uri: source_uri,
-                edits,
-            }),
-            Ok(_) => None,
-            Err(err) => {
-                tracing::warn!(target: "stoat::lsp", ?err, "formatting request failed");
-                None
-            },
-        }
+        format_answer(source_uri, host.formatting(params).await)
     });
     let stamp = DocumentStamp::take(stoat, buffer_id, encoding);
     stoat.pending_format_request.arm(stamp, task);
     UpdateEffect::None
 }
 
+/// The edits that a server's `answer` asks for in the document at `uri`, or what
+/// the status row says of a refusal.
+///
+/// A formatter that leaves the text alone asks for none.
+fn format_answer(
+    uri: Uri,
+    answer: io::Result<Option<Vec<TextEdit>>>,
+) -> Result<Option<FormatResponse>, String> {
+    let edits = answer.map_err(|err| {
+        tracing::warn!(target: "stoat::lsp", ?err, "formatting request failed");
+        refusal_text(&err)
+    })?;
+    Ok(edits
+        .filter(|edits| !edits.is_empty())
+        .map(|edits| FormatResponse { uri, edits }))
+}
+
 /// Poll any in-flight format request and apply the returned text
-/// edits as a single-document [`WorkspaceEdit`]. Errors from
+/// edits as a single-document [`WorkspaceEdit`]. The status row says why a
+/// server refused the request. Errors from
 /// [`crate::lsp::edit_apply::apply_workspace_edit`] are logged and
 /// swallowed so a malformed edit does not crash the app.
 pub(crate) fn pump_lsp_format(stoat: &mut Stoat) -> bool {
-    let Some((requested_at, response)) = stoat.pending_format_request.poll(&stoat.redraw_notify)
+    let Some((requested_at, answer)) = stoat.pending_format_request.poll(&stoat.redraw_notify)
     else {
         return false;
     };
+    let response = answer.unwrap_or_else(|reason| {
+        crate::lsp::session::set_lsp_status(stoat, format!("lsp: format refused, {reason}"));
+        None
+    });
     if let Some(FormatResponse { uri, edits }) = response
         && !skipped_as_stale(stoat, &requested_at, "format")
     {
