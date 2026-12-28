@@ -1,6 +1,10 @@
-use lsp_types::{ParameterLabel, SignatureHelp, SignatureInformation};
+use lsp_types::{
+    CompletionOptions, ParameterLabel, SignatureHelp, SignatureInformation,
+    request::SignatureHelpRequest,
+};
 use stoat::{
     action_handlers::workspace,
+    host::LspHost,
     lsp::signature_help::{SIGNATURE_HELP_DEBOUNCE, SignatureHelpPopup},
     test_fixture::{open_buffer, seed},
     test_harness::TestHarness,
@@ -143,6 +147,105 @@ fn signature_help_retrigger_updates_active_parameter() {
             .expect("popup")
             .active_param,
         Some(15..21),
+    );
+}
+
+/// A harness that shows `text` as `main.rs`, and the path of that file. The
+/// server has a signature for the first columns.
+fn showing(text: &str) -> (TestHarness, String) {
+    let mut h = TestHarness::with_size(80, 24);
+    enable_signature_help(&h);
+    let path = seed(&mut h, &[("main.rs", text)]).join("main.rs");
+    open_buffer(&mut h, path.clone());
+
+    let path = path.to_str().expect("utf8 path").to_owned();
+    for col in 0..=4 {
+        h.fake_lsp().set_signature_help(&path, 0, col, sig_help(1));
+    }
+    (h, path)
+}
+
+/// How often the server was asked once a quiet window has passed, and whether
+/// the box shows.
+fn asked_and_shown(mut h: TestHarness) -> (usize, bool) {
+    h.advance_clock(SIGNATURE_HELP_DEBOUNCE);
+    (
+        h.fake_lsp().observed_signature_helps().len(),
+        h.stoat.pending_signature_help.is_some(),
+    )
+}
+
+/// As in Helix, a box that no key asked for shows only in insert mode.
+#[test]
+fn leaving_insert_mode_ends_the_window_without_a_request() {
+    let (mut h, _) = showing("");
+    h.type_keys("i ( escape");
+
+    assert_eq!(asked_and_shown(h), (0, false));
+}
+
+#[test]
+fn a_late_answer_opens_no_box_outside_insert_mode() {
+    let (mut h, _) = showing("");
+    let server = h.fake_lsp().clone();
+    server.set_pending_mode::<SignatureHelpRequest>(true);
+
+    h.type_keys("i (");
+    h.advance_clock(SIGNATURE_HELP_DEBOUNCE);
+    let (_, answer) = server
+        .take_pending::<SignatureHelpRequest>()
+        .expect("a request");
+    h.type_keys("escape");
+    let _ = answer.send(Some(sig_help(1)));
+    h.settle();
+
+    assert_eq!(h.stoat.pending_signature_help, None);
+}
+
+/// A prompt takes what is typed in insert mode. The text under it stays in
+/// normal mode, here with the cursor right behind a trigger character.
+#[test]
+fn a_prompt_over_a_text_in_normal_mode_opens_no_box() {
+    let under = [":", "/"].map(|prompt| {
+        let (mut h, _) = showing("add()\n");
+        h.type_keys("4 l");
+        h.type_keys(prompt);
+        asked_and_shown(h)
+    });
+
+    assert_eq!(under, [(0, false), (0, false)]);
+}
+
+/// A server can offer completions on the character that opens a call. The
+/// window ends under that popup, and the box shows once the popup is gone.
+/// Typing on drops the box.
+#[test]
+fn the_box_waits_under_a_completion_popup() {
+    let after = |key: &str| {
+        let (mut h, path) = showing("");
+        let server = h.fake_lsp().clone();
+        let mut capabilities = (*server.capabilities()).clone();
+        capabilities.completion_provider = Some(CompletionOptions {
+            trigger_characters: Some(vec!["(".into()]),
+            ..Default::default()
+        });
+        server.set_capabilities(capabilities);
+        server.set_completions(&path, 0, 1, &["xyz"]);
+
+        h.type_keys("i (");
+        h.settle();
+        h.type_text("x");
+        h.advance_clock(SIGNATURE_HELP_DEBOUNCE);
+        h.type_keys(key);
+        (
+            h.stoat.pending_completion.is_some(),
+            h.stoat.pending_signature_help.is_some(),
+        )
+    };
+
+    assert_eq!(
+        [after("ctrl-c"), after("y")],
+        [(false, true), (true, false)]
     );
 }
 

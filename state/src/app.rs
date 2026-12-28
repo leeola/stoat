@@ -2367,8 +2367,8 @@ pub struct Stoat {
     pub(crate) signature_help_rx: Receiver<()>,
 
     /// Signature-help popup content waiting to be painted. Cleared when the
-    /// editor leaves insert mode, when the completion popup opens, and when
-    /// another workspace shows.
+    /// editor leaves insert mode, when a prompt or the completion popup opens,
+    /// and when another workspace shows.
     pub pending_signature_help: Option<crate::lsp::signature_help::SignatureHelpPopup>,
 
     /// `(buffer, version)` the signature-help trigger last acted on, so a

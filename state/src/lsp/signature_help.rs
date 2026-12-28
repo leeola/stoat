@@ -10,7 +10,7 @@
 
 use crate::{
     app, app::Stoat, buffer::BufferId, completion, editor_state::EditorState,
-    host::LanguageServerFeature, lsp::util, pane::View,
+    host::LanguageServerFeature, lsp::util,
 };
 use lsp_types::{
     Documentation, ParameterLabel, SignatureHelp, SignatureHelpParams, SignatureInformation,
@@ -45,17 +45,22 @@ pub struct SignatureHelpPopup {
 }
 
 /// Re-fire the signature-help request when a trigger character was just typed,
-/// or a retrigger character while the popup is showing. Clears the popup when
-/// the editor leaves insert mode or the completion popup takes over, so the two
-/// never overlap.
+/// or a retrigger character while the popup is showing.
+///
+/// Outside insert mode, and under a prompt over the text, the popup closes and
+/// the quiet window ends without a request.
+///
+/// A completion popup takes the place of this one, so the two never overlap. The
+/// quiet window goes on under it, because the signature shows once the
+/// completion popup is gone.
 ///
 /// Version-gated on the focused buffer so a cursor-only tick does not re-request.
 pub fn signature_help_trigger(stoat: &mut Stoat) {
-    let in_insert_editor = stoat.focused_mode() == "insert" && {
-        let ws = stoat.active_workspace();
-        matches!(ws.panes.pane(ws.panes.focus()).view, View::Editor(_))
-    };
-    if !in_insert_editor || stoat.pending_completion.is_some() {
+    if !completion::request::insert_mode_in_editor_pane(stoat) {
+        close(stoat);
+        return;
+    }
+    if stoat.pending_completion.is_some() {
         stoat.pending_signature_help = None;
         stoat.pending_signature_help_request.clear();
         stoat.last_signature_help_key = None;

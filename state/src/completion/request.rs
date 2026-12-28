@@ -945,14 +945,19 @@ pub(crate) struct EditorSnapshot {
     git_root: PathBuf,
 }
 
-fn insert_mode_in_editor_pane(stoat: &Stoat) -> bool {
+/// Whether what is typed goes into the text that the focused split pane shows.
+///
+/// A popup that no key asks for opens at the cursor of that text, so it asks this
+/// first. A prompt, a query or a grid can take the keys in insert mode while the
+/// pane still shows the text.
+pub(crate) fn insert_mode_in_editor_pane(stoat: &Stoat) -> bool {
     if stoat.focused_mode() != "insert" {
         return false;
     }
     // A modal input (finder, palette, isearch, rename, ...) is an off-pane
     // InputView that leaves `ws.focus` on the editor, so the mode and focus
-    // checks below still pass while one is open. It owns the keystream, so
-    // completion must not arm from the editor's cursor beneath it.
+    // checks below still pass while one is open. It owns the keystream, so no
+    // popup must arm from the editor's cursor beneath it.
     if keymap_state::modal_predicate(stoat).is_some() {
         return false;
     }
@@ -962,9 +967,8 @@ fn insert_mode_in_editor_pane(stoat: &Stoat) -> bool {
     };
     let pane_id = ws.panes.focus();
     // A query hosted behind a Structured Text pane takes the keys while the
-    // pane still shows the text, and the reads below take the pane's editor,
-    // so completion arms only where the two agree, as a table view's query
-    // arms none.
+    // pane still shows the text, and completion reads the pane's editor, so a
+    // popup arms only where the two agree, as a table view's query arms none.
     match ws.panes.pane(pane_id).view {
         View::Editor(editor_id) => ws.pane_editor(editor_id) == Some(editor_id),
         _ => false,
