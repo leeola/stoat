@@ -9,6 +9,7 @@ use stoat::{
     action_handlers::{
         dispatch,
         file::{drain_followed_change, follow_change_now},
+        workspace::switch_active_workspace,
     },
     app,
     app::{UpdateEffect, focused_editor_mut},
@@ -30,6 +31,7 @@ use stoat::{
     pane::View,
     test_harness,
     test_harness::{TestHarness, editor},
+    workspace::WorkspaceId,
 };
 use stoat_action::{
     Action, CloseConflict, Conflict, ConflictPickOurs, LiveReload, MoveDown, OpenFile, Undo,
@@ -1068,6 +1070,17 @@ fn follow_harness() -> TestHarness {
     h
 }
 
+/// Watch the active workspace's root, and return that workspace beside a second
+/// one over the repository at `/other`.
+fn second_workspace(h: &mut TestHarness) -> (WorkspaceId, WorkspaceId) {
+    h.stoat.watch_active_root();
+    h.fake_git().add_repo("/other");
+
+    let away = h.create_workspace();
+    h.stoat.workspaces[away].git_root = PathBuf::from("/other");
+    (h.stoat.active_workspace, away)
+}
+
 /// The [`changed_repo`] with live reload on and both files open, `a.rs`
 /// focused, and the buffer ids of `a.rs` and `b.rs`.
 fn live_reload_harness() -> (TestHarness, BufferId, BufferId) {
@@ -1244,6 +1257,49 @@ fn a_write_outside_the_workspace_root_follows() {
     h.advance_clock(FS_WATCH_DEBOUNCE);
 
     assert_eq!(landing(&mut h), (PathBuf::from("/repo/b.rs"), true, 1));
+}
+
+/// A write that the workspace has not followed at a switch waits for the way
+/// back, and the last one of all is followed. A write can be new at the switch,
+/// in the open window or still queued for the drain.
+#[test]
+fn a_write_behind_another_workspace_follows_on_the_way_back() {
+    let landings = [(0, 0), (2, 0), (1, 1)].map(|(drained, queued)| {
+        let mut h = follow_harness();
+        let changed = [("a.txt", "a\nb\n", "a\nB\n"), ("b.txt", "x\ny\n", "X\ny\n")];
+        h.stage_review_scenario("/repo", &changed);
+        let (home, away) = second_workspace(&mut h);
+
+        let written = ["/repo/b.txt", "/repo/a.txt"];
+        for path in &written[..drained] {
+            watched_write(&mut h, path, FsEventKind::Modified);
+        }
+        for path in &written[drained..drained + queued] {
+            let event = (PathBuf::from(path), FsEventKind::Modified);
+            h.stoat.fs_watch_backlog.push_back(event);
+        }
+        switch_active_workspace(&mut h.stoat, away);
+        let open_window = h.stoat.follow_timer.is_some();
+        for path in &written[drained + queued..] {
+            watched_write(&mut h, path, FsEventKind::Modified);
+        }
+        h.advance_clock(FS_WATCH_DEBOUNCE);
+        let there = h.stoat.active_workspace().buffers.open_paths();
+
+        switch_active_workspace(&mut h.stoat, home);
+        let before = landing(&mut h);
+        debounce::drain_fs_watch_events(&mut h.stoat);
+        h.advance_clock(FS_WATCH_DEBOUNCE);
+        (open_window, there, before, landing(&mut h))
+    });
+
+    let followed = (
+        false,
+        Vec::new(),
+        (PathBuf::from("/repo/a.rs"), false, 0),
+        (PathBuf::from("/repo/a.txt"), true, 1),
+    );
+    assert_eq!(landings, [followed.clone(), followed.clone(), followed]);
 }
 
 /// The fake holds no base for the new file, so the row is left out.
@@ -1792,6 +1848,37 @@ fn a_watched_write_reloads_every_open_buffer_in_place() {
             false
         ),
         "both buffers reload clean, and the pane, view, and cursor stay put",
+    );
+}
+
+/// One write waits for its window at the switch, and the other comes behind the
+/// second workspace.
+#[test]
+fn live_reload_reads_what_changed_behind_another_workspace() {
+    let mut h = changed_repo();
+    let [a, b] =
+        ["a.txt", "b.txt"].map(|name| open_plain(&mut h, Path::new("/repo"), name, b"before\n"));
+    h.stoat.live_reload = true;
+    let (home, away) = second_workspace(&mut h);
+
+    h.fake_fs().insert_file("/repo/a.txt", "after\n");
+    watched_write(&mut h, "/repo/a.txt", FsEventKind::Modified);
+    switch_active_workspace(&mut h.stoat, away);
+    let left = (
+        h.stoat.live_reload_timer.is_some(),
+        h.stoat.live_reload_pending.len(),
+    );
+    h.fake_fs().insert_file("/repo/b.txt", "after\n");
+    watched_write(&mut h, "/repo/b.txt", FsEventKind::Modified);
+    h.advance_clock(FS_WATCH_DEBOUNCE);
+
+    switch_active_workspace(&mut h.stoat, home);
+    debounce::drain_fs_watch_events(&mut h.stoat);
+    h.advance_clock(FS_WATCH_DEBOUNCE);
+
+    assert_eq!(
+        (left, [a, b].map(|id| h.buffer_text(id))),
+        ((false, 0), ["after\n"; 2].map(String::from)),
     );
 }
 

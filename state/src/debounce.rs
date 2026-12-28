@@ -17,6 +17,7 @@ use crate::{
     host::{FsEventKind, FsMetadata, GitRepo},
     lsp::util,
     window_state::WindowMemory,
+    workspace::WorkspaceId,
 };
 use lsp_types::{DidChangeWatchedFilesParams, FileChangeType, FileEvent};
 use std::{
@@ -25,7 +26,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use stoat_host::fs;
+use stoat_host::{fs, watch};
 
 /// Quiet window after the last filesystem-watch event before the work that
 /// event triggers runs.
@@ -113,6 +114,41 @@ pub const POOL_SETTLE_DEBOUNCE: std::time::Duration = std::time::Duration::from_
 /// otherwise be a file write. The window is long enough that a drag is one
 /// write, and what a crash inside it loses is one size.
 pub const WINDOWS_SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The file events that a workspace missed while another one was active, one per
+/// path.
+///
+/// The watcher raises an event once, and [`drain_fs_watch_events`] reads it for
+/// the active workspace.
+#[derive(Default)]
+pub(crate) struct MissedEvents {
+    /// What happened to each path, with the place of its last event among all.
+    by_path: HashMap<PathBuf, (u64, FsEventKind)>,
+    pushed: u64,
+}
+
+impl MissedEvents {
+    /// Add an event as the last one, folded into what `path` holds already.
+    fn push(&mut self, path: PathBuf, kind: FsEventKind) {
+        let earlier = self.by_path.get(&path).map(|(_, kind)| *kind);
+        let kind = watch::merge_event_kind(earlier, kind);
+        self.pushed += 1;
+        self.by_path.insert(path, (self.pushed, kind));
+    }
+
+    /// Take every event, in the order of each path's last one.
+    ///
+    /// The follow mode lands on the last file written, so the order says which
+    /// one a returning reader sees.
+    fn take(&mut self) -> Vec<(PathBuf, FsEventKind)> {
+        let mut events: Vec<_> = std::mem::take(self).by_path.into_iter().collect();
+        events.sort_unstable_by_key(|(_, (place, _))| *place);
+        events
+            .into_iter()
+            .map(|(path, (_, kind))| (path, kind))
+            .collect()
+    }
+}
 
 /// One drain turn's edit of the cached finder paths.
 struct PathEdit {
@@ -227,15 +263,20 @@ impl<'a> DepartedPaths<'a> {
 /// the index read the workspace root, which sits at or below it. A linked
 /// worktree and a submodule keep their git files outside it, so the `.git` test
 /// takes those too.
+///
+/// All of these are the active workspace's. An event that concerns another
+/// workspace is kept for it as well, and [`hand_over_file_events`] queues it
+/// once that workspace is active.
 pub fn drain_fs_watch_events(stoat: &mut Stoat) {
     let host = stoat.fs_watch_host.clone();
     let mut events: Vec<(PathBuf, FsEventKind)> = Vec::new();
     for _ in 0..FS_WATCH_DRAIN_CAP {
-        let Some((path, kind)) = stoat
-            .fs_watch_backlog
-            .pop_front()
-            .or_else(|| host.try_recv().map(|event| (event.path, event.kind)))
-        else {
+        let queued = stoat.fs_watch_backlog.pop_front();
+        let Some((path, kind)) = queued.or_else(|| {
+            let event = host.try_recv()?;
+            keep_for_workspaces_behind(stoat, &event.path, event.kind);
+            Some((event.path, event.kind))
+        }) else {
             break;
         };
         tracing::trace!(
@@ -418,6 +459,69 @@ pub fn drain_fs_watch_events(stoat: &mut Stoat) {
 
     // The entries queued this turn raise no watch event, so nothing else wakes
     // the loop for them.
+    if !stoat.fs_watch_backlog.is_empty() {
+        stoat.drain_notify.notify_one();
+    }
+}
+
+/// Keep the watcher's event on `path` for each workspace behind the active one
+/// that reads it.
+///
+/// A worktree can lie below the main checkout, so one event can concern the
+/// active workspace and another one.
+///
+/// An event out of [`Stoat::fs_watch_backlog`] never comes here. Each workspace
+/// got its copy when the watcher raised the event, and with a second one two
+/// nested workspaces hand the event to each other at every switch.
+fn keep_for_workspaces_behind(stoat: &mut Stoat, path: &Path, kind: FsEventKind) {
+    let active = stoat.active_workspace;
+    for (id, ws) in &mut stoat.workspaces {
+        let below_root = ws
+            .repo_root
+            .as_ref()
+            .is_some_and(|root| path.starts_with(root));
+        let in_git_dirs = ws.git_dirs.as_ref().is_some_and(|dirs| dirs.hold(path));
+        if id != active && (below_root || in_git_dirs) {
+            ws.missed_events.push(path.to_path_buf(), kind);
+        }
+    }
+}
+
+/// Give the file events to the active workspace, which took the place of
+/// `left`.
+///
+/// The backlog, each debounce window and a held follow land on the workspace
+/// that is active at their turn. So the paths that wait there go back to `left`
+/// for its return, and what the active workspace missed is queued for the next
+/// turns of [`drain_fs_watch_events`]. A refresh of `left`'s diffs runs at once,
+/// since it only marks them stale.
+///
+/// What waits is dropped when `left` is closed.
+pub fn hand_over_file_events(stoat: &mut Stoat, left: WorkspaceId) {
+    // The drain read these paths once, and what waits is a read of their text.
+    let waiting = std::mem::take(&mut stoat.index_pending_external_edits)
+        .into_iter()
+        .chain(std::mem::take(&mut stoat.live_reload_pending))
+        .chain(stoat.follow_pending.take())
+        .map(|path| (path, FsEventKind::Modified));
+    let unread = std::mem::take(&mut stoat.fs_watch_backlog);
+
+    stoat.index_external_edit_timer = None;
+    stoat.live_reload_timer = None;
+    stoat.follow_timer = None;
+    let refresh_due = stoat.pending_diff_refresh.take().is_some();
+
+    if let Some(ws) = stoat.workspaces.get_mut(left) {
+        for (path, kind) in waiting.chain(unread) {
+            ws.missed_events.push(path, kind);
+        }
+        if refresh_due {
+            ws.invalidate_all_diffs();
+            ws.diff_warmed = false;
+        }
+    }
+
+    stoat.fs_watch_backlog = stoat.active_workspace_mut().missed_events.take().into();
     if !stoat.fs_watch_backlog.is_empty() {
         stoat.drain_notify.notify_one();
     }
@@ -683,9 +787,13 @@ fn dir_ignored(
 ///
 /// A directory that arrives is left out, because its entries arrive as events
 /// of their own. A path that leaves the disk also goes on `departed`, because a
-/// directory that moves away raises no event for the files it held. A rename
-/// names one path and no direction, so the stat tells a file that arrived at
-/// the path from one that left it.
+/// directory that moves away raises no event for the files it held.
+///
+/// A path that the disk does not hold is reported as a deletion, whatever its
+/// event says. A rename gives no direction, and a file can leave between its
+/// event and this turn. This report is the only one that the file gets, because
+/// it leaves the record here, and a directory that moves away reports the
+/// recorded files alone.
 fn note_watched_file_change(
     stoat: &mut Stoat,
     path: &Path,
@@ -701,12 +809,10 @@ fn note_watched_file_change(
         return;
     }
 
-    let change = match kind {
-        FsEventKind::Created => FileChangeType::CREATED,
-        FsEventKind::Modified => FileChangeType::CHANGED,
-        FsEventKind::Removed => FileChangeType::DELETED,
-        FsEventKind::Renamed if arrived.is_some() => FileChangeType::CREATED,
-        FsEventKind::Renamed => FileChangeType::DELETED,
+    let change = match (&arrived, kind) {
+        (None, _) => FileChangeType::DELETED,
+        (Some(_), FsEventKind::Modified) => FileChangeType::CHANGED,
+        (Some(_), _) => FileChangeType::CREATED,
     };
 
     if arrived.is_none() {
@@ -1184,6 +1290,33 @@ fn reindex_external_path(stoat: &mut Stoat, path: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every path comes back once, at the place of its last event, and a file
+    /// that was made and then written is still a new one.
+    #[test]
+    fn missed_events_come_back_in_the_order_they_came_in() {
+        let mut missed = MissedEvents::default();
+        for (path, kind) in [
+            ("b", FsEventKind::Created),
+            ("c", FsEventKind::Modified),
+            ("b", FsEventKind::Modified),
+            ("a", FsEventKind::Modified),
+            ("c", FsEventKind::Removed),
+        ] {
+            missed.push(PathBuf::from(path), kind);
+        }
+
+        let expected = [
+            ("b", FsEventKind::Created),
+            ("a", FsEventKind::Modified),
+            ("c", FsEventKind::Removed),
+        ]
+        .map(|(path, kind)| (PathBuf::from(path), kind));
+        assert_eq!(
+            (missed.take(), missed.take()),
+            (expected.to_vec(), Vec::new())
+        );
+    }
 
     /// A path's last event in a turn decides it, whatever came before.
     #[test]

@@ -1,5 +1,6 @@
 use crate::{
     app::{MessageKind, Stoat, UpdateEffect},
+    debounce,
     host::FsHost,
     input_view::{InputView, SubmitTarget},
     jobs,
@@ -135,6 +136,10 @@ pub fn close_workspace(stoat: &mut Stoat) -> UpdateEffect {
 /// A dock focus in the entered workspace returns to the split layout when its
 /// dock is gone or stands in a window other than the one that holds the focus.
 ///
+/// What other programs changed below the entered workspace's root while another
+/// one was active shows on the turns that follow, through
+/// [`debounce::hand_over_file_events`].
+///
 /// The language servers follow the switch. They close the documents of the
 /// workspace left and open the entered one's, through
 /// [`crate::lsp::session::mirror_workspace`].
@@ -168,6 +173,7 @@ pub fn switch_active_workspace(stoat: &mut Stoat, next: WorkspaceId) {
 
     stoat.watch_active_root();
     if from != next {
+        debounce::hand_over_file_events(stoat, from);
         let ws = stoat.active_workspace();
         tracing::info!(
             target: "stoat::workspace",
@@ -852,6 +858,9 @@ pub(super) fn rename_workspace(stoat: &mut Stoat, name: &str) {
 ///
 /// The new root is watched, so writes under it reach the diff and follow.
 ///
+/// Every diff and the count of changed files are taken again, in the repository
+/// of the new root.
+///
 /// A session file is keyed by its root, so the saved session moves with the
 /// workspace. The file under the old root goes, and the workspace saves under
 /// the new one.
@@ -890,7 +899,9 @@ pub fn set_cwd(stoat: &mut Stoat, path: &str) {
                 let ws = stoat.active_workspace_mut();
                 history::rekey(ws, &abs);
                 ws.git_root = abs;
-                // A new root has its own diff to warm, so re-arm the warm pass.
+                // Each diff on hand was taken in the repository of the old root,
+                // and the new root has its own diff to warm.
+                ws.invalidate_all_diffs();
                 ws.diff_warmed = false;
                 // The old root's direnv diff must never leak into spawns under
                 // the new root, so drop it. A reload below repopulates it.
@@ -899,6 +910,9 @@ pub fn set_cwd(stoat: &mut Stoat, path: &str) {
             if let Some(old) = carried {
                 carry_session(stoat, ws_id, &old);
             }
+            // No event of the old root reaches the workspace from here on, so a
+            // list of its files is out of date by the time the root is back.
+            stoat.finder_path_epoch += 1;
             stoat.watch_active_root();
 
             if stoat.env_auto_load && stoat.settings.direnv_load.unwrap_or(true) {

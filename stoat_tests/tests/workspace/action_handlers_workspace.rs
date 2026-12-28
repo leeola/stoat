@@ -192,6 +192,35 @@ fn cd_watches_the_new_root_once() {
     );
 }
 
+/// A diff and the count of changed files are those of the root's repository, and
+/// a commit in the old one raises no event for the workspace once it has left.
+#[test]
+fn cd_takes_the_diffs_and_the_count_again() {
+    let mut harness = TestHarness::default();
+    harness.stoat.set_diff_warm_auto(true);
+    harness.stage_review_scenario("/proj", &[("a.rs", "a\n", "b\n")]);
+    harness.fake_fs().insert_file("/other/b.rs", "");
+    harness.open_file(Path::new("/proj/a.rs"));
+    harness.settle_diff_jobs();
+
+    let mut taken = |cd: Option<&str>| {
+        if let Some(root) = cd {
+            set_cwd(&mut harness.stoat, root);
+        }
+        let ws = harness.stoat.active_workspace();
+        let id = ws.buffers.id_for_path(Path::new("/proj/a.rs"));
+        (
+            ws.diff_map_current(id.expect("open buffer")),
+            !ws.tally_pending(),
+        )
+    };
+
+    assert_eq!(
+        [taken(None), taken(Some("/other"))],
+        [(true, true), (false, false)]
+    );
+}
+
 /// A `:cd` carries the saved session to the new root's file and leaves
 /// none under the old root. A save issued before the move, as a queued
 /// autosave is, lands nothing after it, even when no save under the new

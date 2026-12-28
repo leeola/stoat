@@ -24,7 +24,7 @@ use crate::{
     commit_message::CommitWait,
     conflict_session::ConflictSession,
     data_diff::{DataDiffId, DataDiffState},
-    debounce::INDEX_EDIT_DEBOUNCE,
+    debounce::{INDEX_EDIT_DEBOUNCE, MissedEvents},
     diff_changes::{self, DiffChangesId, DiffChangesState},
     display_map::{CachedHighlightEndpoints, DisplayPoint, syntax_theme::SyntaxStyles},
     editor_state::{EditorId, EditorState},
@@ -217,6 +217,10 @@ pub struct Workspace {
     /// Where the repository of [`Self::repo_root`] keeps its git files, resolved
     /// together with it.
     pub(crate) git_dirs: Option<GitDirs>,
+    /// What changed below [`Self::repo_root`] and in [`Self::git_dirs`] while
+    /// another workspace was active, for this one to read when it is active
+    /// again.
+    pub(crate) missed_events: MissedEvents,
     /// The [`Self::git_root`] that [`Self::repo_root`] was resolved for, or
     /// `None` before the first resolution.
     ///
@@ -723,6 +727,7 @@ impl Workspace {
             last_active: executor.system_now(),
             repo_root: None,
             git_dirs: None,
+            missed_events: MissedEvents::default(),
             repo_root_for: None,
             repo_root_at: None,
             env: crate::project_env::WorkspaceEnv::default(),

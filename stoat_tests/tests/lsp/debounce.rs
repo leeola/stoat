@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 use stoat::{
+    action_handlers::workspace::{close_workspace, switch_active_workspace},
     debounce::{
         FS_WATCH_DEBOUNCE, FS_WATCH_DRAIN_CAP, WORKSPACE_AUTOSAVE_THROTTLE, arm_workspace_autosave,
         drain_fs_watch_events, drain_pending_workspace_autosave,
@@ -14,6 +15,7 @@ use stoat::{
     file_finder::FinderPathCache,
     host::{FakeFsOp, FsEventKind, FsHost},
     test_fixture,
+    workspace::WorkspaceId,
 };
 
 // TEST IMPORTS
@@ -166,6 +168,7 @@ const WATCHED_FILE_EVENTS: [(&str, FsEventKind); 4] = [
 #[test]
 fn watched_file_changes_reach_the_server_that_watches_them() {
     let mut h = ignored_dir_harness();
+    h.fake_fs().insert_file("/repo/src/new.rs", "");
     watch_rust_files(&mut h);
 
     assert_eq!(
@@ -208,6 +211,21 @@ fn a_rename_away_reaches_the_server_as_a_deletion() {
             FileChangeType::DELETED
         )]],
     );
+}
+
+/// A file can leave with its directory before the turn that reads its own
+/// event. The move raises one event, on the directory.
+#[test]
+fn a_change_to_a_file_that_has_left_reaches_the_server_as_a_deletion() {
+    let heard = [FsEventKind::Created, FsEventKind::Modified].map(|kind| {
+        let mut h = walk_landed(&["/repo/src/foo/a.rs"]);
+        take_off_disk(&h, "/repo/src/foo");
+        let moved = ("/repo/src/foo", FsEventKind::Renamed);
+        watched_file_changes(&mut h, &[("/repo/src/foo/a.rs", kind), moved])
+    });
+
+    let deletion = vec![uris(&["/repo/src/foo/a.rs"], FileChangeType::DELETED)];
+    assert_eq!(heard, [deletion.clone(), deletion]);
 }
 
 /// A directory that moves away raises one event, on the directory. Each
@@ -938,6 +956,243 @@ fn a_write_in_a_bare_repository_is_no_git_write() {
     drain_fs_watch_events(&mut h.stoat);
 
     assert!(h.stoat.pending_diff_refresh.is_none());
+}
+
+/// The watcher reports a change once, and the workspace it belongs to can be
+/// behind another one at that time.
+#[test]
+fn a_change_behind_another_workspace_lands_on_the_way_back() {
+    let (mut h, home, away) = two_workspaces();
+    h.stoat.finder_path_cache = Some(FinderPathCache {
+        root: PathBuf::from("/repo"),
+        paths: Arc::new(Vec::new()),
+        epoch: h.stoat.finder_path_epoch,
+        display: None,
+    });
+    let before = owed(&h);
+
+    switch_active_workspace(&mut h.stoat, away);
+    h.settle_diff_jobs();
+    let made = PathBuf::from("/repo/made.rs");
+    h.fake_fs().insert_file(&made, "");
+    h.fake_fs_watcher().inject(&made, FsEventKind::Created);
+    h.fake_fs_watcher()
+        .inject(Path::new("/repo/.git/HEAD"), FsEventKind::Modified);
+    drain_until_quiet(&mut h);
+    let behind = owed(&h);
+
+    switch_active_workspace(&mut h.stoat, home);
+    drain_until_quiet(&mut h);
+
+    let nothing = (HashSet::new(), Some(Vec::new()), false, false);
+    let all = (HashSet::from([made.clone()]), Some(vec![made]), true, true);
+    assert_eq!((before, behind, owed(&h)), (nothing.clone(), nothing, all));
+}
+
+/// Each debounce window lands on the workspace that is active when it closes.
+#[test]
+fn a_change_that_waits_at_a_switch_reaches_its_own_workspace() {
+    let (mut h, home, away) = two_workspaces();
+    let written = PathBuf::from("/repo/a.rs");
+    let buffer = h
+        .stoat
+        .active_workspace()
+        .buffers
+        .id_for_path(&written)
+        .expect("open buffer");
+    let fresh = h.stoat.workspaces[home].diff_map_current(buffer);
+    for path in [&written, Path::new("/repo/.git/HEAD")] {
+        h.fake_fs_watcher().inject(path, FsEventKind::Modified);
+    }
+    drain_fs_watch_events(&mut h.stoat);
+
+    switch_active_workspace(&mut h.stoat, away);
+    let left = h.stoat.workspaces[home].diff_map_current(buffer);
+    let there = (
+        h.stoat.index_pending_external_edits.len(),
+        h.stoat.pending_diff_refresh.is_some(),
+    );
+    switch_active_workspace(&mut h.stoat, home);
+    drain_until_quiet(&mut h);
+
+    assert_eq!(
+        (fresh, left, there, &h.stoat.index_pending_external_edits),
+        (true, false, (0, false), &HashSet::from([written])),
+    );
+}
+
+/// The way back reads a path that waited at a switch a second time. The server
+/// then hears of a change, or once more of a deletion.
+#[test]
+fn a_path_that_waits_at_a_switch_reaches_the_server_twice() {
+    let [gone, made] = ["/repo/src/gone.rs", "/repo/src/made.rs"];
+    let events = [(gone, FsEventKind::Removed), (made, FsEventKind::Created)];
+    let heard = events.map(|event| {
+        let (mut h, home, away) = two_workspaces();
+        h.fake_fs().insert_file(made, "");
+        watch_rust_files(&mut h);
+        watched_file_changes(&mut h, &[event]);
+
+        switch_active_workspace(&mut h.stoat, away);
+        switch_active_workspace(&mut h.stoat, home);
+        watched_file_changes(&mut h, &[])
+    });
+
+    let deleted = uris(&[gone], FileChangeType::DELETED);
+    let [created, changed] =
+        [FileChangeType::CREATED, FileChangeType::CHANGED].map(|typ| uris(&[made], typ));
+    assert_eq!(heard, [[deleted.clone(), deleted], [created, changed]]);
+}
+
+/// A return reads what was missed over several turns, and another switch can
+/// come between two of them. The other workspace gets none of the rest.
+#[test]
+fn a_switch_between_two_turns_keeps_the_rest_for_its_own_workspace() {
+    let (mut h, home, away) = two_workspaces();
+    let missed = FS_WATCH_DRAIN_CAP + 4;
+
+    switch_active_workspace(&mut h.stoat, away);
+    for n in 0..missed {
+        h.fake_fs_watcher()
+            .inject(format!("/repo/{n}.rs"), FsEventKind::Modified);
+    }
+    drain_until_quiet(&mut h);
+
+    switch_active_workspace(&mut h.stoat, home);
+    drain_fs_watch_events(&mut h.stoat);
+    let first_turn = h.stoat.index_pending_external_edits.len();
+    let [there, _] = [away, home].map(|next| {
+        switch_active_workspace(&mut h.stoat, next);
+        h.stoat.fs_watch_backlog.len()
+    });
+    drain_until_quiet(&mut h);
+
+    let waiting = h.stoat.index_pending_external_edits.len();
+    assert_eq!(
+        (first_turn, there, waiting),
+        (FS_WATCH_DRAIN_CAP, 0, missed),
+    );
+}
+
+/// Nothing but the return raises the turns that read what was missed.
+#[test]
+fn a_return_wakes_the_loop_for_what_was_missed() {
+    let (mut h, home, away) = two_workspaces();
+    switch_active_workspace(&mut h.stoat, away);
+    h.fake_fs_watcher()
+        .inject(Path::new("/repo/a.rs"), FsEventKind::Modified);
+    drain_until_quiet(&mut h);
+    let _ = h.stoat.drain_notify.notified().now_or_never();
+
+    switch_active_workspace(&mut h.stoat, home);
+    assert!(h.stoat.drain_notify.notified().now_or_never().is_some());
+}
+
+/// A worktree can lie below the main checkout, so one change belongs to both
+/// workspaces.
+#[test]
+fn nested_workspaces_read_each_event_once() {
+    let (mut h, home, away) = two_workspaces();
+    root_at(&mut h, away, "/repo/side");
+    let written = PathBuf::from("/repo/side/src/b.rs");
+    h.fake_fs_watcher().inject(&written, FsEventKind::Modified);
+
+    let read = [home, away, home, away].map(|next| {
+        switch_active_workspace(&mut h.stoat, next);
+        drain_until_quiet(&mut h);
+        std::mem::take(&mut h.stoat.index_pending_external_edits)
+    });
+
+    let once = HashSet::from([written]);
+    assert_eq!(read, [once.clone(), once, HashSet::new(), HashSet::new()]);
+}
+
+/// The index of a linked worktree lies in the main checkout's git directory,
+/// outside the worktree. The index beside it is the main checkout's.
+#[test]
+fn a_git_write_of_a_linked_worktree_behind_stales_its_diffs_on_the_way_back() {
+    let stales = ["/repo/.git/worktrees/side/index", "/repo/.git/index"].map(|written| {
+        let (mut h, home, away) = two_workspaces();
+        h.fake_git()
+            .add_repo("/side")
+            .git_dirs("/repo/.git/worktrees/side", "/repo/.git");
+        h.stoat.workspaces[away].git_root = PathBuf::from("/side");
+        for next in [away, home] {
+            switch_active_workspace(&mut h.stoat, next);
+        }
+
+        h.fake_fs_watcher()
+            .inject(Path::new(written), FsEventKind::Renamed);
+        drain_until_quiet(&mut h);
+        switch_active_workspace(&mut h.stoat, away);
+        drain_until_quiet(&mut h);
+        h.stoat.pending_diff_refresh.is_some()
+    });
+
+    assert_eq!(stales, [true, false]);
+}
+
+/// What waits for a closed workspace concerns no other one.
+#[test]
+fn a_closed_workspace_leaves_nothing_to_the_next_one() {
+    let (mut h, _, away) = two_workspaces();
+    for path in ["/repo/a.rs", "/repo/.git/HEAD"] {
+        h.fake_fs_watcher()
+            .inject(Path::new(path), FsEventKind::Modified);
+    }
+    drain_fs_watch_events(&mut h.stoat);
+
+    close_workspace(&mut h.stoat);
+
+    assert_eq!(
+        (
+            h.stoat.active_workspace,
+            h.stoat.index_pending_external_edits.len(),
+            h.stoat.fs_watch_backlog.len(),
+            h.stoat.pending_diff_refresh.is_some(),
+        ),
+        (away, 0, 0, false),
+    );
+}
+
+/// The [`ignored_dir_harness`] with `/repo/a.rs` open and its diff and counts
+/// landed, and a second workspace over the repository at `/other` behind it.
+fn two_workspaces() -> (stoat::test_harness::TestHarness, WorkspaceId, WorkspaceId) {
+    let mut h = ignored_dir_harness();
+    h.stoat.watch_active_root();
+    h.open_file(Path::new("/repo/a.rs"));
+    h.settle_diff_jobs();
+
+    let (home, away) = (h.stoat.active_workspace, h.create_workspace());
+    root_at(&mut h, away, "/other");
+    (h, home, away)
+}
+
+/// Root the workspace `id`, which is behind another one, at the repository of
+/// `root`, as an earlier entry left it.
+fn root_at(h: &mut stoat::test_harness::TestHarness, id: WorkspaceId, root: &str) {
+    h.fake_git().add_repo(root);
+    let ws = &mut h.stoat.workspaces[id];
+    ws.git_root = PathBuf::from(root);
+    ws.repo_root = Some(ws.git_root.clone());
+    ws.repo_root_for = Some(ws.git_root.clone());
+}
+
+/// What the active workspace has yet to do about changes on the disk. These are
+/// the paths that wait for the index, the filed list of its files, whether its
+/// count is owed, and whether a refresh of its diffs waits.
+fn owed(
+    h: &stoat::test_harness::TestHarness,
+) -> (HashSet<PathBuf>, Option<Vec<PathBuf>>, bool, bool) {
+    let epoch = h.stoat.finder_path_epoch;
+    let list = h.stoat.finder_path_cache.as_ref();
+    (
+        h.stoat.index_pending_external_edits.clone(),
+        list.filter(|cache| cache.epoch == epoch)
+            .map(|cache| cache.paths.to_vec()),
+        h.stoat.active_workspace().tally_pending(),
+        h.stoat.pending_diff_refresh.is_some(),
+    )
 }
 
 /// A tracked file that another tool writes moves the repository's counts,

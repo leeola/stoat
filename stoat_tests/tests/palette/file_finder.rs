@@ -7,6 +7,7 @@ use std::{
 };
 use stoat::{
     EventLoop,
+    action_handlers::workspace::set_cwd,
     app::ModalKind,
     buffer_registry::OpenOrigin,
     debounce,
@@ -1634,6 +1635,41 @@ fn a_close_outside_a_repository_leaves_no_list_of_any_root() {
     });
 
     assert_eq!(listed, ["a.rs", "c.rs", "c.rs d.rs", "a.rs b.rs"]);
+}
+
+/// No event of a root reaches a workspace that a `:cd` took elsewhere.
+#[test]
+fn a_root_that_cd_left_is_walked_on_the_way_back() {
+    let mut h = TestHarness::default();
+    let root = seed_finder_workspace(&mut h, &[("a.rs", "")]);
+    h.fake_fs().insert_file("/elsewhere/c.rs", "");
+    h.type_keys("space p");
+    h.type_keys("escape");
+
+    set_cwd(&mut h.stoat, "/elsewhere");
+    h.fake_fs().insert_file(root.join("b.rs"), "");
+    set_cwd(&mut h.stoat, &root.to_string_lossy());
+    h.type_keys("space p");
+
+    assert_eq!(base_paths(&h), ["a.rs", "b.rs"]);
+}
+
+/// The index build of the launch root can end after a `:cd`, and its walk lists
+/// the files of the root it started in.
+#[test]
+fn a_walk_that_a_cd_overtook_seeds_no_list() {
+    let mut h = TestHarness::default();
+    let root = seed_finder_workspace(&mut h, &[("a.rs", "")]);
+    h.fake_git.add_repo(root);
+    h.fake_fs().insert_file("/elsewhere/c.rs", "");
+
+    h.stoat.start_index_build();
+    set_cwd(&mut h.stoat, "/elsewhere");
+    h.settle();
+    h.stoat.drain_index_updates();
+    h.type_keys("space p");
+
+    assert_eq!(base_paths(&h), ["c.rs"]);
 }
 
 /// Open the code search and let its scan for `fn` end.

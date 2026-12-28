@@ -1249,6 +1249,9 @@ pub struct Stoat {
     /// of paths a walk would yield, meaning a create, a delete, a rename, or a
     /// `.gitignore` write under the root. Plain content edits leave it alone,
     /// since they change what a file holds and not whether it is listed.
+    ///
+    /// A `:cd` bumps it as well, since the workspace hears nothing of the root
+    /// it leaves until it is back there.
     pub finder_path_epoch: u64,
     /// Open document-symbol finder modal, or `None`. Fed by
     /// `pump_lsp_symbol_picker` and refiltered on the
@@ -2033,8 +2036,12 @@ pub struct Stoat {
     /// A workspace entered again, or a second workspace on one root, then
     /// costs no walk of the tree.
     pub(crate) watched_roots: std::collections::HashSet<PathBuf>,
-    /// Events [`debounce::drain_fs_watch_events`] made for the entries of a
-    /// directory that arrived with content.
+    /// Events for the active workspace that the host's queue does not hold.
+    ///
+    /// [`debounce::drain_fs_watch_events`] makes one for each entry of a
+    /// directory that arrived with content, and
+    /// [`debounce::hand_over_file_events`] adds what the workspace missed while
+    /// another one was active.
     ///
     /// The drain takes these ahead of the host's queue, under the same cap per
     /// turn, so a large tree is adopted over several turns and not in one.
