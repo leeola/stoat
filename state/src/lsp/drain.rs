@@ -20,7 +20,9 @@ use crate::{
     buffer::BufferId,
     buffer_registry::ReadOnly,
     host::LspHost,
-    lsp::{folding, hosts, pull_diagnostics, semantic_tokens, util, watched_files},
+    lsp::{
+        document_highlight, folding, hosts, pull_diagnostics, semantic_tokens, util, watched_files,
+    },
     sanitize,
 };
 use lsp_types::{Registration, Unregistration};
@@ -178,7 +180,7 @@ fn drain_incoming_requests_from(stoat: &mut Stoat, host: &Arc<dyn LspHost>) {
             },
             IncomingRequest::SemanticTokensRefresh { .. } => {
                 tracing::debug!(target: "stoat::lsp", "workspace/semanticTokens/refresh");
-                refresh_tokens_and_folds(stoat, host);
+                refresh_answers(stoat, host);
                 Ok(Value::Null)
             },
             IncomingRequest::DiagnosticRefresh { .. } => {
@@ -208,12 +210,16 @@ fn drain_incoming_requests_from(stoat: &mut Stoat, host: &Arc<dyn LspHost>) {
     }
 }
 
-/// Ask `host` again for the semantic tokens of its documents, and for the
-/// folding ranges, which no server announces by themselves.
-fn refresh_tokens_and_folds(stoat: &mut Stoat, host: &Arc<dyn LspHost>) {
+/// Ask again for the semantic tokens and the folding ranges of the documents of
+/// `host`, and for the highlights of the symbol under the cursor.
+///
+/// A server announces only that its tokens are out of date. It answers the other
+/// two from the same project, and says nothing of them.
+fn refresh_answers(stoat: &mut Stoat, host: &Arc<dyn LspHost>) {
     let documents = hosts::documents_of(stoat, host);
     semantic_tokens::refresh_semantic_tokens(stoat, &documents);
     folding::refresh_folding_ranges(stoat, &documents);
+    document_highlight::refresh_document_highlights(stoat);
 }
 
 /// Hold the file watchers among `registrations` for the server of `host`.
@@ -313,7 +319,7 @@ pub fn install_pending_lsp_host(stoat: &mut Stoat) {
             Ok(host) => {
                 install_ready_server(stoat, spawn.server, spawn.scope, Arc::clone(&host));
                 pull_diagnostics::pull_diagnostics_trigger(stoat);
-                refresh_tokens_and_folds(stoat, &host);
+                refresh_answers(stoat, &host);
             },
             Err(msg) => {
                 // The server never came up, so its language keeps the noop

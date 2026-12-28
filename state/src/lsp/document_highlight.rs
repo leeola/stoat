@@ -6,8 +6,10 @@
 //! occurrences paint as separate layers, which is what makes an assignment
 //! stand out from a mention.
 //!
-//! No key reaches this. A trigger fires from the post-event fan-out, and a pump
-//! collects the reply, both of them background work the user never asks for.
+//! No key reaches this. A trigger fires after each event, in a frame that finds
+//! the cursor moved since, when a server comes up, and when it says that its
+//! semantic tokens are out of date. A pump collects the reply. Both are
+//! background work the user never asks for.
 
 use crate::{
     app,
@@ -57,6 +59,9 @@ fn document_highlight_key(editor: &mut EditorState) -> (BufferId, u64, usize) {
 /// request. Occurrences therefore vanish while navigating and reappear once the
 /// cursor settles. [`pump_lsp_document_highlight`] applies the response.
 pub fn document_highlight_trigger(stoat: &mut Stoat) {
+    let key = app::focused_editor_mut(stoat).map(document_highlight_key);
+    stoat.seen_document_highlight_key = key;
+
     if stoat.focused_mode() != "normal" {
         if stoat.last_document_highlight_key.is_some() {
             if let Some(editor) = app::focused_editor_mut(stoat) {
@@ -68,16 +73,54 @@ pub fn document_highlight_trigger(stoat: &mut Stoat) {
         return;
     }
 
-    let Some((_, buffer_id)) = stoat.focused_editor_ids() else {
-        return;
-    };
-    let Some(key) = app::focused_editor_mut(stoat).map(document_highlight_key) else {
-        return;
-    };
-    if stoat.last_document_highlight_key == Some(key) {
+    if key.is_none() || stoat.last_document_highlight_key == key {
         return;
     }
+    if request_document_highlights(stoat)
+        && let Some(editor) = app::focused_editor_mut(stoat)
+    {
+        clear_document_highlights(editor);
+    }
+}
 
+/// Run [`document_highlight_trigger`] when the cursor has moved since its last
+/// run.
+///
+/// A frame calls this. The cursor moves between two events when a server's
+/// answer lands a jump, and when a file opens that was read in the background.
+/// The trigger itself resolves the mode, which walks the modal stack, so a frame
+/// over a cursor at rest leaves it alone.
+pub fn follow_moved_cursor(stoat: &mut Stoat) {
+    let key = app::focused_editor_mut(stoat).map(document_highlight_key);
+    if key != stoat.seen_document_highlight_key {
+        document_highlight_trigger(stoat);
+    }
+}
+
+/// Ask again for the highlights of the symbol under the cursor, because a server
+/// has loaded more of the project.
+///
+/// A server that still loads its files answers the request with none.
+/// rust-analyzer says when its semantic tokens are out of date and never says so
+/// of highlights, so whatever refreshes the tokens calls this too.
+///
+/// What is lit stays until the answer replaces it. A server refreshes after an
+/// edit as well, and the symbol would blink each time.
+pub(crate) fn refresh_document_highlights(stoat: &mut Stoat) {
+    let key = app::focused_editor_mut(stoat).map(document_highlight_key);
+    if key == stoat.last_document_highlight_key {
+        request_document_highlights(stoat);
+    } else {
+        document_highlight_trigger(stoat);
+    }
+}
+
+/// Arm a debounced request for the symbol under the focused editor's cursor, and
+/// return whether a server takes it.
+fn request_document_highlights(stoat: &mut Stoat) -> bool {
+    let Some((_, buffer_id)) = stoat.focused_editor_ids() else {
+        return false;
+    };
     let Some((_, host)) = crate::lsp::hosts::feature_hosts(
         stoat,
         buffer_id,
@@ -85,29 +128,24 @@ pub fn document_highlight_trigger(stoat: &mut Stoat) {
     )
     .into_iter()
     .next() else {
-        return;
+        return false;
     };
     let encoding = host.offset_encoding();
     let Some((buffer_id, version, offset, rope, params)) =
         build_document_highlight_request(stoat, encoding)
     else {
-        return;
+        return false;
     };
-
     stoat.last_document_highlight_key = Some((buffer_id, version, offset));
-    if let Some(editor) = app::focused_editor_mut(stoat) {
-        clear_document_highlights(editor);
-    }
 
     let executor = stoat.executor.clone();
     let task = stoat.spawn_woken(async move {
         executor.timer(DOCUMENT_HIGHLIGHT_DEBOUNCE).await;
         match host.document_highlight(params).await {
-            Ok(Some(highlights)) => Some((
+            Ok(highlights) => Some((
                 buffer_id,
-                convert_document_highlights(highlights, &rope, encoding),
+                convert_document_highlights(highlights.unwrap_or_default(), &rope, encoding),
             )),
-            Ok(None) => None,
             Err(err) => {
                 tracing::warn!(target: "stoat::lsp", ?err, "document_highlight request failed");
                 None
@@ -115,6 +153,7 @@ pub fn document_highlight_trigger(stoat: &mut Stoat) {
         }
     });
     stoat.pending_document_highlight_request.arm(task);
+    true
 }
 
 fn build_document_highlight_request(

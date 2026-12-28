@@ -618,9 +618,9 @@ pub struct InlayHintRequest {
 /// events, and a background read opens one there. A call that finds nothing new
 /// since the last one sends nothing.
 ///
-/// The highlights of the symbol under the cursor are no part of this. They are
-/// anchored and move with their text, so a changed text needs no request for
-/// them.
+/// The highlights of the symbol under the cursor are no part of this. They
+/// follow the cursor through
+/// [`crate::lsp::document_highlight::follow_moved_cursor`].
 pub(crate) fn follow_texts(stoat: &mut Stoat) {
     crate::lsp::sync::notify_buffer_changes_pending(stoat);
     inlay_hints_trigger(stoat);

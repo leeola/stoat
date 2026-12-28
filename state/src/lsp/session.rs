@@ -242,6 +242,7 @@ pub fn release_documents(stoat: &mut Stoat) {
     stoat.last_folding_range_key = None;
     stoat.last_inlay_hint_key = None;
     stoat.last_document_highlight_key = None;
+    stoat.seen_document_highlight_key = None;
 }
 
 /// Close the document of `buffer_id` on `servers`, and drop what the editor

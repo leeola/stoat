@@ -2277,6 +2277,7 @@ impl EventLoop for Stoat {
         button_repeat::drain(self);
         table::follow_jumps(self.active_workspace_mut());
         action_handlers::lsp::follow_texts(self);
+        crate::lsp::document_highlight::follow_moved_cursor(self);
     }
 
     fn drive_pumps(&mut self) -> bool {

@@ -1542,6 +1542,10 @@ pub struct Stoat {
     /// `(buffer, version, cursor offset)` the document-highlight trigger last
     /// requested for, so an unchanged tick does not re-request.
     pub(crate) last_document_highlight_key: Option<(BufferId, u64, usize)>,
+    /// `(buffer, version, cursor offset)` at the document-highlight trigger's
+    /// last run, with or without a request, so a frame can tell that the cursor
+    /// has moved since.
+    pub(crate) seen_document_highlight_key: Option<(BufferId, u64, usize)>,
     /// The timer that opens the Blame Card once the cursor rests on a line of a
     /// blamed pane, armed by `sync_card` and polled by
     /// `pump_rest`.
@@ -3005,6 +3009,7 @@ impl Stoat {
             last_inlay_hint_key: None,
             pending_document_highlight_request: Pending::default(),
             last_document_highlight_key: None,
+            seen_document_highlight_key: None,
             blame_rest: Pending::default(),
             last_blame_rest: None,
             pending_blame_parent: Pending::default(),
