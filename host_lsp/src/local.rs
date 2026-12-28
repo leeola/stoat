@@ -805,6 +805,10 @@ impl LspHost for LocalLsp {
 /// loop, which drains those channels only when it wakes, applies them without
 /// waiting for the next keystroke. `notify_one` collapses a burst into a single
 /// permit, so heavy push traffic wakes the loop at most once per drained batch.
+///
+/// Every waiting request is failed on the way out. A server that has exited
+/// answers nothing more, and a start that waits for its answer would otherwise
+/// never say why the server is missing.
 fn reader_loop(
     stdout: ChildStdout,
     pending: PendingMap,
@@ -867,6 +871,7 @@ fn reader_loop(
     if let Some(transcript) = &rx_transcript {
         transcript.flush();
     }
+    fail_waiting(&pending);
 }
 
 /// Frame and write each queued body to the child's stdin until the queue closes
@@ -893,6 +898,11 @@ fn writer_loop(
         }
     }
 
+    fail_waiting(&pending);
+}
+
+/// Fail every request that waits in `pending`, for a transport that has ended.
+fn fail_waiting(pending: &PendingMap) {
     // The guard drops before the senders do, as `PendingMap` requires.
     let waiting = mem::take(&mut *pending.lock().expect("lsp pending map poisoned"));
     drop(waiting);
@@ -1594,13 +1604,14 @@ fn client_capabilities() -> ClientCapabilities {
 #[cfg(test)]
 mod tests {
     use super::{
-        Arc, AtomicI64, AtomicUsize, Command, DeltaTokensReply, DeserializeOwned, DiagnosticTag,
-        Duration, Envelope, FrameDecoder, FullTokensReply, HashSet, Instant, LocalLsp, Mutex,
-        Notify, NumberOrString, Ordering, Path, PendingMap, REAP_TIMEOUT, Receiver, Routed,
-        SHUTDOWN_REQUEST_TIMEOUT, SemanticTokensFullDeltaResult, SemanticTokensResult,
-        ServerCapabilities, Stdio, TextProtoLog, TokioMutex, WRITE_STALL_THRESHOLD,
-        client_capabilities, initialize_params, io, mpsc, oneshot, reader_loop, reap_child,
-        transcript_slug, transcript_stem, unbounded_channel, wakes_for, write_framed, writer_loop,
+        Arc, AtomicI64, AtomicUsize, Child, Command, DeltaTokensReply, DeserializeOwned,
+        DiagnosticTag, Duration, Envelope, FrameDecoder, FullTokensReply, HashSet, Instant,
+        LocalLsp, Mutex, Notify, NumberOrString, Ordering, Path, PendingMap, REAP_TIMEOUT,
+        Receiver, Routed, SHUTDOWN_REQUEST_TIMEOUT, SemanticTokensFullDeltaResult,
+        SemanticTokensResult, ServerCapabilities, Stdio, TextProtoLog, TokioMutex,
+        WRITE_STALL_THRESHOLD, client_capabilities, initialize_params, io, mpsc, oneshot,
+        reader_loop, reap_child, transcript_slug, transcript_stem, unbounded_channel, wakes_for,
+        write_framed, writer_loop,
     };
     use crate::{IncomingRequest, LspHost, LspNotification, LspResponseError};
     use futures::future;
@@ -1910,6 +1921,21 @@ mod tests {
             .expect("the child takes the response");
         drop(stdin);
 
+        read_to_the_end(child, pending, None);
+
+        assert_eq!(
+            *probe.runs.lock().expect("probe poisoned"),
+            [true],
+            "the request woke once, with the map free",
+        );
+    }
+
+    /// Runs the reader over everything that `child` writes.
+    fn read_to_the_end(
+        mut child: Child,
+        pending: PendingMap,
+        transcript: Option<Arc<TextProtoLog>>,
+    ) {
         let (notif_tx, _notif_rx) = unbounded_channel();
         let (incoming_tx, _incoming_rx) = unbounded_channel();
         let stdout = child.stdout.take().expect("stdout was piped");
@@ -1918,15 +1944,29 @@ mod tests {
             pending,
             notif_tx,
             incoming_tx,
-            None,
+            transcript,
             Arc::new(Notify::new()),
         );
-        child.wait().expect("the child exits once its input closes");
+        child.wait().expect("the child exits");
+    }
+
+    /// A server program that prints an error and exits never answers its
+    /// `initialize`.
+    #[test]
+    fn the_reader_fails_a_waiting_request_with_the_map_released() {
+        let pending: PendingMap = Default::default();
+        let (_rx, probe) = probed_request(pending.clone(), 1);
+        let child = Command::new("true")
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("a child that exits with no word");
+
+        read_to_the_end(child, pending, None);
 
         assert_eq!(
             *probe.runs.lock().expect("probe poisoned"),
             [true],
-            "the request woke once, with the map free",
+            "the request should wake once, with the map free",
         );
     }
 
@@ -1951,18 +1991,7 @@ mod tests {
         .expect("the child takes the frame");
         drop(stdin);
 
-        let (notif_tx, _notif_rx) = unbounded_channel();
-        let (incoming_tx, _incoming_rx) = unbounded_channel();
-        let stdout = child.stdout.take().expect("stdout was piped");
-        reader_loop(
-            stdout,
-            Default::default(),
-            notif_tx,
-            incoming_tx,
-            Some(transcript.clone()),
-            Arc::new(Notify::new()),
-        );
-        child.wait().expect("the child exits once its input closes");
+        read_to_the_end(child, Default::default(), Some(transcript.clone()));
 
         assert_eq!(transcript_methods(&path), ["window/logMessage"]);
     }
