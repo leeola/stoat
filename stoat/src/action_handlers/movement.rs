@@ -4737,11 +4737,8 @@ pub(crate) fn pump_changed_file_jump(stoat: &mut Stoat) -> bool {
         "file hop scan landed"
     );
 
-    let focused_pane = stoat.active_workspace().panes.focus();
     let viewport_rows = focused_editor_mut(stoat).and_then(|editor| editor.viewport_rows);
-    if crate::buffer_lifecycle::open_file_in_pane(stoat, focused_pane, &path, OpenOrigin::Visited)
-        .is_none()
-    {
+    if crate::buffer_lifecycle::open_file_now(stoat, &path, OpenOrigin::Visited).is_none() {
         return true;
     }
 

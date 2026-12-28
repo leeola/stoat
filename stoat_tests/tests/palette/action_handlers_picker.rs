@@ -1,5 +1,5 @@
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use stoat::{
     EventLoop,
     action_handlers::{dispatch, picker::picker_step},
@@ -9,7 +9,7 @@ use stoat::{
     pane::View,
     run::Cmd,
     test_fixture::{diag, open_scratch_file, store_two_tours},
-    test_harness::{TestHarness, editor, keys, stoat},
+    test_harness::{LARGE_TEXT_ROWS, TestHarness, editor, keys, large_text, stoat},
     window::MAIN_WINDOW,
 };
 use stoat_action::{Action, MoveDown, SaveSelection};
@@ -53,6 +53,34 @@ fn a_diagnostics_list_over_a_changes_view_lists_every_file() {
                 (Some(Path::new("/repo/b.rs")), "second"),
             ],
         ),
+    );
+}
+
+/// The workspace list holds files that are not open. A pick in a large one
+/// waits for its text, and a pick in one that cannot be read moves no cursor.
+#[test]
+fn a_diagnostics_pick_lands_in_a_closed_file() {
+    let picked = |bytes: &[u8]| {
+        let mut h = TestHarness::with_size(100, 24);
+        let small = h.write_file("small.txt", "one\ntwo\n");
+        h.open_file(&small);
+        h.fake_fs().insert_file("/test/big.txt", bytes);
+        h.seed_diagnostics("/test/big.txt", vec![diag(LARGE_TEXT_ROWS, 0, "late")]);
+
+        dispatch(&mut h.stoat, &stoat_action::OpenWorkspaceDiagnosticsPicker);
+        h.type_keys("enter");
+        (
+            editor::focused_buffer_path(&h.stoat),
+            h.primary_head_offset(),
+        )
+    };
+
+    assert_eq!(
+        [picked(large_text("last").as_bytes()), picked(b"caf\xe9\n")],
+        [
+            (PathBuf::from("/test/big.txt"), 1 << 20),
+            (PathBuf::from("/test/small.txt"), 0),
+        ],
     );
 }
 

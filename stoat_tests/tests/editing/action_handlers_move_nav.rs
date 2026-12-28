@@ -8,8 +8,9 @@ use stoat::{
     },
     pane::View,
     test_harness::{
-        TestHarness,
+        LARGE_TEXT_ROWS, TestHarness,
         editor::{focused_buffer_path, focused_head_row},
+        large_text,
     },
 };
 use stoat_language::structural_diff::{BufferRef, MoveMetadata, MoveSource, Side};
@@ -151,6 +152,24 @@ fn move_nav_jumps_to_foreign_buffer_path() {
         focused_head_row(&mut h.stoat),
         3,
         "cursor on the source line in b.rs"
+    );
+}
+
+#[test]
+fn move_nav_lands_in_a_large_closed_file() {
+    let mut h = TestHarness::with_size(40, 10);
+    let small = h.write_file("small.txt", "moved\n");
+    let big = h.write_file("big.txt", &large_text("moved"));
+    h.open_file(&small);
+    install_moved_hunk_to_other_file(&mut h, 0, &big, LARGE_TEXT_ROWS);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::JumpToMoveSource);
+    assert_eq!(
+        (
+            focused_buffer_path(&h.stoat),
+            focused_head_row(&mut h.stoat)
+        ),
+        (big, LARGE_TEXT_ROWS),
     );
 }
 

@@ -19,7 +19,7 @@
 use crate::{
     app::{Stoat, UpdateEffect, focused_editor_mut},
     buffer::{BufferId, SharedBuffer},
-    buffer_lifecycle::{self, open_file},
+    buffer_lifecycle,
     buffer_registry::{AutoReloadMode, OpenOrigin},
     debounce::{self, FS_WATCH_DEBOUNCE},
     diff_changes::{self, DiffChangesId, Landing},
@@ -734,12 +734,12 @@ pub fn reload_all(stoat: &mut Stoat, force: bool) -> UpdateEffect {
 /// Re-read each open buffer that holds no unsaved edits and whose file mtime
 /// moved since its last read.
 ///
-/// A checkout rewrites the working tree under the open buffers. [`open_file`]
-/// on a path that is already open returns that path's buffer and discards what
-/// it read. Without this re-read, a file opened at one commit keeps that
-/// commit's text after the tree moves on, and the diff view compares stale
-/// text. The review walk and the rebase edit pause call this when a checkout
-/// lands.
+/// A checkout rewrites the working tree under the open buffers.
+/// [`buffer_lifecycle::open_file`] on a path that is already open returns that
+/// path's buffer and discards what it read. Without this re-read, a file opened
+/// at one commit keeps that commit's text after the tree moves on, and the diff
+/// view compares stale text. The review walk and the rebase edit pause call this
+/// when a checkout lands.
 ///
 /// A checkout rewrites only the files that differ between its two commits, so
 /// every other buffer costs one stat and no read. A rewrite that keeps the
@@ -1201,7 +1201,7 @@ pub fn open_log_buffer(stoat: &mut Stoat, path: &Path) -> UpdateEffect {
         return UpdateEffect::Redraw;
     }
 
-    let Some(id) = open_file(stoat, path, OpenOrigin::Named) else {
+    let Some(id) = buffer_lifecycle::open_file_now(stoat, path, OpenOrigin::Named) else {
         return UpdateEffect::Redraw;
     };
     stoat

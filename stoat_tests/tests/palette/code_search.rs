@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use stoat::{
     code_search::{SearchMatch, SearchMode, ast, ast::AstLang},
     debounce::{CODE_SEARCH_AST_DEBOUNCE, CODE_SEARCH_DEBOUNCE},
-    test_harness::TestHarness,
+    test_harness::{TestHarness, editor, large_text},
 };
 
 /// Open the code-search modal with a `.rs` file focused, leaving it in regex
@@ -528,6 +528,31 @@ fn enter_opens_the_file_at_the_match() {
         .offset_to_point(offset)
         .row;
     assert_eq!(row, 1, "the cursor lands on beta's line");
+}
+
+/// A pick in a large file waits for its text, and a pick in one that can no
+/// longer be read moves no cursor.
+#[test]
+fn enter_lands_on_the_match_in_a_large_file() {
+    let text = large_text("beta");
+    let picked = |bytes: &[u8]| {
+        let mut h = open_over_focused(&[("a.txt", "alpha\n"), ("big.txt", &text)], "a.txt");
+        run_query(&mut h, "beta");
+        h.fake_fs().insert_file("/repo/big.txt", bytes);
+        h.type_keys("enter");
+        (
+            editor::focused_buffer_path(&h.stoat),
+            h.primary_head_offset(),
+        )
+    };
+
+    assert_eq!(
+        [picked(text.as_bytes()), picked(b"caf\xe9\n")],
+        [
+            (PathBuf::from("/repo/big.txt"), 1 << 20),
+            (PathBuf::from("/repo/a.txt"), 0),
+        ],
+    );
 }
 
 #[test]

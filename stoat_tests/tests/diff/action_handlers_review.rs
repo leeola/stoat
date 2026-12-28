@@ -8,7 +8,7 @@ use stoat::{
     action_handlers::review::pressed_row,
     badge::BadgeSource,
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, MarkKind, MarkState},
-    test_harness::TestHarness,
+    test_harness::{TestHarness, large_text},
     workspace::{
         diff,
         diff::{DiffBase, WorktreeBase, editor_shows_changes},
@@ -113,6 +113,29 @@ fn agent_edits_land_on_the_first_file_with_the_latch_armed() {
             Some("agent edits: save accepts, :reload rejects"),
         ),
         "the first proposal is on screen, latched, with the verbs named",
+    );
+}
+
+#[test]
+fn agent_edits_land_in_large_files() {
+    let mut h = TestHarness::with_size(80, 14);
+    h.stoat.active_workspace_mut().git_root = "/work".into();
+    let text = large_text("old");
+    h.fake_fs().insert_file("/work/a.txt", &text);
+    h.fake_fs().insert_file("/work/b.txt", &text);
+
+    h.open_agent_edit_review(&[("a.txt", &text, "new\n"), ("b.txt", &text, "fresh\n")]);
+    assert_eq!(
+        (
+            stoat::test_harness::editor::focused_buffer_path(&h.stoat),
+            buffer_text_at(&h, "/work/a.txt"),
+            buffer_text_at(&h, "/work/b.txt"),
+        ),
+        (
+            PathBuf::from("/work/a.txt"),
+            Some("new\n".to_string()),
+            Some("fresh\n".to_string()),
+        ),
     );
 }
 

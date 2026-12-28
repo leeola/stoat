@@ -1,6 +1,8 @@
 use crate::{
     action_handlers::pane_editor_ids,
     app::{Stoat, UpdateEffect},
+    buffer_lifecycle,
+    buffer_registry::OpenOrigin,
     code_search::{CodeSearchFinder, MATCH_CAP, SearchMode},
     debounce,
     file_finder::FinderPathCache,
@@ -8,7 +10,6 @@ use crate::{
     picker::PreviewSource,
 };
 use std::sync::Arc;
-use stoat_action::OpenFile;
 use tokio::sync::mpsc::error::TryRecvError;
 
 /// Open the live code-search modal over the workspace, unless one is already
@@ -113,13 +114,9 @@ pub(crate) fn code_search_select(stoat: &mut Stoat) -> bool {
             "code search result opened"
         );
         super::jump::push_jump(stoat);
-        super::dispatch(
-            stoat,
-            &OpenFile {
-                path: path.to_path_buf(),
-            },
-        );
-        stoat.collapse_focused_cursor_to(offset);
+        if buffer_lifecycle::open_file_now(stoat, &path, OpenOrigin::Named).is_some() {
+            stoat.collapse_focused_cursor_to(offset);
+        }
     }
     true
 }

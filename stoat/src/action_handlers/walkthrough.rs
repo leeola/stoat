@@ -724,13 +724,12 @@ fn jump_to_range(
     captured: &str,
 ) -> Option<Landing> {
     action_handlers::jump::push_jump(stoat);
-    let target = stoat.active_workspace().panes.focus();
     let buffer_before = action_handlers::focused_editor_mut(stoat).map(|editor| editor.buffer_id);
     // A stop in another file focuses another editor, which carries its own
     // mode. The mode belongs to the reader rather than to whichever buffer a
     // jump puts under them, so a tour read in walkthrough mode keeps it.
     let mode = stoat.focused_mode().to_owned();
-    crate::buffer_lifecycle::open_file_in_pane(stoat, target, path, OpenOrigin::Visited);
+    crate::buffer_lifecycle::open_file_now(stoat, path, OpenOrigin::Visited);
     stoat.set_focused_mode(mode);
 
     let offset =

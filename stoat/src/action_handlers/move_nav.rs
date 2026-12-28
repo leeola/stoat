@@ -196,18 +196,11 @@ pub(super) fn navigate(stoat: &mut Stoat, nav: MoveNavigation) -> UpdateEffect {
         return UpdateEffect::None;
     };
 
-    if let Some(buffer_ref) = target_ref.buffer.as_ref() {
-        let focused = stoat.active_workspace().panes.focus();
-        if crate::buffer_lifecycle::open_file_in_pane(
-            stoat,
-            focused,
-            &buffer_ref.path,
-            OpenOrigin::Visited,
-        )
-        .is_none()
-        {
-            return UpdateEffect::None;
-        }
+    if let Some(buffer_ref) = target_ref.buffer.as_ref()
+        && crate::buffer_lifecycle::open_file_now(stoat, &buffer_ref.path, OpenOrigin::Visited)
+            .is_none()
+    {
+        return UpdateEffect::None;
     }
 
     let Some(editor) = focused_editor_mut(stoat) else {

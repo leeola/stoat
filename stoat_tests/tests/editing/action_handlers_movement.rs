@@ -21,9 +21,9 @@ use stoat::{
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
     test_fixture::mouse_event,
     test_harness::{
-        TestHarness, editor,
+        LARGE_TEXT_ROWS, TestHarness, editor,
         editor::{focused_buffer_path, focused_cursor_point, focused_head_row, place_cursor},
-        stoat,
+        large_text, stoat,
     },
     window::MAIN_WINDOW_NAME,
     workspace::diff::{ChangeDir, ChangeUnit, DiffBase, WorktreeBase},
@@ -972,6 +972,25 @@ fn next_change_crosses_into_a_lone_changed_file_from_an_unchanged_buffer() {
         focused_head_row(&mut h.stoat),
         1,
         "landed on the changed file's first hunk",
+    );
+}
+
+#[test]
+fn next_change_lands_on_the_change_of_a_large_closed_file() {
+    let mut h = TestHarness::with_size(40, 20);
+    h.stage_review_scenario(
+        "/repo",
+        &[("big.txt", &large_text("one"), &large_text("two"))],
+    );
+
+    goto_change(&mut h.stoat, ChangeDir::Next, ChangeUnit::Tree);
+    h.settle();
+    assert_eq!(
+        (
+            focused_buffer_path(&h.stoat),
+            focused_head_row(&mut h.stoat)
+        ),
+        (PathBuf::from("/repo/big.txt"), LARGE_TEXT_ROWS),
     );
 }
 

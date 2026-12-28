@@ -20,7 +20,7 @@ use stoat::{
     keymap_state::StoatKeymapState,
     lsp::hover::HoverFrame,
     review_walk::ReturnRef,
-    test_harness::{TestHarness, draw_type_at_full_cell},
+    test_harness::{TestHarness, draw_type_at_full_cell, large_text},
     walkthrough::{Location, Point, Range, Walkthrough},
     workspace::diff::DiffBase,
 };
@@ -281,6 +281,19 @@ fn arriving_shows_the_narration_under_a_title_line() {
     assert_eq!(
         popup.anchor_offset, 12,
         "the popup sits at the focus the cursor landed on",
+    );
+}
+
+/// Drift reads the text that the stop lands in, so the stop waits for the text
+/// of a large file.
+#[test]
+fn a_stop_lands_in_a_large_closed_file() {
+    let mut stoat = stoat_with_tour(&(FIRST.to_owned() + &large_text("")));
+    open(&mut stoat, "tour");
+
+    assert_eq!(
+        (cursor(&mut stoat), stoat.pending_message.as_deref()),
+        (("/repo/a.rs".to_owned(), 12), Some("1/2: first")),
     );
 }
 

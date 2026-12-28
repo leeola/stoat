@@ -100,6 +100,16 @@ pub fn open_file(stoat: &mut Stoat, path: &Path, origin: OpenOrigin) -> Option<B
     open_file_in_pane(stoat, target, path, origin)
 }
 
+/// Open `path` in the focused pane, and read a file of any size before this
+/// returns.
+///
+/// For a caller that acts on the file right after, as [`open_file_in_pane_now`]
+/// has it.
+pub fn open_file_now(stoat: &mut Stoat, path: &Path, origin: OpenOrigin) -> Option<BufferId> {
+    let target = stoat.active_workspace().panes.focus();
+    open_file_in_pane_now(stoat, target, path, origin)
+}
+
 /// Open `path` in pane `target`, recording `origin` as how the buffer was
 /// reached, which decides whether the buffer picker lists it.
 ///

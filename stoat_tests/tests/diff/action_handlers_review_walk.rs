@@ -16,7 +16,7 @@ use stoat::{
     host::FakeFsOp,
     rebase::{ActiveRebase, RebaseState},
     review_walk::{ReturnRef, ReviewWalk, WalkOrigin, WalkSpan},
-    test_harness::TestHarness,
+    test_harness::{LARGE_TEXT_ROWS, TestHarness, large_text},
     workspace::{diff, diff::DiffBase},
 };
 use stoat_action::GitCheckout;
@@ -1458,6 +1458,51 @@ fn a_step_reads_its_file_from_the_first_change() {
         (before, cursor_cell(&mut h)),
         ((1, 3), (1, 0)),
         "the step lands on the first cell of the file's first change",
+    );
+}
+
+/// The commit changes the file in front too, so the step has to open the other
+/// one before it looks for a change.
+#[test]
+fn a_walk_lands_on_the_change_in_a_large_file() {
+    let mut h = TestHarness::default();
+    let [old, new] = ["one", "two"].map(large_text);
+    h.seed_linear_history(
+        "/repo",
+        &[
+            (
+                "a1b2c3d4",
+                "feat: add both",
+                &[("big.txt", &old), ("small.txt", "one\n")],
+            ),
+            (
+                "b2c3d4e5",
+                "fix: edit both",
+                &[("big.txt", &new), ("small.txt", "two\n")],
+            ),
+        ],
+    );
+    h.fake_git()
+        .add_repo("/repo")
+        .branch("main", "b2c3d4e5")
+        .set_head_branch("main");
+    h.stoat.active_workspace_mut().git_root = "/repo".into();
+    h.fake_fs().insert_file("/repo/big.txt", &new);
+    h.fake_fs().insert_file("/repo/small.txt", "two\n");
+    h.open_file(Path::new("/repo/small.txt"));
+
+    h.type_text(":git review main");
+    h.type_keys("enter");
+    h.settle();
+    h.type_keys("enter");
+    h.settle();
+    assert_eq!(
+        (open_path(&h), latched(&h), cursor_cell(&mut h)),
+        (
+            Some(PathBuf::from("/repo/big.txt")),
+            true,
+            (LARGE_TEXT_ROWS, 0)
+        ),
     );
 }
 

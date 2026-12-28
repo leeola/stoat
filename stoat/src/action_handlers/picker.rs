@@ -317,7 +317,8 @@ pub(super) fn diagnostics_picker_close(stoat: &mut Stoat) -> UpdateEffect {
 /// Move the focused editor's cursor to the diagnostic under the picker's
 /// selection. Workspace-scope entries carry a target path and a sentinel
 /// offset, so the file is opened first and the byte offset recomputed
-/// from the entry's `(line, column)`. An empty picker just closes.
+/// from the entry's `(line, column)`. An empty picker just closes, and a file
+/// that cannot be read moves no cursor.
 ///
 /// A file that the focused changes view shows lands on its excerpt, and the
 /// view stays.
@@ -347,8 +348,11 @@ pub(super) fn diagnostics_picker_select(stoat: &mut Stoat) -> UpdateEffect {
             let buffer = stoat.active_workspace().buffers.id_for_path(&path);
             let in_stack =
                 buffer.is_some_and(|buffer| crate::diff_changes::focus_stack_buffer(stoat, buffer));
-            if !in_stack {
-                crate::buffer_lifecycle::open_file(stoat, &path, OpenOrigin::Visited);
+            if !in_stack
+                && crate::buffer_lifecycle::open_file_now(stoat, &path, OpenOrigin::Visited)
+                    .is_none()
+            {
+                return UpdateEffect::Redraw;
             }
             stoat
                 .offset_for_focused_point(line, column, encoding)

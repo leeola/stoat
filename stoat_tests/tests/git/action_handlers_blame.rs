@@ -22,7 +22,7 @@ use stoat::{
     render::{FLOAT_LANE, OVERLAY_LANE, STATUS_LANE},
     review_walk::{ReturnRef, WalkStash},
     test_fixture, test_harness,
-    test_harness::{CommitSpec, TestHarness},
+    test_harness::{CommitSpec, LARGE_TEXT_ROWS, TestHarness, large_text},
     theme::scope,
     theme_colors,
     workspace::{Workspace, diff::DiffBase},
@@ -905,6 +905,31 @@ fn a_checkout_lands_on_the_blamed_line_after_the_reader_moved() {
     h.stoat.open_file(Path::new("/repo/b.rs"));
     h.settle();
     assert_eq!(changes_cursor(&mut h), Some(("a.rs".to_string(), 2)));
+}
+
+#[test]
+fn a_checkout_lands_on_the_blamed_line_of_a_large_file() {
+    let text = large_text("blamed");
+    let mut h = repo_pane(
+        &[
+            ("a1b2c3d4", "one", &[("a.rs", "one\n")]),
+            ("b2c3d4e5", "two", &[("a.rs", &text)]),
+        ],
+        &text,
+    );
+    h.settle();
+    h.stoat.drive_background();
+    h.type_keys("space h a");
+    h.settle();
+    h.stoat.collapse_focused_cursor_to(1 << 20);
+    dispatch(&mut h.stoat, &BlameCheckout);
+    h.fake_fs().insert_file("/repo/b.rs", "fn b() {}\n");
+    h.stoat.open_file(Path::new("/repo/b.rs"));
+    h.settle();
+    assert_eq!(
+        changes_cursor(&mut h),
+        Some(("a.rs".to_string(), LARGE_TEXT_ROWS))
+    );
 }
 
 /// A checkout before the blame lands, or from an edited line, checks

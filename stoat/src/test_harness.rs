@@ -7,6 +7,7 @@ use crate::{
     agent_ipc::AgentControl,
     app::{Stoat, UpdateEffect},
     buffer::BufferId,
+    buffer_lifecycle::OPEN_SYNC_MAX_BYTES,
     display_map::GutterNumbering,
     event_loop::EventLoop,
     host::{Database, DuckError, DuckHost, FsHost},
@@ -71,6 +72,11 @@ const SETTLE_MAX_PASSES: usize = 1000;
 /// to, so the age column reads the same on every run rather than drifting with
 /// the wall clock the test clock starts at.
 pub const COMMITS_NOW_EPOCH: i64 = 1_700_000_000 + 3 * 86_400 + 3_600;
+
+/// The rows of a [`large_text`] above its last one.
+///
+/// They hold 64 bytes each, so the last row starts at [`OPEN_SYNC_MAX_BYTES`].
+pub const LARGE_TEXT_ROWS: u32 = (OPEN_SYNC_MAX_BYTES / 64) as u32;
 
 /// A Cmd that [`TestHarness::submit_run`] started, and the fake session its
 /// process runs on.
@@ -139,6 +145,12 @@ pub fn stoat_rooted(git_root: &str) -> (Stoat, Arc<TestScheduler>) {
     );
     stoat.persistence_disabled = true;
     (stoat, scheduler)
+}
+
+/// A text too large to read on the run loop, whose last row is `last`.
+pub fn large_text(last: &str) -> String {
+    let row = "x".repeat(63) + "\n";
+    row.repeat(LARGE_TEXT_ROWS as usize) + last + "\n"
 }
 
 /// `bytes` as one gzip member, for a test that opens a compressed file.

@@ -30,7 +30,7 @@ use stoat::{
     host::{FsEventKind, FsHost},
     pane::View,
     test_harness,
-    test_harness::{TestHarness, editor},
+    test_harness::{LARGE_TEXT_ROWS, TestHarness, editor, large_text},
     workspace::WorkspaceId,
 };
 use stoat_action::{
@@ -1186,19 +1186,18 @@ fn a_followed_write_leaves_the_pane_waiting_for_a_large_file() {
     );
 }
 
-/// A written file that is too large to read on the run loop comes to the pane
-/// once its read lands.
 #[test]
-fn follow_changes_brings_a_large_file_once_it_is_read() {
+fn follow_changes_lands_on_the_change_in_a_large_file() {
     let mut h = follow_harness();
-    let large = Path::new("/repo/large.txt");
-    let bytes = "x".repeat(buffer_lifecycle::OPEN_SYNC_MAX_BYTES as usize + 16);
-    h.fake_fs().insert_file(large, bytes);
+    h.fake_git()
+        .add_repo("/repo")
+        .with_fs(h.fake_fs())
+        .modified("large.txt", &large_text("one"), &large_text("two"));
 
-    assert!(follow_change_now(&mut h.stoat, large));
+    let large = PathBuf::from("/repo/large.txt");
+    assert!(follow_change_now(&mut h.stoat, &large));
     h.settle();
-    buffer_lifecycle::install_pending_opens(&mut h.stoat);
-    assert_eq!(editor::focused_buffer_path(&h.stoat), large);
+    assert_eq!(landing(&mut h), (large, true, LARGE_TEXT_ROWS));
 }
 
 #[test]
@@ -2088,6 +2087,20 @@ fn open_log_buffer_flags_auto_reload_and_tails() {
         focused_cursor_row(&mut h),
         3,
         "the cursor tails the last line"
+    );
+}
+
+#[test]
+fn open_log_buffer_tails_a_large_log() {
+    let mut h = TestHarness::default();
+    let path = h.write_file("headless-stoat-1.log", &large_text("last"));
+    open_log_buffer(&mut h.stoat, &path);
+
+    let id = h.stoat.focused_editor_ids().expect("the log is open").1;
+    let buffers = &h.stoat.active_workspace().buffers;
+    assert_eq!(
+        (buffers.auto_reload_mode(id), focused_cursor_row(&mut h)),
+        (AutoReloadMode::Tail, LARGE_TEXT_ROWS + 1),
     );
 }
 

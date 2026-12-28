@@ -1,7 +1,11 @@
 use std::path::PathBuf;
 use stoat::{
-    action_handlers::workspace, pending_chord::MarkRequest, test_fixture::open_scratch_at,
-    test_harness::TestHarness,
+    action_handlers::workspace,
+    buffer_lifecycle,
+    buffer_registry::OpenOrigin,
+    pending_chord::MarkRequest,
+    test_fixture::open_scratch_at,
+    test_harness::{TestHarness, large_text},
 };
 use stoat_action as action;
 use stoat_action::OpenFile;
@@ -52,6 +56,25 @@ fn set_mark_then_goto_mark_jumps_to_line_start() {
     h.type_keys("a");
     assert_eq!(h.primary_head_offset(), 4);
     assert!(h.stoat.pending_mark.is_none());
+}
+
+/// A plain open leaves a file of this size to the pool, and the jump needs its
+/// text at once.
+#[test]
+fn a_global_mark_lands_in_a_large_file_that_is_closed() {
+    let mut h = TestHarness::with_size(40, 10);
+    let big = h.write_file("big.txt", &large_text("marked"));
+    let small = h.write_file("small.txt", "one\ntwo\n");
+    buffer_lifecycle::open_file_now(&mut h.stoat, &big, OpenOrigin::Named);
+    h.stoat.collapse_focused_cursor_to(1 << 20);
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::SetMark);
+    h.type_keys("A");
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::ForceCloseBuffer);
+    h.open_file(&small);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::GotoMark);
+    h.type_keys("A");
+    assert_eq!((focused_path(&h), h.primary_head_offset()), (big, 1 << 20));
 }
 
 /// Every workspace numbers its buffers from the same start, so the file of the
