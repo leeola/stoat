@@ -1193,6 +1193,34 @@ mod tests {
     }
 
     #[test]
+    fn from_config_extracts_a_server_name_with_a_hyphen() {
+        let config = parse_ok(
+            r#"on init {
+                lsp.command.extra-linter = ["some-linter", "--stdio"];
+                lsp.only.extra-linter = ["diagnostics"];
+                lsp.except.rust-analyzer = ["format"];
+            }"#,
+        );
+        let settings = Settings::from_config(&config);
+        let one = |name: &str, list: &[&str]| {
+            let list = list.iter().map(|item| item.to_string()).collect();
+            BTreeMap::from([(name.to_string(), list)])
+        };
+        assert_eq!(
+            [
+                settings.lsp_commands,
+                settings.lsp_only,
+                settings.lsp_except
+            ],
+            [
+                one("extra-linter", &["some-linter", "--stdio"]),
+                one("extra-linter", &["diagnostics"]),
+                one("rust-analyzer", &["format"]),
+            ]
+        );
+    }
+
+    #[test]
     fn from_config_extracts_lsp_globals() {
         let config = parse_ok(r#"on init { lsp.globals = ["typos-lsp", "harper-ls"]; }"#);
         assert_eq!(

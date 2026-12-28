@@ -353,15 +353,15 @@ fn spawn_server(stoat: &mut Stoat, server: crate::lsp::servers::ResolvedServer, 
     }
 }
 
-/// Spawn a subprocess language server `command` with `argv`, initialize it under
-/// the workspace environment, and park the result.
+/// Spawn the subprocess language server `name` as `argv` says, initialize it
+/// under the workspace environment, and park the result.
 ///
 /// `pulls_diagnostics` says whether the settings let a pull go to this server. It
 /// publishes none of what it expects to be asked for, so one that nobody asks has
 /// to know.
 fn spawn_command_server(
     stoat: &mut Stoat,
-    command: String,
+    name: String,
     argv: Vec<String>,
     scope: SpawnScope,
     pulls_diagnostics: bool,
@@ -372,7 +372,7 @@ fn spawn_command_server(
     let slot = stoat.pending_lsp_host.clone();
     let wake = stoat.redraw_notify.clone();
     let transcript = if stoat.settings.text_proto_log == Some(true) {
-        match LspTranscript::create(&command) {
+        match LspTranscript::create(&name) {
             Ok(transcript) => Some(transcript),
             Err(err) => {
                 tracing::warn!(target: "stoat::lsp", ?err, "text_proto_log transcript disabled");
@@ -383,7 +383,7 @@ fn spawn_command_server(
         None
     };
 
-    let args: Vec<String> = argv.into_iter().skip(1).collect();
+    let (command, args) = command_line(&name, argv);
 
     stoat
         .executor
@@ -400,10 +400,10 @@ fn spawn_command_server(
             let host: Arc<dyn LspHost> = match spawned {
                 Ok(host) => Arc::new(host),
                 Err(err) => {
-                    tracing::warn!(target: "stoat::lsp", ?err, %command, "language server spawn failed");
+                    tracing::warn!(target: "stoat::lsp", ?err, %name, %command, "language server spawn failed");
                     slot.lock().expect("pending lsp host mutex").push(PendingSpawn {
-                        server: command.clone(),
-                        scope: scope.clone(),
+                        server: name,
+                        scope,
                         result: Err(format!("{command}: {err}")),
                     });
                     return;
@@ -413,28 +413,38 @@ fn spawn_command_server(
                 Ok(result) => {
                     tracing::info!(
                         target: "stoat::lsp",
+                        %name,
                         %command,
                         server = %server_label(result.server_info.as_ref()),
                         "language server initialized",
                     );
                 },
                 Err(err) => {
-                    tracing::warn!(target: "stoat::lsp", ?err, %command, "language server initialize failed");
+                    tracing::warn!(target: "stoat::lsp", ?err, %name, %command, "language server initialize failed");
                     slot.lock().expect("pending lsp host mutex").push(PendingSpawn {
-                        server: command.clone(),
-                        scope: scope.clone(),
+                        server: name,
+                        scope,
                         result: Err(format!("{command}: {err}")),
                     });
                     return;
                 },
             }
             slot.lock().expect("pending lsp host mutex").push(PendingSpawn {
-                server: command,
+                server: name,
                 scope,
                 result: Ok(host),
             });
         })
         .detach();
+}
+
+/// The program that `argv` starts for the server `name`, and its arguments.
+///
+/// A server without a command of its own runs the program it is called by.
+fn command_line(name: &str, argv: Vec<String>) -> (String, Vec<String>) {
+    let mut argv = argv.into_iter();
+    let program = argv.next().unwrap_or_else(|| name.to_owned());
+    (program, argv.collect())
 }
 
 /// Build an in-process language server `name` for `language` on the workspace

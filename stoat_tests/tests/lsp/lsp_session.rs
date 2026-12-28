@@ -131,6 +131,33 @@ fn a_buffer_with_no_language_still_spawns_the_globals() {
     );
 }
 
+/// The message of a failed start opens with the program that was tried, so the
+/// test needs no server to run.
+#[test]
+fn a_server_with_a_command_starts_that_program() {
+    let mut h = TestHarness::with_size(80, 24);
+    h.allow_host_swap();
+    h.stoat.set_lsp_host(Arc::new(stoat::host::NoopLsp));
+    h.stoat.set_lsp_auto_spawn(true);
+    let settings = &mut h.stoat.settings;
+    settings
+        .lsp_server_lists
+        .insert("rust".to_string(), vec!["extra-linter".to_string()]);
+    settings.lsp_commands.insert(
+        "extra-linter".to_string(),
+        vec!["/no/such/program".to_string(), "--stdio".to_string()],
+    );
+    let root = seed(&mut h, &[("a.rs", "fn a() {}\n")]);
+
+    open_buffer(&mut h, root.join("a.rs"));
+
+    let reported = h.stoat.pending_message.as_deref().expect("a failed start");
+    assert_eq!(
+        reported.split(": ").take(2).collect::<Vec<_>>(),
+        ["lsp", "/no/such/program"]
+    );
+}
+
 #[test]
 fn a_global_server_reopens_every_language_it_now_serves() {
     let mut h = TestHarness::with_size(80, 24);

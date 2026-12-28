@@ -97,16 +97,17 @@ fn spanned_ident<'src, E: ConfigExtra<'src>>()
     ident().map_with(|node, e| Spanned::new(node, span_to_range(e.span())))
 }
 
-/// A setting path's segment after its first, of letters, digits, and `_` in
-/// any order.
+/// A setting path's segment after its first, of letters, digits, `_`, and `-`
+/// in any order.
 ///
-/// A theme scope carries an index this way, such as the `1` of `vcs.lane.1`.
-/// Only a segment after a dot takes a leading digit, so a statement still
+/// A theme scope carries an index this way, such as the `1` of `vcs.lane.1`,
+/// and a language server's name a hyphen, such as `rust-analyzer`. Only a
+/// segment after a dot takes a leading digit or a hyphen, so a statement still
 /// opens on an identifier and no other statement form reads the same text.
 fn path_segment<'src, E: ConfigExtra<'src>>()
 -> impl Parser<'src, &'src str, Spanned<String>, E> + Clone {
     any()
-        .filter(|c: &char| c.is_ascii_alphanumeric() || *c == '_')
+        .filter(|c: &char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
         .repeated()
         .at_least(1)
         .collect::<String>()
