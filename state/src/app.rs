@@ -2146,12 +2146,12 @@ pub struct Stoat {
     /// side-effect-free for tests. The binary turns it on for a live
     /// session via [`Self::set_lsp_auto_spawn`].
     pub(crate) lsp_auto_spawn: bool,
-    /// The spawn or initialize failure that left the [`NoopLsp`]
-    /// placeholder in place, retained so a later LSP action can restate
-    /// why no server is up. [`Self::pending_lsp_host`] is drained after
-    /// one tick, so without this the failure and an in-flight spawn are
+    /// The spawn or initialize failure of each server that never came up,
+    /// keyed by the server's name and retained so a later LSP action can
+    /// restate why its server is not up. [`Self::pending_lsp_host`] is drained
+    /// after one tick, so without this the failure and an in-flight spawn are
     /// indistinguishable.
-    pub(crate) lsp_spawn_failed: Option<String>,
+    pub(crate) lsp_spawn_failed: std::collections::HashMap<String, String>,
     /// Buffer whose language-server spawn was deferred because the
     /// workspace's direnv env was still loading when it opened. Re-fired
     /// by [`crate::project_env::install_pending`] once the env lands, so
@@ -3126,7 +3126,7 @@ impl Stoat {
             home,
             lsp_registry: crate::lsp::registry::LspRegistry::new(),
             lsp_auto_spawn: false,
-            lsp_spawn_failed: None,
+            lsp_spawn_failed: std::collections::HashMap::new(),
             lsp_spawn_deferred: None,
             pending_lsp_host: Arc::new(std::sync::Mutex::new(Vec::new())),
             env_auto_load: false,

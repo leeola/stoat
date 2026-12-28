@@ -225,7 +225,7 @@ pub fn hover(stoat: &mut Stoat) -> UpdateEffect {
 
     let hosts = hosts::feature_hosts(stoat, buffer_id, LanguageServerFeature::Hover);
     if hosts.is_empty() {
-        return session::report_lsp_unavailable(stoat, "hover");
+        return session::report_lsp_unavailable(stoat, LanguageServerFeature::Hover, "hover");
     }
 
     let (source_path, source_rope, cursor_offset) = {

@@ -1,5 +1,9 @@
 use lsp_types::{DiagnosticSeverity, NumberOrString, ServerCapabilities, TextDocumentSyncKind};
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use stoat::{
     action_handlers,
     app::{PendingSpawn, SpawnScope},
@@ -10,7 +14,11 @@ use stoat::{
     test_harness::TestHarness,
     workspace::WorkspaceId,
 };
-use stoat_action::{Format, OpenFile};
+use stoat_action::{
+    Action, CodeAction, Format, FormatSelections, GotoDeclaration, GotoDefinition,
+    GotoImplementation, GotoTypeDefinition, Hover, OpenFile, OpenSymbolPicker,
+    OpenWorkspaceSymbolPicker, ReflowComment, RenameSymbol, ToggleInlayHints,
+};
 
 #[test]
 fn did_open_dispatched_on_first_open() {
@@ -180,6 +188,209 @@ fn the_end_of_a_start_wakes_the_run_loop() {
     assert!(
         h.wakes_when_parked(h.stoat.redraw_notify.clone()),
         "a start that ends should ask for the pass that installs it"
+    );
+}
+
+/// The reason that a hover over `file` reports, a failed start by the program
+/// that was tried alone.
+///
+/// The starts that opening the file calls for end first where `settles` holds,
+/// and still go on otherwise.
+fn hover_reason(h: &mut TestHarness, file: &str, settles: bool) -> String {
+    let path = h.stoat.active_workspace().git_root.join(file);
+    action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
+    if settles {
+        h.settle();
+    }
+
+    h.stoat.pending_message = None;
+    action_handlers::dispatch(&mut h.stoat, &Hover);
+
+    let message = h.stoat.pending_message.take().expect("a report");
+    message.split(": ").nth(1).expect("a reason").to_string()
+}
+
+/// `emoji-ls` serves every buffer and is up in all three cases. The Rust server
+/// has failed before the Kit file opens, which says nothing about the Kit
+/// server.
+#[test]
+fn an_action_says_why_no_server_of_its_language_runs() {
+    let mut h = harness_with_a_failing_server();
+    h.stoat.set_lsp_auto_spawn(true);
+    seed(
+        &mut h,
+        &[("a.txt", "a\n"), ("a.rs", "a\n"), ("a.kit", "from a\n")],
+    );
+
+    let reasons = [("a.txt", true), ("a.rs", true), ("a.kit", false)]
+        .map(|(file, settles)| hover_reason(&mut h, file, settles));
+    assert_eq!(
+        reasons,
+        [
+            "no language server running",
+            "/no/such/program",
+            "server still starting",
+        ]
+    );
+}
+
+/// The second server of the JSON file waits for the environment. The first one,
+/// which serves the Rust file too, has failed before. The Kit server runs inside
+/// the editor and waits for nothing.
+#[test]
+fn an_action_reports_a_wait_for_the_environment_over_that_file_alone() {
+    let mut h = harness_with_a_failing_server();
+    h.stoat.set_lsp_auto_spawn(true);
+    h.stoat.settings.lsp_server_lists.insert(
+        "json".to_string(),
+        vec!["extra-linter".to_string(), "other-linter".to_string()],
+    );
+    seed(
+        &mut h,
+        &[("a.rs", "a\n"), ("a.json", "{}\n"), ("a.kit", "from a\n")],
+    );
+    hover_reason(&mut h, "a.rs", true);
+    h.stoat.active_workspace_mut().env.state = stoat::project_env::EnvLoadState::Loading;
+
+    let reasons = [("a.json", true), ("a.rs", true), ("a.kit", false)]
+        .map(|(file, settles)| hover_reason(&mut h, file, settles));
+    assert_eq!(
+        reasons,
+        [
+            "server start waiting on the project environment",
+            "/no/such/program",
+            "server still starting",
+        ]
+    );
+}
+
+/// `extra-linter` fails to start, and the other two run inside the editor.
+/// `stcfg-ls` is kept to diagnostics, and `emoji-ls` gets the hover that it
+/// cannot answer.
+///
+/// A text file has no server of its own, so the global ones are the only ones
+/// that could answer.
+#[test]
+fn an_action_reports_the_server_that_could_still_have_answered() {
+    let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+    let reason = |file: &str, rust: &[&str], globals: &[&str]| {
+        let mut h = harness_with_a_failing_server();
+        h.stoat.set_lsp_auto_spawn(true);
+        let settings = &mut h.stoat.settings;
+        settings
+            .lsp_server_lists
+            .insert("rust".to_string(), names(rust));
+        settings.lsp_globals = Some(names(globals));
+        settings.lsp_only.extend([
+            ("stcfg-ls".to_string(), names(&["diagnostics"])),
+            ("emoji-ls".to_string(), names(&["hover"])),
+        ]);
+        seed(&mut h, &[(file, "a\n")]);
+        hover_reason(&mut h, file, true)
+    };
+
+    assert_eq!(
+        [
+            reason("a.rs", &["stcfg-ls", "extra-linter"], &[]),
+            reason("a.rs", &["emoji-ls", "extra-linter"], &[]),
+            reason("a.txt", &[], &["emoji-ls", "extra-linter"]),
+            reason("a.rs", &["stcfg-ls"], &["extra-linter"]),
+            reason("a.rs", &["stcfg-ls"], &[]),
+            reason("a.rs", &["emoji-ls"], &["extra-linter"]),
+            reason("a.txt", &[], &["emoji-ls"]),
+            reason("a.txt", &[], &["stcfg-ls"]),
+        ],
+        [
+            "/no/such/program",
+            "/no/such/program",
+            "/no/such/program",
+            "/no/such/program",
+            "server does not support hover",
+            "server does not support hover",
+            "server does not support hover",
+            "no language server running",
+        ]
+    );
+}
+
+/// Both servers of the Rust files start, and only the failure has landed.
+#[test]
+fn an_action_reports_a_start_that_goes_on_before_one_that_failed() {
+    let mut h = harness_with_a_failing_server();
+    h.stoat.set_lsp_auto_spawn(true);
+    h.stoat.settings.lsp_server_lists.insert(
+        "rust".to_string(),
+        vec!["extra-linter".to_string(), "kit-ls".to_string()],
+    );
+    let root = seed(&mut h, &[("a.rs", "a\n")]);
+    let path = root.join("a.rs");
+    action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
+    h.stoat
+        .pending_lsp_host
+        .lock()
+        .expect("pending lsp host mutex")
+        .push(PendingSpawn {
+            server: "extra-linter".to_string(),
+            scope: SpawnScope::Language("rust".to_string()),
+            result: Err("/no/such/program: gone".to_string()),
+        });
+    stoat::lsp::drain::install_pending_lsp_host(&mut h.stoat);
+
+    assert_eq!(hover_reason(&mut h, "a.rs", false), "server still starting");
+}
+
+/// The one server of the file fails to start, and the settings give it nothing
+/// but the feature that the action asks for.
+///
+/// Over a changes view the symbol list goes to every file of the stack.
+#[test]
+fn each_action_reports_the_server_of_its_own_feature() {
+    let actions: [(&dyn Action, &str); 13] = [
+        (&Hover, "hover"),
+        (&GotoDefinition, "goto-definition"),
+        (&GotoDeclaration, "goto-declaration"),
+        (&GotoTypeDefinition, "goto-type-definition"),
+        (&GotoImplementation, "goto-implementation"),
+        (&CodeAction, "code-action"),
+        (&RenameSymbol, "rename-symbol"),
+        (&OpenSymbolPicker, "document-symbols"),
+        (&OpenWorkspaceSymbolPicker, "workspace-symbols"),
+        (&ToggleInlayHints, "inlay-hints"),
+        (&Format, "format"),
+        (&FormatSelections, "format"),
+        (&ReflowComment, "format"),
+    ];
+    let report = |h: &mut TestHarness, action: &dyn Action, feature: &str| {
+        h.stoat
+            .settings
+            .lsp_only
+            .insert("extra-linter".to_string(), vec![feature.to_string()]);
+        h.stoat.pending_message = None;
+        action_handlers::dispatch(&mut h.stoat, action);
+
+        let message = h.stoat.pending_message.take().unwrap_or_default();
+        let program = message.split(": ").nth(1).unwrap_or_default().to_string();
+        (action.kind(), program)
+    };
+
+    let mut h = harness_with_a_failing_server();
+    h.stoat.set_lsp_auto_spawn(true);
+    h.stage_review_scenario("/repo", &[("a.rs", "// a\n", "// b\n")]);
+    open_buffer(&mut h, PathBuf::from("/repo/a.rs"));
+    h.snapshot();
+    let over_the_file = actions.map(|(action, feature)| report(&mut h, action, feature));
+
+    h.cover_with_diff_changes(false);
+    h.settle();
+    let over_the_changes = report(&mut h, &OpenSymbolPicker, "document-symbols");
+
+    let failed = |kind| (kind, "/no/such/program".to_string());
+    assert_eq!(
+        (over_the_file, over_the_changes),
+        (
+            actions.map(|(action, _)| failed(action.kind())),
+            failed(OpenSymbolPicker.kind()),
+        )
     );
 }
 

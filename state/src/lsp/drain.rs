@@ -326,7 +326,7 @@ pub fn install_pending_lsp_host(stoat: &mut Stoat) {
                 // placeholder and the failure surfaces in the status bar
                 // rather than only the log. Retained so a later LSP action
                 // can restate why no server is up.
-                stoat.lsp_spawn_failed = Some(msg.clone());
+                stoat.lsp_spawn_failed.insert(spawn.server, msg.clone());
                 stoat.set_status(format!("lsp: {msg}"));
             },
         }

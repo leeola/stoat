@@ -386,6 +386,7 @@ fn lsp_jump(stoat: &mut Stoat, kind: LspJumpKind) -> UpdateEffect {
     if hosts.is_empty() {
         return crate::lsp::session::report_lsp_unavailable(
             stoat,
+            kind.feature(),
             &format!("goto {}", kind.status_label()),
         );
     }
@@ -739,7 +740,11 @@ pub(crate) fn enable_inlay_hints_now(stoat: &mut Stoat) {
     if request_inlay_hints(stoat, Duration::ZERO) {
         crate::lsp::session::set_lsp_status(stoat, "inlay hints on".to_string());
     } else {
-        crate::lsp::session::report_lsp_unavailable(stoat, "inlay hints");
+        crate::lsp::session::report_lsp_unavailable(
+            stoat,
+            LanguageServerFeature::InlayHints,
+            "inlay hints",
+        );
     }
 }
 
@@ -929,7 +934,11 @@ pub(crate) fn code_action(stoat: &mut Stoat) -> UpdateEffect {
             .into_iter()
             .next()
     else {
-        return crate::lsp::session::report_lsp_unavailable(stoat, "code actions");
+        return crate::lsp::session::report_lsp_unavailable(
+            stoat,
+            LanguageServerFeature::CodeAction,
+            "code actions",
+        );
     };
     let encoding = host.offset_encoding();
 
@@ -1273,7 +1282,11 @@ pub(crate) fn rename_symbol(stoat: &mut Stoat) -> UpdateEffect {
             .into_iter()
             .next()
     else {
-        return crate::lsp::session::report_lsp_unavailable(stoat, "rename");
+        return crate::lsp::session::report_lsp_unavailable(
+            stoat,
+            LanguageServerFeature::RenameSymbol,
+            "rename",
+        );
     };
     let server = Some(server);
     let encoding = host.offset_encoding();
@@ -1526,7 +1539,11 @@ pub(crate) fn open_symbol_picker(stoat: &mut Stoat) -> UpdateEffect {
     let hosts =
         crate::lsp::hosts::feature_hosts(stoat, buffer_id, LanguageServerFeature::DocumentSymbols);
     if hosts.is_empty() {
-        return crate::lsp::session::report_lsp_unavailable(stoat, "document symbols");
+        return crate::lsp::session::report_lsp_unavailable(
+            stoat,
+            LanguageServerFeature::DocumentSymbols,
+            "document symbols",
+        );
     }
 
     let Some(source_path) = stoat
@@ -1620,7 +1637,11 @@ fn open_stack_symbol_picker(stoat: &mut Stoat) -> UpdateEffect {
         requests.push((buffer, path, entries));
     }
     if requests.is_empty() {
-        return crate::lsp::session::report_lsp_unavailable(stoat, "document symbols");
+        return crate::lsp::session::report_lsp_unavailable(
+            stoat,
+            LanguageServerFeature::DocumentSymbols,
+            "document symbols",
+        );
     }
 
     let task = stoat.spawn_woken(async move {
@@ -1959,7 +1980,11 @@ pub(crate) fn open_workspace_symbol_picker(stoat: &mut Stoat) -> UpdateEffect {
             .map(|(name, _)| name)
             .collect();
     if servers.is_empty() {
-        return crate::lsp::session::report_lsp_unavailable(stoat, "workspace symbols");
+        return crate::lsp::session::report_lsp_unavailable(
+            stoat,
+            LanguageServerFeature::WorkspaceSymbols,
+            "workspace symbols",
+        );
     }
 
     let task = spawn_workspace_symbol_request(stoat, &servers, buffer_id, String::new());
@@ -2158,7 +2183,11 @@ pub(crate) fn format_selections(stoat: &mut Stoat) -> UpdateEffect {
             .into_iter()
             .next()
     else {
-        return crate::lsp::session::report_lsp_unavailable(stoat, "format");
+        return crate::lsp::session::report_lsp_unavailable(
+            stoat,
+            LanguageServerFeature::Format,
+            "format",
+        );
     };
     let encoding = host.offset_encoding();
 
@@ -2244,7 +2273,11 @@ pub(crate) fn format_document(stoat: &mut Stoat) -> UpdateEffect {
             .into_iter()
             .next()
     else {
-        return crate::lsp::session::report_lsp_unavailable(stoat, "format");
+        return crate::lsp::session::report_lsp_unavailable(
+            stoat,
+            LanguageServerFeature::Format,
+            "format",
+        );
     };
     let encoding = host.offset_encoding();
 

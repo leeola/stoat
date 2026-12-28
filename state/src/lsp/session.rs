@@ -28,6 +28,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+use stoat_config::Settings;
 use stoat_text::Rope;
 use tokio::sync::Notify;
 
@@ -650,27 +651,93 @@ pub fn set_lsp_status(stoat: &mut Stoat, msg: String) {
     stoat.set_status(msg);
 }
 
-/// Report why a user-launched LSP action for `what` cannot be served, then
-/// return [`UpdateEffect::Redraw`] so the frame repaints with the message.
+/// Report why no server answers a user-launched LSP action, then return
+/// [`UpdateEffect::Redraw`] so the frame repaints with the message.
 ///
-/// Walks the language-server state in priority order and reports the first
-/// reason that applies. An installed host that simply lacks the capability
-/// comes first, then each reason the [`NoopLsp`] placeholder is still in place,
-/// namely that the spawn failed, is deferred until the project environment
-/// loads, is still starting, or was never attempted.
-pub fn report_lsp_unavailable(stoat: &mut Stoat, what: &str) -> UpdateEffect {
-    let msg = if stoat.lsp_registry.has_active_host() {
-        format!("lsp: server does not support {what}")
-    } else if let Some(err) = &stoat.lsp_spawn_failed {
-        format!("lsp: {err}")
-    } else if stoat.lsp_spawn_deferred.is_some() {
-        "lsp: server start waiting on the project environment".to_string()
-    } else if stoat.lsp_registry.spawn_attempted_any() {
-        "lsp: server still starting".to_string()
-    } else {
-        "lsp: no language server running".to_string()
-    };
-
+/// `what` is `feature` in the words of the message.
+///
+/// The reason is about the servers that the request goes to. A server that is
+/// kept to another feature, as `emoji-ls` is to completion, can run beside them
+/// and says nothing about them.
+pub fn report_lsp_unavailable(
+    stoat: &mut Stoat,
+    feature: LanguageServerFeature,
+    what: &str,
+) -> UpdateEffect {
+    let msg = format!("lsp: {}", unavailable_reason(stoat, feature, what));
     set_lsp_status(stoat, msg);
     UpdateEffect::Redraw
+}
+
+/// Why no server answers a request for `feature` over the focused buffer.
+///
+/// A server that is up lacks the capability, so one that is down is the better
+/// reason. A start that can still end well comes first, whether it goes on or
+/// waits for the project environment, and then a start that failed.
+fn unavailable_reason(stoat: &Stoat, feature: LanguageServerFeature, what: &str) -> String {
+    let registry = &stoat.lsp_registry;
+    let language = stoat.focused_editor_ids().and_then(|(_, buffer_id)| {
+        lsp_language_name(&stoat.workspaces[stoat.lsp_workspace].buffers, buffer_id)
+    });
+
+    let asked = servers_asked(&stoat.settings, language.as_deref(), feature);
+    let (up, down): (Vec<&String>, Vec<&String>) = asked
+        .iter()
+        .partition(|name| registry.contains_client(name));
+    let (tried, untried): (Vec<&String>, Vec<&String>) = down
+        .into_iter()
+        .partition(|name| registry.spawn_attempted(name));
+    let failures: Vec<&String> = tried
+        .iter()
+        .filter_map(|name| stoat.lsp_spawn_failed.get(*name))
+        .collect();
+
+    if failures.len() < tried.len() {
+        return "server still starting".to_string();
+    }
+    if !untried.is_empty() && stoat.lsp_spawn_deferred.is_some() {
+        return "server start waiting on the project environment".to_string();
+    }
+    if let Some(failure) = failures.first() {
+        return failure.to_string();
+    }
+
+    // The settings can keep the feature from a server of the language, which
+    // is then not among those asked.
+    let runs = !up.is_empty()
+        || registry.has_real_sole_client()
+        || language.is_some_and(|language| registry.host_for_language(&language).is_some());
+    if runs {
+        format!("server does not support {what}")
+    } else {
+        "no language server running".to_string()
+    }
+}
+
+/// The names of the servers that the settings give a request for `feature` over
+/// a buffer of `language`, in routing order.
+///
+/// The global servers count only where the language has none for the request.
+/// One of them that fails is no reason over a file whose own server runs.
+fn servers_asked(
+    settings: &Settings,
+    language: Option<&str>,
+    feature: LanguageServerFeature,
+) -> Vec<String> {
+    let asked = |servers: Vec<crate::lsp::servers::ResolvedServer>| -> Vec<String> {
+        servers
+            .into_iter()
+            .filter(|server| server.to_selector().has_feature(feature))
+            .map(|server| server.name)
+            .collect()
+    };
+
+    let own = language.map_or_else(Vec::new, |language| {
+        asked(crate::lsp::servers::resolve_servers(settings, language))
+    });
+    if own.is_empty() {
+        asked(crate::lsp::servers::resolve_global_servers(settings))
+    } else {
+        own
+    }
 }

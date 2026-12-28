@@ -39,7 +39,7 @@ pub(super) fn reflow_comment(stoat: &mut Stoat) -> UpdateEffect {
         return UpdateEffect::None;
     };
     if hosts::feature_hosts(stoat, buffer_id, LanguageServerFeature::Format).is_empty() {
-        return session::report_lsp_unavailable(stoat, "format");
+        return session::report_lsp_unavailable(stoat, LanguageServerFeature::Format, "format");
     }
 
     let ws = stoat.active_workspace_mut();
