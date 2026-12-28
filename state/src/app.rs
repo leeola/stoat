@@ -1552,20 +1552,22 @@ pub struct Stoat {
     /// The read of a blamed file at its commit's parent, which `BlameParent`
     /// arms and `pump_blame_parent` polls.
     pub pending_blame_parent: Pending<ParentLanding>,
-    /// Last diagnostic `result_id` the server returned per buffer, sent as
-    /// `previous_result_id` on the next pull so the server may answer Unchanged.
-    pub pull_diagnostic_result_ids: std::collections::HashMap<BufferId, String>,
-    /// In-flight pull-diagnostic requests per buffer, armed by
+    /// Last diagnostic `result_id` per buffer and server name, sent to that
+    /// server as `previous_result_id` on the next pull so it may answer
+    /// Unchanged.
+    pub pull_diagnostic_result_ids: std::collections::HashMap<(BufferId, String), String>,
+    /// In-flight pull-diagnostic requests per buffer and server name, armed by
     /// [`crate::lsp::pull_diagnostics::pull_diagnostics_trigger`] behind a
     /// debounce and applied by
     /// [`crate::lsp::pull_diagnostics::pump_lsp_pull_diagnostics`].
     pub pending_pull_diagnostics: std::collections::HashMap<
-        BufferId,
+        (BufferId, String),
         stoat_scheduler::Task<Option<crate::lsp::pull_diagnostics::PullDiagnosticsOutcome>>,
     >,
-    /// Buffer version the pull-diagnostic trigger last requested for, per buffer,
-    /// so an unchanged tick does not re-request.
-    pub last_pull_diagnostic_key: std::collections::HashMap<BufferId, u64>,
+    /// Buffer version and generation of [`Self::lsp_registry`] the
+    /// pull-diagnostic trigger last requested for, per buffer, so an unchanged
+    /// tick does not re-request.
+    pub last_pull_diagnostic_key: std::collections::HashMap<BufferId, (u64, u64)>,
     /// In-flight semantic-token request for the focused editor, armed by
     /// [`crate::lsp::semantic_tokens::semantic_tokens_trigger`] behind a
     /// debounce and applied by

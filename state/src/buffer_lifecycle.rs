@@ -1504,8 +1504,12 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
 
     // Dropping the task cancels the request, so no answer arrives for a
     // buffer the workspace no longer holds.
-    stoat.pull_diagnostic_result_ids.remove(&buffer_id);
-    stoat.pending_pull_diagnostics.remove(&buffer_id);
+    stoat
+        .pull_diagnostic_result_ids
+        .retain(|(id, _), _| *id != buffer_id);
+    stoat
+        .pending_pull_diagnostics
+        .retain(|(id, _), _| *id != buffer_id);
     stoat.last_pull_diagnostic_key.remove(&buffer_id);
 
     if let Some(path) = path

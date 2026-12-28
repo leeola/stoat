@@ -1447,12 +1447,13 @@ fn close_buffer_clears_the_state_keyed_by_the_buffer() {
 
     dispatch(&mut h.stoat, &SetMark);
     h.type_keys("a");
+    let source = (buffer_id, String::from("default"));
     h.stoat
         .pull_diagnostic_result_ids
-        .insert(buffer_id, String::from("rev-1"));
-    h.stoat.last_pull_diagnostic_key.insert(buffer_id, 1);
+        .insert(source.clone(), String::from("rev-1"));
+    h.stoat.last_pull_diagnostic_key.insert(buffer_id, (1, 0));
     let pending = h.stoat.spawn_woken(async { None });
-    h.stoat.pending_pull_diagnostics.insert(buffer_id, pending);
+    h.stoat.pending_pull_diagnostics.insert(source, pending);
     assert_eq!(h.stoat.marks.len(), 1, "the mark the keypress stored");
 
     dispatch(&mut h.stoat, &CloseBuffer);

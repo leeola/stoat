@@ -1,12 +1,19 @@
 use futures::channel::oneshot;
-use lsp_types::{Diagnostic, DocumentDiagnosticReport, DocumentDiagnosticReportResult};
-use std::time::Duration;
+use lsp_types::{
+    Diagnostic, DocumentDiagnosticReport, DocumentDiagnosticReportResult, PositionEncodingKind,
+    request::DocumentDiagnosticRequest,
+};
+use std::{ops::Range, path::PathBuf, sync::Arc, time::Duration};
 use stoat::{
     action_handlers, app,
-    lsp::pull_diagnostics::{
-        PullDiagnosticsOutcome, apply_pull_diagnostics, pump_lsp_pull_diagnostics,
+    host::{FakeLsp, LspHost, OffsetEncoding},
+    lsp::{
+        pull_diagnostics::{
+            PullDiagnosticsOutcome, apply_pull_diagnostics, pump_lsp_pull_diagnostics,
+        },
+        registry::ServerSelector,
     },
-    test_fixture::{diag, open_buffer, seed},
+    test_fixture::{diag, install_two_servers, open_buffer, seed},
     test_harness::TestHarness,
 };
 use stoat_action::CloseBuffer;
@@ -61,7 +68,9 @@ fn a_pull_polled_before_it_lands_asks_for_the_pass_that_applies_it() {
         .stoat
         .executor
         .spawn(async move { rx.await.ok().flatten() });
-    h.stoat.pending_pull_diagnostics.insert(id, task);
+    h.stoat
+        .pending_pull_diagnostics
+        .insert((id, "default".into()), task);
     assert!(
         !pump_lsp_pull_diagnostics(&mut h.stoat),
         "the pump finds the pull still running",
@@ -134,19 +143,130 @@ fn a_pull_answer_for_a_closed_buffer_lands_nowhere() {
         Some(PullDiagnosticsOutcome::Full {
             path: path.clone(),
             diagnostics: vec![diag(0, 4, message)],
+            encoding: OffsetEncoding::Utf16,
             result_id: Some(String::from("rev-1")),
         })
     };
-    apply_pull_diagnostics(&mut h.stoat, id, outcome("unused"));
+    let source = (id, String::from("default"));
+    apply_pull_diagnostics(&mut h.stoat, source.clone(), outcome("unused"));
     assert_eq!(h.stoat.diagnostics.get(&path).len(), 1, "the open buffer");
 
     action_handlers::dispatch(&mut h.stoat, &CloseBuffer);
-    apply_pull_diagnostics(&mut h.stoat, id, outcome("stale"));
+    apply_pull_diagnostics(&mut h.stoat, source, outcome("stale"));
 
     let held = h.stoat.diagnostics.get(&path);
     assert_eq!(held.len(), 1, "the closed buffer adds nothing");
     assert_eq!(held[0].message, "unused", "the answer replaced nothing");
     assert!(h.stoat.pull_diagnostic_result_ids.is_empty(), "result ids");
+}
+
+/// `main.rs` open beside two servers that each found a fault in its `x`. The
+/// second one counts columns in bytes.
+fn open_beside_two_servers(h: &mut TestHarness) -> (PathBuf, [Arc<FakeLsp>; 2]) {
+    enable_pull_diagnostics(h);
+    let mut capabilities = (*h.fake_lsp().capabilities()).clone();
+    let (primary, secondary) = install_two_servers(h, capabilities.clone());
+    capabilities.position_encoding = Some(PositionEncodingKind::UTF8);
+    secondary.set_capabilities(capabilities);
+
+    let root = seed(h, &[("main.rs", "let \u{e9} = x;\n")]);
+    let path = root.join("main.rs");
+    let name = path.to_str().expect("utf-8 path");
+    primary.set_document_diagnostic(name, full_report(vec![diag(0, 8, "missing")], "primary-1"));
+    secondary.set_document_diagnostic(name, full_report(vec![diag(0, 9, "typo")], "secondary-1"));
+
+    open_buffer(h, path.clone());
+    h.type_keys("escape");
+    h.advance_clock(Duration::from_millis(350));
+    (path, [primary, secondary])
+}
+
+/// A linter beside the server of a language has faults of its own to report,
+/// at columns it counts its own way.
+#[test]
+fn every_server_that_answers_pulls_is_asked() {
+    let mut h = TestHarness::with_size(80, 24);
+    let (path, _) = open_beside_two_servers(&mut h);
+
+    let buffers = &h.stoat.active_workspace().buffers;
+    let buffer = buffers.id_for_path(&path).and_then(|id| buffers.get(id));
+    let buffer = buffer.expect("open buffer");
+    let snapshot = &buffer.read().expect("buffer lock").snapshot;
+    let shown: Vec<(&str, &str, Range<usize>)> = h
+        .stoat
+        .diagnostics
+        .attributed(&path)
+        .zip(h.stoat.diagnostics.spans(&path))
+        .map(|((server, diag), span)| {
+            let (start, end) = span.anchors.as_ref().expect("an anchored span");
+            let range = snapshot.resolve_anchor(start)..snapshot.resolve_anchor(end);
+            (server, diag.message.as_str(), range)
+        })
+        .collect();
+
+    assert_eq!(
+        shown,
+        [("primary", "missing", 9..10), ("secondary", "typo", 9..10)]
+    );
+}
+
+/// The trigger runs after every event, and most events leave the text alone.
+#[test]
+fn an_event_that_edits_nothing_pulls_nothing() {
+    let mut h = TestHarness::with_size(80, 24);
+    open_beside_two_servers(&mut h);
+    h.type_keys("l");
+    assert_eq!(h.stoat.pending_pull_diagnostics.len(), 0);
+}
+
+/// Two servers come up at different times, and a key in between has the first
+/// one asked about the same text.
+#[test]
+fn a_server_that_comes_up_later_is_asked_too() {
+    let mut h = TestHarness::with_size(80, 24);
+    let (path, [_, secondary]) = open_beside_two_servers(&mut h);
+    let later = Arc::new(FakeLsp::new());
+    later.set_capabilities((*secondary.capabilities()).clone());
+    later.set_document_diagnostic(
+        path.to_str().expect("utf-8 path"),
+        full_report(vec![diag(0, 0, "late")], "later-1"),
+    );
+    h.stoat.lsp_registry.insert("later".into(), later);
+    h.stoat
+        .lsp_registry
+        .push_selector("rust", ServerSelector::all("later".into()));
+
+    h.type_keys("escape");
+    h.advance_clock(Duration::from_millis(350));
+    let shown = h.stoat.diagnostics.get(&path).iter();
+    assert_eq!(
+        shown.map(|diag| &diag.message).collect::<Vec<_>>(),
+        ["late", "missing", "typo"]
+    );
+}
+
+/// A result id means something to the server that gave it and to no other.
+#[test]
+fn each_server_gets_its_own_result_id_back() {
+    let mut h = TestHarness::with_size(80, 24);
+    let (_, servers) = open_beside_two_servers(&mut h);
+    for server in &servers {
+        server.set_pending_mode::<DocumentDiagnosticRequest>(true);
+    }
+    h.edit_focused(0..0, "// c\n");
+    h.type_keys("escape");
+    h.advance_clock(Duration::from_millis(350));
+
+    let sent = servers.map(|server| {
+        let (params, _) = server
+            .take_pending::<DocumentDiagnosticRequest>()
+            .expect("a pull after the edit");
+        params.previous_result_id
+    });
+    assert_eq!(
+        sent,
+        ["primary-1", "secondary-1"].map(|id| Some(id.to_string()))
+    );
 }
 
 #[test]

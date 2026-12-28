@@ -5,23 +5,29 @@
 //! to publishing. The two channels share one store, so a pulled set replaces
 //! what that same server published.
 //!
-//! This one fans out per buffer rather than per focused editor, so the in-flight
-//! requests live in a map keyed by buffer and the pump polls the whole map. That
-//! is why it holds its own waker instead of a [`crate::lsp::pending::Pending`]
-//! slot.
+//! This one fans out per buffer rather than per focused editor, and asks each of
+//! the buffer's servers that answers pulls. So the in-flight requests live in a
+//! map keyed by buffer and server, and the pump polls the whole map. That is why
+//! it holds its own waker instead of a [`crate::lsp::pending::Pending`] slot.
 //!
 //! No key reaches this. A trigger fires from the post-event fan-out, and a pump
 //! collects the replies, both of them background work the user never asks for.
 
-use crate::{app::Stoat, buffer::BufferId, host::LanguageServerFeature, lsp::util};
+use crate::{
+    app::Stoat,
+    buffer::BufferId,
+    host::{LanguageServerFeature, LspHost, OffsetEncoding},
+    lsp::{hosts, util},
+};
 use lsp_types::{
     Diagnostic, DocumentDiagnosticParams, DocumentDiagnosticReport, DocumentDiagnosticReportResult,
-    TextDocumentIdentifier, Uri,
+    TextDocumentIdentifier,
 };
 use std::{
     future::Future,
-    path::PathBuf,
+    path::{Path, PathBuf},
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
     time::Duration,
 };
@@ -39,6 +45,8 @@ pub enum PullDiagnosticsOutcome {
     Full {
         path: PathBuf,
         diagnostics: Vec<Diagnostic>,
+        /// How the server that answered counts the columns of `diagnostics`.
+        encoding: OffsetEncoding,
         result_id: Option<String>,
     },
     Unchanged {
@@ -47,99 +55,82 @@ pub enum PullDiagnosticsOutcome {
 }
 
 /// Pull diagnostics for every open buffer whose version changed since its last
-/// pull, when the server advertises the capability.
+/// pull, from each of its servers that advertises the capability.
 ///
 /// A newly-opened buffer has no key yet, so its first tick pulls. A later edit
-/// bumps the version and re-pulls. Each request carries the buffer's previous
-/// result id so the server may answer Unchanged. [`pump_lsp_pull_diagnostics`]
-/// applies the responses.
+/// bumps the version and re-pulls, and so does a change of the server set, which
+/// can bring the buffer a server that nothing has asked.
+/// [`pump_lsp_pull_diagnostics`] applies the responses.
 pub fn pull_diagnostics_trigger(stoat: &mut Stoat) {
-    let plans: Vec<PullPlan> = stoat
+    let generation = stoat.lsp_registry.generation();
+    let outdated: Vec<(BufferId, (u64, u64))> = stoat
         .lsp_opened
         .iter()
-        .copied()
-        .filter(|&id| {
-            // Skip buffers unchanged since the last pull before the
-            // feature_hosts allocation. build_pull_plan repeats this check.
-            stoat
-                .active_workspace()
-                .buffers
-                .get(id)
-                .map(|buffer| buffer.read().expect("buffer lock").version())
-                .is_some_and(|version| stoat.last_pull_diagnostic_key.get(&id) != Some(&version))
+        .filter_map(|&id| {
+            let buffer = stoat.active_workspace().buffers.get(id)?;
+            let key = (buffer.read().expect("buffer lock").version(), generation);
+            (stoat.last_pull_diagnostic_key.get(&id) != Some(&key)).then_some((id, key))
         })
-        .filter(|&id| {
-            crate::lsp::hosts::feature_hosts(stoat, id, LanguageServerFeature::PullDiagnostics)
-                .into_iter()
-                .next()
-                .is_some()
-        })
-        .filter_map(|id| build_pull_plan(stoat, id))
         .collect();
 
-    for plan in plans {
-        stoat.last_pull_diagnostic_key.insert(plan.id, plan.version);
+    for (id, key) in outdated {
+        let servers = hosts::feature_hosts(stoat, id, LanguageServerFeature::PullDiagnostics);
+        if servers.is_empty() {
+            continue;
+        }
 
-        let params = DocumentDiagnosticParams {
-            text_document: TextDocumentIdentifier { uri: plan.uri },
-            identifier: None,
-            previous_result_id: stoat.pull_diagnostic_result_ids.get(&plan.id).cloned(),
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
-        };
-
-        let host = crate::lsp::hosts::lsp_for_feature(
-            stoat,
-            plan.id,
-            LanguageServerFeature::PullDiagnostics,
-        );
-        let executor = stoat.executor.clone();
-        let path = plan.path;
-        let task = stoat.spawn_woken(async move {
-            executor.timer(PULL_DIAGNOSTICS_DEBOUNCE).await;
-            match host.document_diagnostic(params).await {
-                Ok(Some(report)) => parse_pull_report(report, path),
-                Ok(None) => None,
-                Err(err) => {
-                    tracing::warn!(target: "stoat::lsp", ?err, "document_diagnostic request failed");
-                    None
-                },
-            }
-        });
-        stoat.pending_pull_diagnostics.insert(plan.id, task);
+        stoat.last_pull_diagnostic_key.insert(id, key);
+        for (server, host) in servers {
+            request_pull(stoat, id, server, host);
+        }
     }
 }
 
-struct PullPlan {
-    id: BufferId,
-    version: u64,
-    uri: Uri,
-    path: PathBuf,
-}
+/// Pull the diagnostics of `id` from `host`, the server named `server`, behind
+/// the debounce.
+///
+/// A request to that server that still waits is dropped. This one carries the
+/// result id of its last answer, so the server may answer Unchanged.
+fn request_pull(stoat: &mut Stoat, id: BufferId, server: String, host: Arc<dyn LspHost>) {
+    let buffers = &stoat.active_workspace().buffers;
+    let Some(path) = buffers.path_for(id).map(Path::to_path_buf) else {
+        return;
+    };
+    let Some(uri) = util::path_to_uri(&path) else {
+        return;
+    };
 
-fn build_pull_plan(stoat: &Stoat, id: BufferId) -> Option<PullPlan> {
-    let workspace = stoat.active_workspace();
-    let buffer = workspace.buffers.get(id)?;
-    let version = buffer.read().expect("buffer lock").version();
-    if stoat.last_pull_diagnostic_key.get(&id) == Some(&version) {
-        return None;
-    }
-    let path = workspace.buffers.path_for(id)?.to_path_buf();
-    let uri = util::path_to_uri(&path)?;
-    Some(PullPlan {
-        id,
-        version,
-        uri,
-        path,
-    })
+    let source = (id, server);
+    let params = DocumentDiagnosticParams {
+        text_document: TextDocumentIdentifier { uri },
+        identifier: None,
+        previous_result_id: stoat.pull_diagnostic_result_ids.get(&source).cloned(),
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    };
+
+    let executor = stoat.executor.clone();
+    let task = stoat.spawn_woken(async move {
+        executor.timer(PULL_DIAGNOSTICS_DEBOUNCE).await;
+        match host.document_diagnostic(params).await {
+            Ok(Some(report)) => parse_pull_report(report, path, host.offset_encoding()),
+            Ok(None) => None,
+            Err(err) => {
+                tracing::warn!(target: "stoat::lsp", ?err, "document_diagnostic request failed");
+                None
+            },
+        }
+    });
+    stoat.pending_pull_diagnostics.insert(source, task);
 }
 
 /// Convert a pull report into an applicable outcome, capturing the request-time
-/// `path` for the Full case. Streaming `Partial` results carry no primary set and
-/// are ignored.
+/// `path` and the server's `encoding` for the Full case. Streaming `Partial`
+/// results carry no primary set and are ignored.
 fn parse_pull_report(
     report: DocumentDiagnosticReportResult,
     path: PathBuf,
+    encoding: OffsetEncoding,
 ) -> Option<PullDiagnosticsOutcome> {
     match report {
         DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(full)) => {
@@ -147,6 +138,7 @@ fn parse_pull_report(
             Some(PullDiagnosticsOutcome::Full {
                 path,
                 diagnostics: report.items,
+                encoding,
                 result_id: report.result_id,
             })
         },
@@ -168,13 +160,13 @@ pub fn pump_lsp_pull_diagnostics(stoat: &mut Stoat) -> bool {
 
     let waker = stoat_scheduler::notify_waker(&stoat.redraw_notify);
     let mut cx = Context::from_waker(&waker);
-    let ready: Vec<(BufferId, Option<PullDiagnosticsOutcome>)> = {
+    let ready: Vec<((BufferId, String), Option<PullDiagnosticsOutcome>)> = {
         let mut ready = Vec::new();
         stoat
             .pending_pull_diagnostics
-            .retain(|&id, task| match Pin::new(task).poll(&mut cx) {
+            .retain(|source, task| match Pin::new(task).poll(&mut cx) {
                 Poll::Ready(outcome) => {
-                    ready.push((id, outcome));
+                    ready.push((source.clone(), outcome));
                     false
                 },
                 Poll::Pending => true,
@@ -185,13 +177,14 @@ pub fn pump_lsp_pull_diagnostics(stoat: &mut Stoat) -> bool {
     if ready.is_empty() {
         return false;
     }
-    for (id, outcome) in ready {
-        apply_pull_diagnostics(stoat, id, outcome);
+    for (source, outcome) in ready {
+        apply_pull_diagnostics(stoat, source, outcome);
     }
     true
 }
 
-/// Apply one resolved pull, or drop it when its buffer is gone.
+/// Apply one resolved pull of `source`, a buffer and the name of the server that
+/// answered, or drop it when the buffer is gone.
 ///
 /// A pull outlives the buffer it asked about. The debounce plus the request
 /// round trip leave a window. In that window the buffer closes, or the
@@ -206,11 +199,12 @@ pub fn pump_lsp_pull_diagnostics(stoat: &mut Stoat) -> bool {
 /// still open in another workspace.
 pub fn apply_pull_diagnostics(
     stoat: &mut Stoat,
-    id: BufferId,
+    source: (BufferId, String),
     outcome: Option<PullDiagnosticsOutcome>,
 ) {
-    if stoat.active_workspace().buffers.get(id).is_none() {
-        stoat.last_pull_diagnostic_key.remove(&id);
+    let (id, server) = &source;
+    if stoat.active_workspace().buffers.get(*id).is_none() {
+        stoat.last_pull_diagnostic_key.remove(id);
         return;
     }
 
@@ -218,15 +212,9 @@ pub fn apply_pull_diagnostics(
         Some(PullDiagnosticsOutcome::Full {
             path,
             diagnostics,
+            encoding,
             result_id,
         }) => {
-            let server =
-                crate::lsp::hosts::feature_hosts(stoat, id, LanguageServerFeature::PullDiagnostics)
-                    .into_iter()
-                    .next()
-                    .map(|(name, _)| name)
-                    .unwrap_or_else(|| String::from("lsp"));
-            let encoding = crate::lsp::hosts::lsp_for(stoat, id).offset_encoding();
             let spans = util::publish_spans(
                 &path,
                 &diagnostics,
@@ -235,18 +223,18 @@ pub fn apply_pull_diagnostics(
             );
             stoat
                 .diagnostics
-                .replace_from_server(path, server, diagnostics, spans);
+                .replace_from_server(path, server.clone(), diagnostics, spans);
             match result_id {
-                Some(rid) => {
-                    stoat.pull_diagnostic_result_ids.insert(id, rid);
+                Some(result_id) => {
+                    stoat.pull_diagnostic_result_ids.insert(source, result_id);
                 },
                 None => {
-                    stoat.pull_diagnostic_result_ids.remove(&id);
+                    stoat.pull_diagnostic_result_ids.remove(&source);
                 },
             }
         },
         Some(PullDiagnosticsOutcome::Unchanged { result_id }) => {
-            stoat.pull_diagnostic_result_ids.insert(id, result_id);
+            stoat.pull_diagnostic_result_ids.insert(source, result_id);
         },
         None => {},
     }
