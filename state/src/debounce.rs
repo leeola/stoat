@@ -245,6 +245,12 @@ impl<'a> DepartedPaths<'a> {
 /// deletion of every file below it that the server's
 /// [`FileWatchers`](crate::lsp::watched_files::FileWatchers) record holds.
 ///
+/// What arrives at a path can have taken the place of a directory, since a path
+/// has one event per turn, and one for all the time its workspace was behind
+/// another. So the index and the servers look below each arrival too. A file
+/// that stands there reindexes, and no server hears of its deletion. The cached
+/// finder list retires when the path is or was a directory.
+///
 /// A save's temporary file reaches no consumer. Its rename raises an event on
 /// the target too, and that event stands for the save. On a slow disk the file
 /// outlasts the follow window, and a follow of it leaves the reader in a file
@@ -427,7 +433,7 @@ pub fn drain_fs_watch_events(stoat: &mut Stoat) {
                 stoat.finder_path_epoch += 1;
             }
 
-            if arrived.is_none() && path.starts_with(&git_root) {
+            if path.starts_with(&git_root) {
                 reindex_departed_files(stoat, &path, &git_root);
             }
         }
@@ -565,7 +571,8 @@ fn adopt_directory(stoat: &mut Stoat, dir: &Path) {
 /// the name the file took or the one it left.
 ///
 /// A created directory reports `false`. What a walk finds inside it is exactly
-/// the question this cache exists to avoid asking.
+/// the question this cache exists to avoid asking. So does a file at the path of
+/// a watched directory, because the list still holds what that directory held.
 fn note_finder_change(
     stoat: &Stoat,
     path: &Path,
@@ -574,7 +581,7 @@ fn note_finder_change(
     repo: &mut Option<Option<Arc<dyn GitRepo>>>,
     changes: &mut Vec<(PathBuf, bool)>,
 ) -> bool {
-    if arrived.is_some_and(|meta| meta.is_dir) {
+    if arrived.is_some_and(|meta| meta.is_dir || stoat.fs_watch_host.is_watching(path)) {
         return false;
     }
     if stoat
@@ -787,7 +794,8 @@ fn dir_ignored(
 ///
 /// A directory that arrives is left out, because its entries arrive as events
 /// of their own. A path that leaves the disk also goes on `departed`, because a
-/// directory that moves away raises no event for the files it held.
+/// directory that moves away raises no event for the files it held. So does a
+/// path that something arrives at, which can have held a directory before.
 ///
 /// A path that the disk does not hold is reported as a deletion, whatever its
 /// event says. A rename gives no direction, and a file can leave between its
@@ -805,6 +813,12 @@ fn note_watched_file_change(
         FsEventKind::Removed => None,
         _ => stoat.fs_host.metadata(path).ok().flatten(),
     };
+    if arrived.is_none() || kind != FsEventKind::Modified {
+        departed.push(path.to_path_buf());
+        for watchers in stoat.lsp_file_watchers.values_mut() {
+            watchers.note_departure(path);
+        }
+    }
     if arrived.as_ref().is_some_and(|meta| meta.is_dir) {
         return;
     }
@@ -814,14 +828,8 @@ fn note_watched_file_change(
         (Some(_), FsEventKind::Modified) => FileChangeType::CHANGED,
         (Some(_), _) => FileChangeType::CREATED,
     };
-
-    if arrived.is_none() {
-        departed.push(path.to_path_buf());
-    }
-    for watchers in stoat.lsp_file_watchers.values_mut() {
-        if arrived.is_none() {
-            watchers.note_departure(path);
-        } else if change == FileChangeType::CREATED {
+    if change == FileChangeType::CREATED {
+        for watchers in stoat.lsp_file_watchers.values_mut() {
             watchers.note_arrival(path);
         }
     }
@@ -847,7 +855,8 @@ fn note_watched_file_change(
 }
 
 /// Add a deletion to the turn's batch for each recorded file below a path in
-/// `departed`, for each server whose delete watchers name the file.
+/// `departed` that the disk does not hold, for each server whose delete
+/// watchers name the file.
 ///
 /// Runs after the turn's own events, and each of those took the file it named
 /// out of the record. A removal that reports each of its files and then their
@@ -857,10 +866,11 @@ fn report_departed_files(
     departed: &[PathBuf],
     changes: &mut HashMap<String, Vec<FileEvent>>,
 ) {
+    let fs = stoat.fs_host.clone();
     for (server, watchers) in &mut stoat.lsp_file_watchers {
         let gone: Vec<PathBuf> = departed
             .iter()
-            .flat_map(|dir| watchers.take_departed_below(dir))
+            .flat_map(|dir| watchers.take_departed_below(dir, |path| fs.exists(path)))
             .collect();
         if !gone.is_empty() {
             changes
@@ -877,9 +887,10 @@ fn report_departed_files(
 /// deletion here, because the drain leaves those files to the landing. Reports
 /// whether a notification went out, which is work a settle waits on.
 pub(crate) fn drain_watched_file_walks(stoat: &mut Stoat) -> bool {
+    let fs = stoat.fs_host.clone();
     let mut reports = Vec::new();
     for (server, watchers) in &mut stoat.lsp_file_watchers {
-        let Some(gone) = watchers.land_walk() else {
+        let Some(gone) = watchers.land_walk(|path| fs.exists(path)) else {
             continue;
         };
         if !gone.is_empty() {
@@ -1173,7 +1184,7 @@ pub(crate) fn drain_pending_windows_save(stoat: &mut Stoat) -> bool {
 }
 
 /// Arm a reindex for each file that the code index records below `dir`, a path
-/// that left the disk.
+/// that left the disk or that something else took.
 ///
 /// A directory that moves away raises one event, on the directory, and no event
 /// names the files it held. Each reindex finds its file gone and takes it out of

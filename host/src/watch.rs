@@ -53,6 +53,12 @@ pub trait FsWatchHost: Send + Sync {
     /// already-released tokens are silently ignored.
     fn unwatch(&self, token: WatchToken);
 
+    /// Whether the host holds a watch on `path` itself.
+    ///
+    /// The watch of a directory that left the disk still counts, so this tells
+    /// that a directory stood where a file stands.
+    fn is_watching(&self, path: &Path) -> bool;
+
     /// Pop one queued event, or `None` if the queue is empty. Drives
     /// from a synchronous polling site (e.g. the editor's per-tick
     /// drain loop); does not block.
@@ -75,16 +81,17 @@ pub trait FsWatchHost: Send + Sync {
 
 /// Fold `next` into the kind already queued for a path.
 ///
-/// A creation followed by a modification stays [`FsEventKind::Created`].
-/// The caller acts on the creation itself, since a new directory needs its
-/// own watch. A merged event reported as a modification leaves that
-/// directory unwatched.
+/// A creation or a rename followed by a modification keeps its kind. Both
+/// can bring a path into the tree, and the caller acts on the arrival itself,
+/// since a new directory needs its own watch. A merged event reported as a
+/// modification leaves that directory unwatched.
 ///
 /// Every other pair takes the later kind, which is the one that describes
 /// the file's present state.
 pub fn merge_event_kind(prev: Option<FsEventKind>, next: FsEventKind) -> FsEventKind {
     match (prev, next) {
         (Some(FsEventKind::Created), FsEventKind::Modified) => FsEventKind::Created,
+        (Some(FsEventKind::Renamed), FsEventKind::Modified) => FsEventKind::Renamed,
         _ => next,
     }
 }
@@ -207,6 +214,11 @@ impl FsWatchHost for LocalFsWatcher {
         }
     }
 
+    fn is_watching(&self, path: &Path) -> bool {
+        let inner = self.inner.lock().expect("LocalFsWatcher poisoned");
+        inner.refs.contains_key(path)
+    }
+
     fn try_recv(&self) -> Option<FsWatchEvent> {
         self.queue
             .lock()
@@ -257,6 +269,10 @@ impl FsWatchHost for NoopFsWatcher {
 
     fn unwatch(&self, _token: WatchToken) {}
 
+    fn is_watching(&self, _path: &Path) -> bool {
+        false
+    }
+
     fn try_recv(&self) -> Option<FsWatchEvent> {
         None
     }
@@ -283,6 +299,8 @@ fn notify_to_io(err: notify::Error) -> io::Error {
 mod tests {
     use super::*;
     use notify::event::{AccessKind, CreateKind, DataChange, RemoveKind, RenameMode};
+    use std::fs;
+    use tempfile::TempDir;
 
     #[test]
     fn translates_notify_kinds_to_fs_events() {
@@ -317,15 +335,35 @@ mod tests {
     }
 
     #[test]
-    fn merging_keeps_a_creation_and_otherwise_takes_the_later_kind() {
+    fn a_watch_outlives_its_directory_until_it_is_dropped() {
+        let root = TempDir::new().expect("a temporary directory");
+        let dir = root.path().join("dir");
+        fs::create_dir(&dir).expect("a directory");
+        let watcher = LocalFsWatcher::new().expect("a watcher");
+
+        let before = watcher.is_watching(&dir);
+        let token = watcher.watch(&dir).expect("a watch");
+        fs::remove_dir(&dir).expect("an empty directory");
+        let gone = watcher.is_watching(&dir);
+        watcher.unwatch(token);
+
+        assert_eq!(
+            (before, gone, watcher.is_watching(&dir)),
+            (false, true, false)
+        );
+    }
+
+    #[test]
+    fn merging_keeps_an_arrival_and_otherwise_takes_the_later_kind() {
         use FsEventKind::{Created, Modified, Removed, Renamed};
 
         let cases = [
             (None, Modified, Modified),
             (None, Created, Created),
-            // The one pair where the later kind loses. A caller that acts
-            // on the creation still has to see it.
+            // The two pairs where the later kind loses. A caller that acts
+            // on the arrival still has to see it.
             (Some(Created), Modified, Created),
+            (Some(Renamed), Modified, Renamed),
             (Some(Created), Removed, Removed),
             (Some(Created), Renamed, Renamed),
             (Some(Created), Created, Created),
@@ -333,7 +371,6 @@ mod tests {
             (Some(Modified), Created, Created),
             (Some(Modified), Removed, Removed),
             (Some(Removed), Created, Created),
-            (Some(Renamed), Modified, Modified),
         ];
         for (prev, next, expected) in cases {
             assert_eq!(

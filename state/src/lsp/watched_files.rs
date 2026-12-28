@@ -105,23 +105,30 @@ impl FileWatchers {
         }
     }
 
-    /// Record that `path` left the disk, as a file or as a directory.
+    /// Record that `path` left the disk, as a file or as a directory, or that
+    /// something else took its place.
     pub(crate) fn note_departure(&mut self, path: &Path) {
         self.files.note(path, false);
     }
 
-    /// Take the recorded files below `dir`, which left the disk, that a delete
+    /// Take the recorded files that left the disk with `dir` and that a delete
     /// watcher names.
+    ///
+    /// Another directory can stand at `dir` and hold some of the files again, so
+    /// `stands` says of each whether the disk holds it.
     ///
     /// Empty while a walk is out. Its landing reports them instead, together
     /// with the files the walk found there.
-    pub(crate) fn take_departed_below(&mut self, dir: &Path) -> Vec<PathBuf> {
+    pub(crate) fn take_departed_below(
+        &mut self,
+        dir: &Path,
+        stands: impl Fn(&Path) -> bool,
+    ) -> Vec<PathBuf> {
         if self.files.walk.is_some() {
             return Vec::new();
         }
-        let mut below = take_below(&mut self.files.paths, dir);
-        below.retain(|path| self.matches(path, FileChangeType::DELETED));
-        below
+        let below = take_below(&mut self.files.paths, dir);
+        self.keep_standing(below, stands)
     }
 
     /// Refill the record from a walk of `root` on the blocking pool, which
@@ -165,11 +172,12 @@ impl FileWatchers {
     }
 
     /// Land a finished walk, and return the files that left the disk while it
-    /// was out and that a delete watcher names.
+    /// was out and that a delete watcher names. `stands` says of a file whether
+    /// the disk holds it.
     ///
     /// The drain reports none of those, because the record it reads waits on
     /// the walk. `None` while no walk has finished.
-    pub(crate) fn land_walk(&mut self) -> Option<Vec<PathBuf>> {
+    pub(crate) fn land_walk(&mut self, stands: impl Fn(&Path) -> bool) -> Option<Vec<PathBuf>> {
         let walked = self
             .files
             .walk
@@ -185,9 +193,22 @@ impl FileWatchers {
             .map(|walk| walk.changes)
             .unwrap_or_default();
 
-        let mut gone = self.files.settle(walked, &changes);
+        let departed = self.files.settle(walked, &changes);
+        Some(self.keep_standing(departed, stands))
+    }
+
+    /// Put each of `files` that `stands` on the disk back into the record, and
+    /// return the rest that a delete watcher names.
+    fn keep_standing(
+        &mut self,
+        files: Vec<PathBuf>,
+        stands: impl Fn(&Path) -> bool,
+    ) -> Vec<PathBuf> {
+        let (standing, mut gone): (Vec<_>, Vec<_>) =
+            files.into_iter().partition(|path| stands(path));
+        self.files.paths.extend(standing);
         gone.retain(|path| self.matches(path, FileChangeType::DELETED));
-        Some(gone)
+        gone
     }
 }
 
@@ -215,8 +236,9 @@ impl WatchedFiles {
     }
 
     /// Replace the record with what a walk read, with `changes` laid over it in
-    /// order, and return the files that a departed directory took and that no
-    /// event reported.
+    /// order, and return the files below a departed directory that no event
+    /// reported. The disk holds some of them when another directory took its
+    /// place.
     ///
     /// A departed file comes from the walk or from the record it replaces. A
     /// walk that reads a directory after the directory left finds none of its

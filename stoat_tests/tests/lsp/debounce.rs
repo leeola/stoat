@@ -13,7 +13,7 @@ use stoat::{
         drain_fs_watch_events, drain_pending_workspace_autosave,
     },
     file_finder::FinderPathCache,
-    host::{FakeFsOp, FsEventKind, FsHost},
+    host::{FakeFsOp, FsEventKind, FsHost, FsWatchHost},
     test_fixture,
     workspace::WorkspaceId,
 };
@@ -263,6 +263,60 @@ fn a_directory_moved_away_reaches_the_server_as_a_deletion_of_each_file() {
 /// The two files that the removal tests seed in one directory.
 const FOO_FILES: [&str; 2] = ["/repo/src/foo/a.rs", "/repo/src/foo/b.rs"];
 
+/// A directory that takes the place of another one has one event for both. The
+/// server hears a deletion of each file that is not in it, and of no other.
+#[test]
+fn a_directory_replaced_by_another_reports_the_files_that_left() {
+    let heard = [walk_landed, walk_out].map(|seeded| {
+        let mut h = seeded(&FOO_FILES);
+        take_off_disk(&h, "/repo/src/foo");
+        h.fake_fs().insert_file(FOO_FILES[0], "");
+        watched_file_changes(&mut h, &[("/repo/src/foo", FsEventKind::Renamed)]);
+        watched_file_changes(&mut h, &[])
+    });
+
+    let left = uris(&FOO_FILES[1..], FileChangeType::DELETED);
+    let arrived = uris(&FOO_FILES[..1], FileChangeType::CREATED);
+    assert_eq!(heard, [[left.clone(), arrived.clone()], [left, arrived]]);
+}
+
+/// A file can take the name of a directory that moved away, with one event for
+/// both. The server and the code graph then lose every file that the directory
+/// held.
+#[test]
+fn a_file_in_the_place_of_a_directory_takes_away_what_it_held() {
+    let mut h = walk_landed(&[]);
+    index_foo_tree(&mut h);
+
+    take_off_disk(&h, "/repo/src/foo");
+    h.fake_fs().insert_file("/repo/src/foo", "");
+    let heard = watched_file_changes(&mut h, &[("/repo/src/foo", FsEventKind::Created)]);
+    land_reindexes(&mut h);
+
+    let made = uris(&FOO_TREE, FileChangeType::CREATED);
+    let left = uris(&FOO_TREE[..2], FileChangeType::DELETED);
+    assert_eq!(
+        (heard, graph_files(&h)),
+        (vec![made, left], FOO_SIBLINGS.to_vec())
+    );
+}
+
+/// The files of a directory that the repository ignores raise no arrival of
+/// their own, so only the record knows the ones that a new directory holds.
+#[test]
+fn a_file_in_a_replaced_directory_stays_on_the_record() {
+    let mut h = walk_landed(&["/repo/out/a.rs"]);
+    h.fake_git().add_repo("/repo").ignored("out");
+    let moved = [("/repo/out", FsEventKind::Renamed)];
+
+    let replaced = watched_file_changes(&mut h, &moved);
+    take_off_disk(&h, "/repo/out");
+    let left = watched_file_changes(&mut h, &moved);
+
+    let deletion = uris(&["/repo/out/a.rs"], FileChangeType::DELETED);
+    assert_eq!([replaced, left], [vec![], vec![deletion]]);
+}
+
 /// A removal raises an event for each file and one for their directory.
 /// Each file event takes its file out of the record, so the directory
 /// reports none of them a second time.
@@ -459,13 +513,7 @@ const FOO_SIBLINGS: [&str; 2] = ["/repo/src/foo.rs", "/repo/src/foobar/c.rs"];
 #[test]
 fn a_directory_moved_away_leaves_the_code_graph() {
     let mut h = ignored_dir_harness();
-    for file in FOO_TREE {
-        h.fake_fs().insert_file(file, "fn f() {}\n");
-        h.fake_fs_watcher()
-            .inject(Path::new(file), FsEventKind::Created);
-    }
-    drain_fs_watch_events(&mut h.stoat);
-    land_reindexes(&mut h);
+    index_foo_tree(&mut h);
 
     move_foo_away(&mut h);
     land_reindexes(&mut h);
@@ -500,6 +548,37 @@ fn a_directory_moved_away_leaves_the_cached_finder_list() {
         (listed, h.stoat.finder_path_epoch),
         (Some(FOO_SIBLINGS.map(PathBuf::from).to_vec()), epoch),
     );
+}
+
+/// The cached list still holds what a watched directory held when a file takes
+/// the directory's name, so the next finder walks.
+#[test]
+fn a_file_in_the_place_of_a_directory_retires_the_cached_finder_list() {
+    let mut h = ignored_dir_harness();
+    h.fake_fs().insert_file(FOO_TREE[0], "");
+    h.stoat.watch_active_root();
+    h.type_keys("space p");
+    h.type_keys("escape");
+    let listed = owed(&h).1.is_some_and(|list| list.len() == 2);
+
+    take_off_disk(&h, "/repo/src/foo");
+    h.fake_fs().insert_file("/repo/src/foo", "");
+    h.fake_fs_watcher()
+        .inject("/repo/src/foo", FsEventKind::Created);
+    drain_fs_watch_events(&mut h.stoat);
+
+    assert_eq!((listed, owed(&h).1), (true, None));
+}
+
+/// Put [`FOO_TREE`] on the disk and into the code graph.
+fn index_foo_tree(h: &mut stoat::test_harness::TestHarness) {
+    for file in FOO_TREE {
+        h.fake_fs().insert_file(file, "fn f() {}\n");
+        h.fake_fs_watcher()
+            .inject(Path::new(file), FsEventKind::Created);
+    }
+    drain_fs_watch_events(&mut h.stoat);
+    land_reindexes(h);
 }
 
 /// Take `/repo/src/foo` off the disk, and drain the one event that a move
@@ -987,6 +1066,30 @@ fn a_change_behind_another_workspace_lands_on_the_way_back() {
     let nothing = (HashSet::new(), Some(Vec::new()), false, false);
     let all = (HashSet::from([made.clone()]), Some(vec![made]), true, true);
     assert_eq!((before, behind, owed(&h)), (nothing.clone(), nothing, all));
+}
+
+/// A path that changed several times behind another workspace has one event on
+/// the way back. This directory moved away, another one took its place, and the
+/// mode of that one changed.
+#[test]
+fn a_directory_replaced_behind_another_workspace_is_read_anew_on_the_way_back() {
+    let (mut h, home, away) = two_workspaces();
+    index_foo_tree(&mut h);
+
+    switch_active_workspace(&mut h.stoat, away);
+    move_foo_away(&mut h);
+    h.fake_fs().insert_file(FOO_TREE[0], "fn g() {}\n");
+    for kind in [FsEventKind::Renamed, FsEventKind::Modified] {
+        h.fake_fs_watcher().inject(Path::new("/repo/src/foo"), kind);
+        drain_until_quiet(&mut h);
+    }
+
+    switch_active_workspace(&mut h.stoat, home);
+    drain_until_quiet(&mut h);
+    land_reindexes(&mut h);
+
+    let [sibling, neighbor] = FOO_SIBLINGS;
+    assert_eq!(graph_files(&h), [FOO_TREE[0], sibling, neighbor]);
 }
 
 /// Each debounce window lands on the workspace that is active when it closes.

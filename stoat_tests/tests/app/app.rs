@@ -44,7 +44,7 @@ use stoat::{
     double_click,
     editor_state::{EditorId, EditorState, ScrollGlide},
     editor_view,
-    host::{FsEventKind, FsHost},
+    host::{FsEventKind, FsHost, FsWatchHost},
     input_parse,
     input_parse::InputStep,
     input_view::{InputView, SubmitTarget},

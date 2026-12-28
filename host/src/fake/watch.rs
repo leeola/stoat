@@ -116,12 +116,6 @@ impl FakeFsWatcher {
         paths.into_iter().cloned().collect()
     }
 
-    /// Whether `path` is currently watched by at least one token.
-    pub fn is_watching(&self, path: &Path) -> bool {
-        let state = self.state.lock().expect("FakeFsWatcher poisoned");
-        state.paths.contains_key(path)
-    }
-
     /// How many live tokens watch `path`, so a test sees a directory that was
     /// registered twice.
     pub fn watch_count(&self, path: &Path) -> usize {
@@ -187,6 +181,11 @@ impl FsWatchHost for FakeFsWatcher {
         if now_empty {
             state.paths.remove(&path);
         }
+    }
+
+    fn is_watching(&self, path: &Path) -> bool {
+        let state = self.state.lock().expect("FakeFsWatcher poisoned");
+        state.paths.contains_key(path)
     }
 
     fn try_recv(&self) -> Option<FsWatchEvent> {
