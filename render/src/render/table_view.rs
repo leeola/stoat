@@ -1687,6 +1687,9 @@ fn fg_only(color: Option<Color>) -> Style {
 /// the gutter's first cell, which the gutter keeps blank before the widest
 /// number. The body's lines run from the scroll's, so the detail rows of the
 /// open row take lines of their own under it, each by [`paint_detail_row`].
+///
+/// The cell under an open cell editor shows no value, since [`paint_cell_edit`]
+/// writes only the text that the editor holds.
 #[allow(clippy::too_many_arguments)]
 fn paint_regions(
     menu_area: Option<Rect>,
@@ -1738,6 +1741,7 @@ fn paint_regions(
     let previews = state.previews();
     let number_width = usize::from(regions.gutter.saturating_sub(1));
     let mut number = String::new();
+    let editing = state.cell_edit.as_ref().map(|edit| (edit.row, edit.column));
     let offered = add_offer(state, grid_focused);
     let lines = (state.scroll.0..state.lines()).zip(regions.body.top()..regions.body.bottom());
     for (line, y) in lines {
@@ -1769,6 +1773,9 @@ fn paint_regions(
         }
 
         for placed in columns {
+            if editing == Some((index, placed.index)) {
+                continue;
+            }
             let column = &result.columns[placed.index];
             let value = shape::cell(row, column);
             let room = usize::from(placed.end - placed.at);

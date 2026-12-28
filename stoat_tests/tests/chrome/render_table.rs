@@ -9175,6 +9175,36 @@ fn the_cell_editor_paints_over_its_cell() {
     );
 }
 
+/// The cell editor hides its cell's value, so a text shorter than the value
+/// stands alone in the slot, in a column of flush right numbers too. Every other
+/// cell of the grid keeps its value.
+#[test]
+fn the_cell_editor_hides_the_value_under_it() {
+    for (to_cell, value, edited) in [
+        (
+            "j l",
+            "2026-10-12",
+            "   2         10242 x            west           ermine mug            9           126.00  rue",
+        ),
+        (
+            "j",
+            "10242",
+            "   2 x              2026-10-12  west           ermine mug            9           126.00  rue",
+        ),
+    ] {
+        let mut h = shown_in_cells("sales.csv", SALES_CSV);
+        let mut body = rows(&h, 14).split_off(4);
+        body[1] = edited.to_string();
+
+        let erase = "Backspace ".repeat(value.len());
+        h.type_keys(&format!("{to_cell} Enter {erase}"));
+        h.type_text("x");
+        h.snapshot();
+
+        assert_eq!(rows(&h, 14)[4..], body, "the editor over {value}");
+    }
+}
+
 /// The cell editor of a pixel grid fills its cell's box in the Query Editor's
 /// surface and draws the typed text in the text color 6 px into the box, cut to
 /// the chars of the column, with the caret over the char it stands on. The
