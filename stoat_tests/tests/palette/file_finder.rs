@@ -17,6 +17,7 @@ use stoat::{
     test_harness::{TestHarness, keys},
 };
 use stoat_action::Action;
+use tokio::sync::mpsc::UnboundedSender;
 
 /// Insert `files` into the harness' [`stoat::host::FakeFs`] under a
 /// fixed virtual root and point the active workspace at it. Returns the
@@ -1523,6 +1524,64 @@ fn a_cross_workspace_close_caches_nothing() {
     );
 }
 
+/// A walk that the close cuts short found only some of the files, so a list of
+/// those would hide the rest from each later open.
+#[test]
+fn a_finder_closed_mid_walk_leaves_no_list() {
+    let mut h = TestHarness::default();
+    seed_finder_workspace(&mut h, &[("a.rs", ""), ("b.rs", "")]);
+
+    h.type_keys("space p");
+    let _walk = hold_walk(&mut h);
+    deliver_walk_batch(&mut h, &["a.rs"]);
+    h.type_keys("escape");
+    h.type_keys("space p");
+
+    assert_eq!(base_paths(&h), ["a.rs", "b.rs"]);
+}
+
+/// No frame reads the workspace's walk while a directory is browsed, so the close
+/// is the first to see that the walk has ended.
+#[test]
+fn a_walk_that_ends_during_a_browse_leaves_its_list() {
+    let mut h = TestHarness::default();
+    let root = seed_finder_workspace(&mut h, &[("a.rs", ""), ("b.rs", "")]);
+
+    h.type_keys("space p");
+    let walk = hold_walk(&mut h);
+    h.type_text("/");
+    walk.send(vec![root.join("a.rs"), root.join("b.rs")])
+        .expect("the finder reads the walk");
+    drop(walk);
+    let _ = h.snapshot();
+    h.type_keys("escape");
+
+    let walked = walked_dirs(&h);
+    h.type_keys("space p");
+    assert_eq!(walked_dirs(&h), walked, "the reopen listed no directories");
+    assert_eq!(
+        base_paths(&h),
+        ["a.rs", "b.rs"],
+        "and still lists every file"
+    );
+}
+
+/// Restart the walk of the open finder on a channel that the test feeds.
+///
+/// The harness walk delivers inside the key that opens the finder, so no test
+/// sees it stream.
+fn hold_walk(h: &mut TestHarness) -> UnboundedSender<Vec<PathBuf>> {
+    let (walk, rx) = tokio::sync::mpsc::unbounded_channel();
+    let task = h.stoat.executor.spawn(async {});
+    h.stoat
+        .file_finder
+        .as_mut()
+        .expect("the finder is open")
+        .core
+        .reset_walk(rx, task);
+    walk
+}
+
 /// Nothing watches a root outside a repository, or one whose repository was made
 /// after the start, so a list left behind there would miss each later file.
 #[test]
@@ -2622,9 +2681,6 @@ fn snapshot_finder_with_no_match_names_its_query() {
 /// A walk that still streams does not count as no match, though no row has
 /// arrived. A fresh open thus does not flash the no-match message before
 /// its first paths.
-///
-/// The harness walk delivers inside the key that opens the finder, so the
-/// test holds a fresh walk open in its place.
 #[test]
 fn a_finder_shows_no_message_while_the_walk_streams() {
     let mut h = TestHarness::with_size(120, 30);
@@ -2632,14 +2688,7 @@ fn a_finder_shows_no_message_while_the_walk_streams() {
     h.type_keys("space p");
     h.settle();
 
-    let (_walk, rx) = tokio::sync::mpsc::unbounded_channel();
-    let task = h.stoat.executor.spawn(async {});
-    h.stoat
-        .file_finder
-        .as_mut()
-        .expect("the finder is open")
-        .core
-        .reset_walk(rx, task);
+    let _walk = hold_walk(&mut h);
 
     let finder = h.stoat.file_finder.as_ref().expect("the finder is open");
     let core = finder.active_core_ref();

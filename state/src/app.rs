@@ -1207,6 +1207,9 @@ pub struct Stoat {
     /// File events keep the list true to the disk, so a finder over a root that
     /// raises none leaves `None` too. [`Self::root_is_watched`] tells the two
     /// kinds of root apart.
+    ///
+    /// A finder that closes before its walk ends also leaves `None`, because no
+    /// event adds the files that the walk had yet to find.
     pub finder_path_cache: Option<FinderPathCache>,
     /// Counts the changes that would make a cached workspace file list wrong.
     ///

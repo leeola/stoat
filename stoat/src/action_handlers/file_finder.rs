@@ -778,6 +778,10 @@ pub(super) fn dispatch_open_file(stoat: &mut Stoat, path: PathBuf) -> UpdateEffe
 /// reopens there. [`FinderScope::Buffers`] and [`FinderScope::Diff`] have no
 /// persisted name, so closing in either leaves the prior remembered scope
 /// intact.
+///
+/// Files the list of a walk that has ended, so the next open walks nothing. A
+/// walk that the close cuts short leaves no list, because it found only some of
+/// the files and nothing would add the rest.
 pub(crate) fn close_file_finder(stoat: &mut Stoat) {
     let Some(mut finder) = stoat.file_finder.take() else {
         return;
@@ -794,9 +798,14 @@ pub(crate) fn close_file_finder(stoat: &mut Stoat) {
     // the one this finder was rooted at. `display_roots` is set exactly while
     // that walk is the source.
     if finder.core.picklist.display_roots.is_none() {
+        // A frame reads the walk, and none does while a directory is browsed. So
+        // the walk can have ended with its paths still unread.
+        finder.core.pump_walk();
+        let walk_ended = !finder.core.walking();
+
         // A list of another root goes in any case. Events reach the list of the
         // active root alone, so what the other one holds may be out of date.
-        stoat.finder_path_cache = stoat.root_is_watched().then(|| {
+        stoat.finder_path_cache = (walk_ended && stoat.root_is_watched()).then(|| {
             // Taken before the paths, which it checks its rows against.
             let display = finder.core.take_walk_display();
             FinderPathCache {
