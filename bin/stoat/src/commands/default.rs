@@ -568,6 +568,11 @@ fn run_tui(
             user_themes,
             env_theme,
         );
+        if fixture.is_some() {
+            // A step that a busy machine slows down would put a warning above the text, and a
+            // fixture has to show the same on every machine.
+            stoat.table_clock = None;
+        }
         if let Some(limits) = fixture.as_deref().and_then(fixture_scan_limits) {
             stoat.scan_limits = limits;
         }
