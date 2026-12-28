@@ -2793,8 +2793,13 @@ fn root_listings(h: &TestHarness, root: &Path) -> usize {
 }
 
 /// Open and close the file finder, which files the paths it walked as the
-/// cached list.
+/// cached list. The workspace's root becomes a watched repository first, since
+/// no list is kept of any other.
 fn file_the_finder_cache(h: &mut TestHarness) {
+    let root = h.stoat.active_workspace().git_root.clone();
+    h.fake_git().add_repo(root);
+    h.stoat.watch_active_root();
+
     h.type_keys("space p");
     h.type_keys("escape");
     h.stoat.drain_index_updates();

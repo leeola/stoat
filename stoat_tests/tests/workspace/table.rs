@@ -8994,6 +8994,19 @@ fn a_bare_name_reads_the_finders_listed_files() {
     assert_eq!(found, [(10, 0), (10, 1)]);
 }
 
+/// Nothing watches a root outside a repository, so a bare name there reads the
+/// disk and not what a finder listed before.
+#[test]
+fn a_bare_name_reads_a_file_made_after_the_finder_closed() {
+    let mut h = rooted_sales_table();
+    h.type_keys("space p");
+    h.type_keys("escape");
+    h.write_file("reps.csv", REPS_CSV);
+    sales_query(&mut h, TEAM_BY_REP);
+
+    assert_eq!(texts(&h, "team"), TEAMS);
+}
+
 #[test]
 fn two_files_of_one_stem_are_ambiguous() {
     let mut h = rooted_sales_table();

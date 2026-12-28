@@ -305,8 +305,11 @@ pub(crate) fn pump_code_search(stoat: &mut Stoat) -> bool {
 /// least as current as the walk, because the watch events maintain it and the
 /// walk is a snapshot. A finder open takes the cache, so an open finder holds
 /// the paths and gets to be the one that hands them back on close.
+///
+/// A root that is not watched gets no list, because no event would retire it.
 fn publish_walk_to_finder_cache(stoat: &mut Stoat) {
-    if stoat.finder_path_cache.is_some() || stoat.file_finder.is_some() {
+    if stoat.finder_path_cache.is_some() || stoat.file_finder.is_some() || !stoat.root_is_watched()
+    {
         return;
     }
     let Some(finder) = stoat.code_search.as_ref() else {

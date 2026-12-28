@@ -22,7 +22,19 @@ use stoat_action::Action;
 /// fixed virtual root and point the active workspace at it. Returns the
 /// virtual root so callers that need to seed extra git state (or assert
 /// on absolute paths) can join against it.
+///
+/// The root is a watched repository, so the list of its files outlives the
+/// finder that walked it.
 fn seed_finder_workspace(h: &mut TestHarness, files: &[(&str, &str)]) -> PathBuf {
+    let root = seed_unwatched_workspace(h, files);
+    h.fake_git().add_repo(&root);
+    h.stoat.watch_active_root();
+    root
+}
+
+/// The workspace of [`seed_finder_workspace`] outside a repository, which
+/// nothing watches.
+fn seed_unwatched_workspace(h: &mut TestHarness, files: &[(&str, &str)]) -> PathBuf {
     let root = PathBuf::from("/stoat-finder-test");
     h.fake_fs().insert_files(
         files
@@ -1511,6 +1523,69 @@ fn a_cross_workspace_close_caches_nothing() {
     );
 }
 
+/// Nothing watches a root outside a repository, or one whose repository was made
+/// after the start, so a list left behind there would miss each later file.
+#[test]
+fn outside_a_repository_each_open_walks() {
+    let open_finder: fn(&mut TestHarness) = |h| h.type_keys("space p");
+    let listed = [
+        (open_finder, false),
+        (open_finder, true),
+        (search_code, false),
+    ]
+    .map(|(open, repository)| {
+        let mut h = TestHarness::default();
+        let root = seed_unwatched_workspace(&mut h, &[("a.rs", "fn a() {}")]);
+        if repository {
+            h.fake_git().add_repo(&root);
+        }
+        open(&mut h);
+        h.type_keys("escape");
+
+        h.fake_fs().insert_file(root.join("b.rs"), "fn b() {}");
+        h.type_keys("space p");
+        base_paths(&h)
+    });
+
+    assert_eq!(listed, [["a.rs", "b.rs"]; 3]);
+}
+
+/// Events reach the list of the active workspace's root alone. So a finder that
+/// closes outside a repository leaves no list, of its own root or of the
+/// repository that the session came from.
+#[test]
+fn a_close_outside_a_repository_leaves_no_list_of_any_root() {
+    let mut h = TestHarness::default();
+    let repo = seed_finder_workspace(&mut h, &[]);
+    let plain = PathBuf::from("/plain");
+
+    let listed = [
+        (&repo, "a.rs"),
+        (&plain, "c.rs"),
+        (&plain, "d.rs"),
+        (&repo, "b.rs"),
+    ]
+    .map(|(root, arriving)| {
+        h.stoat.active_workspace_mut().git_root = root.clone();
+        h.fake_fs().insert_file(root.join(arriving), "");
+        h.type_keys("space p");
+        let listed = base_paths(&h);
+        h.type_keys("escape");
+        listed.join(" ")
+    });
+
+    assert_eq!(listed, ["a.rs", "c.rs", "c.rs d.rs", "a.rs b.rs"]);
+}
+
+/// Open the code search and let its scan for `fn` end.
+fn search_code(h: &mut TestHarness) {
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCodeSearch);
+    h.type_text("fn");
+    h.settle();
+    h.advance_clock(debounce::CODE_SEARCH_DEBOUNCE);
+    h.settle();
+}
+
 fn base_paths(h: &TestHarness) -> Vec<String> {
     let finder = h.stoat.file_finder.as_ref().expect("finder open");
     let mut base: Vec<String> = finder
@@ -2992,11 +3067,7 @@ fn a_code_search_after_a_finder_close_walks_nothing() {
 
     let walked = walked_dirs(&h);
 
-    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCodeSearch);
-    h.type_text("fn");
-    h.settle();
-    h.advance_clock(debounce::CODE_SEARCH_DEBOUNCE);
-    h.settle();
+    search_code(&mut h);
 
     assert_eq!(
         walked_dirs(&h),
@@ -3021,11 +3092,7 @@ fn a_finder_after_a_code_search_walk_walks_nothing() {
     let mut h = TestHarness::default();
     seed_finder_workspace(&mut h, &[("a.rs", "fn a() {}"), ("b.rs", "fn b() {}")]);
 
-    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCodeSearch);
-    h.type_text("fn");
-    h.settle();
-    h.advance_clock(debounce::CODE_SEARCH_DEBOUNCE);
-    h.settle();
+    search_code(&mut h);
     h.type_keys("escape");
     h.settle();
     h.stoat.drain_index_updates();

@@ -1203,6 +1203,10 @@ pub struct Stoat {
     /// an unchanged tree. Open moves the list out and close moves it back, so
     /// the seed costs nothing to hand over. `None` whenever no finder has closed
     /// yet, or the list was seeded into one that is open right now.
+    ///
+    /// File events keep the list true to the disk, so a finder over a root that
+    /// raises none leaves `None` too. [`Self::root_is_watched`] tells the two
+    /// kinds of root apart.
     pub finder_path_cache: Option<FinderPathCache>,
     /// Counts the changes that would make a cached workspace file list wrong.
     ///
@@ -4842,6 +4846,19 @@ impl Stoat {
             })
             .detach();
         true
+    }
+
+    /// Whether the files under the active workspace's root raise events when they
+    /// come and go.
+    ///
+    /// Only then does a list of them stay true after the walk that made it. A
+    /// root outside a repository has no watch, and neither has one whose
+    /// repository was made after [`Self::watch_active_root`] looked for it.
+    pub fn root_is_watched(&self) -> bool {
+        self.active_workspace()
+            .repo_root
+            .as_ref()
+            .is_some_and(|tree| self.watched_roots.contains(tree))
     }
 
     /// Resolves [`Workspace::repo_root`] again when the active workspace's root

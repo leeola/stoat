@@ -52,7 +52,7 @@ use ratatui::layout::{Position, Rect};
 use slotmap::{SlotMap, new_key_type};
 use std::{
     borrow::Cow,
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::{BTreeMap, HashMap, HashSet},
     fmt::Display,
     hash::{DefaultHasher, Hash, Hasher},
@@ -5204,6 +5204,9 @@ struct Sources {
     /// The workspace's files as the file finder last listed them, which spares
     /// a bare name the walk.
     files: Option<Arc<Vec<PathBuf>>>,
+    /// The workspace's files as the run walked them, empty until a bare name
+    /// needs them and [`Self::files`] holds none.
+    walked: OnceCell<Vec<PathBuf>>,
     fs: Arc<dyn FsHost>,
     duck: Arc<dyn DuckHost>,
     /// The DuckDB database files a name reads from, each attached when
@@ -5230,17 +5233,16 @@ impl Sources {
 
     /// The workspace's data files whose stem is `name`.
     ///
-    /// The finder's listed files spare the walk of the workspace, which runs
-    /// only when the finder listed nothing. A list can be older than the disk,
-    /// so a listed file that is gone is passed over.
+    /// The finder's listed files spare the walk of the workspace. Without them
+    /// the first name of a run walks, and the names after it read what that walk
+    /// found. A list can be older than the disk, so a listed file that is gone
+    /// is passed over.
     fn file_named(&self, name: &str) -> Vec<PathBuf> {
-        let walked;
-        let files = match &self.files {
-            Some(files) => files.as_slice(),
-            None => {
-                walked = self.fs.walk_workspace_files(&self.root);
-                walked.as_slice()
-            },
+        let files: &[PathBuf] = match &self.files {
+            Some(files) => files,
+            None => self
+                .walked
+                .get_or_init(|| self.fs.walk_workspace_files(&self.root)),
         };
         files
             .iter()
@@ -5333,6 +5335,7 @@ impl RunContext<'_> {
             own: file.map(Path::to_path_buf),
             buffers,
             files: self.files.cloned(),
+            walked: OnceCell::new(),
             fs: Arc::clone(self.fs),
             duck: Arc::clone(self.duck),
             databases,
@@ -7751,7 +7754,7 @@ mod tests {
         data_yaml,
         editor_state::EditorId,
         host::{
-            Cancel, Database, DuckError, DuckHost, FakeFs, MemoryDuckHost, RelationInfo,
+            Cancel, Database, DuckError, DuckHost, FakeFs, FakeFsOp, MemoryDuckHost, RelationInfo,
             duckdb::{ColumnInfo, RelationKind, types::DuckType},
         },
         kit_syntax,
@@ -7766,7 +7769,7 @@ mod tests {
     use lsp_types::DiagnosticSeverity;
     use ratatui::layout::Rect;
     use std::{
-        cell::{Cell, RefCell},
+        cell::{Cell, OnceCell, RefCell},
         collections::BTreeSet,
         iter,
         path::{Path, PathBuf},
@@ -7903,6 +7906,7 @@ mod tests {
             own: None,
             buffers: Vec::new(),
             files: None,
+            walked: OnceCell::new(),
             fs: Arc::new(FakeFs::new()),
             duck: Arc::new(MemoryDuckHost::new()),
             databases: Vec::new(),
@@ -10750,6 +10754,33 @@ mod tests {
         assert_eq!(
             found,
             ["reps.csv", "/links/reps.csv"].map(|name| Ok(name.to_string())),
+        );
+    }
+
+    /// With no list of the workspace's files at hand, one walk answers every
+    /// bare name of a run.
+    #[test]
+    fn a_run_walks_the_workspace_once() {
+        let fs = Arc::new(FakeFs::new());
+        fs.insert_file("/w/reps.csv", "id\n1\n");
+        fs.insert_file("/w/teams.csv", "id\n1\n");
+        let mut catalog = attaching(Arc::new(MemoryDuckHost::new()), &[]);
+        catalog.sources.fs = fs.clone();
+
+        let found = ["reps", "teams"].map(|name| resolved(&catalog, &[name]));
+        let root = Path::new("/w");
+        let walks = fs
+            .ops()
+            .iter()
+            .filter(|op| matches!(op, FakeFsOp::ListDir { path } if path == root))
+            .count();
+
+        assert_eq!(
+            (found, walks),
+            (
+                ["reps.csv", "teams.csv"].map(|name| Ok(name.to_string())),
+                1
+            ),
         );
     }
 

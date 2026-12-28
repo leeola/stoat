@@ -794,13 +794,17 @@ pub(crate) fn close_file_finder(stoat: &mut Stoat) {
     // the one this finder was rooted at. `display_roots` is set exactly while
     // that walk is the source.
     if finder.core.picklist.display_roots.is_none() {
-        // Taken before the paths, which it checks its rows against.
-        let display = finder.core.take_walk_display();
-        stoat.finder_path_cache = Some(FinderPathCache {
-            root: mem::take(&mut finder.core.git_root),
-            paths: Arc::new(mem::take(&mut finder.core.all_paths)),
-            epoch: finder.walk_epoch,
-            display,
+        // A list of another root goes in any case. Events reach the list of the
+        // active root alone, so what the other one holds may be out of date.
+        stoat.finder_path_cache = stoat.root_is_watched().then(|| {
+            // Taken before the paths, which it checks its rows against.
+            let display = finder.core.take_walk_display();
+            FinderPathCache {
+                root: mem::take(&mut finder.core.git_root),
+                paths: Arc::new(mem::take(&mut finder.core.all_paths)),
+                epoch: finder.walk_epoch,
+                display,
+            }
         });
     }
 }
