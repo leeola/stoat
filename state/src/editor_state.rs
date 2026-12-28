@@ -15,7 +15,7 @@ use crate::{
     structured::{ListTailFold, ParseFacts, ViewFormat},
     table::{HeadRows, TableLayout},
 };
-use ratatui::layout::Rect;
+use ratatui::{layout::Rect, style::Color};
 use serde::{Deserialize, Serialize};
 use slotmap::new_key_type;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
@@ -466,6 +466,14 @@ pub struct EditorState {
     /// of `ui.cursorline`, in the live paint and on its pooled pages. False
     /// before the first paint. Transient render state, not persisted.
     pub data_chrome: bool,
+    /// The buffer lines, from 0, that another paint fills after the editor's,
+    /// each run of them with its fill.
+    ///
+    /// A query's lines take the tints of their chips this way. stoatty draws a
+    /// line number over the cells in an opaque box, so the gutter, which paints
+    /// first, needs the fill that comes under it. A line takes the first entry
+    /// that holds it. Transient render state, not persisted.
+    pub line_fills: Vec<(std::ops::Range<u32>, Color)>,
     /// The facts of the last document the structured store parsed from the
     /// editor's buffer, which the header strip of Structured Text reads.
     ///
@@ -709,6 +717,7 @@ impl EditorState {
             query_head: None,
             text_inset: 0,
             data_chrome: false,
+            line_fills: Vec::new(),
             parse: None,
             data_path: None,
             data_creases: (0, Vec::new()),

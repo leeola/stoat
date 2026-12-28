@@ -1662,6 +1662,7 @@ fn paint_page_line_gutter(
                 gutter
                     .cursor_line
                     .map(|(cursor, fill)| (cursor, dim_rgb(fill, rich.bg, dim))),
+                &[],
                 fold_arrows.as_ref(),
                 &inked_signs(&signs, [rich.moved_fg, rich.written_fg]),
             );

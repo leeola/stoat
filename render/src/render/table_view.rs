@@ -8,7 +8,7 @@ use crate::render::{
     pane::{self, SplitIslands},
     picker,
     pixel_rows::{self, PixelBar, Placer, RowMetrics, RunsAt},
-    popout, text,
+    popout, query_head, text,
     undercurl::UndercurlBatch,
 };
 use ratatui::{
@@ -41,7 +41,7 @@ use stoat_state::{
     theme::{FULL_CELL_SCALE, Theme, TypeRole, scope},
     theme_colors::ResolvedChrome,
 };
-use stoat_text::{Anchor, Point};
+use stoat_text::{Anchor, Point, Rope};
 use stoat_widgets::{
     ApcScene,
     bar::Bar,
@@ -4931,7 +4931,8 @@ fn tree_fill<T>(
 /// cursor then leaves no block, and the rows a chip's clause takes keep the
 /// query's surface. Without it those rows are tinted after the editor paints,
 /// by [`tint_clauses`], and the corner label goes down by
-/// [`write_query_corner`].
+/// [`write_query_corner`]. The line numbers and the bars that stoatty draws over
+/// those cells then fade as the pane's cells do.
 ///
 /// The corner label stands on the last row of a table view's query, and on the
 /// first row of a parked table's, as the StructQueryFilter board sets it in the
@@ -4997,6 +4998,16 @@ pub(crate) fn paint_query(
     // token that does not parse.
     let keeps_ink = pixels && !problems.is_empty();
     let diagnostics = (Path::new(table::QUERY_DIAGNOSTICS_PATH), &state.diagnostics);
+    // The pixel form fades the grid it paints into and the pieces it places
+    // from it, so the editor fades only what the cell form hands the terminal.
+    let fade = if pixels { 0.0 } else { frame.pane_dim(focused) };
+    // The clauses tint after the editor paints, so the gutter's runs take their
+    // grounds from here.
+    let clause_lines = clause_lines(state, editor.display_map.buffer_snapshot().rope(), theme);
+    editor.line_fills = clause_lines
+        .iter()
+        .filter_map(|(lines, style)| Some((lines.clone(), style.bg?)))
+        .collect();
     editor::render_editor_with_overlay(
         editor,
         area,
@@ -5017,7 +5028,7 @@ pub(crate) fn paint_query(
         },
         frame.terminal_cursor_editor == Some(state.query_editor),
         Some(&mut *ctx.undercurls),
-        0.0,
+        fade,
         frame.diff_dials,
         frame.wrap_mode,
         frame.wrap_column,
@@ -5044,10 +5055,11 @@ pub(crate) fn paint_query(
         }
         Some((at, covered))
     });
-    let clauses = clause_rows(state, editor, area, theme);
+    let clauses = clause_rows(&clause_lines, editor, area);
     let corner = (!state.shows_history()).then(|| state.corner_label());
     if !pixels {
-        tint_clauses(&clauses, area, body, buf, scene);
+        let faded = query_head::fader_by(theme, fade);
+        tint_clauses(&clauses, area, body, faded, buf, scene);
         let row = Rect {
             y: corner_row,
             height: 1,
@@ -5170,11 +5182,12 @@ fn lift_caret_block((x, y): (u16, u16), covered: &str, right: u16, body: Color, 
 /// The editor paints first, and only the cells it left on the query's `body`
 /// background take the tint, so a selection, a search match, and the cursor
 /// keep their own. Inside stoatty a bar in the chip's foreground marks the
-/// row's left edge.
+/// row's left edge, `faded` as the pane's cells fade.
 fn tint_clauses(
     rows: &[(u16, Style)],
     area: Rect,
     body: Color,
+    faded: impl Fn([u8; 3]) -> [u8; 3],
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
@@ -5195,7 +5208,7 @@ fn tint_clauses(
                 y: 0,
                 width: 4,
                 height: 16,
-                color,
+                color: faded(color),
                 radius: 0,
                 corners: 0,
             }
@@ -5204,42 +5217,22 @@ fn tint_clauses(
     }
 }
 
-/// Each row of the query in `area` that the clause of one of `state`'s chips
-/// takes, with the chip's style, the first chip's where two take a row.
+/// Each row of the query in `area` that the lines of `clauses` take, as
+/// [`clause_lines`] finds them, with the clause's style, the first clause's
+/// where two take a row.
 ///
-/// A filter condition, a sort key, a step that writes, an `into`, and any
-/// other step but a `take` take their rows. An `at`, a `flatten`, and a `take`
-/// take none, as the JSON query boards leave their lines on the query's
-/// surface.
-///
-/// A wrapped line gives each row it takes. A chip whose style has no
-/// background takes no row, so a later chip's clause can take it.
+/// A wrapped line gives each row it takes.
 fn clause_rows(
-    state: &TableState,
+    clauses: &[(Range<u32>, Style)],
     editor: &mut EditorState,
     area: Rect,
-    theme: &Theme,
 ) -> Vec<(u16, Style)> {
     let snapshot = editor.display_map.snapshot();
     let rope = snapshot.buffer_snapshot().rope();
     let mut rows: Vec<(u16, Style)> = Vec::new();
 
-    for chip in &state.chips {
-        let scope = match chip.kind {
-            ChipKind::Filter => scope::UI_TABLE_CHIP_FILTER,
-            ChipKind::Sort => scope::UI_TABLE_CHIP_SORT,
-            ChipKind::Mutation => scope::UI_TABLE_CHIP_SET,
-            ChipKind::Sink => scope::UI_TABLE_CHIP_SINK,
-            ChipKind::Step if chip.keyword != "take" => scope::UI_TABLE_CHIP_STEP,
-            ChipKind::Step | ChipKind::Scope => continue,
-        };
-        let style = theme.get(scope);
-        if style.bg.is_none() {
-            continue;
-        }
-        let span = chip.span.range();
-        let first = rope.offset_to_point(span.start.min(rope.len())).row;
-        let last = rope.offset_to_point(span.end.min(rope.len())).row;
+    for (lines, style) in clauses {
+        let (first, last) = (lines.start, lines.end - 1);
         let top = snapshot.buffer_to_display(Point::new(first, 0)).row;
         let end = Point::new(last, rope.line_len(last));
         let bottom = snapshot.buffer_to_display(end).row;
@@ -5254,11 +5247,43 @@ fn clause_rows(
                 continue;
             };
             if rows.iter().all(|&(taken, _)| taken != y) {
-                rows.push((y, style));
+                rows.push((y, *style));
             }
         }
     }
     rows
+}
+
+/// The lines from 0 that the clause of each of `state`'s chips takes in
+/// `rope`, the query's text, with the chip's style.
+///
+/// A filter condition, a sort key, a step that writes, an `into`, and any
+/// other step but a `take` take their lines. An `at`, a `flatten`, and a
+/// `take` take none, as the JSON query boards leave their lines on the query's
+/// surface.
+///
+/// A chip whose style has no background takes no line, so a later chip's
+/// clause can take it.
+fn clause_lines(state: &TableState, rope: &Rope, theme: &Theme) -> Vec<(Range<u32>, Style)> {
+    let line = |offset: usize| rope.offset_to_point(offset.min(rope.len())).row;
+    state
+        .chips
+        .iter()
+        .filter_map(|chip| {
+            let scope = match chip.kind {
+                ChipKind::Filter => scope::UI_TABLE_CHIP_FILTER,
+                ChipKind::Sort => scope::UI_TABLE_CHIP_SORT,
+                ChipKind::Mutation => scope::UI_TABLE_CHIP_SET,
+                ChipKind::Sink => scope::UI_TABLE_CHIP_SINK,
+                ChipKind::Step if chip.keyword != "take" => scope::UI_TABLE_CHIP_STEP,
+                ChipKind::Step | ChipKind::Scope => return None,
+            };
+            let style = theme.get(scope);
+            style.bg?;
+            let span = chip.span.range();
+            Some((line(span.start)..line(span.end) + 1, style))
+        })
+        .collect()
 }
 
 /// Write `ghost` into the cells of `row`, a row under the query's own rows or

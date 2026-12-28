@@ -464,6 +464,7 @@ pub fn render_editor_with_overlay(
             chrome,
             current_line,
             fill_line,
+            &editor.line_fills,
             severity_version,
             fold_lane,
             &signs,
@@ -2397,6 +2398,10 @@ pub(crate) fn gutter_diff_marks_from(
 /// row the first entry starts on, which places each entry against the
 /// cursor's display row under `line:column` numbering.
 ///
+/// `line_fills` holds runs of buffer lines from 0 that another paint fills,
+/// each with its fill. The entries of a line composite over the fill of the
+/// first run that holds it, unless `cursor_fill` takes them.
+///
 /// An entry with no number becomes a [`GutterLine::detached`] line, which draws
 /// nothing. An entry's label carries over and draws in place of its number,
 /// which relative numbering then leaves alone.
@@ -2420,6 +2425,7 @@ pub(crate) fn gutter_component_lines(
     (diff_colors, colors): (&DiffMarkColors, &SeverityColors),
     mut steps: Option<i64>,
     cursor_fill: Option<(CursorLine, [u8; 3])>,
+    line_fills: &[(Range<u32>, [u8; 3])],
     fold_arrows: Option<&BTreeMap<u32, bool>>,
     signs: &[(u32, char, [u8; 3])],
 ) -> Vec<GutterLine> {
@@ -2447,6 +2453,12 @@ pub(crate) fn gutter_component_lines(
             let filled = cursor_fill.filter(|(cursor, _)| {
                 cursor.line == number && cursor.row.is_none_or(|row| row == entry_row)
             });
+            let line_fill = || {
+                let (_, fill) = line_fills
+                    .iter()
+                    .find(|(lines, _)| lines.contains(&(number - 1)))?;
+                Some(*fill)
+            };
             let sign_row = match row_marks {
                 Some(_) => entry_row,
                 None => number - 1,
@@ -2477,7 +2489,7 @@ pub(crate) fn gutter_component_lines(
                     .binary_search_by_key(&sign_row, |&(row, ..)| row)
                     .ok()
                     .map(|at| (signs[at].1, signs[at].2)),
-                bg: filled.map(|(_, fill)| fill),
+                bg: filled.map(|(_, fill)| fill).or_else(line_fill),
                 detached: false,
                 fold: fold_arrows.and_then(|arrows| arrows.get(&entry_row).copied()),
                 selected: fold_arrows.is_some() && filled.is_some(),
@@ -2719,13 +2731,15 @@ fn gutter_geometry_key(
 ///
 /// `geometry_key` is folded in because the lines are built from the geometry it
 /// guards, so a geometry rebuild has to rebuild them too. The inputs of their
-/// own are the relative-numbering line, the filled cursor line, the signs with
-/// their glyphs, and the colors they bake in, which is what makes a theme
-/// change, a cursor move, and the marks of a sort or a `set` all show up here.
+/// own are the relative-numbering line, the filled cursor line, the lines that
+/// another paint fills, the signs with their glyphs, and the colors they bake
+/// in, which is what makes a theme change, a cursor move, and the marks of a
+/// sort or a `set` all show up here.
 fn gutter_lines_key(
     geometry_key: u64,
     current_line: Option<u32>,
     cursor_fill: Option<(CursorLine, [u8; 3])>,
+    line_fills: &[(Range<u32>, [u8; 3])],
     colors: (DiffMarkColors, &SeverityColors),
     signs: &[(u32, char, [u8; 3])],
 ) -> u64 {
@@ -2733,6 +2747,7 @@ fn gutter_lines_key(
     geometry_key.hash(&mut hasher);
     current_line.hash(&mut hasher);
     cursor_fill.hash(&mut hasher);
+    line_fills.hash(&mut hasher);
     colors.hash(&mut hasher);
     signs.hash(&mut hasher);
     hasher.finish()
@@ -2776,7 +2791,9 @@ fn gutter_scene_key(
 /// still show.
 ///
 /// `fill_line` is the cursor line the editor fills and the color it fills it
-/// in. The rich runs of its filled rows composite over that fill.
+/// in. The rich runs of its filled rows composite over that fill. `line_fills`
+/// is the editor's [`EditorState::line_fills`], and the runs of any other line
+/// it holds composite over that line's fill.
 ///
 /// The severity marks come from `row_severity`, the marks by line, except
 /// under `line:column` numbering, where each row's mark comes from the spans
@@ -2795,6 +2812,7 @@ fn draw_line_number_gutter(
     chrome: &ResolvedChrome,
     current_line: Option<u32>,
     fill_line: Option<(CursorLine, Color)>,
+    line_fills: &[(Range<u32>, Color)],
     severity_version: u64,
     fold_lane: bool,
     signs: &[(u32, SignKind)],
@@ -2876,11 +2894,18 @@ fn draw_line_number_gutter(
         let cursor_fill = fill_line.and_then(|(cursor, fill)| {
             style_rgb(Some(fill)).map(|fill| (cursor, dim_rgb(fill, ink.bg, dim)))
         });
+        let line_fills: Vec<_> = line_fills
+            .iter()
+            .filter_map(|(lines, fill)| {
+                Some((lines.clone(), dim_rgb(style_rgb(Some(*fill))?, ink.bg, dim)))
+            })
+            .collect();
         let signs = inked_signs(signs, sign_colors);
         let lines_key = gutter_lines_key(
             geometry_key,
             current_line,
             cursor_fill,
+            &line_fills,
             (diff_colors, colors),
             &signs,
         );
@@ -2894,6 +2919,7 @@ fn draw_line_number_gutter(
                 (&diff_colors, colors),
                 current_line.map(|cursor| gutter_steps(snapshot, scroll_row, cursor)),
                 cursor_fill,
+                &line_fills,
                 fold_lane.then_some(&geometry.fold_arrows),
                 &signs,
             );
@@ -4574,6 +4600,7 @@ mod tests {
             (&distinct_mark_colors(), &no_severity()),
             None,
             None,
+            &[],
             None,
             &[],
         );
@@ -4632,6 +4659,7 @@ mod tests {
                 (&distinct_mark_colors(), &no_severity()),
                 Some(super::gutter_steps(&snapshot, top, 2)),
                 None,
+                &[],
                 None,
                 &[],
             )
@@ -4898,6 +4926,7 @@ mod tests {
             (&distinct_mark_colors(), &colors),
             None,
             None,
+            &[],
             None,
             &[],
         );
@@ -5132,6 +5161,7 @@ mod tests {
             (&distinct_mark_colors(), &no_severity()),
             None,
             Some((cursor, CURSOR_FILL)),
+            &[],
             None,
             &[],
         );
@@ -5505,6 +5535,7 @@ mod tests {
             (&distinct_mark_colors(), &no_severity()),
             None,
             None,
+            &[],
             None,
             &[],
         );

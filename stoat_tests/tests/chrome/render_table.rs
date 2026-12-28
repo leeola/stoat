@@ -4970,6 +4970,103 @@ fn a_clause_row_carries_its_chips_bar_inside_stoatty() {
     );
 }
 
+/// Inside stoatty the number of a tinted query line draws over its tint, and
+/// that of a `take` line over the query's surface.
+#[test]
+fn a_clause_rows_number_draws_over_its_tint() {
+    let mut h = shown_as_table(TestHarness::default(), "sales.csv", SALES_CSV);
+    ran_query(
+        &mut h,
+        "filter (region ==\n\"west\")\nsort {-revenue} | filter qty > 1\ntake 2",
+    );
+
+    let number = |text: &str, ground| (text.to_string(), MUTED, Some(ground));
+    assert_eq!(
+        query_numbers(&h, 4),
+        [
+            number("1", FILTER_CHIP[0]),
+            number("2", FILTER_CHIP[0]),
+            number("3", SORT_CHIP[0]),
+            number("4", QUERY_SURFACE),
+        ],
+    );
+}
+
+/// A theme that moves nothing but a chip's background moves the ground of its
+/// line's number.
+#[test]
+fn a_clause_rows_number_follows_its_chips_background() {
+    let mut h = shown_as_table(TestHarness::default(), "sales.csv", SALES_CSV);
+    ran_query(&mut h, "filter qty > 1");
+    let src = format!(
+        "{DEFAULT_KEYMAP}\ntheme marked inherits ermine_night \
+         {{ ui.table.chip.filter.bg = \"#123456\"; }}",
+    );
+    let mut h = themed(h, &src, "marked");
+    h.snapshot();
+
+    assert_eq!(
+        query_numbers(&h, 1),
+        [("1".to_string(), MUTED, Some([0x12, 0x34, 0x56]))],
+    );
+}
+
+/// An unfocused query drawn in cells inside stoatty fades its line numbers,
+/// their grounds, and its bars as the pane's cells fade.
+#[test]
+fn an_unfocused_cell_query_fades_its_numbers_and_bars() {
+    let mut h = shown_as_table(TestHarness::default(), "sales.csv", SALES_CSV);
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    ran_query(&mut h, "filter region == \"west\"\ntake 2");
+    let drawn = |h: &TestHarness| (query_numbers(h, 2), clause_bars(h));
+    let focused = drawn(&h);
+    h.type_action("SplitDown()");
+    h.snapshot();
+
+    let faded = |fade| {
+        let number = |text: &str, ground| {
+            let [ink, ground] = [MUTED, ground].map(|rgb| dim_rgb(rgb, QUERY_SURFACE, fade));
+            (text.to_string(), ink, Some(ground))
+        };
+        (
+            vec![number("1", FILTER_CHIP[0]), number("2", QUERY_SURFACE)],
+            vec![(16, dim_rgb(FILTER_CHIP[1], SURFACE, fade))],
+        )
+    };
+    assert_eq!([focused, drawn(&h)], [0.0, 0.5].map(faded));
+}
+
+/// The line numbers of the first `lines` query lines of a table drawn in cells
+/// inside stoatty at the frame's top, from the top line down, each with its ink
+/// and the ground it draws over.
+fn query_numbers(h: &TestHarness, lines: i16) -> Vec<(String, [u8; 3], Option<[u8; 3]>)> {
+    let mut runs: Vec<_> = decode_stream(&h.stoat.surface.apc_scene.all_bytes())
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::TextRun(run) if (16..16 + 16 * lines).contains(&run.row) => {
+                Some((run.row, run.text, run.color, run.bg))
+            },
+            _ => None,
+        })
+        .collect();
+    runs.sort();
+    runs.into_iter()
+        .map(|(_, text, ink, ground)| (text, ink, ground))
+        .collect()
+}
+
+/// The row and the color of each clause bar of a table drawn in cells inside
+/// stoatty.
+fn clause_bars(h: &TestHarness) -> Vec<(i16, [u8; 3])> {
+    decode_stream(&h.stoat.surface.apc_scene.all_bytes())
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::Bar(bar) if bar.width == 4 => Some((bar.y, bar.color)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// A selection on a tinted row keeps its own background, and the cells past
 /// the text take the tint.
 #[test]
