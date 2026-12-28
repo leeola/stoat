@@ -1,6 +1,7 @@
 use futures::channel::oneshot;
 use lsp_types::{
-    Diagnostic, DocumentDiagnosticReport, DocumentDiagnosticReportResult, PositionEncodingKind,
+    Diagnostic, DiagnosticOptions, DiagnosticServerCapabilities, DocumentDiagnosticReport,
+    DocumentDiagnosticReportResult, PositionEncodingKind, ServerCapabilities,
     request::DocumentDiagnosticRequest,
 };
 use std::{ops::Range, path::PathBuf, sync::Arc, time::Duration};
@@ -19,13 +20,19 @@ use stoat::{
 use stoat_action::CloseBuffer;
 
 fn enable_pull_diagnostics(h: &TestHarness) {
-    use lsp_types::{DiagnosticOptions, DiagnosticServerCapabilities, ServerCapabilities};
-    h.fake_lsp().set_capabilities(ServerCapabilities {
-        diagnostic_provider: Some(DiagnosticServerCapabilities::Options(
-            DiagnosticOptions::default(),
-        )),
+    h.fake_lsp().set_capabilities(pull_capabilities(false));
+}
+
+/// What a server that answers pulls advertises, and whether an edit in one file
+/// can change its answer about another.
+fn pull_capabilities(inter_file_dependencies: bool) -> ServerCapabilities {
+    ServerCapabilities {
+        diagnostic_provider: Some(DiagnosticServerCapabilities::Options(DiagnosticOptions {
+            inter_file_dependencies,
+            ..Default::default()
+        })),
         ..Default::default()
-    });
+    }
 }
 
 fn full_report(diagnostics: Vec<Diagnostic>, result_id: &str) -> DocumentDiagnosticReportResult {
@@ -267,6 +274,91 @@ fn each_server_gets_its_own_result_id_back() {
         sent,
         ["primary-1", "secondary-1"].map(|id| Some(id.to_string()))
     );
+}
+
+/// `caller.rs` and then `main.rs`, opened and pulled beside a server that looks
+/// at one file at a time and a second one whose faults follow from several.
+fn open_a_caller_and_its_function(h: &mut TestHarness) -> (PathBuf, [Arc<FakeLsp>; 2]) {
+    let (primary, secondary) = install_two_servers(h, pull_capabilities(false));
+    secondary.set_capabilities(pull_capabilities(true));
+    let files = [
+        ("caller.rs", "fn b() { a(); }\n"),
+        ("main.rs", "fn a() {}\n"),
+        ("other.rs", "fn c() {}\n"),
+    ];
+    let root = seed(h, &files);
+    for name in ["caller.rs", "main.rs"] {
+        open_buffer(h, root.join(name));
+    }
+    h.type_keys("escape");
+    h.advance_clock(Duration::from_millis(350));
+    (root, [primary, secondary])
+}
+
+/// Each pull under way, as the file it is about and the server it goes to.
+fn pulls_under_way(h: &TestHarness) -> Vec<String> {
+    let buffers = &h.stoat.active_workspace().buffers;
+    let pulls = h.stoat.pending_pull_diagnostics.keys();
+    let mut pulls: Vec<String> = pulls
+        .map(|(id, server)| {
+            let path = buffers.path_for(*id).expect("a file of its own");
+            let name = path.file_name().expect("a file name");
+            format!("{} {server}", name.display())
+        })
+        .collect();
+    pulls.sort();
+    pulls
+}
+
+/// An edit to a function can break its callers in other files, whose own text
+/// stays the same.
+#[test]
+fn an_edit_pulls_for_the_files_that_depend_on_it() {
+    let mut h = TestHarness::with_size(80, 24);
+    open_a_caller_and_its_function(&mut h);
+    h.edit_focused(0..0, "// c\n");
+    h.type_keys("escape");
+    assert_eq!(
+        pulls_under_way(&h),
+        [
+            "caller.rs secondary",
+            "main.rs primary",
+            "main.rs secondary"
+        ]
+    );
+}
+
+/// A file opens with the text that its server has read from the disk, so
+/// nothing changes for the files that depend on it.
+#[test]
+fn a_file_that_opens_pulls_for_itself_alone() {
+    let mut h = TestHarness::with_size(80, 24);
+    let (root, _) = open_a_caller_and_its_function(&mut h);
+    open_buffer(&mut h, root.join("other.rs"));
+    h.type_keys("escape");
+    assert_eq!(
+        pulls_under_way(&h),
+        ["other.rs primary", "other.rs secondary"]
+    );
+}
+
+/// Each key of a word restarts the wait, so a server is asked once about each
+/// file however long the word is.
+#[test]
+fn a_burst_of_edits_pulls_once_for_each_file() {
+    let mut h = TestHarness::with_size(80, 24);
+    let (_, [_, secondary]) = open_a_caller_and_its_function(&mut h);
+    secondary.set_pending_mode::<DocumentDiagnosticRequest>(true);
+    h.type_keys("i");
+    for key in ["a", "b", "c"] {
+        h.type_keys(key);
+        h.advance_clock(Duration::from_millis(100));
+    }
+
+    let while_typing = secondary.pending_count("textDocument/diagnostic");
+    h.advance_clock(Duration::from_millis(350));
+    let after_the_word = secondary.pending_count("textDocument/diagnostic");
+    assert_eq!([while_typing, after_the_word], [0, 2]);
 }
 
 #[test]

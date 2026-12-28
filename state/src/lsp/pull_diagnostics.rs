@@ -20,8 +20,8 @@ use crate::{
     lsp::{hosts, util},
 };
 use lsp_types::{
-    Diagnostic, DocumentDiagnosticParams, DocumentDiagnosticReport, DocumentDiagnosticReportResult,
-    TextDocumentIdentifier,
+    Diagnostic, DiagnosticServerCapabilities, DocumentDiagnosticParams, DocumentDiagnosticReport,
+    DocumentDiagnosticReportResult, TextDocumentIdentifier,
 };
 use std::{
     future::Future,
@@ -61,6 +61,9 @@ pub enum PullDiagnosticsOutcome {
 /// bumps the version and re-pulls, and so does a change of the server set, which
 /// can bring the buffer a server that nothing has asked.
 /// [`pump_lsp_pull_diagnostics`] applies the responses.
+///
+/// An edit also re-pulls every other open buffer of a server whose diagnostics
+/// follow from more than one file.
 pub fn pull_diagnostics_trigger(stoat: &mut Stoat) {
     let generation = stoat.lsp_registry.generation();
     let outdated: Vec<(BufferId, (u64, u64))> = stoat
@@ -73,16 +76,54 @@ pub fn pull_diagnostics_trigger(stoat: &mut Stoat) {
         })
         .collect();
 
+    let mut across_files: Vec<Arc<dyn LspHost>> = Vec::new();
     for (id, key) in outdated {
         let servers = hosts::feature_hosts(stoat, id, LanguageServerFeature::PullDiagnostics);
         if servers.is_empty() {
             continue;
         }
 
-        stoat.last_pull_diagnostic_key.insert(id, key);
+        let held = stoat.last_pull_diagnostic_key.insert(id, key);
+        let edited = held.is_some_and(|(version, _)| version != key.0);
         for (server, host) in servers {
-            request_pull(stoat, id, server, host);
+            if !edited || !has_inter_file_dependencies(&host) {
+                request_pull(stoat, id, server, host);
+            } else if !across_files.iter().any(|other| Arc::ptr_eq(other, &host)) {
+                across_files.push(host);
+            }
         }
+    }
+
+    for host in across_files {
+        pull_every_file(stoat, &host);
+    }
+}
+
+/// Whether an edit in one file can change what `host` finds in another.
+fn has_inter_file_dependencies(host: &Arc<dyn LspHost>) -> bool {
+    match &host.capabilities().diagnostic_provider {
+        Some(DiagnosticServerCapabilities::Options(options)) => options.inter_file_dependencies,
+        Some(DiagnosticServerCapabilities::RegistrationOptions(options)) => {
+            options.diagnostic_options.inter_file_dependencies
+        },
+        None => false,
+    }
+}
+
+/// Pull from `host` for every open buffer it answers for.
+fn pull_every_file(stoat: &mut Stoat, host: &Arc<dyn LspHost>) {
+    let answered: Vec<(BufferId, String)> = stoat
+        .lsp_opened
+        .iter()
+        .filter_map(|&id| {
+            hosts::feature_hosts(stoat, id, LanguageServerFeature::PullDiagnostics)
+                .into_iter()
+                .find(|(_, other)| Arc::ptr_eq(other, host))
+                .map(|(server, _)| (id, server))
+        })
+        .collect();
+    for (id, server) in answered {
+        request_pull(stoat, id, server, Arc::clone(host));
     }
 }
 
