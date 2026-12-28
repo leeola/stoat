@@ -198,6 +198,10 @@ const MERGED_T_NOTE: &str = "type: string here, number in 3 others";
 /// as its safe fix would repair it.
 const TAGS_JSON: &str = r#"[{"id": 1, "tags": ["a",]}, {"id": 2, "tags": []}]"#;
 
+/// A query that leaves three notes over a [`SALES_CSV`] with a word in its `qty`
+/// column, one of the row that it skips and two of arithmetic over text.
+const THREE_NOTES: &str = "filter qty >= 3 | derive {x = region + 1, y = product + 1}";
+
 /// ermine_night's `ui.table.detail`, the board's fill of an open row's detail
 /// block and the accent at its left.
 const DETAIL_FILL: [u8; 3] = [0x1b, 0x1d, 0x22];
@@ -317,7 +321,12 @@ fn shown_as_table(mut h: TestHarness, name: &str, text: &str) -> TestHarness {
 /// [`shown_as_table`] at 120 by 24 with no stoatty scene, so every part of
 /// the grid lands in cells with its colors, the Type Tags too.
 fn shown_in_cells(name: &str, text: &str) -> TestHarness {
-    let mut h = TestHarness::with_size(120, 24);
+    shown_in_cells_at(120, name, text)
+}
+
+/// [`shown_in_cells`] on a terminal `width` cells wide.
+fn shown_in_cells_at(width: u16, name: &str, text: &str) -> TestHarness {
+    let mut h = TestHarness::with_size(width, 24);
     h.stoat.stoatty = false;
     shown_as_table(h, name, text)
 }
@@ -2996,6 +3005,40 @@ fn a_skip_is_counted_beside_the_rows() {
             scope_fg(&h, scope::UI_TABLE_CELL_MIXED)
         ),
     );
+}
+
+/// Notes that do not fit after the count give way to a count of how many are
+/// left off, from the last one on. The row count stands alone where that does
+/// not fit either.
+#[test]
+fn notes_that_do_not_fit_are_counted() {
+    let text = SALES_CSV.replacen(",6,", ",n/a,", 1);
+    let [skipped, region, product] = [
+        " \u{b7} 1 skipped: qty is a string",
+        " \u{b7} 8 region is a string",
+        " \u{b7} 8 product is a string",
+    ];
+    let left = "filter  qty \u{2265} 3 \u{d7}  +1 chip\u{2026} ";
+    let strips = [
+        (60, "+2  ", String::new()),
+        (61, "", " \u{b7} +3".to_string()),
+        (89, left, " \u{b7} +3".to_string()),
+        (90, "", format!("{skipped} \u{b7} +2")),
+        (
+            131,
+            "+2 chips and the\u{2026} ",
+            format!("{skipped}{region} \u{b7} +1"),
+        ),
+        (132, "", format!("{skipped}{region}{product}")),
+    ];
+
+    for (width, left, notes) in strips {
+        let mut h = shown_in_cells_at(width, "sales.csv", &text);
+        ran_query(&mut h, THREE_NOTES);
+        let strip =
+            format!("  {left}8 of 10 rows{notes} \u{2502}  sort   filter   group   join   edit");
+        assert_eq!(rows(&h, 3).pop(), Some(strip), "at {width} columns");
+    }
 }
 
 /// An entry of the Capability Strip that the source cannot do is struck
@@ -7754,6 +7797,32 @@ fn a_pixel_strip_reads_its_skip_notes_after_its_count() {
                 mixed.expect("a mixed color"),
                 notes.to_string(),
             ),
+        ],
+    );
+}
+
+/// A pixel strip reads the notes that its cells fit, and their count of the
+/// ones that are left off.
+#[test]
+fn a_pixel_strip_counts_the_notes_its_cells_leave_off() {
+    let notes = |width| {
+        let text = SALES_CSV.replacen(",6,", ",n/a,", 1);
+        let mut h = shown_in_pixels_at(width, "sales.csv", &text);
+        ran_query(&mut h, THREE_NOTES);
+        let [top, ..] = frame_inner(&h);
+        let (runs, _) = strip_parts(&h, top + 4 + 18 + 4 + 1);
+        let texts = runs.into_iter().map(|run| run.3);
+        texts
+            .filter(|text| text.starts_with(" \u{b7}"))
+            .collect::<String>()
+    };
+
+    assert_eq!(
+        [62, 63, 92].map(notes),
+        [
+            "",
+            " \u{b7} +3",
+            " \u{b7} 1 skipped: qty is a string \u{b7} +2",
         ],
     );
 }

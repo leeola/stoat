@@ -6767,7 +6767,7 @@ pub fn counted(n: usize, noun: &str) -> String {
 
 /// The chip strip's count of the rows `table`'s last run kept, such as `3 of
 /// 10 rows`, and the notes after it, each a step's count of the rows it
-/// skipped and why, such as `1 skipped: qty is a string`.
+/// skipped and why, such as ` · 1 skipped: qty is a string`.
 ///
 /// A note of the rows that a null test dropped for a missing path is left out,
 /// since the test did judge them and skipped none.
@@ -6776,11 +6776,14 @@ pub fn counted(n: usize, noun: &str) -> String {
 /// whose root is a struct with a name, `records` for any other RON root and
 /// every JSON dialect, and `rows` for a delimited file or a database's
 /// relation. It gives the source's total when the source knows it and the
-/// run kept another number. Both are empty until a run ends. The strip colors
-/// the notes apart from the count.
-pub fn count_text(table: &TableState) -> (String, String) {
+/// run kept another number. Both are empty until a run ends.
+///
+/// Each note opens with the dot that parts it from the words before it, so the
+/// strip can leave off the notes that do not fit. It colors them apart from the
+/// count.
+pub fn count_text(table: &TableState) -> (String, Vec<String>) {
     let Some(summary) = &table.result.summary else {
-        return (String::new(), String::new());
+        return (String::new(), Vec::new());
     };
     let grouped = |n: u64| cell_text::grouped(usize::try_from(n).unwrap_or(usize::MAX));
     let (count, last) = match summary.total.filter(|&total| total != summary.rows) {
@@ -11513,13 +11516,13 @@ mod tests {
                 ),
             ],
             [
-                (String::new(), String::new()),
-                ("3 of 10 rows".to_string(), String::new()),
-                ("10 rows".to_string(), String::new()),
-                ("1 record".to_string(), String::new()),
+                (String::new(), Vec::new()),
+                ("3 of 10 rows".to_string(), Vec::new()),
+                ("10 rows".to_string(), Vec::new()),
+                ("1 record".to_string(), Vec::new()),
                 (
                     "12,000 of 60,000 records".to_string(),
-                    " \u{b7} 1 skipped: qty is a string".to_string()
+                    vec![" \u{b7} 1 skipped: qty is a string".to_string()]
                 ),
             ],
         );

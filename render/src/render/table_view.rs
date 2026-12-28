@@ -853,6 +853,14 @@ pub(crate) struct StripCells {
     /// The entries of the Capability Strip that fit, the last this many of
     /// [`table::capabilities`].
     entries: usize,
+    /// The notes that fit after the count, the first this many of
+    /// [`table::count_text`]. A count of the rest follows them when any are left
+    /// off.
+    ///
+    /// The notes give way before the count, and the count before the entries.
+    /// `None` where not even a count of the notes fits, so the row count stands
+    /// alone, and on a strip with no row count.
+    notes: Option<usize>,
 }
 
 /// What closes a chip strip's row on the right, which [`paint_chips`] fits the
@@ -2945,7 +2953,8 @@ pub(crate) fn chip_box(
 /// foreground and a relation's run time 6 px after them at the Small size in
 /// `ui.text.muted`, between two rules in `ui.table.strip.rule`. A rule is 1 px
 /// wide and 12 px tall, 6 px under the strip's top. The count and its rules
-/// draw only when the cell form fit the count, as `strip` says.
+/// draw only when the cell form fit the count, as `strip` says, and the notes
+/// read as the cell form words them.
 ///
 /// The hint ends 6 px left of the pieces, at the Small size in
 /// `ui.table.chip.close`'s foreground, with a key in `ui.data.strip.key`'s
@@ -3007,6 +3016,7 @@ fn paint_strip_end_px(
 
     if strip.row_count < strip.capabilities {
         let (count, notes) = table::count_text(state);
+        let notes = notes_text(&notes, strip.notes);
         let time = relation::run_time_text(state);
         let (count_style, notes_style) = count_styles(theme);
         let (scale, small) = (
@@ -5435,9 +5445,9 @@ pub(crate) fn paint_chips(
     if area.height == 0 {
         return None;
     }
-    let (row_count, capabilities, entries) = match right {
+    let (row_count, capabilities, entries, notes) = match right {
         StripEnd::Table { editable } => paint_strip_end(state, editable, area, theme, buf, scene),
-        StripEnd::Written(start) => (start, start, 0),
+        StripEnd::Written(start) => (start, start, 0, None),
     };
     let limit = row_count.saturating_sub(1);
     let left = area.x.saturating_add(1);
@@ -5475,13 +5485,14 @@ pub(crate) fn paint_chips(
         row_count,
         capabilities,
         entries,
+        notes,
     })
 }
 
 /// Paint the chip strip's right side over row `area`, the count of `state`'s
 /// rows and the Capability Strip, and answer the columns the count and the
 /// Capability Strip start at, with how many of the Capability Strip's entries
-/// fit.
+/// and of the count's notes fit, as [`StripCells`] holds them.
 ///
 /// The pieces stand one cell apart, and one cell in from the right end. Each
 /// entry of the Capability Strip comes first, then a rule in
@@ -5491,6 +5502,10 @@ pub(crate) fn paint_chips(
 /// piece left of it, and a strip with no count answers the Capability Strip's
 /// column for both.
 ///
+/// The notes give way first. The count and the run time take their cells, and
+/// the notes that fit beside them follow the count, with a ` · +<n>` of how
+/// many are left off.
+///
 /// The Capability Strip's `edit` entry is lit when `state` is `editable`.
 fn paint_strip_end(
     state: &TableState,
@@ -5499,7 +5514,7 @@ fn paint_strip_end(
     theme: &Theme,
     buf: &mut Buffer,
     scene: &mut ApcScene,
-) -> (u16, u16, usize) {
+) -> (u16, u16, usize, Option<usize>) {
     let (left, y) = (area.x.saturating_add(1), area.y);
     let text_style = theme.get(scope::UI_TEXT);
     let rule = strip_rule_style(theme);
@@ -5514,7 +5529,7 @@ fn paint_strip_end(
     for (name, lit) in table::capabilities(editable).into_iter().rev() {
         let width = cell_count(name) + 2;
         let Some(at) = fit(start, width) else {
-            return (start, start, entries);
+            return (start, start, entries, None);
         };
         let cells = Rect::new(at, y, width, 1);
         let entry = text_style.patch(theme.get(capability_scope(lit)));
@@ -5534,16 +5549,18 @@ fn paint_strip_end(
 
     let (count, notes) = table::count_text(state);
     if count.is_empty() {
-        return (start, start, entries);
+        return (start, start, entries, None);
     }
     let time = relation::run_time_text(state).map_or_else(String::new, |time| format!(" {time}"));
     let Some(line) = fit(start, 1) else {
-        return (start, start, entries);
+        return (start, start, entries, None);
     };
-    let width = cell_count(&count) + cell_count(&notes) + cell_count(&time);
-    let Some(at) = fit(line, width) else {
-        return (start, start, entries);
+    let Some(alone) = fit(line, cell_count(&count) + cell_count(&time)) else {
+        return (start, start, entries, None);
     };
+    let shown = fitting_notes(&notes, alone - left);
+    let notes = notes_text(&notes, shown);
+    let at = alone - cell_count(&notes);
 
     chrome::vline(buf, line, y, 1, rule, scene);
     let (count_style, notes_style) = count_styles(theme);
@@ -5552,7 +5569,30 @@ fn paint_strip_end(
     text::write_str(buf, after, y, &notes, notes_style);
     let muted = theme.get(scope::UI_TEXT_MUTED);
     text::write_str(buf, after + cell_count(&notes), y, &time, muted);
-    (at, start, entries)
+    (at, start, entries, shown)
+}
+
+/// How many of `notes` a chip strip shows in `room` cells, from the first on.
+///
+/// Where some are left off, the count of them that [`notes_text`] adds fits as
+/// well. `None` where not even that count fits.
+fn fitting_notes(notes: &[String], room: u16) -> Option<usize> {
+    (0..=notes.len())
+        .rev()
+        .find(|&shown| cell_count(&notes_text(notes, Some(shown))) <= room)
+}
+
+/// The words after a chip strip's row count, the first `shown` of `notes` and a
+/// ` · +<n>` of how many are left off, or no words for `None`.
+fn notes_text(notes: &[String], shown: Option<usize>) -> String {
+    let Some(shown) = shown else {
+        return String::new();
+    };
+    let text = notes[..shown].concat();
+    match notes.len() - shown {
+        0 => text,
+        rest => format!("{text} \u{b7} +{rest}"),
+    }
 }
 
 /// The style of the rules that part a chip strip's row count from the pieces
