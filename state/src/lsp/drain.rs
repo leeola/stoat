@@ -301,9 +301,6 @@ fn server_name(stoat: &Stoat, host: &Arc<dyn LspHost>) -> Option<String> {
 /// [`install_ready_server`] and asked about the open files, and a
 /// failed spawn surfaces in the message row while its language keeps
 /// the [`NoopLsp`] placeholder.
-///
-/// The requests go out here because the triggers otherwise run at the
-/// end of an event, and no event tells of a server that came up.
 pub fn install_pending_lsp_host(stoat: &mut Stoat) {
     let pending = std::mem::take(
         &mut *stoat

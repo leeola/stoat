@@ -309,8 +309,11 @@ pub trait EventLoop {
     /// hunks land in the pumps too, and the second drive then starts the job
     /// that brings their colors in the same frame.
     ///
-    /// It ends with [`table::follow_jumps`], so a jump that a pump lands shows in
-    /// the same frame.
+    /// [`table::follow_jumps`] comes after the pumps, so a jump that a pump
+    /// lands shows in the same frame.
+    ///
+    /// It ends by telling the language servers of each text that the pass
+    /// changed or opened, so they hear of it with no event after the pass.
     fn drive_background(&mut self);
 
     /// Advance every asynchronous request the editor has out, and report
@@ -1168,14 +1171,10 @@ impl EventLoop for Stoat {
             },
             _ => UpdateEffect::None,
         };
-        crate::lsp::sync::notify_buffer_changes_pending(self);
+        action_handlers::lsp::follow_texts(self);
         crate::completion::request::trigger(self);
         crate::lsp::signature_help::signature_help_trigger(self);
-        action_handlers::lsp::inlay_hints_trigger(self);
         crate::lsp::document_highlight::document_highlight_trigger(self);
-        crate::lsp::pull_diagnostics::pull_diagnostics_trigger(self);
-        crate::lsp::semantic_tokens::semantic_tokens_trigger(self);
-        crate::lsp::folding::folding_ranges_trigger(self);
         action_handlers::blame::sync_card(self);
         self.log_focus_change(focus_before);
 
@@ -2277,6 +2276,7 @@ impl EventLoop for Stoat {
         self.drive_diff_jobs();
         button_repeat::drain(self);
         table::follow_jumps(self.active_workspace_mut());
+        action_handlers::lsp::follow_texts(self);
     }
 
     fn drive_pumps(&mut self) -> bool {

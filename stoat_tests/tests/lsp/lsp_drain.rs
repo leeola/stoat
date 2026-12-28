@@ -116,8 +116,7 @@ fn lsp_spawn_failure_surfaces_in_message_row() {
     );
 }
 
-/// The other requests about an open file go out at the end of a key press or
-/// another event, and a reader who waits for the server makes none.
+/// A reader who waits for the server presses no key.
 #[test]
 fn a_server_that_comes_up_is_asked_about_the_open_file() {
     let mut h = TestHarness::with_size(40, 6);

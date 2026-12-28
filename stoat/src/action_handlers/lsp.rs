@@ -610,6 +610,25 @@ pub struct InlayHintRequest {
     pub params: InlayHintParams,
 }
 
+/// Tell the language servers of every changed text, and ask them about the
+/// files that are open.
+///
+/// The end of an event calls this, and so does the background pass of a frame.
+/// The answer to a format or to a code action changes a text between two
+/// events, and a background read opens one there. A call that finds nothing new
+/// since the last one sends nothing.
+///
+/// The highlights of the symbol under the cursor are no part of this. They are
+/// anchored and move with their text, so a changed text needs no request for
+/// them.
+pub(crate) fn follow_texts(stoat: &mut Stoat) {
+    crate::lsp::sync::notify_buffer_changes_pending(stoat);
+    inlay_hints_trigger(stoat);
+    crate::lsp::pull_diagnostics::pull_diagnostics_trigger(stoat);
+    crate::lsp::semantic_tokens::semantic_tokens_trigger(stoat);
+    crate::lsp::folding::folding_ranges_trigger(stoat);
+}
+
 /// Request inlay hints for the focused editor's viewport when enabled, the
 /// server supports them, and the (buffer, version, visible rows) key changed
 /// since the last request. Buffer edits and scrolls change the key and
@@ -1442,8 +1461,6 @@ pub(crate) fn pump_lsp_rename(stoat: &mut Stoat) -> bool {
             ),
         }
         // The pump runs outside the input loop that arms the change debounce.
-        // Without this call, the servers hear of the edited buffers only at the
-        // next key.
         crate::lsp::sync::notify_buffer_changes_pending(stoat);
     }
     true

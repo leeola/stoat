@@ -1,7 +1,8 @@
 use futures::channel::oneshot;
 use lsp_types::{
     DiagnosticOptions, DiagnosticServerCapabilities, DocumentDiagnosticReport,
-    DocumentDiagnosticReportResult, NumberOrString, PositionEncodingKind, ServerCapabilities,
+    DocumentDiagnosticReportResult, NumberOrString, OneOf, Position, PositionEncodingKind,
+    ServerCapabilities, TextDocumentSyncKind, TextEdit,
     error_codes::{REQUEST_FAILED, SERVER_CANCELLED},
     request::DocumentDiagnosticRequest,
 };
@@ -13,7 +14,10 @@ use std::{
     time::Duration,
 };
 use stoat::{
-    EventLoop, action_handlers, app,
+    EventLoop, action_handlers,
+    agent_ipc::AgentControl,
+    app,
+    buffer_lifecycle::OPEN_SYNC_MAX_BYTES,
     host::{
         FakeLsp, LspHost, LspNotification, OffsetEncoding,
         lsp::{IncomingRequest, LspResponseError},
@@ -28,7 +32,7 @@ use stoat::{
     test_fixture::{diag, full_report, install_two_servers, open_buffer, seed},
     test_harness::TestHarness,
 };
-use stoat_action::CloseBuffer;
+use stoat_action::{CloseBuffer, Format};
 
 fn enable_pull_diagnostics(h: &TestHarness) {
     h.fake_lsp().set_capabilities(pull_capabilities(false));
@@ -253,6 +257,78 @@ fn a_server_that_cancels_a_pull_is_asked_again() {
         ],
         [[0, 1], [0, 1], [0, 0], [0, 0]]
     );
+}
+
+/// Run the background pass of a frame with no event before it, and wait out the
+/// pulls it asks for.
+fn run_a_frame(h: &mut TestHarness) {
+    h.stoat.drive_background();
+    h.advance_clock(Duration::from_millis(350));
+}
+
+/// The answer to a format changes the text after the key that asked for it.
+#[test]
+fn an_edit_that_lands_after_its_key_reaches_the_server() {
+    let mut h = TestHarness::with_size(80, 24);
+    let path = open_over_a_check(&mut h);
+    let file = path.to_str().expect("utf-8 path");
+    let server = h.fake_lsp().clone();
+    server.set_capabilities(ServerCapabilities {
+        document_formatting_provider: Some(OneOf::Left(true)),
+        ..pull_capabilities(false)
+    });
+    server.set_text_document_sync(TextDocumentSyncKind::FULL);
+    let end = Position::new(0, 9);
+    let edit = TextEdit::new(lsp_types::Range::new(end, end), ";".to_string());
+    server.set_formatting(file, vec![edit]);
+    server.set_document_diagnostic(file, full_report(vec![], "rev-2"));
+
+    action_handlers::dispatch(&mut h.stoat, &Format);
+    h.settle();
+    run_a_frame(&mut h);
+
+    let told = server.observed_changes();
+    let texts: Vec<&str> = told
+        .iter()
+        .map(|change| change.content_changes[0].text.as_str())
+        .collect();
+    assert_eq!(texts, ["let x = 1;\n"]);
+    assert_eq!(messages(&h, &path), ["check"]);
+}
+
+/// A request of `stoat api` and a background read each open a file with no key
+/// pressed after it.
+#[test]
+fn a_file_that_opens_between_two_events_is_asked_about() {
+    let long = "x\n".repeat(OPEN_SYNC_MAX_BYTES as usize / 2 + 1);
+    let open = |by_request: bool| {
+        let mut h = TestHarness::with_size(80, 24);
+        enable_pull_diagnostics(&h);
+        let text = if by_request { "let x = 1\n" } else { &long };
+        let path = seed(&mut h, &[("main.rs", text)]).join("main.rs");
+        h.fake_lsp().set_document_diagnostic(
+            path.to_str().expect("utf-8 path"),
+            full_report(vec![diag(0, 0, "native")], "rev-1"),
+        );
+
+        if by_request {
+            let request = AgentControl::Open {
+                uid: h.stoat.active_workspace().uid(),
+                client: 0,
+                term: None,
+                paths: vec![path.clone()],
+                split: false,
+                hold: None,
+                done: tokio::sync::oneshot::channel().0,
+            };
+            h.stoat.handle_agent_control(request);
+        } else {
+            open_buffer(&mut h, path.clone());
+        }
+        run_a_frame(&mut h);
+        messages(&h, &path)
+    };
+    assert_eq!([open(true), open(false)], [["native"], ["native"]]);
 }
 
 /// The pull outlives the buffer. A close drops the path's pulled diagnostics,

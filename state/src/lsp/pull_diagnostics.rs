@@ -11,8 +11,8 @@
 //! map keyed by buffer and server, and the pump polls the whole map. That is why
 //! it holds its own waker instead of a [`crate::lsp::pending::Pending`] slot.
 //!
-//! No key reaches this. A trigger fires from the post-event fan-out, when a
-//! server comes up, and when it says that its answers are out of date. A pump
+//! No key reaches this. A trigger fires after each event and in each frame, when
+//! a server comes up, and when it says that its answers are out of date. A pump
 //! collects the replies. Both are background work the user never asks for.
 
 use crate::{
