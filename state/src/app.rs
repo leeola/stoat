@@ -52,7 +52,7 @@ use crate::{
         MinimapDrag,
         emit::{self},
     },
-    pane::{DockId, DockVisibility, FocusTarget, NodeId, PaneId, PaneTree, Placement, View},
+    pane::{DockId, DockVisibility, FocusTarget, NodeId, Pane, PaneId, PaneTree, Placement, View},
     pending_chord::{FindKind, LastMotion, MarkRequest, SurroundReplaceStage, TextobjectMode},
     picker::{DisplayCache, RowMetrics},
     pool_state::{GLOBAL_PANE_INDEX_BASE, non_pane_pool},
@@ -3810,6 +3810,49 @@ impl Stoat {
         Some(result)
     }
 
+    /// Run `f` on the first pane of the active workspace that `holds` accepts,
+    /// with the layout of that pane seated, then seat the layout that was seated
+    /// before.
+    ///
+    /// Late work lands in its pane through this, because the reader can have gone
+    /// to another tab or window by then, and a [`PaneId`] is good only in its own
+    /// layout. Returns `None` without a call of `f` when no pane is accepted.
+    ///
+    /// `f` must leave the focus and the tabs as they are, since both are the
+    /// reader's and belong to the layout that is seated again after it.
+    pub(crate) fn with_pane_seated<R>(
+        &mut self,
+        holds: impl Fn(&Pane) -> bool,
+        f: impl FnOnce(&mut Self, PaneId) -> R,
+    ) -> Option<R> {
+        let executor = self.executor.clone();
+        let ws = self.active_workspace_mut();
+        let (slot, tab, pane) = match ws.pane_location(holds)? {
+            ViewLocation::Pane { tab, pane } => (LayoutSlot::Main, tab, pane),
+            ViewLocation::Window { window, pane } => {
+                (LayoutSlot::Window(window), ws.active_tab, pane)
+            },
+            ViewLocation::Dock(_) => return None,
+        };
+        if ws.seat == slot && ws.active_tab == tab {
+            return Some(f(self, pane));
+        }
+
+        let (front, front_tab, last_tab) = (ws.seat.clone(), ws.active_tab, ws.last_tab);
+        ws.seat_layout(LayoutSlot::Main, &executor);
+        ws.switch_tab(tab);
+        ws.seat_layout(slot, &executor);
+
+        let result = f(self, pane);
+
+        let ws = self.active_workspace_mut();
+        ws.seat_layout(LayoutSlot::Main, &executor);
+        ws.switch_tab(front_tab);
+        ws.last_tab = last_tab;
+        ws.seat_layout(front, &executor);
+        Some(result)
+    }
+
     /// Settle [`Self::minimap_palettes`] for the theme and the dim now in force.
     ///
     /// Separate from reading them for the same reason
@@ -6028,8 +6071,9 @@ impl Stoat {
             return None;
         }
 
-        let pane = self.active_workspace().panes.focus();
-        (!crate::buffer_lifecycle::pane_awaits_open(self, pane)).then_some(term_id)
+        let panes = &self.active_workspace().panes;
+        let pane = panes.pane(panes.focus());
+        pane.awaits.is_none().then_some(term_id)
     }
 
     /// The binding that takes `key` away from the child of a pane in

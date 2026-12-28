@@ -146,7 +146,9 @@ fn open_landed(stoat: &mut Stoat, load: ConflictLoad, intent: ConflictIntent) {
     {
         let ws = stoat.active_workspace_mut();
         let focused = ws.panes.focus();
-        ws.panes.pane_mut(focused).view = View::Editor(file.editor_id);
+        ws.panes
+            .pane_mut(focused)
+            .show(View::Editor(file.editor_id));
         ws.panes.widen(focused);
 
         ws.conflict = Some(ConflictSession {

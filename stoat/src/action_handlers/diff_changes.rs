@@ -151,7 +151,11 @@ fn land_on_excerpt(
         };
         jumplist::record_pane_switch(stoat, workspace, focus, buffer_id);
         let executor = stoat.executor.clone();
-        buffer_lifecycle::show_buffer_in_pane(stoat, workspace, focus, buffer_id, buffer, executor);
+        buffer_lifecycle::keep_wait(stoat, focus, |stoat| {
+            buffer_lifecycle::show_buffer_in_pane(
+                stoat, workspace, focus, buffer_id, buffer, executor,
+            )
+        });
     }
 
     if let Some(editor) = super::focused_editor_mut(stoat) {
@@ -765,7 +769,7 @@ pub(super) fn open_changes_view(stoat: &mut Stoat, landing: Option<Landing>) -> 
     state.covered_diff = covered_diff;
     state.pending_landing = landing;
     let id = ws.diff_changes_views.insert(state);
-    ws.panes.pane_mut(focus).view = View::DiffChanges(id);
+    ws.panes.pane_mut(focus).show(View::DiffChanges(id));
     ws.panes.widen(focus);
 
     diff_changes::pump_diff_changes_stack(stoat);

@@ -507,6 +507,9 @@ pub fn exit_diff_view(stoat: &mut Stoat) -> bool {
 /// first. [`land_toggle_jump`] places the cursor. Toggling the view off leaves
 /// the cursor untouched, also when the hunks of the open land after the close.
 ///
+/// The open view is what was asked for last in its pane, so a pane that awaits a
+/// file waits no more.
+///
 /// See also:
 /// - [`enter_diff_view`], the entry half, which turns the view on where the reader stands.
 /// - [`exit_diff_view`], the exit half, which other screens reuse.
@@ -540,6 +543,7 @@ pub(super) fn toggle_diff_view(stoat: &mut Stoat) {
         return;
     }
 
+    stoat.active_workspace_mut().panes.pane_mut(pane).awaits = None;
     enter_diff_view(stoat);
     if let Some((editor, buffer_id)) = stoat.focused_editor_ids() {
         ensure_diff_map(

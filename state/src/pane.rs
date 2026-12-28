@@ -393,9 +393,39 @@ pub struct Pane {
     /// rather than persisted layout.
     #[serde(skip)]
     pub opener: Option<PaneId>,
+    /// The file that shows in this pane once its background read lands, or
+    /// `None` when the pane awaits none.
+    ///
+    /// The pane holds the file, because a read that held the pane could not find
+    /// it again. A [`PaneId`] is a key of one layout's own map, and each tab and
+    /// each window has a layout of its own, so there the same id is another pane.
+    /// The wait moves with the pane's content, to another place of its layout and
+    /// to another layout.
+    ///
+    /// What is asked for in the pane next ends the wait, so that it stays in
+    /// front. A close asks for nothing, and neither does a file that the follow of
+    /// changes brings, so the pane goes on waiting then.
+    ///
+    /// The read ends with the process, so a saved layout leaves the wait out.
+    ///
+    /// See also:
+    /// - [`Self::show`] to show a view that was asked for.
+    /// - [`keep_wait`](crate::buffer_lifecycle::keep_wait) to show a file that nobody asked for.
+    #[serde(skip)]
+    pub awaits: Option<PathBuf>,
 }
 
 impl Pane {
+    /// Put `view`, which was asked for in this pane, in front, and return the view
+    /// it takes the place of.
+    ///
+    /// A pane that awaits a file waits no more, so what was asked for last stays
+    /// in front.
+    pub fn show(&mut self, view: View) -> View {
+        self.awaits = None;
+        std::mem::replace(&mut self.view, view)
+    }
+
     /// Whether the pane shows the Blame Column over `editor`, the editor of its
     /// view.
     ///
@@ -517,6 +547,7 @@ impl PaneTree {
             blame: false,
             buffer_history: Vec::new(),
             opener: None,
+            awaits: None,
         });
 
         let root_id = nodes.insert(Node {
@@ -581,6 +612,7 @@ impl PaneTree {
                 blame,
                 buffer_history: _,
                 opener,
+                awaits,
             } = pane;
             *prev_view = None;
             *area = Rect::default();
@@ -588,6 +620,7 @@ impl PaneTree {
             *diff_mode = false;
             *blame = false;
             *opener = None;
+            *awaits = None;
         }
 
         let mut nodes = nodes.clone();
@@ -769,6 +802,7 @@ impl PaneTree {
             blame: false,
             buffer_history: anchor.buffer_history.clone(),
             opener: Some(anchor_id),
+            awaits: None,
         };
         let new_pane_id = self.panes.insert(pane);
         self.next_index += 1;
@@ -959,6 +993,7 @@ impl PaneTree {
             blame: false,
             buffer_history: Vec::new(),
             opener: None,
+            awaits: None,
         };
         let mut vacated = std::mem::replace(slot, stand_in);
 
@@ -1022,6 +1057,7 @@ impl PaneTree {
             blame: false,
             buffer_history: anchor.buffer_history.clone(),
             opener: None,
+            awaits: None,
         };
         let id = self.panes.insert(pane);
         self.next_index += 1;
@@ -1238,6 +1274,7 @@ impl PaneTree {
         std::mem::swap(&mut pa.buffer_history, &mut pb.buffer_history);
         std::mem::swap(&mut pa.diff_mode, &mut pb.diff_mode);
         std::mem::swap(&mut pa.blame, &mut pb.blame);
+        std::mem::swap(&mut pa.awaits, &mut pb.awaits);
     }
 
     pub fn split_panes(&self) -> Traverse<'_> {
@@ -2069,6 +2106,7 @@ mod tests {
             generation: 1,
         });
         shown.diff_mode = true;
+        shown.awaits = Some("/big.txt".into());
         shown.jumplist.push(entry(), &BufferRegistry::new());
         shown.record_shown(buffer);
 
@@ -2648,6 +2686,7 @@ mod tests {
             blame: true,
             buffer_history: vec![BufferId::new(3)],
             opener: None,
+            awaits: None,
         }
     }
 

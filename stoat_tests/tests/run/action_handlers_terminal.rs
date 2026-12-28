@@ -751,18 +751,21 @@ fn a_view_that_replaces_a_full_window_screen_takes_the_panes_own_width() {
 }
 
 /// A file that a shell opens takes the place of the view that the shell covers.
-/// A commits list there goes, and the width goes with it. A folder opens
-/// nothing, so the list keeps both.
+/// A commits list there goes, and the width goes with it. So it is for a file
+/// that reads in the background. A folder opens nothing, so the list keeps both.
 #[test]
 fn a_file_from_a_shell_over_a_list_takes_the_panes_own_width() {
     let after_open = |path: &str| {
         let mut h = stoat::test_harness::TestHarness::default();
         h.stage_review_scenario("/repo", &[("a.rs", "a\n", "b\n")]);
         h.fake_fs().insert_file("/repo/d/x.rs", "");
+        h.fake_fs()
+            .insert_file("/repo/huge.txt", vec![b'x'; (1 << 20) + 16]);
         stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCommits);
         let shell = h.open_shell();
 
         h.open_from_shell(shell, Path::new(path));
+        stoat::buffer_lifecycle::install_pending_opens(&mut h.stoat);
 
         let ws = h.stoat.active_workspace();
         (
@@ -773,8 +776,12 @@ fn a_file_from_a_shell_over_a_list_takes_the_panes_own_width() {
     };
 
     assert_eq!(
-        [after_open("/repo/a.rs"), after_open("/repo/d")],
-        [(Some("file"), 0, false), (None, 1, true)],
+        ["/repo/a.rs", "/repo/huge.txt", "/repo/d"].map(after_open),
+        [
+            (Some("file"), 0, false),
+            (Some("file"), 0, false),
+            (None, 1, true)
+        ],
     );
 }
 

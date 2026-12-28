@@ -20,7 +20,7 @@ use crate::{
     file_content::{OpenContent, read_open_content},
     host::FsMetadata,
     jumplist,
-    pane::{FocusTarget, PaneId, View},
+    pane::{FocusTarget, Pane, PaneId, View},
     paths::display_name,
     table::{self, SourceFormat, catalog, derived, relation},
     term_session::TermId,
@@ -63,9 +63,9 @@ pub struct PendingFileOpen {
     path: PathBuf,
     /// The workspace that asked for this file, which is where it installs.
     ///
-    /// [`PaneId`] and [`DiffChangesId`] are per-workspace keys, so `target`
-    /// names a different pane or view in every workspace and says nothing on
-    /// its own about which one meant it.
+    /// A [`DiffChangesId`] is a per-workspace key, so an excerpt's `target` is a
+    /// different view in every workspace and says nothing on its own about which
+    /// one meant it.
     workspace: WorkspaceId,
     target: PendingTarget,
     /// The file's metadata when the open started, which carries its mtime and
@@ -85,29 +85,14 @@ pub struct PendingFileOpen {
 /// Where a large file installs once its read on the blocking pool lands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PendingTarget {
-    /// A pane, which shows the file.
-    Pane(PaneId),
+    /// Every pane that awaits the file, as [`Pane::awaits`] has it, in whichever
+    /// tab or window it is by then.
+    Panes,
     /// A changes view, whose stack gains the excerpt of the file at `rel_path`.
     Excerpt {
         view: DiffChangesId,
         rel_path: String,
     },
-}
-
-impl PendingTarget {
-    /// Whether a read already headed for `self` also serves an open aimed at
-    /// `other`.
-    ///
-    /// Any two panes share one read, so repeated opens of one large file spawn
-    /// one, which installs where the first open asked. An excerpt shares only
-    /// with itself. A read installs at the target of the open that started it,
-    /// so a pane open folded into an excerpt's read, or the reverse, is lost.
-    fn serves(&self, other: &PendingTarget) -> bool {
-        match (self, other) {
-            (PendingTarget::Pane(_), PendingTarget::Pane(_)) => true,
-            _ => self == other,
-        }
-    }
 }
 
 pub fn open_file(stoat: &mut Stoat, path: &Path, origin: OpenOrigin) -> Option<BufferId> {
@@ -119,8 +104,10 @@ pub fn open_file(stoat: &mut Stoat, path: &Path, origin: OpenOrigin) -> Option<B
 /// reached, which decides whether the buffer picker lists it.
 ///
 /// A file over `OPEN_SYNC_MAX_BYTES` reads in the background and installs
-/// later, so this answers `None` for it at once. A caller that moves the cursor
-/// into the file right after takes [`open_file_in_pane_now`] instead.
+/// later, so this answers `None` for it at once. The pane awaits the file, as
+/// [`Pane::awaits`] has it, and shows it then unless something else was asked for
+/// there. A caller that moves the cursor into the file right after takes
+/// [`open_file_in_pane_now`] instead.
 ///
 /// A DuckDB database opens as a table view of its first relation, which no
 /// buffer backs, so this answers `None` for it too.
@@ -157,11 +144,10 @@ pub fn open_file_over_shell(
 
     let opened = open_file_in_pane(stoat, target, path, origin);
 
-    let awaits_read = pane_awaits_open(stoat, target);
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
     let pane = ws.panes.pane_mut(target);
-    if pane.view == shell && !awaits_read {
+    if pane.view == shell && pane.awaits.is_none() {
         pane.prev_view = covered;
         return opened;
     }
@@ -301,7 +287,9 @@ fn open_file_in_pane_with(
 
     let meta = stoat.fs_host.metadata(&absolute).ok().flatten();
     if defer_large && reads_on_pool(meta, &absolute) {
-        spawn_pending_open(stoat, PendingTarget::Pane(target), absolute, meta, origin);
+        let pane = stoat.active_workspace_mut().panes.pane_mut(target);
+        pane.awaits = Some(absolute.clone());
+        spawn_pending_open(stoat, PendingTarget::Panes, absolute, meta, origin);
         return None;
     }
 
@@ -469,11 +457,10 @@ fn show_image(
 /// Read `absolute` on the blocking pool and queue it for install at `target`
 /// in the active workspace.
 ///
-/// A no-op if the same workspace already has an open pending for the path
-/// whose target serves this one, so repeated opens of one large file spawn a
-/// single read. [`PendingTarget::serves`] decides which targets share a read.
-/// Another workspace asking for the same file is a separate request, since
-/// the read installs somewhere else.
+/// A no-op if the same workspace already has an open pending for the path at
+/// the same target. So one read serves each pane that asks for a large file,
+/// however often they ask. An excerpt and another workspace that ask for the same
+/// file are separate requests, since their read installs somewhere else.
 fn spawn_pending_open(
     stoat: &mut Stoat,
     target: PendingTarget,
@@ -485,7 +472,7 @@ fn spawn_pending_open(
     if let Some(pending) = stoat
         .pending_file_opens
         .iter_mut()
-        .find(|p| p.path == absolute && p.workspace == workspace && p.target.serves(&target))
+        .find(|p| p.path == absolute && p.workspace == workspace && p.target == target)
     {
         // The read already under way serves this open too, and a named open
         // promotes it the way it promotes a registered buffer.
@@ -539,18 +526,6 @@ fn spawn_pending_open(
     });
 }
 
-/// Whether a large file still on the blocking pool installs into `pane` of the
-/// active workspace.
-///
-/// Until the read lands, the pane shows the view the file replaces. So a
-/// terminal there must not take the keys meant for the buffer.
-pub(crate) fn pane_awaits_open(stoat: &Stoat, pane: PaneId) -> bool {
-    stoat
-        .pending_file_opens
-        .iter()
-        .any(|p| p.workspace == stoat.active_workspace && p.target == PendingTarget::Pane(pane))
-}
-
 /// Park `waiter` on the pending open of `path`, so it waits on the buffer the
 /// read installs as.
 ///
@@ -584,10 +559,10 @@ pub fn drop_pending_waiters(stoat: &mut Stoat, workspace: WorkspaceId, client: u
 
 /// Install every pending open whose read has finished.
 ///
-/// Called from [`Stoat::drive_background`]. Drops an open whose target pane or
-/// changes view vanished while it read, and clears the
-/// [`BadgeSource::FileOpen`] badge once none remain. The commands parked on an
-/// open then wait on the buffer it installs as.
+/// Called from [`Stoat::drive_background`]. The commands parked on an open then
+/// wait on the buffer it installs as, or are released when no pane shows the
+/// file. Drops an excerpt whose changes view vanished while it read. The
+/// [`BadgeSource::FileOpen`] badge clears once no open remains.
 pub fn install_pending_opens(stoat: &mut Stoat) {
     let mut ready = Vec::new();
     let mut i = 0;
@@ -616,6 +591,11 @@ pub fn install_pending_opens(stoat: &mut Stoat) {
             Some(Err(e)) => {
                 tracing::error!("failed to read {}: {}", pending.path.display(), e);
                 stoat.set_status(format!("cannot open {}: {e}", display_name(&pending.path)));
+                if pending.target == PendingTarget::Panes
+                    && let Some(ws) = stoat.workspaces.get_mut(pending.workspace)
+                {
+                    ws.end_waits(&pending.path);
+                }
                 continue;
             },
             None => continue,
@@ -625,37 +605,37 @@ pub fn install_pending_opens(stoat: &mut Stoat) {
         let Some(ws) = stoat.workspaces.get(pending.workspace) else {
             continue;
         };
-        let alive = match &pending.target {
-            PendingTarget::Pane(pane) => ws.panes.contains(*pane),
-            PendingTarget::Excerpt { view, .. } => ws.diff_changes_views.contains_key(*view),
-        };
-        if !alive {
-            continue;
-        }
         let installed = match pending.target {
-            PendingTarget::Pane(pane) => install_content(
-                stoat,
-                pending.workspace,
-                pane,
-                &pending.path,
-                content,
-                pending.meta,
-                pending.origin,
-            ),
-            PendingTarget::Excerpt { view, rel_path } => register_content(
-                stoat,
-                pending.workspace,
-                &pending.path,
-                content,
-                pending.meta,
-                pending.origin,
-            )
-            .map(|(buffer_id, buffer)| {
-                stoat.in_workspace(pending.workspace, |stoat| {
-                    diff_changes::adopt_excerpt(stoat, view, rel_path, buffer_id, buffer);
-                });
-                buffer_id
-            }),
+            PendingTarget::Panes => stoat
+                .in_workspace(pending.workspace, |stoat| {
+                    show_in_awaiting_panes(
+                        stoat,
+                        &pending.path,
+                        content,
+                        pending.meta,
+                        pending.origin,
+                    )
+                })
+                .flatten(),
+            PendingTarget::Excerpt { view, rel_path } => {
+                if !ws.diff_changes_views.contains_key(view) {
+                    continue;
+                }
+                register_content(
+                    stoat,
+                    pending.workspace,
+                    &pending.path,
+                    content,
+                    pending.meta,
+                    pending.origin,
+                )
+                .map(|(buffer_id, buffer)| {
+                    stoat.in_workspace(pending.workspace, |stoat| {
+                        diff_changes::adopt_excerpt(stoat, view, rel_path, buffer_id, buffer);
+                    });
+                    buffer_id
+                })
+            },
         };
         if let Some(buffer) = installed
             && let Some(ws) = stoat.workspaces.get_mut(pending.workspace)
@@ -675,6 +655,40 @@ pub fn install_pending_opens(stoat: &mut Stoat) {
             ws.badges.remove_by_source(BadgeSource::FileOpen);
         }
     }
+}
+
+/// Show `content`, which a background read of `absolute` gave, in each pane of
+/// the active workspace that awaits it, and answer its buffer.
+///
+/// The file shows in whichever tab or window the pane is, and the reader stays
+/// where they are.
+///
+/// Every pane that asked for it can be closed by then, or show what was asked for
+/// in it since. The file is open as a buffer that no pane shows then, as a small
+/// file is after the same steps, and the answer is `None`.
+fn show_in_awaiting_panes(
+    stoat: &mut Stoat,
+    absolute: &Path,
+    content: OpenContent,
+    meta: Option<FsMetadata>,
+    origin: OpenOrigin,
+) -> Option<BufferId> {
+    let workspace = stoat.active_workspace;
+    let awaits = |pane: &Pane| pane.awaits.as_deref() == Some(absolute);
+    if stoat.active_workspace().pane_location(awaits).is_none() {
+        register_content(stoat, workspace, absolute, content, meta, origin);
+        return None;
+    }
+
+    let mut buffer = None;
+    while let Some(shown) = stoat.with_pane_seated(awaits, |stoat, pane| {
+        let content = content.clone();
+        stoat.active_workspace_mut().panes.pane_mut(pane).awaits = None;
+        install_content(stoat, workspace, pane, absolute, content, meta, origin)
+    }) {
+        buffer = buffer.or(shown);
+    }
+    buffer
 }
 
 /// Open `content` as the buffer for `absolute` in `workspace` and show it in
@@ -891,6 +905,9 @@ pub fn show_scratch_with_text(stoat: &mut Stoat, text: &str) -> BufferId {
 /// already be registered in the workspace. Callers that read from disk go
 /// through [`open_file_in_pane`].
 ///
+/// The buffer is taken as asked for in the pane, so a pane that awaits a file
+/// waits no more. [`keep_wait`] is for a buffer that nobody asked for.
+///
 /// A query hosted behind the text of that buffer gives its keys to the text, and
 /// so does a table that shows in place of the text, as [`table::enter_text`] has
 /// it. A caller that places a cursor after the open then places the text's.
@@ -951,6 +968,7 @@ pub fn show_buffer_in_pane(
     }
 
     let ws = &mut stoat.workspaces[workspace];
+    ws.panes.pane_mut(target).awaits = None;
     conflict_session::close_conflict_view_in(ws, target);
     // A buffer that lands on a changes view opens over the view the changes
     // view covered, which the editor swap below then records as the pane's
@@ -1055,8 +1073,29 @@ pub fn show_buffer_in_pane(
     Some(buffer_id)
 }
 
+/// Run `show`, which puts a file that nobody asked for in pane `pane` of the
+/// active workspace, and leave the pane waiting for the file it awaits.
+///
+/// A close that returns to an earlier buffer brings such a file, and so does a
+/// write that the reader follows. On its own, an open or a buffer switch ends the
+/// wait, and the awaited file never comes to the pane.
+pub fn keep_wait<T>(stoat: &mut Stoat, pane: PaneId, show: impl FnOnce(&mut Stoat) -> T) -> T {
+    let ws = stoat.active_workspace_mut();
+    let awaited = ws.panes.pane_mut(pane).awaits.take();
+
+    let shown = show(stoat);
+
+    if awaited.is_some() {
+        let ws = stoat.active_workspace_mut();
+        ws.panes.pane_mut(pane).awaits = awaited;
+    }
+    shown
+}
+
 /// Point pane `target` at `view`, releasing the view it showed so no editor,
 /// shell, or commits list outlives every pane that showed it.
+///
+/// The view is taken as asked for in the pane, as [`Pane::show`] takes one.
 ///
 /// A commits list moves behind the new view, as [`show_buffer_in_pane`] keeps
 /// one. So does a shell or an agent when `view` shows a file, which is an image
@@ -1091,7 +1130,7 @@ pub fn replace_pane_view(ws: &mut Workspace, executor: &Executor, target: PaneId
         release_screen_width(ws, target);
     }
 
-    let front = std::mem::replace(&mut ws.panes.pane_mut(target).view, view);
+    let front = ws.panes.pane_mut(target).show(view);
     let displaced = match runs_a_program {
         true => Some(front),
         false => keep_session(ws, target, front),
@@ -1438,7 +1477,9 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
         }
         let prior = prior_live_buffer(&mut stoat.workspaces[workspace], pane, Some(buffer_id));
         if let Some((id, buffer)) = prior {
-            show_buffer_in_pane(stoat, workspace, pane, id, buffer, executor.clone());
+            keep_wait(stoat, pane, |stoat| {
+                show_buffer_in_pane(stoat, workspace, pane, id, buffer, executor.clone())
+            });
         }
     }
 

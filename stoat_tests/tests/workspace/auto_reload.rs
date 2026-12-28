@@ -1137,6 +1137,57 @@ fn follow_changes_brings_an_open_buffer_to_the_focused_pane() {
     );
 }
 
+/// Nobody asked for the file that a write brings, whether it was open before or
+/// not. So the pane goes on waiting for the large one that was asked for there.
+#[test]
+fn a_followed_write_leaves_the_pane_waiting_for_a_large_file() {
+    let shown_after = |front: &str, written: &str| {
+        let mut h = follow_harness();
+        h.open_file(Path::new(front));
+        let path = h.write_file(
+            "big.txt",
+            &"x".repeat(buffer_lifecycle::OPEN_SYNC_MAX_BYTES as usize + 16),
+        );
+        dispatch(&mut h.stoat, &OpenFile { path });
+
+        h.fake_fs().insert_file(written, b"written\n");
+        assert!(follow_change_now(&mut h.stoat, Path::new(written)));
+        h.run_until_parked();
+        pump_auto_reload_install(&mut h.stoat);
+        let followed = editor::focused_buffer_path(&h.stoat);
+
+        h.settle();
+        buffer_lifecycle::install_pending_opens(&mut h.stoat);
+        [followed, editor::focused_buffer_path(&h.stoat)]
+    };
+
+    assert_eq!(
+        [
+            shown_after("/repo/b.rs", "/repo/a.rs"),
+            shown_after("/repo/a.rs", "/repo/b.rs"),
+        ],
+        [
+            ["/repo/a.rs", "/test/big.txt"].map(PathBuf::from),
+            ["/repo/b.rs", "/test/big.txt"].map(PathBuf::from),
+        ],
+    );
+}
+
+/// A written file that is too large to read on the run loop comes to the pane
+/// once its read lands.
+#[test]
+fn follow_changes_brings_a_large_file_once_it_is_read() {
+    let mut h = follow_harness();
+    let large = Path::new("/repo/large.txt");
+    let bytes = "x".repeat(buffer_lifecycle::OPEN_SYNC_MAX_BYTES as usize + 16);
+    h.fake_fs().insert_file(large, bytes);
+
+    assert!(follow_change_now(&mut h.stoat, large));
+    h.settle();
+    buffer_lifecycle::install_pending_opens(&mut h.stoat);
+    assert_eq!(editor::focused_buffer_path(&h.stoat), large);
+}
+
 #[test]
 fn follow_changes_skips_a_dirty_buffer() {
     let mut h = follow_harness();

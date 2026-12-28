@@ -656,9 +656,14 @@ impl Workspace {
     /// Each saved window layout installs under its window name, and the slot
     /// seated before the install is seated again with its restored layout.
     ///
+    /// The pane that has the focus there takes on the wait of the one that had it
+    /// before the install. A start that continues a session and opens a large file
+    /// then shows both.
+    ///
     /// Requires `self.buffers` to already hold the restored registry.
     fn install_restored_parts(&mut self, state: WorkspaceStateV1, executor: &Executor) {
         let seat = self.seat.clone();
+        let awaited = self.panes.pane_mut(self.panes.focus()).awaits.take();
         let redraw = self.redraw_notify.clone();
         let mut editors: SlotMap<EditorId, EditorState> = SlotMap::with_key();
         let mut editor_id_map: HashMap<EditorId, EditorId> = HashMap::new();
@@ -847,6 +852,7 @@ impl Workspace {
         // was seated when the restore landed takes its restored layout, or one
         // scratch pane.
         self.seat_layout(seat, executor);
+        self.panes.pane_mut(self.panes.focus()).awaits = awaited;
     }
 }
 

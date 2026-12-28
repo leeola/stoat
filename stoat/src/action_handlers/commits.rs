@@ -48,6 +48,8 @@ pub fn open_commits(stoat: &mut Stoat) -> UpdateEffect {
     if covered_commits(stoat.active_workspace(), focus).is_some() {
         super::review::exit_diff_view(stoat);
         restore_covered_commits(stoat, focus);
+        let panes = &mut stoat.active_workspace_mut().panes;
+        panes.pane_mut(focus).awaits = None;
         return UpdateEffect::Redraw;
     }
 
@@ -63,7 +65,7 @@ pub fn open_commits(stoat: &mut Stoat) -> UpdateEffect {
     super::review::exit_diff_view(stoat);
 
     let panes = &mut stoat.active_workspace_mut().panes;
-    panes.pane_mut(focus).view = View::Commits(id);
+    panes.pane_mut(focus).show(View::Commits(id));
     panes.widen(focus);
 
     drain_commits_tasks(stoat, id);

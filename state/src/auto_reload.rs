@@ -602,7 +602,9 @@ fn show_followed_buffer(
             let workspace = stoat.active_workspace;
             let executor = stoat.executor.clone();
             jumplist::record_pane_switch(stoat, workspace, pane, id);
-            buffer_lifecycle::show_buffer_in_pane(stoat, workspace, pane, id, buffer, executor);
+            buffer_lifecycle::keep_wait(stoat, pane, |stoat| {
+                buffer_lifecycle::show_buffer_in_pane(stoat, workspace, pane, id, buffer, executor)
+            });
             crate::workspace::diff::enter_diff_view(stoat);
         },
         FollowTarget::Changes(view) => {

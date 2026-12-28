@@ -30,6 +30,7 @@ pub fn read_text_via_host(fs: &dyn FsHost, path: &Path) -> std::io::Result<Strin
 /// The open path has to tell an image from text before it decides what kind of
 /// pane to make, and it has only the bytes to go on. Reading them once and
 /// answering both questions is what keeps a large file off the disk twice.
+#[derive(Clone)]
 pub enum OpenContent {
     Text {
         text: String,

@@ -206,7 +206,7 @@ pub(super) fn open_over_focused(stoat: &mut Stoat) -> bool {
     }
     let state = DataDiffState::new(cover.buffer, cover.name, cover.format, Some(cover.view));
     let diff = ws.data_diffs.insert(state);
-    ws.panes.pane_mut(focus).view = View::DataDiff(diff);
+    ws.panes.pane_mut(focus).show(View::DataDiff(diff));
     ws.panes.widen(focus);
     data_diff::pump_data_diffs(stoat);
     true

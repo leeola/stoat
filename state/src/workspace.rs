@@ -1842,6 +1842,16 @@ impl Workspace {
         })
     }
 
+    /// End the wait of each pane that awaits `path`, whose read gave nothing to
+    /// show.
+    pub(crate) fn end_waits(&mut self, path: &Path) {
+        for tree in self.pane_trees_mut() {
+            for (_, pane) in tree.all_panes_mut() {
+                pane.awaits.take_if(|awaited| awaited == path);
+            }
+        }
+    }
+
     /// The place of the first pane that `holds` accepts.
     ///
     /// The search reads the seated layout first, then each parked tab's tree

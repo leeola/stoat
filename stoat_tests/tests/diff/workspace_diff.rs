@@ -10,13 +10,14 @@ use stoat::{
     action_handlers::movement,
     app,
     buffer::BufferId,
+    buffer_lifecycle::{OPEN_SYNC_MAX_BYTES, install_pending_opens},
     diff_map::{
         DiffHunk, DiffHunkStatus, DiffMap, DiffStatus, GutterMark, MarkKind, MarkState,
         ProseChange, StagedMark,
     },
     pane::View,
     test_fixture::workspace_diff::span_prose,
-    test_harness::TestHarness,
+    test_harness::{TestHarness, editor},
     workspace::{
         Workspace,
         diff::{
@@ -26,7 +27,7 @@ use stoat::{
         },
     },
 };
-use stoat_action::{DiffAgainstIndex, ToggleStageHunk};
+use stoat_action::{DiffAgainstIndex, OpenFile, ToggleStageHunk, ToggleTab};
 
 /// The bar reads the totals and a file list reads the per-file counts, so
 /// both come off one stored tally rather than two walks that could disagree.
@@ -2085,6 +2086,54 @@ fn a_clean_file_shows_plain_while_the_latch_stays_armed() {
         diff_view_on(&mut h),
         "so hopping back to a modified file re-enters the diff"
     );
+}
+
+/// A file too large to read on the run loop lands in the pane that asked for it,
+/// and its hunks say how the pane shows it, wherever the reader has gone.
+#[test]
+fn a_large_clean_file_shows_plain_in_a_latched_pane_that_the_reader_left() {
+    let shown_after = |leave: fn(&mut TestHarness), back: fn(&mut TestHarness)| {
+        let mut h = latched_harness();
+        let clean = "x".repeat(OPEN_SYNC_MAX_BYTES as usize + 16);
+        h.fake_fs().insert_file("/repo/big.txt", &clean);
+        {
+            let mut builder = h.fake_git().add_repo("/repo").with_fs(h.fake_fs());
+            builder.head_file("big.txt", &clean);
+        }
+        let path = PathBuf::from("/repo/big.txt");
+        action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
+        leave(&mut h);
+        h.settle();
+        install_pending_opens(&mut h.stoat);
+        h.settle();
+
+        back(&mut h);
+        h.settle();
+        let shown = editor::focused_buffer_path(&h.stoat);
+        (shown, diff_view_on(&mut h), latched(&h))
+    };
+
+    let tab = shown_after(
+        |h| {
+            action_handlers::dispatch(&mut h.stoat, &stoat_action::NewTab);
+        },
+        |h| {
+            action_handlers::dispatch(&mut h.stoat, &ToggleTab);
+        },
+    );
+    let workspace = shown_after(
+        |h| {
+            let other = h.create_workspace();
+            h.set_active_workspace(other);
+        },
+        |h| {
+            let first = h.stoat.workspaces.keys().next().expect("a workspace");
+            h.set_active_workspace(first);
+        },
+    );
+
+    let plain = || (PathBuf::from("/repo/big.txt"), false, true);
+    assert_eq!([tab, workspace], [plain(), plain()]);
 }
 
 /// Under the index base a file whose every change is staged has marks and

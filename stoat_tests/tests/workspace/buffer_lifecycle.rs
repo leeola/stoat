@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use stoat::{
+    EventLoop,
     action_handlers::{commits, dispatch, movement},
     app::{Stoat, UpdateEffect, focused_editor_mut},
     buffer::BufferId,
@@ -8,6 +9,7 @@ use stoat::{
         open_file_in_pane, show_revision, show_scratch_with_text,
     },
     buffer_registry::{OpenOrigin, ReadOnly},
+    conflict_session,
     diff_changes::{self, DiffChangesState},
     file_content::OpenContent,
     host::FsHost,
@@ -15,13 +17,16 @@ use stoat::{
     pane::View,
     test_harness,
     test_harness::{TestHarness, editor},
+    window::MAIN_WINDOW,
     workspace::view_kind,
 };
 use stoat_action::{
-    CloseAllBuffers, CloseBuffer, CloseOtherBuffers, DiffChanges, DiffFiles, FocusLeft,
-    ForceCloseAllBuffers, ForceCloseBuffer, ForceCloseOtherBuffers, GotoLastAccessed, JumpBackward,
-    JumpForward, NewBuffer, OpenBuffer, OpenFile, OpenJumplistPicker, OpenRun, Quit, SaveBuffer,
-    SaveSelection, SetMark, SpawnClaude, SplitRight,
+    Action, CloseAllBuffers, CloseBuffer, CloseDiffChanges, CloseOtherBuffers, Conflict,
+    DiffChanges, DiffFiles, FocusLeft, FocusRight, ForceCloseAllBuffers, ForceCloseBuffer,
+    ForceCloseOtherBuffers, GotoLastAccessed, GotoNextChange, GotoTab, JumpBackward, JumpForward,
+    MovePaneLeft, NewBuffer, NewTab, OpenBuffer, OpenCommits, OpenFile, OpenJumplistPicker,
+    OpenRun, Quit, SaveBuffer, SaveSelection, SendPaneNextWindow, SetMark, SpawnClaude, SplitRight,
+    ToggleTab,
 };
 use stoat_text::LineEnding;
 
@@ -441,8 +446,8 @@ fn a_large_read_only_file_keeps_its_kind_mtime_and_length_through_the_pool() {
     );
 }
 
-/// A pane open and an excerpt open of one large file read apart, since a
-/// read installs only where its first open asked. Repeated opens of either
+/// A pane open and an excerpt open of one large file read apart, since one read
+/// installs in panes and the other in a changes view. Repeated opens of either
 /// kind still share one read.
 #[test]
 fn a_pane_open_and_an_excerpt_open_of_one_large_file_read_apart() {
@@ -469,6 +474,392 @@ fn a_pane_open_and_an_excerpt_open_of_one_large_file_read_apart() {
         (deferred, h.stoat.pending_file_opens.len()),
         ([true, true], 2)
     );
+}
+
+/// Each tab and each window counts its panes from the same start, so the first
+/// pane of a new one has the id of the pane that asked for the file.
+#[test]
+fn a_large_file_shows_in_the_pane_that_asked_for_it() {
+    let shown_after = |leave: fn(&mut TestHarness), back: fn(&mut TestHarness)| {
+        let mut h = TestHarness::with_size(80, 24);
+        let big = ask_for_a_large_file(&mut h);
+        leave(&mut h);
+        let path = h.write_file("small.txt", "small\n");
+        dispatch(&mut h.stoat, &OpenFile { path });
+
+        h.settle();
+        install_pending_opens(&mut h.stoat);
+        let left = editor::focused_buffer_path(&h.stoat);
+        back(&mut h);
+        let asked = editor::focused_buffer_path(&h.stoat);
+        [left, asked].map(|path| path == big)
+    };
+
+    let tab = shown_after(
+        |h| {
+            dispatch(&mut h.stoat, &NewTab);
+        },
+        |h| {
+            dispatch(&mut h.stoat, &ToggleTab);
+        },
+    );
+    let between = shown_after(
+        |h| {
+            dispatch(&mut h.stoat, &NewTab);
+            let path = h.write_file("between.txt", "between\n");
+            dispatch(&mut h.stoat, &OpenFile { path });
+            dispatch(&mut h.stoat, &NewTab);
+        },
+        |h| {
+            dispatch(&mut h.stoat, &ToggleTab);
+        },
+    );
+    let window = shown_after(
+        |h| {
+            let window = h.open_window("side", 40, 10);
+            h.stoat.focus_window(window);
+        },
+        |h| h.stoat.focus_window(MAIN_WINDOW),
+    );
+    let from_window = shown_after(
+        |h| {
+            let window = h.open_window("side", 40, 10);
+            h.stoat.focus_window(window);
+            dispatch(&mut h.stoat, &NewTab);
+        },
+        |h| {
+            h.stoat.focus_window(MAIN_WINDOW);
+            dispatch(&mut h.stoat, &GotoTab { index: 1 });
+        },
+    );
+    let sent = shown_after(
+        |h| {
+            h.open_window("side", 40, 10);
+            dispatch(&mut h.stoat, &SendPaneNextWindow);
+            h.stoat.focus_window(MAIN_WINDOW);
+        },
+        |h| {
+            let window = h.stoat.windows.by_name("side").expect("the window is open");
+            h.stoat.focus_window(window);
+        },
+    );
+    let swapped = shown_after(
+        |h| {
+            dispatch(&mut h.stoat, &SplitRight);
+            dispatch(&mut h.stoat, &MovePaneLeft);
+        },
+        |h| {
+            dispatch(&mut h.stoat, &FocusRight);
+        },
+    );
+
+    assert_eq!(
+        [
+            ("tab", tab),
+            ("the tab between", between),
+            ("window", window),
+            ("window and tab", from_window),
+            ("sent to a window", sent),
+            ("swapped panes", swapped)
+        ],
+        [
+            ("tab", [false, true]),
+            ("the tab between", [false, false]),
+            ("window", [false, true]),
+            ("window and tab", [false, true]),
+            ("sent to a window", [false, true]),
+            ("swapped panes", [false, true]),
+        ],
+    );
+}
+
+/// What was asked for last stays in front, with the keys, as the second of two
+/// small files does. The large one is open then, and no pane shows it.
+#[test]
+fn a_large_file_leaves_what_was_opened_since_in_front() {
+    let stays = |what: &str, open: fn(&mut TestHarness)| {
+        let mut h = TestHarness::with_size(80, 24);
+        let big = ask_for_a_large_file(&mut h);
+        open(&mut h);
+        let front = |h: &TestHarness| {
+            let panes = &h.stoat.active_workspace().panes;
+            let view = panes.pane(panes.focus()).view.clone();
+            (view, h.stoat.focused_mode().to_owned())
+        };
+        let before = front(&h);
+        h.settle();
+        install_pending_opens(&mut h.stoat);
+
+        assert_eq!(
+            (front(&h), listed(&h).contains(&big)),
+            (before, true),
+            "{what} should stay in front of an open file"
+        );
+    };
+
+    stays("a file that is typed into", |h| {
+        let path = h.write_file("small.txt", "small\n");
+        dispatch(&mut h.stoat, &OpenFile { path });
+        h.type_keys("i w o r d s");
+    });
+    stays("the file before it, opened again,", |h| {
+        let path = h.write_file("small.txt", "small\n");
+        dispatch(&mut h.stoat, &OpenFile { path: path.clone() });
+        ask_for_a_large_file(h);
+        dispatch(&mut h.stoat, &OpenFile { path });
+    });
+    stays("a split", |h| {
+        dispatch(&mut h.stoat, &SplitRight);
+    });
+    stays("an image", open_a_png);
+    stays("a shell", |h| {
+        h.open_shell();
+    });
+    stays("a run", |h| {
+        dispatch(&mut h.stoat, &OpenRun);
+    });
+    stays("a commits list", |h| {
+        h.stage_review_scenario("/repo", &[("a.rs", "a\n", "b\n")]);
+        dispatch(&mut h.stoat, &OpenCommits);
+    });
+    stays("a commits list that a file covered", |h| {
+        h.stage_review_scenario("/repo", &[("a.rs", "a\n", "b\n")]);
+        dispatch(&mut h.stoat, &OpenCommits);
+        let path = h.write_file("small.txt", "small\n");
+        dispatch(&mut h.stoat, &OpenFile { path });
+        ask_for_a_large_file(h);
+        dispatch(&mut h.stoat, &OpenCommits);
+    });
+    stays("the changes", |h| {
+        h.stage_review_scenario("/repo", &[("a.rs", "a\n", "b\n")]);
+        dispatch(&mut h.stoat, &DiffChanges);
+    });
+    stays("the diff of a text", |h| {
+        show_the_diff(h, ("a.txt", "a\n", "b\n"));
+    });
+    stays("the diff of a data file", |h| {
+        show_the_diff(h, ("a.json", "{\"a\": 1}\n", "{\"a\": 2}\n"));
+    });
+    stays("the conflict view", show_a_conflict);
+    stays("a conflict view that a shell covered", |h| {
+        show_a_conflict(h);
+        h.open_shell();
+        ask_for_a_large_file(h);
+        conflict_session::reveal_conflict_view(&mut h.stoat);
+    });
+}
+
+/// Turn on the diff of `(path, head, work)` in the focused pane, after a large
+/// file was asked for over the text of that file.
+fn show_the_diff(h: &mut TestHarness, file: (&str, &str, &str)) {
+    h.stage_review_scenario("/repo", &[file]);
+    let path = Path::new("/repo").join(file.0);
+    dispatch(&mut h.stoat, &OpenFile { path });
+    ask_for_a_large_file(h);
+    dispatch(&mut h.stoat, &DiffFiles { rev: None });
+}
+
+/// Show the conflict view of a repository with one conflicted file in the
+/// focused pane.
+fn show_a_conflict(h: &mut TestHarness) {
+    h.stoat.active_workspace_mut().git_root = "/repo".into();
+    h.fake_git().add_repo("/repo").conflicted_file(
+        "a.txt",
+        Some("base\n"),
+        Some("ours\n"),
+        Some("theirs\n"),
+    );
+    dispatch(&mut h.stoat, &Conflict);
+    h.settle();
+}
+
+/// Of two large files asked for in one pane, the last one shows, whichever read
+/// lands first.
+#[test]
+fn the_large_file_that_was_asked_for_last_shows() {
+    let shown_after = |last_lands_first: bool| {
+        let mut h = TestHarness::with_size(80, 24);
+        let last = h.write_file("last.txt", &"y".repeat(OPEN_SYNC_MAX_BYTES as usize + 16));
+        let ask_for_the_last = |h: &mut TestHarness| {
+            dispatch(&mut h.stoat, &OpenFile { path: last.clone() });
+        };
+        if last_lands_first {
+            ask_for_the_last(&mut h);
+        }
+        let big = ask_for_a_large_file(&mut h);
+        ask_for_the_last(&mut h);
+        h.settle();
+        install_pending_opens(&mut h.stoat);
+
+        let shown = editor::focused_buffer_path(&h.stoat);
+        (shown == last, listed(&h) == [big, last])
+    };
+
+    assert_eq!([false, true].map(shown_after), [(true, true); 2]);
+}
+
+/// A close asks for no other file, so the pane goes on waiting for the large
+/// one. A changes view that closes lands on the file its cursor is in.
+#[test]
+fn a_large_file_shows_after_what_was_in_front_of_it_closed() {
+    let shown_after = |open: fn(&mut TestHarness), close: &dyn Action| {
+        let mut h = TestHarness::with_size(80, 24);
+        h.stage_review_scenario("/repo", &[("a.txt", "a\n", "A\n"), ("b.txt", "b\n", "B\n")]);
+        h.open_file(Path::new("/repo/a.txt"));
+        open(&mut h);
+        ask_for_a_large_file(&mut h);
+
+        dispatch(&mut h.stoat, close);
+        let closed = editor::focused_buffer_path(&h.stoat);
+        h.settle();
+        install_pending_opens(&mut h.stoat);
+        [closed, editor::focused_buffer_path(&h.stoat)]
+    };
+
+    let text = shown_after(|h| h.open_file(Path::new("/repo/b.txt")), &CloseBuffer);
+    let changes = shown_after(
+        |h| {
+            dispatch(&mut h.stoat, &DiffChanges);
+            h.settle();
+            dispatch(&mut h.stoat, &GotoNextChange);
+        },
+        &CloseDiffChanges,
+    );
+
+    assert_eq!(
+        [text, changes],
+        [
+            ["/repo/a.txt", "/test/big.txt"].map(PathBuf::from),
+            ["/repo/b.txt", "/test/big.txt"].map(PathBuf::from),
+        ],
+    );
+}
+
+/// `stoat --continue big.txt` asks for a session and for a file. The restore
+/// replaces the pane that asked, and the pane that has the focus then takes the
+/// file.
+#[test]
+fn a_large_file_shows_in_the_session_that_is_restored_while_it_reads() {
+    let mut h = TestHarness::with_size(80, 24);
+    h.open_side_by_side(("/left.txt", "left\n"), ("/right.txt", "right\n"));
+    let session = PathBuf::from("/state/session.ron");
+    h.stoat
+        .active_workspace()
+        .save_state(&session, &*h.stoat.fs_host)
+        .expect("save state");
+
+    let restored = h.create_workspace();
+    h.set_active_workspace(restored);
+    ask_for_a_large_file(&mut h);
+    h.stoat.spawn_workspace_restore(restored, session);
+    h.settle();
+    h.stoat.drive_background();
+
+    let ws = h.stoat.active_workspace();
+    let shown = ws.panes.split_panes().map(|(id, pane)| {
+        let View::Editor(editor) = pane.view else {
+            panic!("a pane shows no text");
+        };
+        let path = ws.buffers.path_for(ws.editors[editor].buffer_id);
+        (path.map(Path::to_path_buf), id == ws.panes.focus())
+    });
+    assert_eq!(
+        shown.collect::<Vec<_>>(),
+        [
+            (Some("/left.txt".into()), false),
+            (Some("/test/big.txt".into()), true)
+        ],
+    );
+}
+
+/// The buffer picker offers the file, so a reader who closed the pane too early
+/// takes it from there.
+#[test]
+fn a_large_file_whose_pane_closed_is_open_in_no_pane() {
+    let mut h = TestHarness::with_size(80, 24);
+    dispatch(&mut h.stoat, &SplitRight);
+    let big = ask_for_a_large_file(&mut h);
+    dispatch(&mut h.stoat, &Quit);
+    h.settle();
+    install_pending_opens(&mut h.stoat);
+
+    let ws = h.stoat.active_workspace();
+    let buffer = ws.buffers.id_for_path(&big);
+    assert_eq!(
+        (
+            ws.panes.pane_count(),
+            listed(&h),
+            ws.editors
+                .values()
+                .any(|editor| Some(editor.buffer_id) == buffer),
+        ),
+        (1, vec![big], false),
+    );
+}
+
+/// The paths that the buffer picker lists.
+fn listed(h: &TestHarness) -> Vec<PathBuf> {
+    let ws = h.stoat.active_workspace();
+    ws.buffers.listed_paths(&ws.held_buffers())
+}
+
+/// Each pane that asked for the file shows it, whichever asked first.
+#[test]
+fn a_large_file_shows_in_each_pane_that_asked_for_it() {
+    let mut h = TestHarness::with_size(80, 24);
+    let big = ask_for_a_large_file(&mut h);
+    dispatch(&mut h.stoat, &SplitRight);
+    dispatch(&mut h.stoat, &OpenFile { path: big.clone() });
+    h.settle();
+    install_pending_opens(&mut h.stoat);
+
+    let second = editor::focused_buffer_path(&h.stoat);
+    dispatch(&mut h.stoat, &FocusLeft);
+    let first = editor::focused_buffer_path(&h.stoat);
+
+    assert_eq!([first, second], [big.clone(), big]);
+}
+
+/// The keys stay with the file that is on its way to a shell's pane. A shell in
+/// another tab takes its own.
+#[test]
+fn a_shell_in_another_tab_takes_its_keys_while_a_file_reads() {
+    let mut h = TestHarness::with_size(80, 24);
+    let big = ask_for_a_large_file(&mut h);
+    dispatch(&mut h.stoat, &NewTab);
+    let shell = h.open_shell();
+    let beside = h.stoat.term_input_target();
+    dispatch(&mut h.stoat, &OpenFile { path: big });
+
+    assert_eq!(
+        (beside, h.stoat.term_input_target()),
+        (Some(shell), None),
+        "only the pane that the file goes to should hold its keys back"
+    );
+}
+
+/// A file that cannot be read gives the keys back to the shell in its pane.
+#[test]
+fn a_shell_takes_its_keys_again_once_the_read_of_a_file_fails() {
+    let mut h = TestHarness::with_size(80, 24);
+    let path = PathBuf::from("/latin1.txt");
+    h.fake_fs()
+        .insert_file(&path, vec![0xe9; OPEN_SYNC_MAX_BYTES as usize + 16]);
+    let shell = h.open_shell();
+    dispatch(&mut h.stoat, &OpenFile { path });
+    let reading = h.stoat.term_input_target();
+    h.settle();
+    install_pending_opens(&mut h.stoat);
+
+    assert_eq!((reading, h.stoat.term_input_target()), (None, Some(shell)));
+}
+
+/// Ask for a file too large to read on the run loop in the focused pane, and
+/// answer its path.
+fn ask_for_a_large_file(h: &mut TestHarness) -> PathBuf {
+    let big = h.write_file("big.txt", &"x".repeat(OPEN_SYNC_MAX_BYTES as usize + 16));
+    dispatch(&mut h.stoat, &OpenFile { path: big.clone() });
+    big
 }
 
 #[test]

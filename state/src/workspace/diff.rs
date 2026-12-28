@@ -1660,19 +1660,19 @@ pub fn request_diff_map(
 /// change, and plain when it has none.
 ///
 /// The landing acts only while `editor` still shows `buffer_id` in a latched
-/// split or floating pane, since the reader moves on while the hunks are on
-/// the pool. Otherwise it is dropped.
+/// pane, since the reader moves on while the hunks are on the pool. Otherwise it
+/// is dropped. The pane can be in any tab or window, because a large file lands
+/// in the pane that asked for it.
 pub fn land_latched_view(stoat: &mut Stoat, buffer_id: BufferId, editor: EditorId) {
     let ws = stoat.active_workspace();
     let shows = ws
         .editors
         .get(editor)
         .is_some_and(|state| state.buffer_id == buffer_id);
-    let latched = ws
-        .panes
-        .shown_panes()
-        .any(|(_, pane)| pane.diff_mode && matches!(pane.view, View::Editor(id) if id == editor));
-    if !shows || !latched {
+    let latched = ws.pane_location(|pane| {
+        pane.diff_mode && matches!(pane.view, View::Editor(id) if id == editor)
+    });
+    if !shows || latched.is_none() {
         log_dropped_landing(stoat, buffer_id, DiffLanding::LatchedView { editor }.name());
         return;
     }

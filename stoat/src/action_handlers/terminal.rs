@@ -87,7 +87,7 @@ fn cover_focused_pane(stoat: &mut Stoat, session: View) {
     }
 
     let pane = ws.panes.pane_mut(focused);
-    let front = std::mem::replace(&mut pane.view, session);
+    let front = pane.show(session);
     let displaced = if front_goes {
         pane.diff_mode = false;
         Some(front)

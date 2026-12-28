@@ -1116,7 +1116,9 @@ pub fn follow_change_now(stoat: &mut Stoat, path: &Path) -> bool {
 
     match target {
         FollowTarget::Pane(pane) => {
-            buffer_lifecycle::open_file_in_pane(stoat, pane, path, OpenOrigin::Visited);
+            buffer_lifecycle::keep_wait(stoat, pane, |stoat| {
+                buffer_lifecycle::open_file_in_pane(stoat, pane, path, OpenOrigin::Visited)
+            });
             diff::enter_diff_view(stoat);
             super::movement::goto_first_change(stoat);
             true

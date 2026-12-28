@@ -720,6 +720,29 @@ fn a_held_open_in_term_waits_for_a_file_read_on_the_pool() {
     );
 }
 
+/// A file that was opened in the pane since keeps the awaited one off the
+/// screen. Its caller waits no longer, since the reader has nothing to close.
+#[test]
+fn a_held_open_in_term_ends_when_no_pane_shows_its_file() {
+    let mut h = TestHarness::with_size(80, 24);
+    let path = seed_huge_file(&mut h);
+    let (_, token) = terminal_in_focused_pane(&mut h);
+    let (_done_rx, mut hold_rx) = open_in_term_held(&mut h, token, vec![path]);
+
+    let small = h.write_file("small.txt", "small\n");
+    h.open_file(&small);
+    h.settle();
+    stoat::buffer_lifecycle::install_pending_opens(&mut h.stoat);
+
+    assert_eq!(
+        (
+            h.stoat.active_workspace().held_buffer_labels(),
+            hold_rx.try_recv(),
+        ),
+        (Vec::new(), Err(TryRecvError::Disconnected)),
+    );
+}
+
 /// A caller that goes away while its file still reads leaves no waiter on
 /// the buffer the read installs as.
 #[test]

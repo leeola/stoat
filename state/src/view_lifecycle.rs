@@ -206,6 +206,8 @@ pub fn can_come_back(ws: &Workspace, view: &View) -> bool {
 /// An editor that was covered comes back in normal mode, since the chord that
 /// opened its cover can leave a mode on it.
 ///
+/// The view is taken as asked for in the pane, as [`Pane::show`] takes one.
+///
 /// Returns `false` and changes nothing when no pane holds the view.
 pub fn reveal_view(stoat: &mut Stoat, view: &View) -> bool {
     let ws = stoat.active_workspace();
@@ -217,6 +219,7 @@ pub fn reveal_view(stoat: &mut Stoat, view: &View) -> bool {
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
     let pane = ws.panes.focus();
+    ws.panes.pane_mut(pane).awaits = None;
     if ws.panes.pane(pane).view == *view {
         return true;
     }
