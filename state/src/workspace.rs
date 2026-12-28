@@ -40,7 +40,7 @@ use crate::{
     rebase::{ActiveRebase, RebaseState},
     review_approval::ApprovedRows,
     run::{Cmd, CmdId, RunId, RunState},
-    search_state::LastSearch,
+    search_state::{LastSearch, SearchText},
     ssh::RemoteTarget,
     structured::StructuredDocs,
     syntax_parse::{ParseJobOutput, parse_buffer_step},
@@ -75,6 +75,7 @@ use std::{
 };
 use stoat_language::{LanguageRegistry, Tree, structural_diff::TreeCache};
 use stoat_scheduler::{Executor, Task};
+use stoat_text::Anchor;
 use tokio::sync::{
     Notify,
     mpsc::{self, UnboundedReceiver, UnboundedSender},
@@ -295,6 +296,13 @@ pub struct Workspace {
     /// typed in another session. The state file carries it, so a repeat after a
     /// restart searches for the same pattern.
     pub last_search: Option<LastSearch>,
+    /// The texts of the buffers a search last scanned, held across the
+    /// prompt's keystrokes and each `n` and `N`. See [`SearchText`].
+    pub search_text: Vec<SearchText>,
+    /// Buffer-local marks keyed by `(BufferId, char)` -> stable [`Anchor`].
+    /// Anchors resolve to the current byte offset through the fragment tree, so
+    /// edits before a mark move it with the surrounding content.
+    pub marks: HashMap<(BufferId, char), Anchor>,
     /// The seated pane layout. Every render, focus, and navigation site reads
     /// this and never sees the parked layouts.
     ///
@@ -695,6 +703,8 @@ impl Workspace {
             code_search_history: InputHistory::default(),
             query_history: BTreeMap::new(),
             last_search: None,
+            search_text: Vec::new(),
+            marks: HashMap::new(),
             panes,
             tabs: vec![Tab {
                 parked: None,
@@ -1962,6 +1972,8 @@ impl Workspace {
         self.index_extractions.remove(&id);
         self.index_debounce.remove(&id);
         self.diff.release(id, path);
+        SearchText::forget(&mut self.search_text, id);
+        self.marks.retain(|&(buffer, _), _| buffer != id);
         alloc_trim::request();
     }
 
@@ -2082,9 +2094,9 @@ impl Workspace {
     /// Whether any state [`Self::release_buffer`] drops still exists for `id`,
     /// `path`'s cached diff base included.
     ///
-    /// The collections are private to this module, so a close test outside it
-    /// has no other way to say that nothing was left behind. Kept beside
-    /// `release_buffer` so the two lists stay the same list.
+    /// Most of the collections are private to this module, so a close test
+    /// outside it has no other way to say that nothing was left behind. Kept
+    /// beside `release_buffer` so the two lists stay the same list.
     #[cfg(any(test, feature = "test-support"))]
     pub fn holds_buffer_state(&self, id: BufferId, path: Option<&Path>) -> bool {
         self.parse_jobs.contains_key(&id)
@@ -2094,6 +2106,8 @@ impl Workspace {
             || self.index_extractions.contains_key(&id)
             || self.index_debounce.contains_key(&id)
             || self.diff.holds(id, path)
+            || self.search_text.iter().any(|text| text.buffer == id)
+            || self.marks.keys().any(|&(buffer, _)| buffer == id)
     }
 
     /// The buffer version of the extraction that `id`'s next reindex starts

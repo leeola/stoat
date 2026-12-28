@@ -65,8 +65,7 @@ use crate::{
     run::{CmdId, PtyNotification, RunId},
     sanitize,
     search_state::{
-        FilterSelectionsInputState, SearchInputState, SearchText, ShellInputState,
-        SplitSelectionInputState,
+        FilterSelectionsInputState, SearchInputState, ShellInputState, SplitSelectionInputState,
     },
     selection::{SpanLanding, merge_overlapping_spans},
     session_log::SessionLog,
@@ -1691,11 +1690,6 @@ pub struct Stoat {
     /// to the named mark per `execute_mark`
     /// and clears this field. A non-char keypress also clears it.
     pub pending_mark: Option<MarkRequest>,
-    /// Buffer-local marks keyed by `(BufferId, char)` -> stable
-    /// [`Anchor`]. Anchors resolve to the current byte offset through
-    /// the fragment tree, so edits before a mark move it with the
-    /// surrounding content.
-    pub marks: std::collections::HashMap<(BufferId, char), Anchor>,
     /// Global marks keyed by uppercase char -> `(path, byte offset)`.
     /// Cross-buffer: `goto` opens the file in the focused pane and
     /// seeks to the stored offset. Offsets are not anchor-tracked --
@@ -1765,10 +1759,6 @@ pub struct Stoat {
     /// `search_submit` or
     /// `search_cancel`.
     pub search_input: Option<SearchInputState>,
-    /// The texts of the buffers a search last scanned, held across the
-    /// prompt's keystrokes and each `n` and `N`. See
-    /// [`SearchText`].
-    pub search_text: Vec<SearchText>,
     /// Buffer accumulating text typed during the current
     /// insert-mode session. `Some` while `mode == "insert"` (or
     /// equivalent), `None` outside.
@@ -3044,7 +3034,6 @@ impl Stoat {
             pending_count: None,
             pending_find: None,
             pending_mark: None,
-            marks: std::collections::HashMap::new(),
             global_marks: std::collections::HashMap::new(),
             pending_goto_word: None,
             pending_goto_word_input: String::new(),
@@ -3056,7 +3045,6 @@ impl Stoat {
             pending_surround_count: 1,
             pending_textobject_select: None,
             search_input: None,
-            search_text: Vec::new(),
             current_insert_run: None,
             restore_cursor: false,
             group_held_for_insert: false,

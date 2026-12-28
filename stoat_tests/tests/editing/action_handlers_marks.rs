@@ -1,5 +1,8 @@
 use std::path::PathBuf;
-use stoat::{pending_chord::MarkRequest, test_fixture::open_scratch_at, test_harness::TestHarness};
+use stoat::{
+    action_handlers::workspace, pending_chord::MarkRequest, test_fixture::open_scratch_at,
+    test_harness::TestHarness,
+};
 use stoat_action as action;
 use stoat_action::OpenFile;
 
@@ -49,6 +52,30 @@ fn set_mark_then_goto_mark_jumps_to_line_start() {
     h.type_keys("a");
     assert_eq!(h.primary_head_offset(), 4);
     assert!(h.stoat.pending_mark.is_none());
+}
+
+/// Every workspace numbers its buffers from the same start, so the file of the
+/// other workspace has the buffer id of the marked one.
+#[test]
+fn a_mark_stays_in_its_workspace() {
+    let mut h = TestHarness::with_size(40, 10);
+    open_scratch_at(&mut h, "/marks-test/a.rs", "abc\ndef\n");
+    h.type_keys("j");
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::SetMark);
+    h.type_keys("a");
+    let marked = h.stoat.active_workspace;
+
+    h.type_action("NewWorkspace()");
+    open_scratch_at(&mut h, "/marks-test/b.rs", "uvw\nxyz\n");
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::GotoMark);
+    h.type_keys("a");
+    let other = h.primary_head_offset();
+
+    workspace::switch_active_workspace(&mut h.stoat, marked);
+    h.type_keys("k");
+    stoat::action_handlers::dispatch(&mut h.stoat, &action::GotoMark);
+    h.type_keys("a");
+    assert_eq!((other, h.primary_head_offset()), (0, 4));
 }
 
 #[test]

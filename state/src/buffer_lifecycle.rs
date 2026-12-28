@@ -22,7 +22,6 @@ use crate::{
     jumplist,
     pane::{FocusTarget, PaneId, View},
     paths::display_name,
-    search_state::SearchText,
     table::{self, SourceFormat, catalog, derived, relation},
     term_session::TermId,
     view_lifecycle::{
@@ -1481,8 +1480,6 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
     stoat
         .active_workspace_mut()
         .release_bridge_waiters(buffer_id, outcome);
-    stoat.marks.retain(|(id, _), _| *id != buffer_id);
-    SearchText::forget(&mut stoat.search_text, buffer_id);
 
     crate::lsp::session::close_document(stoat, buffer_id, path.as_deref(), servers);
     UpdateEffect::Redraw

@@ -123,6 +123,10 @@ pub struct StatusPrompt {
 /// buffer of each excerpt for a search over a changes view, and one buffer for
 /// any other scan. Each copy costs the memory of its buffer's text beside the
 /// rope.
+///
+/// A workspace holds the texts of its own buffers. Buffer ids and versions
+/// repeat across workspaces, so a text that all of them shared would answer for
+/// another file.
 pub struct SearchText {
     pub buffer: BufferId,
     pub version: u64,

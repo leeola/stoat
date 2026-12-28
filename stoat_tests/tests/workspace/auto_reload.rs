@@ -432,7 +432,10 @@ fn anchor_row_3(h: &mut TestHarness, id: BufferId) {
             .buffer_snapshot()
             .anchor_at(offset, stoat_text::Bias::Right)
     };
-    h.stoat.marks.insert((id, 'a'), anchor);
+    h.stoat
+        .active_workspace_mut()
+        .marks
+        .insert((id, 'a'), anchor);
     stoat::jumplist::push_jump(&mut h.stoat);
 }
 
@@ -441,7 +444,12 @@ fn anchor_row_3(h: &mut TestHarness, id: BufferId) {
 fn anchored_rows(h: &mut TestHarness, id: BufferId) -> (u32, u32, u32) {
     let cursor = focused_cursor_row(h);
 
-    let mark = *h.stoat.marks.get(&(id, 'a')).expect("mark stored");
+    let mark = *h
+        .stoat
+        .active_workspace()
+        .marks
+        .get(&(id, 'a'))
+        .expect("mark stored");
     let jump = {
         let ws = h.stoat.active_workspace();
         let pane = ws.panes.pane(ws.panes.focus());

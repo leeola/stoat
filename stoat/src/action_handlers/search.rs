@@ -658,8 +658,12 @@ fn jump_in_editor(
         (sel.reversed, from)
     };
 
-    let text = search_text(&mut stoat.search_text, buffer_snapshot);
-    keep_texts(&mut stoat.search_text, &[buffer_snapshot.buffer_id()]);
+    let text = {
+        let held = &mut stoat.active_workspace_mut().search_text;
+        let text = search_text(held, buffer_snapshot);
+        keep_texts(held, &[buffer_snapshot.buffer_id()]);
+        text
+    };
     let target = match direction {
         SearchDirection::Forward => find_forward(regex, &text, from),
         SearchDirection::Reverse => find_reverse(regex, &text, from),
@@ -757,8 +761,8 @@ fn jump_in_stack(
     };
 
     let found = {
-        let editors = &mut stoat.workspaces[active].editors;
-        let held = &mut stoat.search_text;
+        let ws = &mut stoat.workspaces[active];
+        let (editors, held) = (&mut ws.editors, &mut ws.search_text);
         stack_legs(direction, at, stack.len(), from)
             .into_iter()
             .find_map(|(index, leg, wrapped)| {
@@ -772,7 +776,7 @@ fn jump_in_stack(
             })
     };
     let buffers: Vec<BufferId> = stack.iter().map(|&(_, buffer_id)| buffer_id).collect();
-    keep_texts(&mut stoat.search_text, &buffers);
+    keep_texts(&mut stoat.workspaces[active].search_text, &buffers);
 
     let Some((index, hit)) = found else {
         return (SearchOutcome::NoMatch, None);

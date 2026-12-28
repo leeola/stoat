@@ -24,9 +24,11 @@ pub(super) fn goto_mark_exact(stoat: &mut Stoat) -> UpdateEffect {
 }
 
 /// Apply the consumed-char keypress to the pending [`MarkRequest`].
-/// `Set` writes `(focused_buffer_id, ch) -> primary cursor offset`
-/// into [`Stoat::marks`]. `GotoLine`/`GotoExact` look that key up;
-/// on miss return [`UpdateEffect::None`].
+///
+/// `Set` writes `(focused_buffer_id, ch) -> primary cursor offset` into the
+/// [`marks`](crate::workspace::Workspace::marks) of the active workspace.
+/// `GotoLine` and `GotoExact` look that key up, and return
+/// [`UpdateEffect::None`] on a miss.
 pub(crate) fn execute_mark(stoat: &mut Stoat, request: MarkRequest, ch: char) -> UpdateEffect {
     match request {
         MarkRequest::Set => set_mark_at_cursor(stoat, ch),
@@ -68,7 +70,8 @@ fn set_mark_at_cursor(stoat: &mut Stoat, ch: char) -> UpdateEffect {
     // Every mark also records an anchor, uppercase included. The offset stored
     // above is what outlives the buffer, but it cannot follow edits made while
     // the buffer is still open, and the anchor can.
-    stoat.marks.insert((buffer_id, ch), cursor_anchor);
+    let marks = &mut stoat.active_workspace_mut().marks;
+    marks.insert((buffer_id, ch), cursor_anchor);
     UpdateEffect::Redraw
 }
 
@@ -82,7 +85,7 @@ fn goto_stored_mark(stoat: &mut Stoat, request: MarkRequest, ch: char) -> Update
     let Some(buffer_id) = focused_editor_mut(stoat).map(|e| e.buffer_id) else {
         return UpdateEffect::None;
     };
-    let Some(&stored_anchor) = stoat.marks.get(&(buffer_id, ch)) else {
+    let Some(&stored_anchor) = stoat.active_workspace().marks.get(&(buffer_id, ch)) else {
         return UpdateEffect::None;
     };
     let editor = focused_editor_mut(stoat).expect("buffer present above");
@@ -137,6 +140,7 @@ fn goto_global(
     // closed its id is retired, so no later buffer can match this key and the
     // stored offset is what remains.
     let offset = stoat
+        .active_workspace()
         .marks
         .get(&(buffer_id, ch))
         .map(|anchor| buf_snap.resolve_anchor(anchor))

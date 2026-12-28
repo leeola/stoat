@@ -1447,6 +1447,9 @@ fn close_buffer_clears_the_state_keyed_by_the_buffer() {
 
     dispatch(&mut h.stoat, &SetMark);
     h.type_keys("a");
+    h.type_keys("/");
+    h.type_text("hello");
+    h.type_keys("enter");
     let source = (buffer_id, String::from("default"));
     h.stoat
         .pull_diagnostic_result_ids
@@ -1454,7 +1457,11 @@ fn close_buffer_clears_the_state_keyed_by_the_buffer() {
     h.stoat.last_pull_diagnostic_key.insert(buffer_id, (1, 0));
     let pending = h.stoat.spawn_woken(async { None });
     h.stoat.pending_pull_diagnostics.insert(source, pending);
-    assert_eq!(h.stoat.marks.len(), 1, "the mark the keypress stored");
+    let held = |h: &TestHarness| {
+        let ws = h.stoat.active_workspace();
+        (ws.marks.len(), ws.search_text.len())
+    };
+    assert_eq!(held(&h), (1, 1), "the mark and the text the keys stored");
 
     dispatch(&mut h.stoat, &CloseBuffer);
 
@@ -1463,12 +1470,12 @@ fn close_buffer_clears_the_state_keyed_by_the_buffer() {
         h.stoat.pull_diagnostic_result_ids.len(),
         h.stoat.last_pull_diagnostic_key.len(),
         h.stoat.pending_pull_diagnostics.len(),
-        h.stoat.marks.len(),
+        held(&h),
     );
     assert_eq!(
         retained,
-        (0, 0, 0, 0),
-        "result ids, pull keys, pending pulls, marks",
+        (0, 0, 0, (0, 0)),
+        "result ids, pull keys, pending pulls, marks and search texts",
     );
 }
 

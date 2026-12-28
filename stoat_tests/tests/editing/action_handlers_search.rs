@@ -58,6 +58,36 @@ fn a_search_washes_no_match_outside_the_selection() {
     );
 }
 
+/// Every workspace numbers its buffers from the same start, so this file has
+/// the buffer id and the version of the file that the search before it read.
+#[test]
+fn a_search_reads_the_file_of_its_own_workspace() {
+    let mut h = TestHarness::with_size(40, 10);
+    open_scratch_at(&mut h, "/search-test/a.txt", "one abc\n");
+    h.type_keys("/ a b c enter");
+
+    h.type_action("NewWorkspace()");
+    open_scratch_at(&mut h, "/search-test/b.txt", "wxyz two abc\n");
+    h.type_keys("/ a b c enter");
+
+    assert_eq!(h.selection_spans(), vec![(9, 12, false)]);
+}
+
+/// A held text costs as much as its file, so a search holds no other file's.
+#[test]
+fn a_search_holds_the_text_of_its_own_file_alone() {
+    let mut h = TestHarness::with_size(40, 10);
+    for name in ["a.txt", "b.txt"] {
+        open_scratch_at(&mut h, &format!("/search-test/{name}"), "one abc\n");
+        h.type_keys("/ a b c enter");
+
+        let (_, shown) = h.stoat.focused_editor_ids().expect("a focused editor");
+        let texts = &h.stoat.active_workspace().search_text;
+        let held: Vec<BufferId> = texts.iter().map(|text| text.buffer).collect();
+        assert_eq!(held, [shown], "{name}");
+    }
+}
+
 #[test]
 fn forward_search_wraps_when_no_match_after_cursor() {
     let mut h = TestHarness::with_size(40, 10);
@@ -554,7 +584,14 @@ fn a_repeat_after_an_edit_searches_the_edited_buffer() {
 
 /// The text a prompt's keystroke scanned, as the held copy holds it.
 fn held_text(h: &TestHarness) -> Arc<String> {
-    Arc::clone(&h.stoat.search_text.first().expect("a held text").text)
+    Arc::clone(
+        &h.stoat
+            .active_workspace()
+            .search_text
+            .first()
+            .expect("a held text")
+            .text,
+    )
 }
 
 /// The second keystroke of a search scans the copy the first one held,
@@ -1408,7 +1445,13 @@ fn a_stack_search_holds_one_text_per_file() {
     cover_with_stack(&mut h);
 
     submit(&mut h, "two");
-    let held: Vec<BufferId> = h.stoat.search_text.iter().map(|text| text.buffer).collect();
+    let held: Vec<BufferId> = h
+        .stoat
+        .active_workspace()
+        .search_text
+        .iter()
+        .map(|text| text.buffer)
+        .collect();
     let files: Vec<BufferId> = h
         .stoat
         .active_workspace()
