@@ -23,7 +23,7 @@ use crate::{
     display_map::{
         HighlightStyleId, SemanticTokenHighlight, highlights::BufferSemanticTokens, syntax_theme,
     },
-    host::{LspHost, OffsetEncoding},
+    host::{LanguageServerFeature, LspHost, OffsetEncoding},
     lsp::{self, LspSymbolKind, hosts, retry, util},
 };
 use lsp_types::{
@@ -95,8 +95,8 @@ enum TokenReply {
     },
 }
 
-/// Request semantic tokens for the focused editor when the server advertises a
-/// full-document legend and the `(buffer, version)` key changed.
+/// Request semantic tokens for the focused editor from the first server that
+/// offers them for a whole document, when the `(buffer, version)` key changed.
 ///
 /// A newly-focused buffer and each edit re-request behind a 500ms debounce. The
 /// stale anchored tokens keep painting until the fresh response replaces them,
@@ -114,7 +114,13 @@ pub fn semantic_tokens_trigger(stoat: &mut Stoat) {
         return;
     }
 
-    let host = hosts::lsp_for(stoat, buffer_id);
+    let Some((_, host)) =
+        hosts::feature_hosts(stoat, buffer_id, LanguageServerFeature::SemanticTokens)
+            .into_iter()
+            .next()
+    else {
+        return;
+    };
     let capabilities = host.capabilities();
     let Some(legend) = semantic_tokens_legend(&capabilities) else {
         return;
@@ -408,12 +414,9 @@ fn build_semantic_tokens_request(
     Some((buffer_id, version, snapshot, params))
 }
 
-/// The token-type legend from the server's semantic-tokens capability, or `None`
-/// when it advertises no full-document semantic tokens.
+/// The token-type legend from the server's semantic-tokens capability.
 fn semantic_tokens_legend(caps: &lsp_types::ServerCapabilities) -> Option<&[SemanticTokenType]> {
-    let opts = semantic_tokens_options(caps)?;
-    opts.full.as_ref()?;
-    Some(&opts.legend.token_types)
+    Some(&semantic_tokens_options(caps)?.legend.token_types)
 }
 
 fn semantic_tokens_options(

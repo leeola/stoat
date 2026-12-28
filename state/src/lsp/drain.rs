@@ -19,7 +19,7 @@ use crate::{
     app::{SpawnScope, Stoat},
     buffer::BufferId,
     buffer_registry::ReadOnly,
-    host::LspHost,
+    host::{LanguageServerFeature, LspHost},
     lsp::{
         document_highlight, folding, hosts, pull_diagnostics, semantic_tokens, util, watched_files,
     },
@@ -216,14 +216,15 @@ fn drain_incoming_requests_from(stoat: &mut Stoat, host: &Arc<dyn LspHost>) {
     }
 }
 
-/// Ask again for the semantic tokens and the folding ranges of the documents of
+/// Ask again for the semantic tokens and the folding ranges that come from
 /// `host`, and for the highlights of the symbol under the cursor.
 ///
 /// A server announces only that its tokens are out of date. It answers the other
 /// two from the same project, and says nothing of them.
 fn refresh_answers(stoat: &mut Stoat, host: &Arc<dyn LspHost>) {
-    let documents = hosts::documents_of(stoat, host);
+    let documents = hosts::documents_of(stoat, host, LanguageServerFeature::SemanticTokens);
     semantic_tokens::refresh_semantic_tokens(stoat, &documents);
+    let documents = hosts::documents_of(stoat, host, LanguageServerFeature::FoldingRanges);
     folding::refresh_folding_ranges(stoat, &documents);
     document_highlight::refresh_document_highlights(stoat);
 }

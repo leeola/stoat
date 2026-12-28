@@ -15,6 +15,7 @@ use crate::{
     buffer::BufferId,
     display_map::FoldingRanges,
     editor_state::EditorState,
+    host::LanguageServerFeature,
     lsp,
     lsp::{hosts, retry, util},
     multi_buffer::MultiBufferSnapshot,
@@ -31,8 +32,8 @@ const FOLDING_RANGE_DEBOUNCE: Duration = Duration::from_millis(500);
 /// foldable region, anchored against the snapshot the request measured.
 pub(crate) type FoldingRangesOutcome = (BufferId, FoldingRanges);
 
-/// Request folding ranges for the focused editor when the server advertises the
-/// capability and the `(buffer, version)` key changed.
+/// Request folding ranges for the focused editor from the first server that
+/// offers them, when the `(buffer, version)` key changed.
 ///
 /// A newly-focused buffer and each edit re-request behind a 500ms debounce.
 /// [`pump_lsp_folding_ranges`] feeds the response into the display map's
@@ -48,10 +49,13 @@ pub fn folding_ranges_trigger(stoat: &mut Stoat) {
         return;
     }
 
-    let host = hosts::lsp_for(stoat, buffer_id);
-    if host.capabilities().folding_range_provider.is_none() {
+    let Some((_, host)) =
+        hosts::feature_hosts(stoat, buffer_id, LanguageServerFeature::FoldingRanges)
+            .into_iter()
+            .next()
+    else {
         return;
-    }
+    };
 
     let Some((buffer_id, version, snapshot, params)) = build_folding_range_request(stoat) else {
         return;

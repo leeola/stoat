@@ -1,4 +1,4 @@
-use lsp_types::{NumberOrString, SemanticToken, SemanticTokensFullDeltaResult};
+use lsp_types::{NumberOrString, SemanticToken, SemanticTokensFullDeltaResult, ServerCapabilities};
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
@@ -664,6 +664,30 @@ fn a_file_of_a_reentered_workspace_asks_again() {
     h.advance_clock(Duration::from_millis(550));
 
     assert_eq!((first_frame, lsp_token_count(&mut h)), (1, 2));
+}
+
+/// A linter that leads the servers of a language gives no tokens, and leaves
+/// them to the server after it.
+#[test]
+fn the_first_server_that_offers_tokens_gives_them() {
+    let mut h = TestHarness::with_size(24, 4);
+    enable_semantic_tokens(&h);
+    let capabilities = (*h.fake_lsp().capabilities()).clone();
+    let (linter, server) = install_two_servers(&mut h, capabilities);
+    linter.set_capabilities(ServerCapabilities::default());
+    let root = seed(&mut h, &[("a.rs", "let x = y\n")]);
+    let path = root.join("a.rs");
+    answer_with(&server, &path, vec![tok(1)]);
+
+    open_buffer(&mut h, path.clone());
+    h.type_keys("escape");
+    h.advance_clock(Duration::from_millis(550));
+    let loading = lsp_token_count(&mut h);
+    answer_with(&server, &path, vec![tok(1), tok(2)]);
+    ask_for_refresh(&mut h, &server);
+    h.advance_clock(Duration::from_millis(550));
+
+    assert_eq!((loading, lsp_token_count(&mut h)), (1, 2));
 }
 
 #[test]

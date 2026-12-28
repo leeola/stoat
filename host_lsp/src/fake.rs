@@ -4621,18 +4621,50 @@ mod tests {
     }
 
     #[test]
-    fn supports_feature_left_false_is_unsupported() {
+    fn supports_feature_false_is_unsupported() {
         use crate::LanguageServerFeature;
-        use lsp_types::OneOf;
+        use lsp_types::{FoldingRangeProviderCapability, OneOf};
 
         let lsp = FakeLsp::new();
         let caps = ServerCapabilities {
             definition_provider: Some(OneOf::Left(false)),
+            folding_range_provider: Some(FoldingRangeProviderCapability::Simple(false)),
             ..ServerCapabilities::default()
         };
         lsp.set_capabilities(caps);
 
         assert!(!lsp.supports_feature(LanguageServerFeature::GotoDefinition));
+        assert!(!lsp.supports_feature(LanguageServerFeature::FoldingRanges));
+    }
+
+    /// The editor asks for the tokens of a whole document. A server that gives
+    /// them for a range alone leaves the question to the next server.
+    #[test]
+    fn supports_feature_tokens_need_the_whole_document() {
+        use crate::LanguageServerFeature;
+        use lsp_types::{SemanticTokensFullOptions, SemanticTokensOptions};
+
+        let supported = [
+            None,
+            Some(SemanticTokensFullOptions::Bool(false)),
+            Some(SemanticTokensFullOptions::Bool(true)),
+            Some(SemanticTokensFullOptions::Delta { delta: Some(true) }),
+        ]
+        .map(|full| {
+            let lsp = FakeLsp::new();
+            let options = SemanticTokensOptions {
+                range: Some(true),
+                full,
+                ..SemanticTokensOptions::default()
+            };
+            lsp.set_capabilities(ServerCapabilities {
+                semantic_tokens_provider: Some(options.into()),
+                ..ServerCapabilities::default()
+            });
+            lsp.supports_feature(LanguageServerFeature::SemanticTokens)
+        });
+
+        assert_eq!(supported, [false, false, true, true]);
     }
 
     #[test]

@@ -32,7 +32,7 @@ const SHUTDOWN_LSP_TIMEOUT: Duration = Duration::from_millis(750);
 /// The single active language server, or a noop when none is up.
 ///
 /// Editor-wide LSP traffic (shutdown, notification pumps) routes through
-/// this. Buffer-specific requests use [`lsp_for`].
+/// this. Buffer-specific requests use [`feature_hosts`].
 pub fn lsp_host(stoat: &Stoat) -> Arc<dyn LspHost> {
     stoat.lsp_registry.sole_or_noop()
 }
@@ -49,13 +49,21 @@ pub(crate) fn lsp_for(stoat: &Stoat, buffer_id: BufferId) -> Arc<dyn LspHost> {
     }
 }
 
-/// The documents the servers hold whose requests [`lsp_for`] sends to `host`.
-pub(crate) fn documents_of(stoat: &Stoat, host: &Arc<dyn LspHost>) -> Vec<BufferId> {
+/// The documents the servers hold whose requests for `feature` go to `host`.
+pub(crate) fn documents_of(
+    stoat: &Stoat,
+    host: &Arc<dyn LspHost>,
+    feature: LanguageServerFeature,
+) -> Vec<BufferId> {
     stoat
         .lsp_opened
         .iter()
         .copied()
-        .filter(|&id| Arc::ptr_eq(&lsp_for(stoat, id), host))
+        .filter(|&id| {
+            feature_hosts(stoat, id, feature)
+                .first()
+                .is_some_and(|(_, first)| Arc::ptr_eq(first, host))
+        })
         .collect()
 }
 

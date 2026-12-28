@@ -348,6 +348,22 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_takes_tokens_and_folds_by_name() {
+        let names = ["semantic-tokens", "folding-ranges"].map(str::to_string);
+        let settings = Settings {
+            lsp_except: BTreeMap::from([("rust-analyzer".to_string(), names.to_vec())]),
+            ..Settings::default()
+        };
+        assert_eq!(
+            resolve_servers(&settings, "rust")[0].except,
+            HashSet::from([
+                LanguageServerFeature::SemanticTokens,
+                LanguageServerFeature::FoldingRanges,
+            ]),
+        );
+    }
+
+    #[test]
     fn rust_maps_to_rust_analyzer() {
         assert_eq!(
             names_and_argv(&Settings::default(), "rust"),

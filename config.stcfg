@@ -912,7 +912,8 @@ on init {
     # Run several servers for one language, in routing priority order. Each name
     # resolves its command from lsp.command below, else a built-in of that name,
     # else the name itself. lsp.only / lsp.except filter a server's features by
-    # Helix kebab-case name (e.g. hover, goto-definition, format).
+    # Helix kebab-case name (e.g. hover, goto-definition, format), and take
+    # semantic-tokens and folding-ranges as well.
     # lsp.servers.rust = ["rust-analyzer", "extra-linter"];
     # lsp.command.extra-linter = ["some-linter", "--stdio"];
     # lsp.only.extra-linter = ["diagnostics"];

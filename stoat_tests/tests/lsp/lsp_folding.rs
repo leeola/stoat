@@ -1,9 +1,9 @@
-use lsp_types::{FoldingRange, NumberOrString};
+use lsp_types::{FoldingRange, NumberOrString, ServerCapabilities};
 use std::time::Duration;
 use stoat::{
     EventLoop, app,
-    host::lsp::IncomingRequest,
-    test_fixture::{open_buffer, seed},
+    host::{LspHost, lsp::IncomingRequest},
+    test_fixture::{install_two_servers, open_buffer, seed},
     test_harness::TestHarness,
 };
 use stoat_text::{Anchor, Point};
@@ -49,17 +49,19 @@ fn harness_with_one_fold(text: Option<&str>) -> TestHarness {
 
 fn answer_one_fold(h: &TestHarness, text: Option<&str>) {
     let path = h.stoat.active_workspace().git_root.join("main.rs");
-    h.fake_lsp().set_folding_ranges(
-        path.to_str().expect("utf8 path"),
-        vec![FoldingRange {
-            start_line: 0,
-            start_character: None,
-            end_line: 2,
-            end_character: None,
-            kind: None,
-            collapsed_text: text.map(str::to_string),
-        }],
-    );
+    h.fake_lsp()
+        .set_folding_ranges(path.to_str().expect("utf8 path"), vec![one_fold(text)]);
+}
+
+fn one_fold(text: Option<&str>) -> FoldingRange {
+    FoldingRange {
+        start_line: 0,
+        start_character: None,
+        end_line: 2,
+        end_character: None,
+        kind: None,
+        collapsed_text: text.map(str::to_string),
+    }
 }
 
 /// A server's text for a folded range draws on one row, with each run of blanks
@@ -124,6 +126,29 @@ fn a_token_refresh_asks_for_the_folding_ranges_again() {
     assert_eq!(
         (loading, crease_point_ranges(&mut h)),
         (vec![], vec![Point::new(0, 8)..Point::new(2, 1)])
+    );
+}
+
+/// A linter that leads the servers of a language knows no folds, and leaves
+/// them to the server after it.
+#[test]
+fn the_first_server_that_offers_folds_gives_them() {
+    let mut h = TestHarness::with_size(40, 10);
+    enable_folding_range(&h);
+    let capabilities = (*h.fake_lsp().capabilities()).clone();
+    let (linter, server) = install_two_servers(&mut h, capabilities);
+    linter.set_capabilities(ServerCapabilities::default());
+    let root = seed(&mut h, &[("main.rs", "fn a() {\n    x;\n}\n")]);
+    let path = root.join("main.rs");
+    server.set_folding_ranges(path.to_str().expect("utf8 path"), vec![one_fold(None)]);
+
+    open_buffer(&mut h, path);
+    h.type_keys("escape");
+    h.advance_clock(Duration::from_millis(550));
+
+    assert_eq!(
+        crease_point_ranges(&mut h),
+        [Point::new(0, 8)..Point::new(2, 1)]
     );
 }
 

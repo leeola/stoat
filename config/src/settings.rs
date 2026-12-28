@@ -318,7 +318,8 @@ pub struct Settings {
     pub lsp_commands: BTreeMap<String, Vec<String>>,
     /// Per-server feature allowlists, keyed by server name. Set via
     /// `lsp.only.<name> = [feature, ...];` in stcfg with Helix kebab-case feature
-    /// names. A server with an entry routes only the listed features.
+    /// names, `semantic-tokens` or `folding-ranges`. A server with an entry
+    /// routes only the listed features.
     pub lsp_only: BTreeMap<String, Vec<String>>,
     /// Per-server feature denylists, keyed by server name. Set via
     /// `lsp.except.<name> = [feature, ...];` in stcfg. A server with an entry

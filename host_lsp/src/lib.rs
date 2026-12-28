@@ -25,15 +25,16 @@ use lsp_types::{
     DocumentFormattingParams, DocumentHighlight, DocumentHighlightParams, DocumentLink,
     DocumentLinkParams, DocumentRangeFormattingParams, DocumentSymbolParams,
     DocumentSymbolResponse, ExecuteCommandParams, FoldingRange, FoldingRangeParams,
-    GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverParams, HoverProviderCapability,
-    ImplementationProviderCapability, InitializeResult, InlayHint, InlayHintParams,
-    InlayHintServerCapabilities, Location, MessageType, NumberOrString, OneOf,
-    PrepareRenameResponse, ProgressToken, ReferenceParams, RegistrationParams, RenameFilesParams,
-    RenameParams, SelectionRange, SelectionRangeParams, SemanticTokensDeltaParams,
-    SemanticTokensFullDeltaResult, SemanticTokensParams, SemanticTokensRangeParams,
-    SemanticTokensRangeResult, SemanticTokensResult, ServerCapabilities, ShowMessageRequestParams,
-    SignatureHelp, SignatureHelpParams, TextDocumentPositionParams, TextEdit,
-    TypeDefinitionProviderCapability, TypeHierarchyItem, TypeHierarchyPrepareParams,
+    FoldingRangeProviderCapability, GotoDefinitionParams, GotoDefinitionResponse, Hover,
+    HoverParams, HoverProviderCapability, ImplementationProviderCapability, InitializeResult,
+    InlayHint, InlayHintParams, InlayHintServerCapabilities, Location, MessageType, NumberOrString,
+    OneOf, PrepareRenameResponse, ProgressToken, ReferenceParams, RegistrationParams,
+    RenameFilesParams, RenameParams, SelectionRange, SelectionRangeParams,
+    SemanticTokensDeltaParams, SemanticTokensFullDeltaResult, SemanticTokensFullOptions,
+    SemanticTokensParams, SemanticTokensRangeParams, SemanticTokensRangeResult,
+    SemanticTokensResult, SemanticTokensServerCapabilities, ServerCapabilities,
+    ShowMessageRequestParams, SignatureHelp, SignatureHelpParams, TextDocumentPositionParams,
+    TextEdit, TypeDefinitionProviderCapability, TypeHierarchyItem, TypeHierarchyPrepareParams,
     TypeHierarchySubtypesParams, TypeHierarchySupertypesParams, UnregistrationParams, Uri,
     WorkDoneProgress, WorkDoneProgressCreateParams, WorkspaceEdit, WorkspaceSymbolParams,
     WorkspaceSymbolResponse,
@@ -251,6 +252,10 @@ pub enum LanguageServerFeature {
     RenameSymbol,
     InlayHints,
     DocumentColors,
+    /// The tokens of a whole document. A server that offers them for a range
+    /// alone does not count.
+    SemanticTokens,
+    FoldingRanges,
 }
 
 impl LanguageServerFeature {
@@ -278,6 +283,8 @@ impl LanguageServerFeature {
             "rename-symbol" => Self::RenameSymbol,
             "inlay-hints" => Self::InlayHints,
             "document-colors" => Self::DocumentColors,
+            "semantic-tokens" => Self::SemanticTokens,
+            "folding-ranges" => Self::FoldingRanges,
             _ => return None,
         })
     }
@@ -415,6 +422,32 @@ pub trait LspHost: Send + Sync {
                     ColorProviderCapability::Simple(true)
                         | ColorProviderCapability::ColorProvider(_)
                         | ColorProviderCapability::Options(_),
+                )
+            ),
+            LanguageServerFeature::SemanticTokens => {
+                let full = match &caps.semantic_tokens_provider {
+                    Some(SemanticTokensServerCapabilities::SemanticTokensOptions(options)) => {
+                        &options.full
+                    },
+                    Some(SemanticTokensServerCapabilities::SemanticTokensRegistrationOptions(
+                        options,
+                    )) => &options.semantic_tokens_options.full,
+                    None => return false,
+                };
+                matches!(
+                    full,
+                    Some(
+                        SemanticTokensFullOptions::Bool(true)
+                            | SemanticTokensFullOptions::Delta { .. },
+                    )
+                )
+            },
+            LanguageServerFeature::FoldingRanges => matches!(
+                caps.folding_range_provider,
+                Some(
+                    FoldingRangeProviderCapability::Simple(true)
+                        | FoldingRangeProviderCapability::FoldingProvider(_)
+                        | FoldingRangeProviderCapability::Options(_),
                 )
             ),
         }
