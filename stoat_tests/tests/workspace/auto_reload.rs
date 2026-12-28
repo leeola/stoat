@@ -1,5 +1,6 @@
 use std::{
     collections::HashSet,
+    mem,
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
@@ -34,7 +35,8 @@ use stoat::{
     workspace::WorkspaceId,
 };
 use stoat_action::{
-    Action, CloseConflict, Conflict, ConflictPickOurs, LiveReload, MoveDown, OpenFile, Undo,
+    Action, CloseConflict, Conflict, ConflictPickOurs, LiveReload, MoveDown, NewTab, OpenFile,
+    PrevTab, Undo,
 };
 use stoat_language::structural_diff;
 
@@ -1186,6 +1188,199 @@ fn a_followed_write_leaves_the_pane_waiting_for_a_large_file() {
     );
 }
 
+/// The pane is lower than the rows that the view of an editor counts on before
+/// its first paint, so a view placed ahead of that paint hides the line.
+///
+/// A file that was not open lands once its hunks do, which can be after a paint
+/// of the file's first rows.
+#[test]
+fn a_followed_write_shows_the_line_it_changed() {
+    let (base, file) = (numbered(0..300), Path::new("/repo/long.txt"));
+    let written = base.replace("l200\n", "changed\n");
+    let shown_on = |open_before: bool, painted_early: bool| {
+        let mut h = TestHarness::with_size(80, 12);
+        h.stage_review_scenario(
+            "/repo",
+            &[("a.rs", "a\n", "b\n"), ("long.txt", &base, &written)],
+        );
+        h.fake_fs().insert_file(file, &base);
+        if open_before {
+            h.open_file(file);
+        }
+        h.open_file(Path::new("/repo/a.rs"));
+        h.stoat.follow_changes = true;
+
+        h.fake_fs().insert_file(file, &written);
+        assert!(follow_change_now(&mut h.stoat, file));
+        if painted_early {
+            h.stoat.render();
+        }
+        h.settle();
+        pump_auto_reload_install(&mut h.stoat);
+        h.settle();
+        h.stoat.render();
+        screen_text(&mut h).iter().position(|row| row == "changed")
+    };
+
+    assert_eq!(
+        [(false, false), (false, true), (true, false)]
+            .map(|(open_before, painted_early)| shown_on(open_before, painted_early)),
+        [Some(5), Some(7), Some(5)],
+    );
+}
+
+/// Where `long.txt` is when another program writes it.
+#[derive(Clone, Copy, PartialEq)]
+enum Written {
+    InTheDiffView,
+    BehindAnotherFile,
+    InTheChangesView,
+    BelowTheChangesViewsRows,
+    EmptyBelowTheChangesViewsRows,
+}
+
+/// `long.txt` in a window 80 cells wide, open as `at` has it, with the writes of
+/// another program followed. Its text is [`long_text`] with nothing gone, or
+/// none. A changed file sorts before it and a tall one after it.
+fn narrow_follow_harness(at: Written) -> TestHarness {
+    let tall = (numbered(0..60), numbered(100..160));
+    let above = match at {
+        Written::BelowTheChangesViewsRows | Written::EmptyBelowTheChangesViewsRows => {
+            (tall.0.as_str(), tall.1.as_str())
+        },
+        _ => ("a\n", "b\n"),
+    };
+    let mut h = TestHarness::with_size(80, 30);
+    h.stage_review_scenario(
+        "/repo",
+        &[("a.txt", above.0, above.1), ("z.txt", &tall.0, &tall.1)],
+    );
+    match at {
+        Written::EmptyBelowTheChangesViewsRows => {
+            h.fake_git().add_repo("/repo").added("long.txt", "");
+            h.fake_fs().insert_file("/repo/long.txt", "");
+        },
+        _ => h.stage_review_scenario(
+            "/repo",
+            &[("long.txt", &numbered(0..300), &long_text(0..0, ""))],
+        ),
+    }
+
+    h.open_file(Path::new("/repo/long.txt"));
+    match at {
+        Written::InTheDiffView => {
+            h.stoat.toggle_diff_view();
+        },
+        Written::BehindAnotherFile => h.open_file(Path::new("/repo/a.txt")),
+        _ => {
+            h.cover_with_diff_changes(false);
+        },
+    }
+    h.settle();
+    h.stoat.render();
+    h.stoat.follow_changes = true;
+    h
+}
+
+/// Three hundred numbered lines with `l10` changed and `come` in the place of
+/// the lines `gone`.
+fn long_text(gone: Range<usize>, come: &str) -> String {
+    let changed = |rows: Range<usize>| numbered(rows).replace("l10\n", "early\n");
+    changed(0..gone.start) + come + &changed(gone.end..300)
+}
+
+/// Follow a write of `written` to `long.txt`, and return the screen row of the
+/// cursor in the frame ahead of its hunks and the row of the text `WRITTEN` in
+/// the frame with them. Each comes with whether the view moved there with no
+/// ease.
+fn follow_long(h: &mut TestHarness, written: &str) -> [(Option<u16>, bool); 2] {
+    let file = Path::new("/repo/long.txt");
+    h.fake_fs().insert_file(file, written);
+    take_swap(h);
+    assert!(follow_change_now(&mut h.stoat, file));
+    h.run_until_parked();
+    h.stoat.drive_background();
+    // The changes view lands a pass after the reload.
+    h.stoat.drive_background();
+    h.stoat.render();
+
+    // The first wrap of the text lands here, and its hunks wait for a pump.
+    h.run_until_parked();
+    h.stoat.render();
+    let ahead = focused_editor_mut(&mut h.stoat)
+        .expect("editor")
+        .cursor_screen_cell
+        .map(|(_, row)| row);
+    let ahead = (ahead, take_swap(h));
+
+    h.settle();
+    let late = frame_row(h, "WRITTEN");
+    [ahead, (late, take_swap(h))]
+}
+
+/// Whether the focused view last moved with no ease, which it reports once.
+fn take_swap(h: &mut TestHarness) -> bool {
+    if let Some(state) = h.stoat.active_workspace_mut().focused_diff_changes_mut() {
+        return mem::take(&mut state.pool_swap);
+    }
+    let editor = focused_editor_mut(&mut h.stoat).expect("editor");
+    mem::take(&mut editor.pool_swap)
+}
+
+/// The first row of a painted frame that shows `text`.
+fn frame_row(h: &mut TestHarness, text: &str) -> Option<u16> {
+    let buf = h.render_composited();
+    let row = buf
+        .content
+        .chunks(usize::from(buf.area.width))
+        .position(|row| {
+            let cells: String = row.iter().map(|cell| cell.symbol()).collect();
+            cells.contains(text)
+        })?;
+    u16::try_from(row).ok()
+}
+
+/// The hunks of a written text land after a paint of it. A narrow view shows
+/// each line that they remove on a row of its own above the changed line.
+///
+/// The view goes to the line with an ease and takes the removed rows in with
+/// none.
+#[test]
+fn a_followed_line_keeps_its_row_when_its_hunks_land() {
+    let rows = [
+        (Written::InTheDiffView, 12..112),
+        (Written::BehindAnotherFile, 150..250),
+        (Written::InTheChangesView, 12..112),
+        (Written::BelowTheChangesViewsRows, 12..112),
+    ]
+    .map(|(at, gone)| {
+        let mut h = narrow_follow_harness(at);
+        follow_long(&mut h, &long_text(gone, "WRITTEN\n"))
+    });
+    assert_eq!(
+        rows,
+        [13, 14, 12, 14].map(|row| [(Some(row), false), (Some(row), true)]),
+    );
+}
+
+/// The changes view shows no row for the line until its hunks land. The key
+/// hints cover the last rows of the view, so the line lands above them.
+#[test]
+fn a_followed_line_that_the_changes_view_hides_lands_with_its_hunks() {
+    let far = long_text(150..250, "WRITTEN\n");
+    let first = format!("WRITTEN\n{}", numbered(0..60));
+    let landed = [
+        (Written::InTheChangesView, far),
+        (Written::EmptyBelowTheChangesViewsRows, first),
+    ]
+    .map(|(at, written)| {
+        let mut h = narrow_follow_harness(at);
+        let [_, (row, _)] = follow_long(&mut h, &written);
+        (landing(&mut h).2, row)
+    });
+    assert_eq!(landed, [(150, Some(14)), (0, Some(14))]);
+}
+
 #[test]
 fn follow_changes_lands_on_the_change_in_a_large_file() {
     let mut h = follow_harness();
@@ -1808,6 +2003,35 @@ fn a_followed_write_of_an_unlisted_file_in_a_changes_view_opens_its_excerpt() {
             (PathBuf::from("/repo/c.rs"), true, 0),
         ),
     );
+}
+
+/// A followed write in the tab in front of a changes view moves the cursor of
+/// the file's excerpt too. The stack alone places the rows of that excerpt.
+#[test]
+fn a_followed_write_behind_a_tab_moves_no_row_of_the_changes_view() {
+    let long = Path::new("/repo/long.txt");
+    let frames = [Written::InTheChangesView, Written::BelowTheChangesViewsRows].map(|at| {
+        let mut h = narrow_follow_harness(at);
+        dispatch(&mut h.stoat, &NewTab);
+        h.open_file(Path::new("/repo/a.txt"));
+        h.fake_fs()
+            .insert_file(long, long_text(12..17, "WRITTEN\n"));
+        assert!(follow_change_now(&mut h.stoat, long));
+        h.settle();
+
+        dispatch(&mut h.stoat, &PrevTab);
+        h.settle();
+        let state = h
+            .stoat
+            .active_workspace_mut()
+            .focused_diff_changes_mut()
+            .expect("a changes view has focus");
+        state.scroll = (state.excerpts[1].top + 6).saturating_sub(state.viewport_rows);
+        [h.render_composited(), h.render_composited()]
+    });
+    for [first, second] in frames {
+        assert_eq!(first, second);
+    }
 }
 
 #[test]

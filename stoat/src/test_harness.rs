@@ -535,12 +535,14 @@ impl TestHarness {
     ) -> crate::diff_changes::DiffChangesId {
         let ws = self.stoat.active_workspace_mut();
         let focus = ws.panes.focus();
-        let covered = ws.panes.pane(focus).view.clone();
+        let pane = ws.panes.pane(focus);
+        let (covered, viewport_rows) = (pane.view.clone(), usize::from(pane.area.height));
         let id = ws
             .diff_changes_views
             .insert(crate::diff_changes::DiffChangesState {
                 covered: Some(covered),
                 covered_diff,
+                viewport_rows,
                 ..Default::default()
             });
         ws.panes.pane_mut(focus).view = crate::pane::View::DiffChanges(id);

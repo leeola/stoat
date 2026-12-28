@@ -140,7 +140,8 @@ pub struct DiffChangesState {
     /// It goes once a buffer of the stack takes an edit, and with the view.
     /// A relist that lists its file again puts it back on the stack.
     pub dropped: Option<DroppedExcerpt>,
-    /// Rows visible on the most recent paint. Zero until the first paint.
+    /// Rows visible on the most recent paint. The height of the pane until the
+    /// first paint, so a landing ahead of that paint has rows to center in.
     pub viewport_rows: usize,
     /// The minimap strip the most recent paint reserved at the pane's right
     /// edge, or `None` where no per-pane strip shows.
@@ -170,8 +171,8 @@ pub struct DiffChangesState {
     /// on the cursor, which every paint applies after it fits each excerpt to
     /// the width, so the rows it counts are the rows it paints.
     pub held_screen_row: Option<u16>,
-    /// The text a reload keeps on a row of the view until the reader next
-    /// acts.
+    /// The text a reload or a landing keeps on a row of the view until the
+    /// reader next acts.
     pub view_hold: Option<StackHold>,
     /// A reload's seat placed the stack with the text under it, so the
     /// terminal takes the next scroll target with no ease. The emit drops the
@@ -211,6 +212,7 @@ pub struct CursorScope {
 /// A reload holds the stack rows that the old and the new files share. A
 /// landing's held screen row becomes a hold on the cursor at the next paint,
 /// so the line keeps the row it held in the editor while the stack fills in.
+/// A landing with no such row holds the cursor on the row that it scrolled to.
 ///
 /// Each paint finds the seat's stack row and scrolls so that row sits on
 /// [`Self::screen_row`]. A reload edit, a relist, a parse, and the refold that
@@ -224,8 +226,9 @@ pub struct StackHold {
     /// [`Self::screen_row`] exactly, rather than stopping at the stack's first
     /// and last pages.
     ///
-    /// A landing pads, so the line keeps the row it held in the editor. A
-    /// reload does not, since its seat already sat on a row the stack showed.
+    /// A landing with a held screen row pads, so the line keeps the row it held
+    /// in the editor. Any other hold does not, since its seat already sits on a
+    /// row that the stack shows.
     pub(crate) pads: bool,
     /// The scroll the last paint left, `None` before the first one.
     pub rested: Option<usize>,
@@ -799,8 +802,8 @@ impl DiffChangesState {
     /// Scrolls the least distance that keeps stack row `row` on screen in a
     /// viewport of `rows` rows, clear of the rows that pin at its top.
     ///
-    /// A zero-row viewport, as before the first paint, leaves the scroll as it
-    /// is.
+    /// A zero-row viewport, as in a pane with no layout, leaves the scroll as
+    /// it is.
     pub fn ensure_row_visible(
         &mut self,
         editors: &mut SlotMap<EditorId, EditorState>,
@@ -1649,8 +1652,8 @@ fn excerpt_at(
     Some((index, display_row as u32))
 }
 
-/// Seat each changes view of `ws` that a paint has sized and that no reload
-/// holds yet on the text it shows, before a reload edits a buffer under it.
+/// Seat each changes view of `ws` that has a height and that no reload holds
+/// yet on the text it shows, before a reload edits a buffer under it.
 ///
 /// A stack with its cursor on screen holds the cursor, which then keeps its
 /// screen row through the reload's landings. Any other stack holds the first
@@ -1719,9 +1722,9 @@ fn stack_seat(
 /// left the stack. A hold that pads sizes the stack's lead and tail rows so
 /// its seat sits on its screen row exactly, and any other hold stops at the
 /// stack's first and last pages. A hold on the cursor keeps it clear of the
-/// pinned rows, per [`DiffChangesState::uncover_row`]. The move marks the
-/// stack's pool for a swap and records the cursor as followed, so the paint
-/// scrolls to it no further.
+/// pinned rows, per [`DiffChangesState::uncover_row`]. A move marks the stack's
+/// pool for a swap. The cursor counts as followed, so the paint scrolls to it
+/// no further.
 pub fn apply_stack_hold(
     state: &mut DiffChangesState,
     editors: &mut SlotMap<EditorId, EditorState>,
@@ -1752,7 +1755,7 @@ pub fn apply_stack_hold(
     if matches!(hold.seat, StackSeat::Cursor) {
         state.uncover_row(editors, row);
     }
-    state.pool_swap = true;
+    state.pool_swap |= hold.rested != Some(state.scroll);
     state.followed_cursor = focused_cursor(state, editors);
     hold.rested = Some(state.scroll);
     state.view_hold = Some(hold);
@@ -2185,7 +2188,7 @@ pub fn collapse_at_cursor(stoat: &mut Stoat) -> bool {
 /// than the view centers the cursor's row alone, as
 /// [`editor_view::center_jump_on_span`] does.
 ///
-/// Before the first paint the stack has no height to center in, and a focused
+/// In a pane with no layout the stack has no height to center in, and a focused
 /// excerpt that shows no rows has none to center. Either answers `false`, and
 /// the paint shows the row.
 pub fn center_jump(stoat: &mut Stoat, span: Range<u32>, down: bool, center_off: u32) -> bool {
@@ -3013,14 +3016,18 @@ fn conflict_starts(rope: &Rope) -> u32 {
 /// Land the cursor of each changes view of `ws` that waits on a landing, and
 /// report whether any landed.
 ///
-/// A landing waits until the excerpt of its file is folded. A landing whose
-/// file has no excerpt waits until the list is settled for the file. The list
-/// is settled when it is current, the tally is in, and the file's buffer has a
-/// current diff map. The landing then lands on the first excerpt's first row.
+/// A landing waits until the excerpt of its file is folded. One on a row that
+/// the folds hide waits until the file's buffer has a current diff map, since
+/// folds cut from an older text also hide a line that was just written.
+///
+/// A landing whose file has no excerpt waits until the list is settled for the
+/// file. The list is settled when it is current, the tally is in, and the
+/// file's buffer has a current diff map. The landing then lands on the first
+/// excerpt's first row.
 fn land_pending(ws: &mut Workspace) -> bool {
     let stamp = StackStamp::read(ws);
     let tally_pending = ws.tally_pending();
-    let waiting: Vec<(DiffChangesId, bool)> = ws
+    let waiting: Vec<(DiffChangesId, bool, bool)> = ws
         .diff_changes_views
         .iter()
         .filter_map(|(id, state)| {
@@ -3028,10 +3035,8 @@ fn land_pending(ws: &mut Workspace) -> bool {
             let map_settled = ws.buffers.get(buffer_id).is_none()
                 || ws.diff_map_current(buffer_id)
                 || ws.hunks_installed(buffer_id);
-            Some((
-                id,
-                state.synced == Some(stamp) && !tally_pending && map_settled,
-            ))
+            let list_settled = state.synced == Some(stamp) && !tally_pending && map_settled;
+            Some((id, map_settled, list_settled))
         })
         .collect();
 
@@ -3041,9 +3046,9 @@ fn land_pending(ws: &mut Workspace) -> bool {
         ..
     } = ws;
     let mut landed = false;
-    for (id, settled) in waiting {
+    for (id, map_settled, list_settled) in waiting {
         if let Some(state) = diff_changes_views.get_mut(id) {
-            landed |= land(state, editors, settled);
+            landed |= land(state, editors, map_settled, list_settled);
         }
     }
     landed
@@ -3053,13 +3058,14 @@ fn land_pending(ws: &mut Workspace) -> bool {
 /// it landed.
 ///
 /// The landing focuses the excerpt of its file and puts the cursor on its row
-/// and column, or on the row [`landing_row`] picks when a fold hides that row.
-/// A file with no excerpt lands, once `settled`, on the first excerpt's first
-/// row, and a stack with no excerpt drops the landing.
+/// and column. When a fold hides that row it lands, once `map_settled`, on the
+/// row that [`landing_row`] picks. A file with no excerpt lands, once
+/// `list_settled`, on the first excerpt's first row, and a stack with no
+/// excerpt drops the landing.
 ///
-/// A landing on its own row holds its screen row for the next paint. A landing
-/// that a fold or a missing excerpt moved shows another line, so the paint
-/// scrolls the least distance instead.
+/// A landing on its own row holds its screen row for the next paint. One that
+/// brings no screen row, or that a fold or a missing excerpt moved to another
+/// line, takes the row that [`hold_landed_cursor`] gives it.
 ///
 /// The excerpt of an [`Excerpt::empty`] file has no line for the cursor, so a
 /// landing there focuses it, scrolls its header's row into the view, and
@@ -3069,7 +3075,8 @@ fn land_pending(ws: &mut Workspace) -> bool {
 fn land(
     state: &mut DiffChangesState,
     editors: &mut SlotMap<EditorId, EditorState>,
-    settled: bool,
+    map_settled: bool,
+    list_settled: bool,
 ) -> bool {
     let Some(landing) = state.pending_landing.clone() else {
         return false;
@@ -3080,7 +3087,7 @@ fn land(
         .position(|excerpt| excerpt.rel_path == landing.rel_path);
     let (index, row, column, screen_row) = match target {
         Some(index) => (index, landing.row, landing.column, landing.screen_row),
-        None if !settled => return false,
+        None if !list_settled => return false,
         None => (0, 0, 0, None),
     };
     let Some(excerpt) = state.excerpts.get_mut(index) else {
@@ -3088,6 +3095,13 @@ fn land(
         return true;
     };
     if excerpt.folded_version.is_none() {
+        return false;
+    }
+    let Some(editor) = editors.get_mut(excerpt.editor_id) else {
+        return false;
+    };
+    let shown = landing_row(&kept_rows(editor, &excerpt.revealed), row);
+    if (excerpt.empty || shown != row) && !map_settled {
         return false;
     }
     if excerpt.collapsed && target.is_some() {
@@ -3105,17 +3119,51 @@ fn land(
         state.ensure_row_visible(editors, header, viewport);
         return true;
     }
-    let Some(editor) = editors.get_mut(excerpt.editor_id) else {
-        return false;
-    };
 
-    let shown = landing_row(&kept_rows(editor, &excerpt.revealed), row);
     let column = if shown == row { column } else { 0 };
-    place_cursor(editor, Point::new(shown, column));
+    if let Some(editor) = editors.get_mut(excerpt.editor_id) {
+        place_cursor(editor, Point::new(shown, column));
+    }
     state.focused = index;
     state.pending_landing = None;
     state.held_screen_row = screen_row.filter(|_| shown == row);
+    if state.held_screen_row.is_none() {
+        hold_landed_cursor(state, editors);
+    }
     true
+}
+
+/// Center `state` on its cursor unless the upper half of the view shows it, and
+/// hold the cursor's line on its row until the reader next acts.
+///
+/// The key hints box covers the last rows of a changes view, so a line that
+/// the least scroll brings into view sits under the box.
+///
+/// A landing on a row that shows already comes ahead of the diff of a written
+/// file. The removed lines that the diff then shows above the cursor push the
+/// line down, out of a view with no hold.
+fn hold_landed_cursor(state: &mut DiffChangesState, editors: &mut SlotMap<EditorId, EditorState>) {
+    let total = layout_stack(state, editors);
+    let Some(row) = cursor_stack_row(state, editors) else {
+        return;
+    };
+    let centered = editor_view::centered_scroll(
+        row as u32..row as u32 + 1,
+        state.viewport_rows as u32,
+        state.scroll as u32,
+        total.saturating_sub(state.viewport_rows) as u32,
+        true,
+        0,
+    );
+    if let Some(scroll) = centered {
+        state.scroll = scroll as usize;
+    }
+    state.view_hold = Some(StackHold {
+        seat: StackSeat::Cursor,
+        screen_row: row.saturating_sub(state.scroll),
+        pads: false,
+        rested: Some(state.scroll),
+    });
 }
 
 /// Fold every run of `editor`'s buffer that [`kept_runs`] and the `revealed`

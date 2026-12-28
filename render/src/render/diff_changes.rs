@@ -420,6 +420,10 @@ pub fn paint_stack_rows(
             continue;
         }
         editor.scroll_row = scroll.saturating_sub(top + header) as u32;
+        // The stack places the excerpt's rows, so neither a landing nor a hold
+        // that a reload left on its editor moves them.
+        editor.pending_landing = None;
+        editor.view_hold = None;
         let height = (rows - editor.scroll_row as usize).min(rows_on_screen - first);
         let excerpt_area = Rect {
             x: area.x,

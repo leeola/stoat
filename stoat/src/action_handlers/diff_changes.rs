@@ -768,6 +768,7 @@ pub(super) fn open_changes_view(stoat: &mut Stoat, landing: Option<Landing>) -> 
     state.covered = Some(covered);
     state.covered_diff = covered_diff;
     state.pending_landing = landing;
+    state.viewport_rows = usize::from(ws.panes.pane(focus).area.height);
     let id = ws.diff_changes_views.insert(state);
     ws.panes.pane_mut(focus).show(View::DiffChanges(id));
     ws.panes.widen(focus);
@@ -976,7 +977,8 @@ fn repo_workdir(stoat: &mut Stoat) -> Option<PathBuf> {
     stoat.active_workspace().repo_root.clone()
 }
 
-/// The rows of the focused changes view's last paint, zero before the first.
+/// The rows of the focused changes view's last paint, or of its pane before the
+/// first.
 pub fn viewport_rows(stoat: &Stoat) -> usize {
     stoat
         .active_workspace()

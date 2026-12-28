@@ -13,7 +13,7 @@ use crate::{
     diff_map,
     display_map::{DisplayPoint, DisplaySnapshot},
     editor_state::{EditorId, EditorState},
-    editor_view,
+    editor_view, fold_reveal,
     host::{FsHost, GitHost, GitRepo},
     jumplist,
     jumplist::JumpEntry,
@@ -4227,7 +4227,8 @@ pub(super) fn goto_last_change(stoat: &mut Stoat) -> UpdateEffect {
 /// the cross-file hop all answer questions an end of the list does not ask.
 ///
 /// A press that arrives while the buffer's hunks are on the pool replays on
-/// them once they land.
+/// them once they land. The jump brings the view along itself, since a replay
+/// and a followed write run after or without the key that would.
 pub(crate) fn goto_edge_change(stoat: &mut Stoat, last: bool) -> UpdateEffect {
     if let Some((_, buffer_id)) = stoat.focused_editor_ids()
         && stoat
@@ -4274,6 +4275,17 @@ pub(crate) fn goto_edge_change(stoat: &mut Stoat, last: bool) -> UpdateEffect {
         false,
         SelectionGoal::None,
     );
+
+    let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
+    if stoat.active_workspace().focused_diff_changes_id().is_some() {
+        crate::diff_changes::reveal_cursor(stoat);
+        crate::diff_changes::follow_cursor(stoat, scrolloff);
+    } else {
+        fold_reveal::reveal_focused_cursors(stoat);
+        if let Some(editor) = focused_editor_mut(stoat) {
+            editor_view::reveal_jump(editor, scrolloff);
+        }
+    }
     UpdateEffect::Redraw
 }
 

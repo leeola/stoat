@@ -3655,19 +3655,48 @@ fn a_landing_keeps_its_screen_row_while_the_stack_above_it_changes() {
 
     dispatch(&mut h.stoat, &stoat_action::DiffChanges);
     h.settle();
-    let collapse_first = |h: &mut TestHarness, collapsed: bool| {
-        let state = h
-            .stoat
-            .active_workspace_mut()
-            .focused_diff_changes_mut()
-            .expect("a changes view");
-        state.excerpts[0].collapsed = collapsed;
-    };
     collapse_first(&mut h, true);
     let _ = screen_row(&mut h);
     collapse_first(&mut h, false);
 
     assert_eq!((plain.is_some(), screen_row(&mut h)), (true, plain));
+}
+
+/// Fold the first excerpt of the focused changes view to its header, or open
+/// it.
+fn collapse_first(h: &mut TestHarness, collapsed: bool) {
+    let state = h
+        .stoat
+        .active_workspace_mut()
+        .focused_diff_changes_mut()
+        .expect("a changes view");
+    state.excerpts[0].collapsed = collapsed;
+}
+
+/// A cursor that a wheel left above the view has no screen row to bring along.
+/// Its line lands in the middle of the view, and it stays in the view while the
+/// stack above it fills in.
+#[test]
+fn a_landing_from_above_the_view_keeps_its_line_in_the_view() {
+    let mut h = long_files(12);
+    h.stage_review_scenario("/repo", &[("c.txt", "", &"c\n".repeat(40))]);
+    h.open_file(Path::new("/repo/b.txt"));
+    h.type_keys("4 1 G");
+    focused_editor_mut(&mut h.stoat)
+        .expect("a focused editor")
+        .scroll_row = 50;
+
+    dispatch(&mut h.stoat, &stoat_action::DiffChanges);
+    h.settle();
+    let landed = (place(&mut h), screen_row(&mut h));
+    let filled = [true, false].map(|collapsed| {
+        collapse_first(&mut h, collapsed);
+        screen_row(&mut h)
+    });
+    assert_eq!(
+        (landed, filled),
+        ((at("b.txt", 40), Some(5)), [Some(5), Some(5)]),
+    );
 }
 
 /// The focused changes view's lead and tail pad rows.

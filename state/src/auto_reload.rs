@@ -572,6 +572,12 @@ fn install_reload(
         for eid in follow_editors {
             if let Some(editor) = ws.editors.get_mut(eid) {
                 collapse_to_offset(editor, diff.follow_offset, scrolloff);
+                // The diff of the new text lands later, and the removed lines
+                // that a diff view then shows above the cursor push its line
+                // down.
+                if editor.diff_view {
+                    editor_view::hold_cursor(editor);
+                }
             }
         }
     }
@@ -1608,6 +1614,8 @@ fn collapse_to_buffer_end(editor: &mut EditorState, scrolloff: u32) {
 
 /// Collapse `editor`'s selection onto `offset` and scroll it into view, so a
 /// following buffer jumps to the first region a reload changed.
+///
+/// An editor that no paint has measured lands at its next paint.
 pub fn collapse_to_offset(editor: &mut EditorState, offset: usize, scrolloff: u32) {
     let snapshot = editor.display_map.snapshot();
     let buf_snap = snapshot.buffer_snapshot();
@@ -1617,7 +1625,12 @@ pub fn collapse_to_offset(editor: &mut EditorState, offset: usize, scrolloff: u3
         sel.collapse_to(anchor, SelectionGoal::None);
         sel
     });
-    ensure_cursor_in_view(editor, scrolloff);
+    match editor.viewport_rows {
+        Some(_) => {
+            ensure_cursor_in_view(editor, scrolloff);
+        },
+        None => editor_view::reveal_jump(editor, scrolloff),
+    }
 }
 
 /// The number of leading bytes the rope `chunks` share with `new`.

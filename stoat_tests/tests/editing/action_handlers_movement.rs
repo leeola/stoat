@@ -13,6 +13,7 @@ use stoat::{
             goto_change, goto_first_change, land_file_hop, move_vertical, move_vertical_by_line,
             set_cursor_row,
         },
+        review,
     },
     app::{Stoat, UpdateEffect, focused_editor_mut},
     cursor_motion::jump_to_offset,
@@ -6679,6 +6680,65 @@ fn goto_last_change_reaches_the_end_past_the_cursor() {
         h.selection_spans(),
         vec![(10, 11, false)],
         "the origin went on the jumplist before the landing",
+    );
+}
+
+/// A press whose hunks are on the pool runs again once they land, after its
+/// key. It opens the fold over the change and scrolls there as the key does.
+///
+/// The hunks that it waits for reach further than the ones before them, so the
+/// folds of the changes view hide the last change until the view cuts them
+/// again.
+#[test]
+fn a_last_change_press_lands_alike_when_it_waits_for_its_hunks() {
+    let head = |changed: usize| -> String {
+        (0..200)
+            .map(|n| match n < changed && n % 10 == 5 {
+                true => format!("old{n}\n"),
+                false => format!("l{n}\n"),
+            })
+            .collect()
+    };
+    let path = Path::new("/repo/s.txt");
+
+    let shown_on = |stacked: bool, waits: bool| {
+        let mut h = TestHarness::with_size(80, 24);
+        h.stoat.screen_hints_hidden = true;
+        h.stage_review_scenario("/repo", &[("s.txt", &head(100), &head(0))]);
+        h.open_file(path);
+        if stacked {
+            h.cover_with_diff_changes(false);
+            h.settle();
+        } else {
+            h.fold_focused(Point::new(190, 0)..Point::new(198, 0));
+        }
+        let (_, buffer) = h.stoat.focused_editor_ids().expect("an editor");
+        h.settle_diff_map(buffer);
+        h.stoat.render();
+
+        h.hold_blocking();
+        h.fake_git()
+            .add_repo("/repo")
+            .head_file("s.txt", &head(200));
+        h.stoat.active_workspace_mut().invalidate_diff(buffer, path);
+        review::ensure_diff_map(&mut h.stoat, buffer, None);
+        if !waits {
+            h.run_held_blocking();
+            h.settle();
+        }
+        h.type_keys("] G");
+        h.run_held_blocking();
+        h.settle();
+
+        h.snapshot();
+        h.rendered_text()
+            .lines()
+            .position(|row| row.contains("l195"))
+    };
+
+    assert_eq!(
+        [false, true].map(|stacked| [true, false].map(|waits| shown_on(stacked, waits))),
+        [[Some(19); 2]; 2],
     );
 }
 

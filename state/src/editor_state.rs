@@ -44,6 +44,9 @@ pub enum ScrollGlide {
 /// The text position a reload pins to a row of an editor's text area, so the
 /// rows that the old and the new file share keep their screen rows.
 ///
+/// A followed reload moves the cursor to the changed line. In a diff view the
+/// hold keeps that line on its row instead.
+///
 /// Each paint resolves [`Self::anchor`] to a display row and scrolls so that
 /// row sits on [`Self::screen_row`]. The reload edit, a rewrap, and a diff map
 /// that lands later each move the anchor's display row, and the paint after

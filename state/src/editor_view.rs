@@ -242,6 +242,22 @@ pub fn follow_jump(editor: &mut EditorState, scrolloff: u32) -> bool {
     scrolled
 }
 
+/// Bring the cursor into view after a jump that no key press follows, such as
+/// one that waited for a diff.
+///
+/// An editor that no paint has measured keeps its scroll. The next paint lands
+/// it as [`PendingLanding::Center`] has it, in the rows that the paint measures.
+///
+/// See also:
+/// - [`follow_jump`], which any other editor takes.
+pub fn reveal_jump(editor: &mut EditorState, scrolloff: u32) {
+    if editor.viewport_rows.is_some() {
+        follow_jump(editor, scrolloff);
+        return;
+    }
+    editor.pending_landing = Some(PendingLanding::Center { scrolloff });
+}
+
 /// Land a jump as `landing` says, in the rows that the last paint of `editor`
 /// measured, and report whether the view moved.
 ///
@@ -610,13 +626,16 @@ pub(crate) fn centered_scroll(
 /// place the cursor again on the paint after the landing.
 ///
 /// A reload's [`ViewHold`] scrolls so its text sits on its screen row again,
-/// on every paint until the reader next acts. It keeps the wheel fraction, and
-/// a held row or a pending landing drops it, since each is a deliberate move.
+/// on every paint until the reader next acts. It keeps the wheel fraction. A
+/// held row drops it, since that is a deliberate move. A pending landing moves
+/// it to the cursor's line, on the row where the landing puts that line.
 pub fn apply_held_screen_row(editor: &mut EditorState) {
-    if editor.held_screen_row.is_some() || editor.pending_landing.is_some() {
+    if editor.held_screen_row.is_some() {
         editor.view_hold = None;
     }
-    if let Some(hold) = editor.view_hold.take() {
+    if editor.pending_landing.is_none()
+        && let Some(hold) = editor.view_hold.take()
+    {
         editor.view_hold = apply_view_hold(editor, hold);
     }
     if let Some(screen_row) = editor.held_screen_row {
@@ -638,10 +657,28 @@ pub fn apply_held_screen_row(editor: &mut EditorState) {
         editor.scroll_offset = editor.scroll_row as f32;
         editor.scroll_glide = ScrollGlide::None;
     }
+    if editor.pending_landing.is_some() && editor.view_hold.is_some() {
+        hold_cursor(editor);
+    }
     if !editor.display_map.rewrap_pending() {
         editor.held_screen_row = None;
         editor.pending_landing = None;
     }
+}
+
+/// Hold the cursor's line on the row of the text area where it sits, until the
+/// reader next acts.
+///
+/// The view counts as rested there, so a glide to it goes on.
+///
+/// See also:
+/// - [`apply_held_screen_row`], which puts the line back after rows above it came or went.
+pub(crate) fn hold_cursor(editor: &mut EditorState) {
+    editor.view_hold = Some(ViewHold {
+        anchor: cursor_anchor(editor),
+        screen_row: cursor_display_row(editor).saturating_sub(editor.scroll_row),
+        rested: Some(editor.scroll_row),
+    });
 }
 
 /// Scroll `editor` so the text `hold` keeps sits on its screen row, and
@@ -649,7 +686,8 @@ pub fn apply_held_screen_row(editor: &mut EditorState) {
 /// away from where the last paint left it.
 ///
 /// The move keeps `scroll_frac` and is a swap, so it clears a glide and marks
-/// the pool for one, which the terminal takes with no ease.
+/// the pool for one, which the terminal takes with no ease. A view that rests
+/// on its row already stays as it is, with any glide to that row.
 fn apply_view_hold(editor: &mut EditorState, mut hold: ViewHold) -> Option<ViewHold> {
     if hold.rested.is_some_and(|row| row != editor.scroll_row) {
         return None;
@@ -663,9 +701,13 @@ fn apply_view_hold(editor: &mut EditorState, mut hold: ViewHold) -> Option<ViewH
             .buffer_to_display(buffer_snapshot.rope().offset_to_point(offset))
             .row
     };
-    editor.scroll_row = row
+    let target = row
         .saturating_sub(hold.screen_row)
         .min(snapshot.line_count().saturating_sub(1));
+    if hold.rested == Some(target) {
+        return Some(hold);
+    }
+    editor.scroll_row = target;
     editor.scroll_offset = editor.scroll_row as f32 + editor.scroll_frac;
     editor.scroll_glide = ScrollGlide::None;
     editor.pool_swap = true;
