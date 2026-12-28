@@ -49,6 +49,16 @@ pub(crate) fn lsp_for(stoat: &Stoat, buffer_id: BufferId) -> Arc<dyn LspHost> {
     }
 }
 
+/// The documents the servers hold whose requests [`lsp_for`] sends to `host`.
+pub(crate) fn documents_of(stoat: &Stoat, host: &Arc<dyn LspHost>) -> Vec<BufferId> {
+    stoat
+        .lsp_opened
+        .iter()
+        .copied()
+        .filter(|&id| Arc::ptr_eq(&lsp_for(stoat, id), host))
+        .collect()
+}
+
 /// Every language server that mirrors `buffer_id`'s document, for
 /// fan-out of `did_open` / `did_change` / `did_save` / `did_close`.
 ///

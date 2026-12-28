@@ -1,7 +1,8 @@
-use lsp_types::FoldingRange;
+use lsp_types::{FoldingRange, NumberOrString};
 use std::time::Duration;
 use stoat::{
-    app,
+    EventLoop, app,
+    host::lsp::IncomingRequest,
     test_fixture::{open_buffer, seed},
     test_harness::TestHarness,
 };
@@ -28,14 +29,26 @@ fn crease_point_ranges(h: &mut TestHarness) -> Vec<std::ops::Range<Point>> {
         .collect()
 }
 
-/// A harness with `main.rs` open and a server that answers one range over
-/// the three lines of `fn a`, with `text` to draw where it is folded.
-fn harness_with_one_fold(text: Option<&str>) -> TestHarness {
+/// A harness with `main.rs` open, which holds the three lines of `fn a`, and a
+/// server that has no answer about its folding ranges.
+fn harness_with_one_function() -> TestHarness {
     let mut h = TestHarness::with_size(40, 10);
     enable_folding_range(&h);
     let root = seed(&mut h, &[("main.rs", "fn a() {\n    x;\n}\n")]);
-    let path = root.join("main.rs");
-    open_buffer(&mut h, path.clone());
+    open_buffer(&mut h, root.join("main.rs"));
+    h
+}
+
+/// [`harness_with_one_function`] whose server answers one range over `fn a`,
+/// with `text` to draw where it is folded.
+fn harness_with_one_fold(text: Option<&str>) -> TestHarness {
+    let h = harness_with_one_function();
+    answer_one_fold(&h, text);
+    h
+}
+
+fn answer_one_fold(h: &TestHarness, text: Option<&str>) {
+    let path = h.stoat.active_workspace().git_root.join("main.rs");
     h.fake_lsp().set_folding_ranges(
         path.to_str().expect("utf8 path"),
         vec![FoldingRange {
@@ -47,7 +60,6 @@ fn harness_with_one_fold(text: Option<&str>) -> TestHarness {
             collapsed_text: text.map(str::to_string),
         }],
     );
-    h
 }
 
 /// A server's text for a folded range draws on one row, with each run of blanks
@@ -89,6 +101,29 @@ fn folding_ranges_land_as_creases() {
     assert!(
         h.blocking_calls() > before,
         "and were anchored on the pool rather than the run loop",
+    );
+}
+
+/// rust-analyzer has no answer while it loads its files. It refreshes its
+/// semantic tokens after that, and never its folding ranges.
+#[test]
+fn a_token_refresh_asks_for_the_folding_ranges_again() {
+    let mut h = harness_with_one_function();
+    h.type_keys("escape");
+    h.advance_clock(Duration::from_millis(550));
+    let loading = crease_point_ranges(&mut h);
+
+    answer_one_fold(&h, None);
+    h.fake_lsp()
+        .push_incoming_request(IncomingRequest::SemanticTokensRefresh {
+            id: NumberOrString::Number(9),
+        });
+    h.stoat.drive_background();
+    h.advance_clock(Duration::from_millis(550));
+
+    assert_eq!(
+        (loading, crease_point_ranges(&mut h)),
+        (vec![], vec![Point::new(0, 8)..Point::new(2, 1)])
     );
 }
 

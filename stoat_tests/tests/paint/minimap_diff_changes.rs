@@ -1559,6 +1559,7 @@ fn arrived_lsp_tokens_resend_nothing() {
         RetainedLspTokens {
             version: 0,
             channel,
+            out_of_date: false,
         },
     );
     let (splices, _) = strip_frames(&frame(&mut h, &mut rx));

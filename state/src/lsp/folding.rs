@@ -5,8 +5,9 @@
 //! or a region marker, so a server that advertises the capability replaces the
 //! buffer's creases with what it reports.
 //!
-//! No key reaches this. A trigger fires from the post-event fan-out, and a pump
-//! collects the reply, both of them background work the user never asks for.
+//! No key reaches this. A trigger fires from the post-event fan-out, and when
+//! the server says that its semantic tokens are out of date. A pump collects the
+//! reply. Both are background work the user never asks for.
 
 use crate::{
     app,
@@ -80,6 +81,22 @@ pub fn folding_ranges_trigger(stoat: &mut Stoat) {
         Some((buffer_id, anchored))
     });
     stoat.pending_folding_ranges.arm(task);
+}
+
+/// Request the folding ranges of the focused editor again when it shows one of
+/// `documents`, whose server has loaded more of the project.
+///
+/// A server that still loads its files answers the request with none.
+/// rust-analyzer says when its semantic tokens are out of date and never says so
+/// of folding ranges, so whatever refreshes the tokens calls this too.
+pub(crate) fn refresh_folding_ranges(stoat: &mut Stoat, documents: &[BufferId]) {
+    if stoat
+        .last_folding_range_key
+        .is_some_and(|(id, _)| documents.contains(&id))
+    {
+        stoat.last_folding_range_key = None;
+    }
+    folding_ranges_trigger(stoat);
 }
 
 fn build_folding_range_request(

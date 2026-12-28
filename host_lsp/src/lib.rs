@@ -133,6 +133,10 @@ pub enum IncomingRequest {
         id: NumberOrString,
         params: ApplyWorkspaceEditParams,
     },
+    /// `workspace/semanticTokens/refresh`, by which a server says that the
+    /// semantic tokens it gave are out of date. rust-analyzer sends it once
+    /// it has loaded the project. Reply `null` and ask for them again.
+    SemanticTokensRefresh { id: NumberOrString },
     /// Fallback for methods this host has not yet been taught
     /// about. `params` carries the raw wire JSON; the editor can
     /// surface the request without forcing a host update for every
@@ -156,6 +160,7 @@ impl IncomingRequest {
             | Self::UnregisterCapability { id, .. }
             | Self::WorkspaceConfiguration { id, .. }
             | Self::WorkspaceApplyEdit { id, .. }
+            | Self::SemanticTokensRefresh { id }
             | Self::Unknown { id, .. } => id,
         }
     }

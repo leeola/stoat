@@ -1,8 +1,13 @@
-use lsp_types::SemanticTokensFullDeltaResult;
-use std::{path::Path, time::Duration};
+use lsp_types::{NumberOrString, SemanticToken, SemanticTokensFullDeltaResult};
+use serde_json::Value;
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use stoat::{
     EventLoop, action_handlers, app, cursor_motion,
     display_map::highlights::BufferSemanticTokens,
+    host::{FakeLsp, LspHost, lsp::IncomingRequest},
     keymap::{KeymapState, StateValue},
     keymap_state::StoatKeymapState,
     lsp::{
@@ -11,6 +16,7 @@ use stoat::{
         sync,
     },
     test_fixture::{
+        install_two_servers,
         lsp_semantic_tokens::{edit, tok},
         open_buffer, open_stcfg_with_server, seed,
     },
@@ -569,6 +575,115 @@ fn a_semantic_token_reply_is_dropped_when_the_buffer_moved_under_it() {
         h.stoat.pending_semantic_tokens.is_pending(),
         "and a fresh request is already out for the moved text",
     );
+}
+
+/// Program `server` to answer a full pull of `path` with `data`.
+fn answer_with(server: &FakeLsp, path: &Path, data: Vec<SemanticToken>) {
+    use lsp_types::{SemanticTokens, SemanticTokensResult};
+    server.set_semantic_tokens_full(
+        path.to_str().expect("utf8 path"),
+        SemanticTokensResult::Tokens(SemanticTokens {
+            result_id: None,
+            data,
+        }),
+    );
+}
+
+/// Have `server` say that its tokens are out of date, with no key pressed.
+fn ask_for_refresh(h: &mut TestHarness, server: &FakeLsp) {
+    server.push_incoming_request(IncomingRequest::SemanticTokensRefresh {
+        id: NumberOrString::Number(9),
+    });
+    h.stoat.drive_background();
+}
+
+/// Open `a.rs` and then `b.rs`, each with one token from a server that has more
+/// by then.
+fn two_files_of_a_loading_server(h: &mut TestHarness) -> [PathBuf; 2] {
+    enable_semantic_tokens(h);
+    let root = seed(h, &[("a.rs", "let x = y\n"), ("b.rs", "let z = w\n")]);
+    let paths = ["a.rs", "b.rs"].map(|name| root.join(name));
+    for path in &paths {
+        answer_with(h.fake_lsp(), path, vec![tok(1)]);
+        open_buffer(h, path.clone());
+        h.type_keys("escape");
+        h.advance_clock(Duration::from_millis(550));
+        answer_with(h.fake_lsp(), path, vec![tok(1), tok(2)]);
+    }
+    paths
+}
+
+/// A server that has loaded its project resolves more names, which no edit of
+/// the text announces. The tokens on screen stay until the reply.
+#[test]
+fn a_refresh_replaces_the_tokens_without_a_key() {
+    let mut h = TestHarness::with_size(24, 4);
+    two_files_of_a_loading_server(&mut h);
+    let server = h.fake_lsp().clone();
+
+    ask_for_refresh(&mut h, &server);
+    let asked = lsp_token_count(&mut h);
+    h.advance_clock(Duration::from_millis(550));
+
+    assert_eq!((asked, lsp_token_count(&mut h)), (1, 2));
+    assert_eq!(
+        server.observed_replies(),
+        [(NumberOrString::Number(9), Ok(Value::Null))]
+    );
+}
+
+/// Only the focused editor asks for tokens, so a refresh reaches every other
+/// file of the server when it shows again.
+#[test]
+fn a_refreshed_file_asks_again_once_it_takes_the_focus() {
+    let mut h = TestHarness::with_size(24, 4);
+    let [a, _] = two_files_of_a_loading_server(&mut h);
+    let server = h.fake_lsp().clone();
+    ask_for_refresh(&mut h, &server);
+
+    open_buffer(&mut h, a);
+    let first_frame = lsp_token_count(&mut h);
+    h.type_keys("escape");
+    h.advance_clock(Duration::from_millis(550));
+
+    assert_eq!((first_frame, lsp_token_count(&mut h)), (1, 2));
+}
+
+/// A server refreshes only the documents it holds, and it holds none of a
+/// workspace that the reader has left.
+#[test]
+fn a_file_of_a_reentered_workspace_asks_again() {
+    let mut h = TestHarness::with_size(24, 4);
+    two_files_of_a_loading_server(&mut h);
+    let launch = h.stoat.active_workspace;
+    h.type_action("NewWorkspace()");
+
+    action_handlers::workspace::switch_active_workspace(&mut h.stoat, launch);
+    let first_frame = lsp_token_count(&mut h);
+    h.type_keys("escape");
+    h.advance_clock(Duration::from_millis(550));
+
+    assert_eq!((first_frame, lsp_token_count(&mut h)), (1, 2));
+}
+
+#[test]
+fn a_refresh_leaves_the_tokens_of_another_server() {
+    let mut h = TestHarness::with_size(24, 4);
+    enable_semantic_tokens(&h);
+    let capabilities = (*h.fake_lsp().capabilities()).clone();
+    let (primary, secondary) = install_two_servers(&mut h, capabilities);
+    let root = seed(&mut h, &[("a.rs", "let x = y\n")]);
+    let path = root.join("a.rs");
+    answer_with(&primary, &path, vec![tok(1)]);
+    open_buffer(&mut h, path);
+    h.type_keys("escape");
+    h.advance_clock(Duration::from_millis(550));
+
+    let asks = [secondary, primary].map(|server| {
+        ask_for_refresh(&mut h, &server);
+        h.stoat.pending_semantic_tokens.is_pending()
+    });
+    assert_eq!(asks, [false, true]);
 }
 
 fn one_full_token(path: &Path) -> impl Fn(&TestHarness) {

@@ -11,8 +11,9 @@
 //! that does not fit the retained stream costs a full pull rather than a
 //! silently shifted highlight.
 //!
-//! No key reaches this. A trigger fires from the post-event fan-out, and a pump
-//! collects the reply, both of them background work the user never asks for.
+//! No key reaches this. A trigger fires from the post-event fan-out, and when
+//! the server says that its tokens are out of date. A pump collects the reply.
+//! Both are background work the user never asks for.
 
 use crate::{
     app,
@@ -128,7 +129,8 @@ pub fn semantic_tokens_trigger(stoat: &mut Stoat) {
     stoat.last_semantic_tokens_key = Some(key);
 
     // When the buffer is unchanged since tokens were last computed, reinstall
-    // the retained set instead of re-requesting behind the debounce.
+    // the retained set instead of re-requesting behind the debounce. A set that
+    // is out of date paints only until the reply to the request.
     if let Some(retained) = stoat.active_workspace().buffers.lsp_tokens_for(buffer_id)
         && retained.version == version
     {
@@ -137,7 +139,9 @@ pub fn semantic_tokens_trigger(stoat: &mut Stoat) {
                 .display_map
                 .set_lsp_token_channel(buffer_id, retained.channel);
         }
-        return;
+        if !retained.out_of_date {
+            return;
+        }
     }
 
     // A delta is only worth asking for against a result the server named, and
@@ -218,6 +222,27 @@ pub fn semantic_tokens_trigger(stoat: &mut Stoat) {
         }
     });
     stoat.pending_semantic_tokens.arm(task);
+}
+
+/// Request the tokens of `documents` again, whose server has better ones for
+/// the same text.
+///
+/// The focused editor asks behind the debounce of [`semantic_tokens_trigger`],
+/// and every other buffer once it takes the focus. The tokens they hold keep
+/// painting until then.
+pub(crate) fn refresh_semantic_tokens(stoat: &mut Stoat, documents: &[BufferId]) {
+    let buffers = &mut stoat.workspaces[stoat.lsp_workspace].buffers;
+    for &id in documents {
+        buffers.expire_lsp_tokens(id);
+    }
+
+    if stoat
+        .last_semantic_tokens_key
+        .is_some_and(|(id, _)| documents.contains(&id))
+    {
+        stoat.last_semantic_tokens_key = None;
+    }
+    semantic_tokens_trigger(stoat);
 }
 
 /// What one reply needs to become anchored spans, a highlight channel, and a
@@ -683,6 +708,7 @@ pub fn apply_semantic_tokens(
         RetainedLspTokens {
             version,
             channel: channel.clone(),
+            out_of_date: false,
         },
     );
     ws.buffers.store_lsp_symbol_kinds(buffer_id, kinds);

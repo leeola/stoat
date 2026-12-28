@@ -297,6 +297,7 @@ fn a_parse_or_lsp_tokens_start_no_pass_over_the_strip() {
         RetainedLspTokens {
             version: 0,
             channel,
+            out_of_date: false,
         },
     );
     let after_tokens = pending(&mut h, &mut rx);

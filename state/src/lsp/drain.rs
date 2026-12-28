@@ -19,7 +19,7 @@ use crate::{
     buffer::BufferId,
     buffer_registry::ReadOnly,
     host::LspHost,
-    lsp::{util, watched_files},
+    lsp::{folding, hosts, semantic_tokens, util, watched_files},
     sanitize,
 };
 use lsp_types::{Registration, Unregistration};
@@ -174,6 +174,13 @@ fn drain_incoming_requests_from(stoat: &mut Stoat, host: &Arc<dyn LspHost>) {
                     message: err.to_string(),
                     data: None,
                 })
+            },
+            IncomingRequest::SemanticTokensRefresh { .. } => {
+                tracing::debug!(target: "stoat::lsp", "workspace/semanticTokens/refresh");
+                let documents = hosts::documents_of(stoat, host);
+                semantic_tokens::refresh_semantic_tokens(stoat, &documents);
+                folding::refresh_folding_ranges(stoat, &documents);
+                Ok(Value::Null)
             },
             IncomingRequest::Unknown { method, .. } => {
                 tracing::debug!(target: "stoat::lsp", %method, "unhandled server->client request");

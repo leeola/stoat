@@ -32,7 +32,8 @@ pub(crate) type LspSymbolKindIndex = Arc<[(Range<Anchor>, LspSymbolKind)]>;
 /// The highlight channel those tokens built, and the buffer version the server
 /// measured them against. A fresh editor is seeded from the channel, and the
 /// trigger reinstalls it in place of re-requesting, both only while `version`
-/// still matches the buffer.
+/// still matches the buffer. The trigger requests a set that is `out_of_date`
+/// again.
 ///
 /// The channel is retained rather than rebuilt because building one resolves
 /// every token end, which is milliseconds on a large file. It carries the
@@ -41,6 +42,12 @@ pub(crate) type LspSymbolKindIndex = Arc<[(Range<Anchor>, LspSymbolKind)]>;
 pub struct RetainedLspTokens {
     pub version: u64,
     pub channel: BufferSemanticTokens,
+    /// Whether the server can have better tokens for the same text, as after
+    /// it has loaded the rest of the project.
+    ///
+    /// Such a set still paints until its successor arrives, because the text it
+    /// colors is the text on screen.
+    pub out_of_date: bool,
 }
 
 /// One entry surfaced by [`BufferRegistry::dirty_buffers`]. `path` is
@@ -906,6 +913,16 @@ impl BufferRegistry {
     pub fn store_lsp_tokens(&mut self, id: BufferId, retained: RetainedLspTokens) {
         if let Some(entry) = self.buffers.get_mut(&id) {
             entry.lsp_tokens = Some(retained);
+        }
+    }
+
+    /// Mark the LSP semantic tokens retained for `id` as out of date, so the
+    /// trigger asks for others although the buffer has not changed.
+    pub(crate) fn expire_lsp_tokens(&mut self, id: BufferId) {
+        if let Some(entry) = self.buffers.get_mut(&id)
+            && let Some(retained) = entry.lsp_tokens.as_mut()
+        {
+            retained.out_of_date = true;
         }
     }
 

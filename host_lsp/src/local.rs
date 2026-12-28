@@ -36,12 +36,13 @@ use lsp_types::{
     SelectionRangeParams, SemanticToken, SemanticTokens, SemanticTokensDelta,
     SemanticTokensDeltaParams, SemanticTokensEdit, SemanticTokensFullDeltaResult,
     SemanticTokensParams, SemanticTokensRangeParams, SemanticTokensRangeResult,
-    SemanticTokensResult, ServerCapabilities, ShowMessageParams,
-    ShowMessageRequestClientCapabilities, SignatureHelp, SignatureHelpParams, TagSupport,
-    TextDocumentClientCapabilities, TextDocumentPositionParams, TextEdit, TypeHierarchyItem,
-    TypeHierarchyPrepareParams, TypeHierarchySubtypesParams, TypeHierarchySupertypesParams, Uri,
-    WindowClientCapabilities, WorkDoneProgress, WorkspaceClientCapabilities, WorkspaceEdit,
-    WorkspaceSymbolClientCapabilities, WorkspaceSymbolParams, WorkspaceSymbolResponse,
+    SemanticTokensResult, SemanticTokensWorkspaceClientCapabilities, ServerCapabilities,
+    ShowMessageParams, ShowMessageRequestClientCapabilities, SignatureHelp, SignatureHelpParams,
+    TagSupport, TextDocumentClientCapabilities, TextDocumentPositionParams, TextEdit,
+    TypeHierarchyItem, TypeHierarchyPrepareParams, TypeHierarchySubtypesParams,
+    TypeHierarchySupertypesParams, Uri, WindowClientCapabilities, WorkDoneProgress,
+    WorkspaceClientCapabilities, WorkspaceEdit, WorkspaceSymbolClientCapabilities,
+    WorkspaceSymbolParams, WorkspaceSymbolResponse,
 };
 use serde::{
     Deserialize, Deserializer, Serialize,
@@ -1348,6 +1349,7 @@ fn classify_incoming(id: NumberOrString, method: &str, params: &RawValue) -> Inc
         "workspace/applyEdit" => decode(id, method, params, |id, params| {
             IncomingRequest::WorkspaceApplyEdit { id, params }
         }),
+        "workspace/semanticTokens/refresh" => IncomingRequest::SemanticTokensRefresh { id },
         _ => IncomingRequest::Unknown {
             id,
             method: method.to_owned(),
@@ -1441,6 +1443,9 @@ fn client_capabilities() -> ClientCapabilities {
             did_change_watched_files: Some(DidChangeWatchedFilesClientCapabilities {
                 dynamic_registration: Some(true),
                 relative_pattern_support: Some(true),
+            }),
+            semantic_tokens: Some(SemanticTokensWorkspaceClientCapabilities {
+                refresh_support: Some(true),
             }),
             ..Default::default()
         }),
@@ -1551,7 +1556,7 @@ mod tests {
     use super::{
         Arc, AtomicI64, AtomicUsize, Command, DeltaTokensReply, DeserializeOwned, DiagnosticTag,
         Duration, Envelope, FrameDecoder, FullTokensReply, HashSet, Instant, LocalLsp, Mutex,
-        Notify, Ordering, Path, PendingMap, REAP_TIMEOUT, Receiver, Routed,
+        Notify, NumberOrString, Ordering, Path, PendingMap, REAP_TIMEOUT, Receiver, Routed,
         SHUTDOWN_REQUEST_TIMEOUT, SemanticTokensFullDeltaResult, SemanticTokensResult,
         ServerCapabilities, Stdio, TextProtoLog, TokioMutex, WRITE_STALL_THRESHOLD,
         client_capabilities, io, mpsc, oneshot, reader_loop, reap_child, transcript_slug,
@@ -2330,6 +2335,36 @@ mod tests {
             .expect("tag_support")
             .value_set;
         assert_eq!(tags, vec![DiagnosticTag::UNNECESSARY]);
+    }
+
+    /// A server that finds no such claim keeps its refresh to itself.
+    #[test]
+    fn client_capabilities_claim_the_token_refresh() {
+        let workspace = client_capabilities()
+            .workspace
+            .expect("workspace capabilities");
+        assert_eq!(
+            workspace
+                .semantic_tokens
+                .expect("semantic_tokens")
+                .refresh_support,
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn classify_routes_a_refresh_request_without_params() {
+        let message = json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "workspace/semanticTokens/refresh",
+        });
+        assert!(matches!(
+            classify(message),
+            Routed::Incoming(IncomingRequest::SemanticTokensRefresh {
+                id: NumberOrString::Number(5)
+            })
+        ));
     }
 
     #[test]

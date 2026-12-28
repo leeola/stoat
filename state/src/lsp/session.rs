@@ -181,12 +181,16 @@ fn send_did_open(
 /// reset. State kept for a buffer id that the next workspace reuses skips that
 /// buffer's didOpen and sends its edits against another file's text.
 ///
+/// The semantic tokens stay for the frame on which the workspace shows again,
+/// marked as out of date. A server refreshes only the documents it holds.
+///
 /// See also:
 /// - [`mirror_workspace`], which calls this when the servers move to another workspace.
 pub fn release_documents(stoat: &mut Stoat) {
     let opened: Vec<BufferId> = stoat.lsp_opened.drain().collect();
-    if let Some(ws) = stoat.workspaces.get(stoat.lsp_workspace) {
+    if let Some(ws) = stoat.workspaces.get_mut(stoat.lsp_workspace) {
         for id in opened {
+            ws.buffers.expire_lsp_tokens(id);
             let Some(uri) = ws.buffers.path_for(id).and_then(util::path_to_uri) else {
                 continue;
             };
