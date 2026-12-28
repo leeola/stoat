@@ -10,6 +10,7 @@
 //! actions that do not yet exist.
 
 use crate::{
+    action_handlers::textobject,
     app::{Stoat, UpdateEffect},
     buffer::BufferId,
     buffer_registry::OpenOrigin,
@@ -28,7 +29,7 @@ use crate::{
         stamp::DocumentStamp,
         util::path_to_uri,
     },
-    pending_chord::{DiagnosticDirection, LastMotion},
+    pending_chord::{DiagnosticDirection, LastMotion, TextobjectMode},
     render::editor,
     symbol_finder::{SymbolFinder, SymbolFinderEntry, SymbolFinderScope, SymbolTarget},
 };
@@ -37,8 +38,8 @@ use lsp_types::{
     CodeActionContext, CodeActionOrCommand, CodeActionParams, DocumentFormattingParams,
     DocumentRangeFormattingParams, DocumentSymbolParams, GotoDefinitionParams,
     GotoDefinitionResponse, HoverParams, InlayHint, InlayHintLabel, InlayHintParams, OneOf,
-    Position, PrepareRenameResponse, Range, ReferenceContext, ReferenceParams, RenameParams,
-    SymbolInformation, TextDocumentIdentifier, TextDocumentPositionParams, TextEdit,
+    Position, PrepareRenameResponse, Range, ReferenceContext, ReferenceParams, RenameOptions,
+    RenameParams, SymbolInformation, TextDocumentIdentifier, TextDocumentPositionParams, TextEdit,
     WorkDoneProgressParams, WorkspaceEdit, WorkspaceSymbol, WorkspaceSymbolParams,
     WorkspaceSymbolResponse,
 };
@@ -1259,12 +1260,17 @@ fn dispatch_execute_command(
 /// on [`Stoat::pending_prepare_rename`] and applied by
 /// [`pump_lsp_prepare_rename`] on the next render tick.
 ///
+/// Not every server that renames has that request. The first one that has it
+/// takes the rename, and without any the first one that renames takes it. The
+/// name starts from [`rename_seed`] then, as it does when a server answers
+/// with the default behavior.
+///
 /// No-op when the focused pane is not an editor or the buffer has no
 /// path. When the server does not advertise
 /// [`LanguageServerFeature::RenameSymbol`], reports the language-server
 /// state to the status bar instead.
 pub(crate) fn rename_symbol(stoat: &mut Stoat) -> UpdateEffect {
-    let (cursor_offset, buffer_id, source_rope) = {
+    let (cursor_offset, selection, buffer_id, source_rope) = {
         let Some(editor) = crate::action_handlers::focused_editor_mut(stoat) else {
             return UpdateEffect::None;
         };
@@ -1274,14 +1280,23 @@ pub(crate) fn rename_symbol(stoat: &mut Stoat) -> UpdateEffect {
         let tail_off = buf_snap.resolve_anchor(&sel.tail());
         let head_off = buf_snap.resolve_anchor(&sel.head());
         let offset = stoat_text::cursor_offset(buf_snap.rope(), tail_off, head_off);
-        (offset, editor.buffer_id, buf_snap.rope().clone())
+        let selection = tail_off.min(head_off)..tail_off.max(head_off);
+        (offset, selection, editor.buffer_id, buf_snap.rope().clone())
     };
 
-    let Some((server, host)) =
-        crate::lsp::hosts::feature_hosts(stoat, buffer_id, LanguageServerFeature::RenameSymbol)
-            .into_iter()
-            .next()
-    else {
+    let servers =
+        crate::lsp::hosts::feature_hosts(stoat, buffer_id, LanguageServerFeature::RenameSymbol);
+    let preparing = servers.iter().find(|(_, host)| {
+        matches!(
+            host.capabilities().rename_provider,
+            Some(OneOf::Right(RenameOptions {
+                prepare_provider: Some(true),
+                ..
+            }))
+        )
+    });
+    let prepares = preparing.is_some();
+    let Some((server, host)) = preparing.or(servers.first()).cloned() else {
         return crate::lsp::session::report_lsp_unavailable(
             stoat,
             LanguageServerFeature::RenameSymbol,
@@ -1317,7 +1332,14 @@ pub(crate) fn rename_symbol(stoat: &mut Stoat) -> UpdateEffect {
         if let Some(pending_change) = pending_change {
             pending_change.await;
         }
-        let response = match host.prepare_rename(params).await {
+        let answer = if prepares {
+            host.prepare_rename(params).await
+        } else {
+            Ok(Some(PrepareRenameResponse::DefaultBehavior {
+                default_behavior: true,
+            }))
+        };
+        let response = match answer {
             Ok(Some(resp)) => resp,
             Ok(None) => return Err("nothing to rename here".to_string()),
             Err(err) => {
@@ -1331,7 +1353,9 @@ pub(crate) fn rename_symbol(stoat: &mut Stoat) -> UpdateEffect {
                 source_rope.slice(span).to_string()
             },
             PrepareRenameResponse::RangeWithPlaceholder { placeholder, .. } => placeholder,
-            PrepareRenameResponse::DefaultBehavior { .. } => String::new(),
+            PrepareRenameResponse::DefaultBehavior { .. } => {
+                rename_seed(&source_rope, selection, cursor_offset)
+            },
         };
         Ok(RenamePrep {
             source_uri,
@@ -1343,6 +1367,20 @@ pub(crate) fn rename_symbol(stoat: &mut Stoat) -> UpdateEffect {
     });
     stoat.pending_prepare_rename.arm(task);
     UpdateEffect::None
+}
+
+/// The name that a rename starts from when the server leaves it to the editor.
+///
+/// That is the text of a selection of more than one character, and the word at
+/// the cursor otherwise.
+fn rename_seed(rope: &Rope, selection: ops::Range<usize>, cursor: usize) -> String {
+    let selected = rope.slice(selection).to_string();
+    if selected.chars().nth(1).is_some() {
+        return selected;
+    }
+    textobject::find_textobject_word(rope, cursor, TextobjectMode::Inner, false)
+        .map(|word| rope.slice(word).to_string())
+        .unwrap_or_default()
 }
 
 /// Poll any in-flight prepare-rename task and, on `Ready(Ok)`, open

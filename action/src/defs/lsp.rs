@@ -144,11 +144,12 @@ define_action!(
     "RenameSymbol",
     ActionKind::RenameSymbol,
     "rename symbol under cursor",
-    "Issue an LSP `textDocument/prepareRename` for the symbol under the \
-     cursor and open a one-line input modal seeded with the symbol's \
-     text. Submitting the input fires `textDocument/rename` and applies \
-     the resulting `WorkspaceEdit`. Escape cancels without applying. \
-     No-op when the server does not advertise the capability.",
+    "Open a one-line input modal seeded with the name of the symbol under \
+     the cursor. A server with LSP `textDocument/prepareRename` gives that \
+     name. Without one it is the selected text, or the word at the cursor. \
+     Submitting the input fires `textDocument/rename` and applies the \
+     resulting `WorkspaceEdit`. Escape cancels without applying. No-op \
+     when the server does not advertise the capability.",
     ActionPriority::Common
 );
 

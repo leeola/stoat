@@ -82,9 +82,9 @@ pub struct RenamePrep {
     pub source_uri: Uri,
     pub symbol_position: Position,
     pub placeholder: String,
-    /// The routed server that answered prepare, carried so submit targets the
-    /// same one. `buffer_id` is its fallback route when the name no longer
-    /// resolves at submit time.
+    /// The routed server that the rename was prepared for, carried so submit
+    /// targets the same one. `buffer_id` is its fallback route when the name no
+    /// longer resolves at submit time.
     pub server: Option<String>,
     pub buffer_id: BufferId,
 }
@@ -100,8 +100,9 @@ pub struct RenameInputState {
     pub source_uri: Uri,
     pub symbol_position: Position,
     pub anchor_offset: usize,
-    /// The server that answered prepare, resolved again at submit so both halves
-    /// of the rename hit the same one. `buffer_id` is the fallback route.
+    /// The server that the rename was prepared for, resolved again at submit so
+    /// both halves of the rename hit the same one. `buffer_id` is the fallback
+    /// route.
     pub server: Option<String>,
     pub buffer_id: BufferId,
 }

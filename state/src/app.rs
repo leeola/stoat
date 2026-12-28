@@ -2402,13 +2402,14 @@ pub struct Stoat {
     /// [`crate::lsp::edit_apply::apply_workspace_edit`].
     pub pending_code_action_resolve: StampedPending<Option<lsp_types::WorkspaceEdit>>,
 
-    /// In-flight `textDocument/prepareRename` request. On response,
-    /// `pump_lsp_prepare_rename` opens
-    /// [`Self::rename_input`] seeded with the symbol placeholder.
+    /// In-flight preparation of a rename, which sends
+    /// `textDocument/prepareRename` to a server that has it. Once it is done,
+    /// `pump_lsp_prepare_rename` opens [`Self::rename_input`] seeded with the
+    /// start of the name.
     pub pending_prepare_rename: Pending<Result<RenamePrep, String>>,
 
     /// One-line input modal for entering a new symbol name. Created
-    /// by the prepare-rename pump after a successful prepare response;
+    /// by the prepare-rename pump after a successful preparation;
     /// consumed by `rename_input_submit` (Enter) which fires the
     /// rename request, or `rename_input_cancel` (Escape) which discards.
     pub rename_input: Option<RenameInputState>,

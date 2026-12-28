@@ -513,9 +513,9 @@ fn end_of_line_offset(rope: &Rope, row: u32) -> usize {
 /// whitespace. `long` (the `W` object) splits only on whitespace and
 /// line endings, so a token like `foo.bar` stays whole.
 ///
-/// Returns `None` when the cursor sits on whitespace or a line ending,
-/// where there is no word to select.
-fn find_textobject_word(
+/// On whitespace or a line ending there is no word to select, and the range is
+/// empty at the cursor.
+pub(crate) fn find_textobject_word(
     rope: &Rope,
     cursor: usize,
     mode: TextobjectMode,

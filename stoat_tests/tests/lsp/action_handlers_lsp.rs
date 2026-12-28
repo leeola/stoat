@@ -2273,11 +2273,22 @@ fn snapshot_code_action_picker() {
 }
 
 fn enable_rename(h: &TestHarness) {
-    use lsp_types::{OneOf, ServerCapabilities};
+    use lsp_types::ServerCapabilities;
     h.fake_lsp().set_capabilities(ServerCapabilities {
-        rename_provider: Some(OneOf::Left(true)),
+        rename_provider: rename_options(Some(true)),
         ..Default::default()
     });
+}
+
+/// The claim of a server that renames, with what it says of the prepare step.
+fn rename_options(
+    prepare_provider: Option<bool>,
+) -> Option<lsp_types::OneOf<bool, lsp_types::RenameOptions>> {
+    use lsp_types::{OneOf, RenameOptions};
+    Some(OneOf::Right(RenameOptions {
+        prepare_provider,
+        work_done_progress_options: Default::default(),
+    }))
 }
 
 #[allow(clippy::mutable_key_type)]
@@ -2448,12 +2459,12 @@ fn rename_submit_applies_workspace_edit() {
 #[test]
 fn a_rename_sends_its_edit_with_no_key_after_it() {
     use lsp_types::{
-        OneOf, Position as LspPosition, PrepareRenameResponse, Range as LspRange,
-        ServerCapabilities, TextDocumentSyncCapability, TextDocumentSyncKind,
+        Position as LspPosition, PrepareRenameResponse, Range as LspRange, ServerCapabilities,
+        TextDocumentSyncCapability, TextDocumentSyncKind,
     };
     let mut h = TestHarness::with_size(80, 24);
     h.fake_lsp().set_capabilities(ServerCapabilities {
-        rename_provider: Some(OneOf::Left(true)),
+        rename_provider: rename_options(Some(true)),
         text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
         ..Default::default()
     });
@@ -2536,6 +2547,83 @@ fn a_rename_reply_is_dropped_when_the_buffer_moved_under_it() {
     );
 }
 
+/// A server without the prepare step, and one that answers it with the default
+/// behavior, leave the start of the name to the editor.
+#[test]
+fn a_rename_starts_from_the_word_at_the_cursor() {
+    use lsp_types::{OneOf, PrepareRenameResponse, RenameOptions, ServerCapabilities};
+    let starts_from = |claim: Option<OneOf<bool, RenameOptions>>, keys: &str| {
+        let prepares = claim == rename_options(Some(true));
+        let mut h = TestHarness::with_size(80, 24);
+        h.fake_lsp().set_capabilities(ServerCapabilities {
+            rename_provider: claim,
+            ..Default::default()
+        });
+        let root = seed(&mut h, &[("main.rs", "fn foo_bar() {}\n")]);
+        let path = root.join("main.rs");
+        open_buffer(&mut h, path.clone());
+        if prepares {
+            let answer = PrepareRenameResponse::DefaultBehavior {
+                default_behavior: true,
+            };
+            h.fake_lsp()
+                .set_prepare_rename(path.to_str().expect("utf-8 path"), 0, 4, answer);
+        }
+
+        h.type_keys(keys);
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::RenameSymbol);
+        h.settle();
+        let state = h.stoat.rename_input.as_ref();
+        state.map(|state| state.input.text(h.stoat.active_workspace()))
+    };
+
+    let renames_alone = || Some(OneOf::Left(true));
+    assert_eq!(
+        [
+            starts_from(rename_options(Some(true)), "4 l"),
+            starts_from(rename_options(None), "4 l"),
+            starts_from(rename_options(Some(false)), "4 l"),
+            starts_from(renames_alone(), "4 l"),
+            starts_from(renames_alone(), "4 l v l l"),
+            starts_from(renames_alone(), "2 l"),
+        ],
+        ["foo_bar", "foo_bar", "foo_bar", "foo_bar", "oo_", ""].map(|name| Some(name.to_string())),
+    );
+}
+
+/// The server that has the prepare step takes the rename from one that stands
+/// ahead of it and has no such step.
+#[test]
+fn a_rename_goes_to_the_server_with_the_prepare_step() {
+    use lsp_types::{
+        OneOf, Position as LspPosition, PrepareRenameResponse, Range as LspRange,
+        ServerCapabilities,
+    };
+    let renames = |rename_provider| ServerCapabilities {
+        rename_provider,
+        ..Default::default()
+    };
+    let mut h = TestHarness::with_size(80, 24);
+    let (plain, preparing) = install_two_servers(&mut h, renames(rename_options(Some(true))));
+    plain.set_capabilities(renames(Some(OneOf::Left(true))));
+    let root = seed(&mut h, &[("main.rs", "fn foo() {}\n")]);
+    let path = root.join("main.rs");
+    let file = path.to_str().expect("utf-8 path");
+    let symbol = LspRange::new(LspPosition::new(0, 3), LspPosition::new(0, 6));
+    preparing.set_prepare_rename(file, 0, 0, PrepareRenameResponse::Range(symbol));
+    for (server, name) in [(&plain, "plain"), (&preparing, "prepared")] {
+        server.set_rename(file, 0, 0, rename_workspace_edit(file, 0, 3, 3, name));
+    }
+
+    open_buffer(&mut h, path.clone());
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::RenameSymbol);
+    h.settle();
+    stoat::action_handlers::lsp::rename_input_submit(&mut h.stoat);
+    h.settle();
+
+    assert_eq!(h.buffer_text_at(&path), "fn prepared() {}\n");
+}
+
 /// rust-analyzer refuses a place that holds no name, and a name that is no
 /// identifier. Other servers answer nothing for the first.
 #[test]
@@ -2585,13 +2673,13 @@ fn a_refused_rename_says_why() {
 fn an_edit_onto_an_existing_file_says_why_it_fails() {
     use lsp_types::{
         CodeAction, CodeActionOrCommand, CodeActionProviderCapability, DocumentChangeOperation,
-        DocumentChanges, OneOf, Position as LspPosition, PrepareRenameResponse, Range as LspRange,
+        DocumentChanges, Position as LspPosition, PrepareRenameResponse, Range as LspRange,
         RenameFile, ResourceOp, ServerCapabilities, WorkspaceEdit,
     };
     let mut h = TestHarness::with_size(80, 24);
     let server = h.fake_lsp().clone();
     server.set_capabilities(ServerCapabilities {
-        rename_provider: Some(OneOf::Left(true)),
+        rename_provider: rename_options(Some(true)),
         code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
         ..Default::default()
     });
