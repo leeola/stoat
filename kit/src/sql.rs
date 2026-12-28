@@ -1195,6 +1195,10 @@ pub fn compile(table: &SqlTable, steps: &[PlanStep]) -> Compiled {
 ///
 /// It is `None` as well for a nested record that a row may miss, whole or a
 /// field of it, since a STRUCT holds each of its fields in every row.
+///
+/// A repeated name whose last field a row may miss gives `None` too. Such a row
+/// reads the name from an earlier field, so the column would mix the values of
+/// two fields.
 pub fn table_select(compiled: &Compiled) -> Option<String> {
     let Shape::Record(fields) = &compiled.shape else {
         return None;
@@ -1207,7 +1211,12 @@ pub fn table_select(compiled: &Compiled) -> Option<String> {
             None => columns.push((name, shape)),
         }
     }
-    if columns.is_empty() || case_clash(columns.iter().map(|(name, _)| *name)) {
+
+    let repeated = |name: &str| fields.iter().filter(|(field, _)| **field == *name).count() > 1;
+    let mixed = columns
+        .iter()
+        .any(|(name, shape)| matches!(shape, Shape::Guarded { .. }) && repeated(name));
+    if mixed || columns.is_empty() || case_clash(columns.iter().map(|(name, _)| *name)) {
         return None;
     }
 
@@ -3340,6 +3349,25 @@ mod tests {
         assert_eq!(
             table_select_of(shape).as_deref(),
             Some("SELECT c2 AS \"id\", c1 AS \"n\" FROM (S) AS q"),
+        );
+    }
+
+    /// A row that misses the last field of a name reads the name from an earlier
+    /// one, a value no one column holds. A last field of every row decides alone.
+    #[test]
+    fn a_repeated_field_that_a_row_may_miss_has_no_select() {
+        let guarded = Shape::Guarded {
+            value: 1,
+            present: 2,
+        };
+
+        assert_eq!(
+            [
+                record(&[("n", Shape::Column(0)), ("n", guarded.clone())]),
+                record(&[("n", guarded), ("n", Shape::Column(0))]),
+            ]
+            .map(table_select_of),
+            [None, Some("SELECT c0 AS \"n\" FROM (S) AS q".to_string())],
         );
     }
 

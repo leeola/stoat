@@ -18,7 +18,7 @@ use stoat_kit::{
         json::{self, Dialect},
     },
     plan::{self, IntoMode, TableName},
-    run::{self, Event, RunOptions},
+    run::{self, Event, PendingInto, RunOptions},
     sink::{Schema, TableColumn},
     source::{Catalog, DocRelation, Relation, SourceError, SourceName, SourceOption},
     span::Span,
@@ -146,28 +146,48 @@ fn write(
 /// the table its `into` asks for from the statement the run hands back, with
 /// no comment.
 fn applied(database: &Arc<dyn Database>, query: &str) -> Result<(), WriteError> {
-    let tables = Tables(vec![
-        ("sales".to_owned(), relation(database, "sales")),
-        ("reps".to_owned(), relation(database, "reps")),
-    ]);
-    let plan = plan::plan(&parser::parse(query).node, &tables).expect("the query plans");
-    let pending = run::run(&plan, RunOptions::default())
-        .find_map(|event| match event {
-            Event::Done(summary) => summary.into,
-            Event::Error(error) => panic!("the run fails: {error:?}"),
-            Event::Pushed(_) | Event::Rows(_) | Event::Progress(_) | Event::Warning(_) => None,
-        })
-        .expect("the run previews a write");
-    let select = pending.select.expect("DuckDB ran the whole query");
+    let (_, pending) = previewed(database, &["sales", "reps"], query);
+    let select = pending.select.as_ref().expect("DuckDB ran the whole query");
     assert_eq!(&*select.database, DB, "the statement's database");
 
-    let target = TableWrite {
+    write_select(&**database, &target(&pending), &select.sql)
+}
+
+/// Run `query` over the relations `names` of the database, and give its rows
+/// with the write its `into` leaves pending.
+fn previewed(
+    database: &Arc<dyn Database>,
+    names: &[&str],
+    query: &str,
+) -> (Vec<Value>, PendingInto) {
+    let tables = Tables(
+        names
+            .iter()
+            .map(|name| (name.to_string(), relation(database, name)))
+            .collect(),
+    );
+    let plan = plan::plan(&parser::parse(query).node, &tables).expect("the query plans");
+
+    let (mut rows, mut pending) = (Vec::new(), None);
+    for event in run::run(&plan, RunOptions::default()) {
+        match event {
+            Event::Rows(batch) => rows.extend(batch.into_iter().map(|row| row.value)),
+            Event::Done(summary) => pending = summary.into,
+            Event::Error(error) => panic!("the run fails: {error:?}"),
+            Event::Pushed(_) | Event::Progress(_) | Event::Warning(_) => {},
+        }
+    }
+    (rows, pending.expect("the run previews a write"))
+}
+
+/// The table and mode that `pending` asks for, with no comment.
+fn target(pending: &PendingInto) -> TableWrite<'_> {
+    TableWrite {
         table: &pending.table,
         mode: pending.mode,
         comment: None,
         cancelled: None,
-    };
-    write_select(&**database, &target, &select.sql)
+    }
 }
 
 /// The relation `name`, as [`Database::relations`] lists it.
@@ -747,6 +767,31 @@ fn a_whole_pushed_query_makes_its_table_in_one_statement() {
     assert_eq!(
         read(&database, "SELECT * FROM west"),
         ["int:1 | int:3", "int:3 | null:null"],
+    );
+}
+
+/// A row whose STRUCT is NULL misses the `qty` derived from it and shows the
+/// column's own, so that is the one the table stores.
+#[test]
+fn a_name_that_a_row_may_miss_stores_what_the_row_shows() {
+    let database = database(
+        "CREATE TABLE people (id INTEGER, who STRUCT(pts INTEGER), qty INTEGER);
+         INSERT INTO people VALUES (1, {'pts': 5}, 10), (2, NULL, 20), (3, {'pts': NULL}, 30);",
+    );
+    let (rows, pending) = previewed(
+        &database,
+        &["people"],
+        "derive {qty = who.pts} | into scores",
+    );
+
+    let written = match &pending.select {
+        Some(select) => write_select(&*database, &target(&pending), &select.sql),
+        None => write(&database, "scores", pending.mode, &rows).map(|_| ()),
+    };
+    assert_eq!(written, Ok(()));
+    assert_eq!(
+        read(&database, "SELECT qty FROM scores ORDER BY id"),
+        ["int:5", "int:20", "null:null"],
     );
 }
 
