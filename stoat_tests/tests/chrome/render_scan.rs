@@ -66,6 +66,13 @@ pub(crate) fn events() -> TestHarness {
     in_pixels(200, "events.ndjson", events_ndjson(2048).as_bytes())
 }
 
+/// 2,048 orders of one item each shown as [`events`] are.
+fn orders() -> TestHarness {
+    let order = |n| format!("{{\"n\": {n}, \"items\": [{{\"sku\": \"mug\"}}]}}\n");
+    let orders: String = (0..2048).map(order).collect();
+    in_pixels(200, "orders.ndjson", orders.as_bytes())
+}
+
 /// Hosts `query` over `h`'s focused text, whose run stays out once it has read `records`
 /// of them and says that it has read for 8 seconds.
 pub(crate) fn scan(h: &mut TestHarness, query: &str, records: u64) {
@@ -97,6 +104,12 @@ fn boxes(h: &TestHarness) -> (usize, u16) {
 fn scanning_row(h: &TestHarness) -> Vec<String> {
     let words = row_words(h, 33).into_iter();
     words.map(|(_, text, _)| text).collect()
+}
+
+/// The texts of `h`'s status row from the format word on.
+fn status_words(h: &TestHarness) -> Vec<String> {
+    let words = status_tail(h).into_iter();
+    words.map(|(text, _)| text).collect()
 }
 
 /// The words stand 10 px apart around a bar 180 px wide, and the last ends 10 px inside the
@@ -324,10 +337,7 @@ fn the_box_goes_with_the_scan() {
 /// as far under the box as it does under the head alone.
 #[test]
 fn the_rows_of_a_flatten_start_under_the_box() {
-    let orders: String = (0..2048)
-        .map(|n| format!("{{\"n\": {n}, \"items\": [{{\"sku\": \"mug\"}}]}}\n"))
-        .collect();
-    let mut h = in_pixels(200, "orders.ndjson", orders.as_bytes());
+    let mut h = orders();
     let header = |h: &TestHarness| {
         (0..200).find(|&top| row_words(h, top).iter().any(|word| word.1 == "items.sku"))
     };
@@ -347,6 +357,52 @@ fn the_rows_of_a_flatten_start_under_the_box() {
         rows.iter().position(|row| row.contains("items.sku")),
         Some(4),
         "the header should take the row under the box in cells",
+    );
+}
+
+/// The rows of a stopped run show in place of the text after a `flatten`, so the status row
+/// counts them. The text after an `at` keeps the shape and the count of the run before.
+#[test]
+fn a_stopped_flatten_counts_the_rows_it_shows() {
+    let stopped = |step: &str, rest: &str| {
+        let mut h = orders();
+        host_query(&mut h, step);
+        scan(&mut h, &format!("{step} | {rest}"), 1024);
+        h.type_keys("Escape");
+        h.snapshot();
+        status_words(&h)
+    };
+
+    assert_eq!(
+        [
+            stopped("flatten items", "filter n < 3"),
+            stopped("flatten items", "filter n < 3 | sort {-n}"),
+            stopped("at items", "sort {-sku}"),
+        ],
+        [
+            vec!["ndjson", "flatten items", "3 items", "$[0].n", "1:7"],
+            vec!["ndjson", "flatten items", "0 items"],
+            vec!["ndjson", "at items", "2,048 items", "$[0]", "1:1"],
+        ],
+    );
+}
+
+/// The first rows of a run can show before its scan does. The count of the run before holds
+/// still then.
+#[test]
+fn a_flatten_keeps_its_count_while_the_next_run_is_out() {
+    let mut h = orders();
+    host_query(&mut h, "flatten items");
+    let ws = h.stoat.active_workspace_mut();
+    let id = table::query_table_id(ws).expect("a hosted query");
+    let result = &mut ws.tables[id].result;
+    result.rows.truncate(3);
+    result.running = true;
+    h.snapshot();
+
+    assert_eq!(
+        status_words(&h),
+        ["ndjson", "flatten items", "2,048 items", "$[0].n", "1:7"],
     );
 }
 

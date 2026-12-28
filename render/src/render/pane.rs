@@ -5421,7 +5421,12 @@ fn editor_status_info(
             .iter()
             .rfind(|chip| chip.kind == ChipKind::Scope);
         let label = chip.map_or(keyword, |chip| &chip.label);
-        Some((label.to_owned(), table.item_count(facts.shown)))
+        let stopped = table.scan().is_some_and(|scan| scan.stopped);
+        let shown = match table.flattened && stopped {
+            true => table.result.rows.len(),
+            false => facts.shown,
+        };
+        Some((label.to_owned(), table.item_count(shown)))
     });
 
     let flatten = hosted.filter(|table| table.flattened && editor.query_head.is_some());
@@ -5697,6 +5702,10 @@ struct PaneStatusInfo {
     ///
     /// Once an edit takes the step out of the query, its keyword stands in
     /// for the chip until the next run ends.
+    ///
+    /// The count is that of the last run that ended. A `flatten` shows the
+    /// rows that a stopped run had found, so after a stop it counts those. An
+    /// `at` keeps its count then, since its text keeps its shape.
     scope: Option<(String, String)>,
     /// The size in bytes of a large file's text, as [`shown_size`] gives it, which the
     /// bar reads after the format word of Structured Text in Data View.
