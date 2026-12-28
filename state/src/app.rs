@@ -2377,7 +2377,8 @@ pub struct Stoat {
     pub(crate) signature_help_rx: Receiver<()>,
 
     /// Signature-help popup content waiting to be painted. Cleared when the
-    /// editor leaves insert mode or the completion popup opens.
+    /// editor leaves insert mode, when the completion popup opens, and when
+    /// another workspace shows.
     pub pending_signature_help: Option<crate::lsp::signature_help::SignatureHelpPopup>,
 
     /// `(buffer, version)` the signature-help trigger last acted on, so a
@@ -2491,7 +2492,8 @@ pub struct Stoat {
     /// Editor autocomplete popup waiting to be painted. Set by the
     /// trigger pipeline (item 83) when a completion request resolves;
     /// cleared by `Esc` or `Ctrl-c` in insert mode, by motion that leaves
-    /// the popup's `prefix_range`, or by acceptance.
+    /// the popup's `prefix_range`, by acceptance, or by a switch of the
+    /// workspace.
     pub pending_completion: Option<crate::completion::CompletionPopup>,
 
     /// The buffer write that shows the selected completion row, which the next

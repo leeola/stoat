@@ -1,4 +1,14 @@
-use lsp_types::{DiagnosticSeverity, NumberOrString, ServerCapabilities, TextDocumentSyncKind};
+use lsp_types::{
+    CodeActionProviderCapability, CompletionOptions, DiagnosticSeverity,
+    FoldingRangeProviderCapability, HoverProviderCapability, NumberOrString, OneOf, RenameOptions,
+    SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensServerCapabilities,
+    ServerCapabilities, SignatureHelpOptions, TextDocumentSyncKind,
+    request::{
+        CodeActionRequest, Completion, DocumentHighlightRequest, DocumentSymbolRequest,
+        FoldingRangeRequest, HoverRequest, InlayHintRequest, PrepareRenameRequest, References,
+        Request, SemanticTokensFullRequest, SignatureHelpRequest,
+    },
+};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -7,7 +17,11 @@ use std::{
 use stoat::{
     action_handlers,
     app::{PendingSpawn, SpawnScope},
-    completion::{CompletionSource, request::COMPLETION_DEBOUNCE},
+    completion::{
+        CompletionPopup, CompletionSource, request::COMPLETION_DEBOUNCE, snippet::ActiveSnippet,
+    },
+    lsp::{requests::CodeActionPicker, signature_help::SignatureHelpPopup},
+    symbol_finder::SymbolPicker,
     test_fixture::{
         install_two_servers, open_buffer, open_kit_with_server, open_stcfg_with_server, seed,
     },
@@ -917,6 +931,131 @@ fn leaving_the_second_workspace_reopens_the_launch_documents() {
         Some("a.rs".to_string()),
     );
     assert_eq!([leave(false), leave(true)], [left.clone(), left]);
+}
+
+/// Whether the editor gives up a request of kind `R`, which it sends in `a.rs`
+/// on `keys` or on its own, once another workspace shows.
+fn given_up_by_a_switch<R>(keys: &str) -> bool
+where
+    R: Request,
+    R::Params: Send + 'static,
+    R::Result: Send + 'static,
+{
+    let mut h = TestHarness::with_size(60, 12);
+    let (server, _) = install_two_servers(&mut h, asking_capabilities());
+    server.set_pending_mode::<R>(true);
+    let path = seed(&mut h, &[("a.rs", "foo bar foo\n")]).join("a.rs");
+    let launch = h.stoat.active_workspace;
+    h.type_action("NewWorkspace()");
+    let next = h.stoat.active_workspace;
+    action_handlers::workspace::switch_active_workspace(&mut h.stoat, launch);
+
+    open_buffer(&mut h, path);
+    h.type_keys("escape");
+    h.capture("prime");
+    h.type_keys(keys);
+    h.advance_clock(Duration::from_millis(600));
+    let (_, answer) = server.take_pending::<R>().expect("a request in flight");
+
+    action_handlers::workspace::switch_active_workspace(&mut h.stoat, next);
+    h.settle();
+    answer.is_closed()
+}
+
+fn asking_capabilities() -> ServerCapabilities {
+    ServerCapabilities {
+        hover_provider: Some(HoverProviderCapability::Simple(true)),
+        references_provider: Some(OneOf::Left(true)),
+        document_highlight_provider: Some(OneOf::Left(true)),
+        document_symbol_provider: Some(OneOf::Left(true)),
+        code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
+        rename_provider: Some(OneOf::Right(RenameOptions {
+            prepare_provider: Some(true),
+            work_done_progress_options: Default::default(),
+        })),
+        inlay_hint_provider: Some(OneOf::Left(true)),
+        folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
+        completion_provider: Some(CompletionOptions::default()),
+        signature_help_provider: Some(SignatureHelpOptions {
+            trigger_characters: Some(vec!["(".to_string()]),
+            ..Default::default()
+        }),
+        semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
+            SemanticTokensOptions {
+                full: Some(SemanticTokensFullOptions::Bool(true)),
+                ..Default::default()
+            },
+        )),
+        ..Default::default()
+    }
+}
+
+/// Every workspace numbers its buffers from the same start. An answer that
+/// landed after the switch would go to the file that has the asker's buffer id
+/// there.
+#[test]
+fn a_switch_of_the_workspace_gives_up_the_requests_in_flight() {
+    assert_eq!(
+        [
+            given_up_by_a_switch::<SemanticTokensFullRequest>(""),
+            given_up_by_a_switch::<FoldingRangeRequest>(""),
+            given_up_by_a_switch::<DocumentHighlightRequest>(""),
+            given_up_by_a_switch::<InlayHintRequest>("space l h"),
+            given_up_by_a_switch::<References>("space l R"),
+            given_up_by_a_switch::<HoverRequest>("space l i"),
+            given_up_by_a_switch::<CodeActionRequest>("space l a"),
+            given_up_by_a_switch::<PrepareRenameRequest>("space l r"),
+            given_up_by_a_switch::<DocumentSymbolRequest>("space l s"),
+            given_up_by_a_switch::<Completion>("i f"),
+            given_up_by_a_switch::<SignatureHelpRequest>("i ("),
+        ],
+        [true; 11]
+    );
+}
+
+/// A popup, like the tabstops of an accepted snippet, holds offsets of the file
+/// it came up over. No event follows a switch that a request from outside makes,
+/// so the switch itself closes them.
+#[test]
+fn a_switch_of_the_workspace_closes_the_popups_over_the_text() {
+    let mut h = TestHarness::with_size(60, 12);
+    let next = h.create_workspace();
+    h.stoat.pending_completion = Some(CompletionPopup::showing(Vec::new()));
+    h.stoat.active_snippet = Some(ActiveSnippet {
+        groups: Default::default(),
+        exit: Vec::new(),
+    });
+    h.stoat.pending_signature_help = Some(SignatureHelpPopup {
+        label: "f(x)".to_string(),
+        active_param: None,
+        doc: None,
+        anchor_offset: 0,
+    });
+    h.stoat.pending_code_action_picker = Some(CodeActionPicker {
+        entries: Vec::new(),
+        anchor_offset: 0,
+        selected_idx: 0,
+        server: String::new(),
+        requested_at: None,
+    });
+    h.stoat.pending_symbol_picker = Some(SymbolPicker {
+        entries: Vec::new(),
+        anchor_offset: 0,
+        selected_idx: 0,
+    });
+
+    action_handlers::workspace::switch_active_workspace(&mut h.stoat, next);
+
+    assert_eq!(
+        [
+            h.stoat.pending_completion.is_some(),
+            h.stoat.active_snippet.is_some(),
+            h.stoat.pending_signature_help.is_some(),
+            h.stoat.pending_code_action_picker.is_some(),
+            h.stoat.pending_symbol_picker.is_some(),
+        ],
+        [false; 5]
+    );
 }
 
 /// A server that hears of no close goes on from the text the reader discarded,

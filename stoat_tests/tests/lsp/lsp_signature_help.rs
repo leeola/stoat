@@ -1,5 +1,6 @@
 use lsp_types::{ParameterLabel, SignatureHelp, SignatureInformation};
 use stoat::{
+    action_handlers::workspace,
     lsp::signature_help::{SIGNATURE_HELP_DEBOUNCE, SignatureHelpPopup},
     test_fixture::{open_buffer, seed},
     test_harness::TestHarness,
@@ -87,6 +88,27 @@ fn a_burst_of_trigger_characters_asks_once() {
         1,
         "and the burst cost one request",
     );
+}
+
+/// The request that ends the window asks about the cursor of the workspace that
+/// shows then, where the reader typed no trigger character.
+#[test]
+fn a_switch_of_the_workspace_ends_the_window_without_a_request() {
+    let mut h = TestHarness::with_size(80, 24);
+    enable_signature_help(&h);
+    let root = seed(&mut h, &[("a.rs", ""), ("b.rs", "b()\n")]);
+    let launch = h.stoat.active_workspace;
+    h.type_action("NewWorkspace()");
+    let next = h.stoat.active_workspace;
+    open_buffer(&mut h, root.join("b.rs"));
+    workspace::switch_active_workspace(&mut h.stoat, launch);
+    open_buffer(&mut h, root.join("a.rs"));
+
+    h.type_keys("i (");
+    workspace::switch_active_workspace(&mut h.stoat, next);
+    h.advance_clock(SIGNATURE_HELP_DEBOUNCE);
+
+    assert_eq!(h.fake_lsp().observed_signature_helps().len(), 0);
 }
 
 #[test]

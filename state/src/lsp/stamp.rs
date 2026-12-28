@@ -1,13 +1,16 @@
 //! The buffer signature a request carries so its reply lands on the right
 //! text.
 
-use crate::{app::Stoat, buffer::BufferId, host::OffsetEncoding};
+use crate::{app::Stoat, buffer::BufferId, host::OffsetEncoding, workspace::WorkspaceId};
 
 /// What a reply needs to be applied to the document its request was about.
 ///
-/// The buffer, the version it held when the request went out, and the offset
-/// encoding the server it went to negotiated. A reply is applied against all
-/// three or against nothing.
+/// The workspace, the buffer, the version it held when the request went out, and
+/// the offset encoding the server it went to negotiated. A reply is applied
+/// against all four or against nothing.
+///
+/// Each workspace numbers its buffers from the same start, so a buffer id alone
+/// also fits a file of the next workspace.
 ///
 /// A reply names positions in the text the server was told about, so if the
 /// buffer has moved since, those positions name different text and applying the
@@ -22,6 +25,7 @@ use crate::{app::Stoat, buffer::BufferId, host::OffsetEncoding};
 /// routed back to the one that produced it has to be read in that one's units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DocumentStamp {
+    workspace: WorkspaceId,
     buffer_id: BufferId,
     version: u64,
     encoding: OffsetEncoding,
@@ -39,6 +43,7 @@ impl DocumentStamp {
             .expect("buffer lock")
             .version();
         Some(Self {
+            workspace: stoat.active_workspace,
             buffer_id,
             version,
             encoding,
@@ -47,6 +52,7 @@ impl DocumentStamp {
 
     /// Whether the buffer still holds the version this was taken at. A buffer
     /// that has since closed counts as changed, there being nothing to apply to.
+    /// So does every buffer while another workspace shows.
     pub fn is_current(&self, stoat: &Stoat) -> bool {
         Self::take(stoat, self.buffer_id, self.encoding) == Some(*self)
     }

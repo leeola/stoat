@@ -107,6 +107,15 @@ pub fn signature_help_trigger(stoat: &mut Stoat) {
     }
 }
 
+/// Close the popup, and give up the request and the quiet window that would
+/// open it again.
+pub(crate) fn close(stoat: &mut Stoat) {
+    stoat.pending_signature_help = None;
+    stoat.pending_signature_help_request.clear();
+    stoat.pending_signature_help_timer = None;
+    stoat.last_signature_help_key = None;
+}
+
 /// Open the quiet window that [`request_signature_help`] runs at the end of.
 ///
 /// Re-arming replaces the task, which cancels its future at the

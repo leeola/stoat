@@ -164,6 +164,22 @@ pub fn abort(stoat: &mut Stoat) {
     record_dismiss(stoat);
 }
 
+/// Drop the completion state of an insert session that has ended.
+///
+/// The request in flight, the popup, and the tabstops of an accepted snippet
+/// go. A previewed row stays in the buffer as typed text. The suppression
+/// signature goes too, so the next insert session starts from a clean slate.
+///
+/// See also:
+/// - [`abort`], which closes the popup while the session goes on.
+pub(crate) fn end_session(stoat: &mut Stoat) {
+    stoat.pending_completion_request.clear();
+    stoat.pending_completion = None;
+    stoat.completion_preview = None;
+    stoat.last_completion_signature = None;
+    stoat.active_snippet = None;
+}
+
 /// Per-event entry point. In insert mode with a focused
 /// [`View::Editor`] pane and no modal open, computes the cursor
 /// context and arms a debounced completion request. Outside that gate,
@@ -176,11 +192,7 @@ pub fn abort(stoat: &mut Stoat) {
 /// popup.
 pub fn trigger(stoat: &mut Stoat) {
     if !insert_mode_in_editor_pane(stoat) {
-        stoat.pending_completion_request.clear();
-        stoat.pending_completion = None;
-        stoat.completion_preview = None;
-        stoat.last_completion_signature = None;
-        stoat.active_snippet = None;
+        end_session(stoat);
         return;
     }
 

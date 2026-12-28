@@ -4135,6 +4135,37 @@ fn an_answer_without_edits_is_quiet_when_the_buffer_moved_under_it() {
     assert_eq!(h.stoat.pending_message, None);
 }
 
+/// Every workspace numbers its buffers from the same start, so the file there
+/// has the buffer id and the version that the request went out for.
+#[test]
+fn a_format_reply_leaves_another_workspace_alone() {
+    let mut h = TestHarness::with_size(80, 24);
+    enable_format(&h);
+    let files = [("a.rs", "fn  a (){}\n"), ("b.rs", "fn b() {}\n")];
+    let root = seed(&mut h, &files);
+    let (path, other) = (root.join("a.rs"), root.join("b.rs"));
+    let launch = h.stoat.active_workspace;
+    h.type_action("NewWorkspace()");
+    open_buffer(&mut h, other);
+    let next = h.stoat.active_workspace;
+    stoat::action_handlers::workspace::switch_active_workspace(&mut h.stoat, launch);
+    open_buffer(&mut h, path.clone());
+    h.fake_lsp().set_formatting(
+        path.to_str().expect("utf8 path"),
+        vec![format_text_edit(0, 0, 1, 0, "fn a() {}\n")],
+    );
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Format);
+    stoat::action_handlers::workspace::switch_active_workspace(&mut h.stoat, next);
+    h.settle();
+
+    let opened = h.stoat.active_workspace().buffers.id_for_path(&path);
+    assert_eq!(
+        (opened, h.stoat.pending_message.as_deref()),
+        (None, Some("lsp: format skipped, buffer changed"))
+    );
+}
+
 #[test]
 fn formatting_asks_for_the_indentation_the_buffer_uses() {
     // Two leading levels each, so the style detector has something to vote

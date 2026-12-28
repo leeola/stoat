@@ -16,8 +16,9 @@ use crate::{
     buffer::BufferId,
     buffer_lifecycle,
     buffer_registry::BufferRegistry,
+    completion,
     host::{LanguageServerFeature, LocalLsp, LspHost, LspTranscript},
-    lsp::{hosts, servers::ServerSource, util},
+    lsp::{hosts, servers::ServerSource, signature_help, util},
     workspace::WorkspaceId,
 };
 use lsp_types::{
@@ -191,6 +192,11 @@ fn send_did_open(
 /// The semantic tokens stay for the frame on which the workspace shows again,
 /// marked as out of date. A server refreshes only the documents it holds.
 ///
+/// What was asked about the documents goes with them. A request in flight is
+/// given up, and a popup that shows an answer closes. Each workspace numbers its
+/// buffers from the same start, so either one would act on the file that has the
+/// asker's buffer id in the next workspace.
+///
 /// See also:
 /// - [`mirror_workspace`], which calls this when the servers move to another workspace.
 pub fn release_documents(stoat: &mut Stoat) {
@@ -244,6 +250,21 @@ pub fn release_documents(stoat: &mut Stoat) {
     stoat.last_inlay_hint_key = None;
     stoat.last_document_highlight_key = None;
     stoat.seen_document_highlight_key = None;
+
+    stoat.pending_semantic_tokens.clear();
+    stoat.pending_folding_ranges.clear();
+    stoat.pending_inlay_hint_request.clear();
+    stoat.pending_document_highlight_request.clear();
+    stoat.pending_lsp_jump.clear();
+    stoat.pending_hover_request.clear();
+    stoat.pending_prepare_rename.clear();
+
+    stoat.pending_code_action_request.clear();
+    stoat.pending_code_action_picker = None;
+    stoat.pending_symbol_picker_request.clear();
+    stoat.pending_symbol_picker = None;
+    completion::request::end_session(stoat);
+    signature_help::close(stoat);
 }
 
 /// Close the document of `buffer_id` on `servers`, and drop what the editor

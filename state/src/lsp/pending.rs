@@ -155,6 +155,11 @@ impl<T> LabeledPending<T> {
         self.task.arm(task);
     }
 
+    /// Drop the in-flight request without waiting for its answer.
+    pub fn clear(&mut self) {
+        self.task.clear();
+    }
+
     /// The label of the request that is out, or `None` when none is.
     pub fn label(&self) -> Option<&'static str> {
         self.task.is_pending().then_some(self.label)
