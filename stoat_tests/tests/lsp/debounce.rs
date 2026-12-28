@@ -593,6 +593,30 @@ fn a_burst_under_an_ignored_dir_arms_nothing() {
     );
 }
 
+/// A verdict reads the ignore files on the way down to the directory, so a burst
+/// of files in one directory asks for it once.
+#[test]
+fn a_burst_in_one_directory_reads_the_ignore_files_once() {
+    let mut h = ignored_dir_harness();
+    let reads = |h: &stoat::test_harness::TestHarness| {
+        let rules = Path::new("/repo/.gitignore");
+        h.fake_fs()
+            .ops()
+            .iter()
+            .filter(|op| matches!(op, FakeFsOp::Read { path } if path == rules))
+            .count()
+    };
+    let before = reads(&h);
+
+    for name in ["one.rs", "two.rs", "three.rs"] {
+        h.fake_fs_watcher()
+            .inject(Path::new("/repo/src").join(name), FsEventKind::Modified);
+    }
+    drain_fs_watch_events(&mut h.stoat);
+
+    assert_eq!(reads(&h) - before, 1);
+}
+
 /// The cached verdict has to die with the rules it came from, or a directory
 /// already asked about keeps its old answer for the rest of the session.
 #[test]
@@ -807,6 +831,32 @@ fn a_stoatignore_edit_retires_the_cached_verdicts() {
 #[test]
 fn an_ignore_edit_retires_the_cached_verdicts() {
     assert_eq!(edit_ignore_file(".ignore"), (true, 1));
+}
+
+/// A worktree can lie in a directory that the checkout around it ignores, so the
+/// verdict of either repository says nothing about the other.
+#[test]
+fn a_folder_that_one_repository_ignores_counts_in_another() {
+    let mut h = ignored_dir_harness();
+    h.fake_git().add_repo("/repo").ignored("side/src");
+    h.fake_git().add_repo("/repo/side");
+
+    for (root, written) in [
+        ("/repo", "/repo/side/src/a.rs"),
+        ("/repo/side", "/repo/side/src/b.rs"),
+        ("/repo", "/repo/side/src/c.rs"),
+    ] {
+        h.stoat.active_workspace_mut().git_root = PathBuf::from(root);
+        h.stoat.sync_repo_root();
+        h.fake_fs_watcher()
+            .inject(Path::new(written), FsEventKind::Modified);
+        drain_fs_watch_events(&mut h.stoat);
+    }
+
+    assert_eq!(
+        h.stoat.index_pending_external_edits,
+        HashSet::from([PathBuf::from("/repo/side/src/b.rs")]),
+    );
 }
 
 /// The entries a drain queues raise no watch event, so the drain asks for

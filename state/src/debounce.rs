@@ -635,7 +635,8 @@ pub(crate) fn file_ignored(
 }
 
 /// Whether the workspace walk or git excludes `dir`, answering from
-/// [`Stoat::ignored_dir_cache`] when it has been asked about before.
+/// [`Stoat::ignored_dir_cache`] when it has been asked about before for the same
+/// `repo_root`.
 ///
 /// The walk decides the watch set, the finder's list, and the index, so a
 /// directory it skips earns none of those when it arrives. Its rules include
@@ -649,6 +650,10 @@ fn dir_ignored(
     repo_root: &Path,
     repo: &mut Option<Option<Arc<dyn GitRepo>>>,
 ) -> bool {
+    if stoat.ignored_dir_root != repo_root {
+        stoat.ignored_dir_cache.clear();
+        stoat.ignored_dir_root = repo_root.to_path_buf();
+    }
     if let Some(ignored) = stoat.ignored_dir_cache.get(dir) {
         return *ignored;
     }

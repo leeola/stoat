@@ -2059,6 +2059,13 @@ pub struct Stoat {
     /// Cleared on any `.git` write or `.gitignore` edit, the two events that can
     /// change an answer already in here.
     pub(crate) ignored_dir_cache: std::collections::HashMap<PathBuf, bool>,
+    /// The repository root that the verdicts in [`Self::ignored_dir_cache`] hold
+    /// for.
+    ///
+    /// A worktree can lie in a directory that the checkout around it ignores, so
+    /// a directory can have one verdict per root. A question for another root
+    /// clears the cache.
+    pub(crate) ignored_dir_root: PathBuf,
     /// Channel [`Self::index_external_edit_timer`] signals when its window
     /// closes, waking [`debounce::drain_pending_index_edits`].
     ///
@@ -3107,6 +3114,7 @@ impl Stoat {
             index_pending_external_edits: std::collections::HashSet::new(),
             index_external_edit_timer: None,
             ignored_dir_cache: std::collections::HashMap::new(),
+            ignored_dir_root: PathBuf::new(),
             index_external_edit_tx,
             index_external_edit_rx,
             follow_pending: None,
