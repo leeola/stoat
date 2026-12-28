@@ -1082,6 +1082,7 @@ pub(super) fn paint_rows(
                 None,
                 DiffDials::shipped(),
                 false,
+                None,
                 &mut row_cursor,
             );
             if look.ghost {

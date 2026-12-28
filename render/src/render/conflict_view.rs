@@ -581,6 +581,7 @@ fn paint_conflict_rows(
                     // apply.
                     DiffDials::shipped(),
                     false,
+                    None,
                     &mut row_cursor,
                 );
             },

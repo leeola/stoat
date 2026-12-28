@@ -97,31 +97,48 @@ pub mod render_review {
     ///
     /// The hunk's base holds `removed` lines named `b<n>` from the hunk's first
     /// line on, and its first and last rows are the marked runs. The rows above
-    /// and below the hunk match the base.
+    /// and below the hunk match the base, which holds one more line, `old`,
+    /// between the last two of them. The unified layout shows no base line
+    /// below the hunk but that one, so its row tells whether a paint counts the
+    /// base lines above it right.
     pub fn hunk_editor(live: std::ops::Range<u32>, removed: u32) -> EditorState {
         let text: String = (1..=20).map(|n| format!("{n}\n")).collect();
         let head: String = (1..=live.start).map(|n| format!("{n}\n")).collect();
         let lines: String = (live.start + 1..=live.start + removed)
             .map(|n| format!("b{n}\n"))
             .collect();
-        let tail: String = (live.end + 1..=20).map(|n| format!("{n}\n")).collect();
+        let tail: String = (live.end + 1..=19).map(|n| format!("{n}\n")).collect();
+        let above = format!("{head}{lines}{tail}");
         let dm = DiffMap::from_hunks(
-            [DiffHunk {
-                status: DiffHunkStatus::Modified,
-                unstaged_lines: std::iter::once(live.clone()).collect(),
-                marked_rows: vec![live.start..live.start + 1, live.end - 1..live.end],
-                relocated_rows: Vec::new(),
-                buffer_start_line: live.start,
-                buffer_line_range: live,
-                base_byte_range: head.len()..head.len() + lines.len() - 1,
-                anchor_range: None,
-                token_detail: Some(Arc::new(TokenDetail {
-                    buffer_spans: Vec::new(),
-                    base_spans: Vec::new(),
-                    tree: false,
-                })),
-            }],
-            Some(Arc::new(format!("{head}{lines}{tail}"))),
+            [
+                DiffHunk {
+                    status: DiffHunkStatus::Modified,
+                    unstaged_lines: std::iter::once(live.clone()).collect(),
+                    marked_rows: vec![live.start..live.start + 1, live.end - 1..live.end],
+                    relocated_rows: Vec::new(),
+                    buffer_start_line: live.start,
+                    buffer_line_range: live,
+                    base_byte_range: head.len()..head.len() + lines.len() - 1,
+                    anchor_range: None,
+                    token_detail: Some(Arc::new(TokenDetail {
+                        buffer_spans: Vec::new(),
+                        base_spans: Vec::new(),
+                        tree: false,
+                    })),
+                },
+                DiffHunk {
+                    status: DiffHunkStatus::Deleted,
+                    unstaged_lines: Vec::new(),
+                    marked_rows: Vec::new(),
+                    relocated_rows: Vec::new(),
+                    buffer_start_line: 19,
+                    buffer_line_range: 19..19,
+                    base_byte_range: above.len()..above.len() + "old".len(),
+                    anchor_range: None,
+                    token_detail: None,
+                },
+            ],
+            Some(Arc::new(format!("{above}old\n20\n"))),
         );
         diff_editor_with_map(&text, dm)
     }
@@ -139,12 +156,17 @@ pub mod render_review {
 
     /// `editor` painted in cells as a diff view over `area`, from its scroll row.
     pub fn paint_cells(editor: &mut EditorState, area: Rect) -> Buffer {
+        paint_cells_on(editor, area, &rgb_diff_theme())
+    }
+
+    /// [`paint_cells`] on `theme`.
+    pub fn paint_cells_on(editor: &mut EditorState, area: Rect, theme: &Theme) -> Buffer {
         let mut buf = Buffer::empty(area);
         render_diff_view(
             editor,
             area,
             Style::default(),
-            &rgb_diff_theme(),
+            theme,
             &mut buf,
             false,
             None,

@@ -50,8 +50,8 @@ fn right_num(cols: &DiffColumns) -> std::ops::Range<u16> {
 
 /// A view scrolled to the row of line 17, past a fold row over a modified
 /// hunk's rows, paints its rows as the view from the top paints them from
-/// that row on, in both layouts. The unified layout's unchanged rows show
-/// their base lines, so a base count one short shows as a shifted text.
+/// that row on, in both layouts. The unified layout reads the removed line
+/// below off the base count, so a count one short shows another line there.
 #[test]
 fn a_view_scrolled_past_a_fold_row_in_a_hunk_paints_as_from_the_top() {
     for area in [Rect::new(0, 0, 120, 24), Rect::new(0, 0, 60, 24)] {
@@ -1113,6 +1113,34 @@ fn a_narrow_diff_view_wraps_at_its_single_column() {
     );
 }
 
+/// At width 80 the text column holds the file's own text. The hunks of typed
+/// text land a settle window after it, and the row shows it before that.
+#[test]
+fn typed_text_shows_in_one_column_before_its_hunks_land() {
+    let mut h = diff_harness_sized(80, "line 4\nline 5\nold\n", "line 4\nline 5\nnew\n");
+    h.type_keys("j i x y z");
+    h.snapshot();
+
+    let cols = harness_columns(&h);
+    assert_eq!(
+        [0, 1, 2].map(|y| cells(h.rendered_buffer(), y, [right_text(&cols)])),
+        ["line 4", "xyzline 5", "old"].map(|text| [text.to_string()]),
+    );
+}
+
+/// At width 80 a line opened above others moves their rows down as they are,
+/// with the colors they have once the hunks of the opened line are in.
+#[test]
+fn an_opened_line_moves_the_rows_below_it_as_they_are_in_one_column() {
+    let base = "mod a;\nmod b;\nmod c;\nmod d;\nold\n";
+    let mut h = diff_harness_sized(80, base, &base.replace("old", "new"));
+    let before = [1, 2].map(|y| right_cells(&h, y));
+
+    h.type_keys("O");
+    h.snapshot();
+    assert_eq!([2, 3].map(|y| right_cells(&h, y)), before);
+}
+
 /// The changed word is marked by everything around it receding, not by a
 /// color behind it, so a refined row is one flat stretch of the editor
 /// background from end to end. See
@@ -1378,7 +1406,14 @@ fn right_row_cells(
     let row = (0..buf.area.height)
         .find(|&y| line_text(buf, y, right_text(&cols)).contains(needle))
         .unwrap_or_else(|| panic!("{needle:?} rendered in the right column"));
-    right_text(&cols)
+    right_cells(h, row)
+}
+
+/// Each glyph of the right column's row `row`, with its foreground and
+/// modifiers.
+fn right_cells(h: &stoat::test_harness::TestHarness, row: u16) -> Vec<(String, Color, Modifier)> {
+    let buf = h.rendered_buffer();
+    right_text(&harness_columns(h))
         .map(|x| &buf[(x, row)])
         .filter(|cell| cell.symbol() != " ")
         .map(|cell| (cell.symbol().to_string(), cell.fg, cell.modifier))

@@ -218,6 +218,12 @@ impl DiffDials {
             false => CONTEXT_SOFTEN,
         }
     }
+
+    /// How far the base side fades, per [`BASE_SIDE_SOFTEN`]. The soften scale
+    /// eases the fade and never deepens it.
+    fn side_soften(self) -> f32 {
+        BASE_SIDE_SOFTEN * self.soften_scale.min(1.0)
+    }
 }
 
 /// Paint an editor as a side-by-side diff, with base (HEAD) text on the left and
@@ -754,6 +760,11 @@ fn divider_x(inner: Rect) -> u16 {
 /// them are unchanged text, so they keep `fallback_style`. An unchanged row
 /// keeps `fallback_style` whole.
 ///
+/// In the unified layout both sides share one text column. An unchanged row
+/// takes the context color there and recedes as the base side does. Its base
+/// line paints over the live one only while the two read the same, so the row
+/// shows the buffer's text even while the hunks are older than it.
+///
 /// In the two-column layout, a row that holds a line on one side alone gives
 /// the other half `diff.absent`'s surface, gutter and all, which is hatched
 /// under a rich gutter as [`HatchedSurface`] resolves it. That is a removed
@@ -861,6 +872,10 @@ pub(crate) fn paint_diff_rows(
     let del_style = theme.get(s::DIFF_DELETED);
     let add_style = fallback_style.patch(theme.get(s::DIFF_ADDED));
     let moved_style = fallback_style.patch(theme.get(s::DIFF_MOVED));
+    let unchanged_style = match sep_x {
+        Some(_) => fallback_style,
+        None => fallback_style.patch(dim_style),
+    };
     let inlay_style = fallback_style.patch(theme.get(s::UI_VIRTUAL_INLAY));
     let wrap_style = fallback_style.patch(editor::wrap_mark_style(theme));
     // The unified layout has no second half to fill, and a decorations-only
@@ -1093,12 +1108,14 @@ pub(crate) fn paint_diff_rows(
                 let row_fallback = match status {
                     DiffStatus::Added | DiffStatus::Modified => add_style,
                     DiffStatus::Moved => moved_style,
-                    DiffStatus::Unchanged => fallback_style,
+                    DiffStatus::Unchanged => unchanged_style,
                 };
                 let gap_fallback = match row_state.refined {
                     true => fallback_style,
                     false => row_fallback,
                 };
+                let side_fade =
+                    blend_bg.filter(|_| sep_x.is_none() && status == DiffStatus::Unchanged);
                 if let Some(row_cursor) = row_cursor.as_mut() {
                     paint_highlighted_row(
                         snapshot,
@@ -1118,6 +1135,7 @@ pub(crate) fn paint_diff_rows(
                         soften_gaps,
                         dials,
                         changed_whole,
+                        side_fade,
                         row_cursor,
                     );
                 }
@@ -1171,13 +1189,13 @@ pub(crate) fn paint_diff_rows(
                     // The line's first row already stepped past its base line,
                     // so a continuation mirrors the one before.
                     let line_base = base_line.saturating_sub(u32::from(continuation));
+                    let base_text = snapshot
+                        .diff_map()
+                        .and_then(|dm| dm.base_line_text(line_base));
                     // The base line's own bytes, which its token spans index.
                     // The display line carries the live row's inlay hints and
                     // expanded tabs, which belong to the right column alone.
-                    let (text, window, indent) = match snapshot
-                        .diff_map()
-                        .and_then(|dm| dm.base_line_text(line_base))
-                    {
+                    let (text, window, indent) = match base_text {
                         Some(text) => (
                             text,
                             mirror_window(snapshot, display_row, continuation, last_row, text),
@@ -1225,27 +1243,46 @@ pub(crate) fn paint_diff_rows(
                             theme,
                         );
                     }
-                    if !decorations_only {
+                    if !decorations_only && continuation {
+                        editor::paint_wrap_mark(
+                            buf,
+                            left_text_x,
+                            y,
+                            snapshot.soft_wrap_indent(display_row) as u16,
+                            left_text_x + left_content_w as u16,
+                            wrap_style,
+                        );
+                    }
+                    // The unified layout mirrors onto the live row's own cells,
+                    // where any other text would cover the start of the live
+                    // line and leave its tail.
+                    let segment = &text[window.clone()];
+                    let mirrors = match sep_x {
+                        _ if decorations_only => false,
+                        Some(_) => true,
+                        None => {
+                            base_text.is_some()
+                                && row_reads(
+                                    snapshot,
+                                    display_row,
+                                    buffer_row,
+                                    continuation,
+                                    last_row,
+                                    segment,
+                                )
+                        },
+                    };
+                    if mirrors {
                         // An unchanged line reads the same on both sides, so
                         // the live line's column at the window's start is the
                         // one the base line's tabs in the window expand from.
-                        let column = match text[window.clone()].contains('\t') {
+                        let column = match segment.contains('\t') {
                             true => {
                                 snapshot.visual_column(Point::new(buffer_row, window.start as u32))
                             },
                             false => 0,
                         };
                         let token_spans = base_token_spans(snapshot, line_base);
-                        if continuation {
-                            editor::paint_wrap_mark(
-                                buf,
-                                left_text_x,
-                                y,
-                                indent as u16,
-                                left_text_x + left_content_w as u16,
-                                wrap_style,
-                            );
-                        }
                         paint_base_segment(
                             buf,
                             left_text_x + indent as u16,
@@ -2646,7 +2683,7 @@ fn paint_base_segment(
     );
 
     let soften_gaps = soften_gaps.filter(|_| !change_spans.is_empty());
-    let side_amount = BASE_SIDE_SOFTEN * dials.soften_scale.min(1.0);
+    let side_amount = dials.side_soften();
     // Only a changed char lifts, and only against a receding surround: with
     // softening off nothing recedes, so nothing has to stand off it.
     let lift_bg = blend_bg.filter(|_| dials.soften_scale > 0.0);
@@ -3217,10 +3254,7 @@ fn mirror_window(
     text: &str,
 ) -> std::ops::Range<usize> {
     let text_start = |row: u32| {
-        let column = snapshot
-            .display_to_buffer(DisplayPoint::new(row, snapshot.soft_wrap_indent(row)))
-            .map_or(0, |point| point.column as usize);
-        let mut byte = column.min(text.len());
+        let mut byte = row_start_column(snapshot, row).min(text.len());
         while !text.is_char_boundary(byte) {
             byte -= 1;
         }
@@ -3235,6 +3269,63 @@ fn mirror_window(
         false => text_start(display_row + 1),
     };
     start..end.max(start)
+}
+
+/// Whether the text that `display_row` shows of buffer line `buffer_row` is
+/// `segment`.
+///
+/// An inlay hint and a fold's placeholder are text that the buffer lacks, so a
+/// row whose line has a hint and a row that hides a part of its line answer
+/// false for any `segment`.
+///
+/// `continuation` and `last_row` are as for [`mirror_window`].
+fn row_reads(
+    snapshot: &DisplaySnapshot,
+    display_row: u32,
+    buffer_row: u32,
+    continuation: bool,
+    last_row: bool,
+    segment: &str,
+) -> bool {
+    let inlays = snapshot.inlay_snapshot();
+    if inlays.has_inlays_in_row_range(buffer_row..buffer_row + 1) {
+        return false;
+    }
+
+    let rope = snapshot.buffer_snapshot().rope();
+    let line = rope.row_byte_range(buffer_row);
+    let start = match continuation {
+        true => line.start + row_start_column(snapshot, display_row),
+        false => line.start,
+    };
+    let end = match last_row {
+        true => line.end,
+        false => line.start + row_start_column(snapshot, display_row + 1),
+    };
+    if snapshot.unfolded_parts(start..end).first() != Some(&(start..end)) {
+        return false;
+    }
+
+    // The display map walks a wrapped line from its first char to read one row
+    // of it, so the bytes come from the buffer.
+    let mut rest = segment;
+    let mut chunks = rope.chunks_in_range(start..end);
+    let spelled = chunks.all(|chunk| match rest.strip_prefix(chunk) {
+        Some(tail) => {
+            rest = tail;
+            true
+        },
+        None => false,
+    });
+    spelled && rest.is_empty()
+}
+
+/// Byte column of its buffer line that the text of `display_row` starts at.
+fn row_start_column(snapshot: &DisplaySnapshot, display_row: u32) -> usize {
+    let start = DisplayPoint::new(display_row, snapshot.soft_wrap_indent(display_row));
+    snapshot
+        .display_to_buffer(start)
+        .map_or(0, |point| point.column as usize)
 }
 
 /// Paint one display row's syntax-highlighted chunks into a column starting at
@@ -3272,6 +3363,11 @@ fn mirror_window(
 /// refinement reached, so its cells outside the change spans lift as a changed
 /// cell does, per [`gap_style`].
 ///
+/// `side_fade` fades the whole row toward the given background as
+/// [`paint_base_segment`] fades a base line, on top of `soften_row`. An
+/// unchanged row of the unified layout passes it, because its cells are the
+/// base side's too.
+///
 /// A changed cell whose color lands too near the background is then lifted per
 /// [`brighten_style`], so a muted one still stands off the context receding
 /// behind it. The lift rides on the softening, so a zero `dials.soften_scale`
@@ -3295,6 +3391,7 @@ pub(crate) fn paint_highlighted_row(
     soften_gaps: Option<[u8; 3]>,
     dials: DiffDials,
     changed_whole: bool,
+    side_fade: Option<[u8; 3]>,
     row_cursor: &mut RowHighlightCursor,
 ) {
     debug_assert!(
@@ -3306,13 +3403,19 @@ pub(crate) fn paint_highlighted_row(
     // Only a changed cell lifts, and only against a receding surround: with
     // softening off nothing recedes, so nothing has to stand off it.
     let lift_bg = blend_bg.filter(|_| dials.soften_scale > 0.0);
-    let recede = |style: Style| match soften_row.filter(|_| dials.soften_scale > 0.0) {
-        Some(bg) => soften_style(
-            style,
-            bg,
-            (CONTEXT_SOFTEN * dials.soften_scale).min(SOFTEN_CAP),
-        ),
-        None => style,
+    let recede = |style: Style| {
+        let softened = match soften_row.filter(|_| dials.soften_scale > 0.0) {
+            Some(bg) => soften_style(
+                style,
+                bg,
+                (CONTEXT_SOFTEN * dials.soften_scale).min(SOFTEN_CAP),
+            ),
+            None => style,
+        };
+        match side_fade {
+            Some(bg) => fade_style(softened, bg, dials.side_soften()),
+            None => softened,
+        }
     };
     let mut col = 0usize;
     let mut span_cursor = 0;
@@ -3771,8 +3874,8 @@ mod tests {
         paint::{FAINT_CONTRAST_FLOOR, luma},
         test_fixture::render_review::{
             buffer_text, continued, hunk_editor, hunk_fold_row_editor, left_num, left_text,
-            line_text, long_line, paint_cells, rgb_diff_theme, rgb_diff_theme_with, right_text,
-            row_holding, two_digit_columns, wide_columns,
+            line_text, long_line, paint_cells, paint_cells_on, rgb_diff_theme, rgb_diff_theme_with,
+            right_text, row_holding, two_digit_columns, wide_columns,
         },
     };
     use std::sync::{Arc, RwLock};
@@ -3785,7 +3888,10 @@ mod tests {
         diff_changes::fold_row_placeholder,
         diff_map::{self, ChangeSpan, DiffHunk, DiffHunkStatus, DiffMap, MarkKind, TokenDetail},
         display_map::{BlockRowKind, FoldEnd, FoldPlaceholder, InlayKind, ScopeMark},
-        test_fixture::diff_rows::{diff_editor, diff_editor_with_map},
+        test_fixture::{
+            diff_changes::map_of,
+            diff_rows::{diff_editor, diff_editor_with_map},
+        },
         theme::{FULL_CELL_SCALE, Theme},
     };
     use stoat_text::Bias;
@@ -4249,17 +4355,17 @@ mod tests {
                 .to_string()
         };
         assert_eq!(
-            (paired, number_beside("b5"), number_beside("17")),
+            (paired, number_beside("b5"), number_beside("old")),
             (
                 ["1", "2", "3", "4", "5", "6", "", "", "15", "16", "17", "18"]
                     .map(String::from)
                     .to_vec(),
                 "5".to_string(),
-                "17".to_string(),
+                "18".to_string(),
             ),
             "the paired rows count their base lines, and in the unified layout \
-             the first run's block starts at b5 and the mirror past the fold lands \
-             on its own line, so it counts the lines hidden with the rows",
+             the first run's block starts at b5 and the removed line past the \
+             fold shows its own text, so it counts the lines hidden with the rows",
         );
     }
 
@@ -4596,6 +4702,7 @@ mod tests {
             "17",
             "18",
             "19",
+            "old",
             "20",
         ];
         assert_eq!(
@@ -4607,7 +4714,7 @@ mod tests {
                 column
                     .into_iter()
                     .map(String::from)
-                    .chain(std::iter::repeat_n(String::new(), 9))
+                    .chain(std::iter::repeat_n(String::new(), 8))
                     .collect::<Vec<_>>(),
             ),
         );
@@ -7092,6 +7199,119 @@ mod tests {
             [0, 1].map(|y| line_text(&buf, y, left_text(&cols)).trim().to_string()),
             ["\u{e9}".repeat(50), continued("\u{e9}".repeat(10))],
         );
+    }
+
+    /// The rows of `editor`'s text column in one column of 60 cells.
+    fn one_column_rows(editor: &mut EditorState) -> Vec<String> {
+        let area = Rect::new(0, 0, 60, 8);
+        let cols = two_digit_columns(area);
+        let buf = paint_cells(editor, area);
+
+        (0..editor.display_map.snapshot().line_count() as u16)
+            .map(|y| line_text(&buf, y, right_text(&cols)).trim_end().to_string())
+            .collect()
+    }
+
+    /// A map built before the edit still calls the line Unchanged, and one
+    /// column holds the live line alone, so the base line stays off its row.
+    #[test]
+    fn a_stale_map_keeps_the_live_lines_in_one_column() {
+        let wrapped = long_line(15, 8);
+        let edited = format!("{wrapped}x");
+        let base_of_wrapped = wrapped.replace("bb", "bc");
+        for (base, live, rows) in [
+            ("line 5", "xline 5", vec!["xline 5"]),
+            ("line 55", "line 5", vec!["line 5"]),
+            ("line 5", "line 6", vec!["line 6"]),
+            ("\tone", "a\tone", vec!["a   one"]),
+            ("one\ntwo", "top\none\ntwo", vec!["top", "one", "two"]),
+            (
+                &base_of_wrapped,
+                &edited,
+                vec!["aaaaaaaaaaaaaaa", "  \u{21b3} bbbbbbbbx"],
+            ),
+        ] {
+            let mut editor = diff_editor_with_map(live, map_of(base, base));
+            editor.display_map.set_wrap_width(Some(20));
+            assert_eq!(one_column_rows(&mut editor), rows, "{base:?} to {live:?}");
+        }
+    }
+
+    /// A row whose map is older than its text looks as it does with a map of
+    /// that text, so a line opened above it moves it and changes nothing else.
+    /// The last line stands past the end of the base text then.
+    #[test]
+    fn a_stale_map_keeps_the_look_of_a_row_in_one_column() {
+        let base = format!("one\n{}", long_line(15, 8));
+        let area = Rect::new(0, 0, 60, 8);
+        let theme = rgb_diff_theme_with(r##"ui.virtual.wrap.fg = "#909090";"##);
+        let rows = |live: &str, ys: std::ops::Range<u16>| {
+            let mut editor = diff_editor_with_map(live, map_of(&base, &base));
+            editor.display_map.set_wrap_width(Some(20));
+            let buf = paint_cells_on(&mut editor, area, &theme);
+            ys.map(|y| {
+                right_text(&two_digit_columns(area))
+                    .map(|x| buf[(x, y)].clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&format!("top\n{base}"), 1..4), rows(&base, 0..3));
+    }
+
+    /// One column shows a wrapped unchanged line as the base side of two
+    /// columns does, in its base line's syntax colors, and an added line as the
+    /// live side does.
+    #[test]
+    fn a_row_in_one_column_looks_as_on_its_side_of_two() {
+        let long = long_line(15, 8);
+        let (base, live) = (format!("{long}\n"), format!("{long}\nadded\n"));
+        let token = HighlightStyle {
+            foreground: Some(Color::Rgb(200, 100, 50)),
+            ..HighlightStyle::default()
+        };
+        let mut map = map_of(&base, &live);
+        map.set_base_highlights(Arc::new(vec![vec![(0..long.len(), token)]]));
+        let mut editor = diff_editor_with_map(&live, map);
+        editor.display_map.set_wrap_width(Some(20));
+
+        let [one, two] = [60, 120].map(|width| {
+            let area = Rect::new(0, 0, width, 8);
+            (paint_cells(&mut editor, area), two_digit_columns(area))
+        });
+        let glyphs = |buf: &Buffer, x: u16, y: u16| {
+            (0..20)
+                .map(|col| (col, buf[(x + col, y)].clone()))
+                .filter(|(_, cell)| !cell.symbol().trim().is_empty())
+                .collect::<Vec<_>>()
+        };
+        let (left, right) = (two.1.left_text_x, two.1.right_text_x);
+        assert_eq!(
+            [0, 1, 2].map(|y| glyphs(&one.0, one.1.right_text_x, y)),
+            [(left, 0), (left, 1), (right, 2)].map(|(x, y)| glyphs(&two.0, x, y)),
+        );
+    }
+
+    /// A hint and a fold's placeholder are text the base line lacks, so a row
+    /// that shows one keeps its live line in one column. The placeholder is as
+    /// wide as the text it hides.
+    #[test]
+    fn a_hint_and_a_fold_show_in_one_column() {
+        let text = "let x = 5;\nf(abc)";
+        let mut editor = diff_editor(text, text);
+        let name_end = editor
+            .display_map
+            .buffer_snapshot()
+            .anchor_at(5, Bias::Right);
+        editor.display_map.splice_inlays(
+            Vec::new(),
+            vec![(name_end, ": i32".to_string(), InlayKind::Hint)],
+        );
+        editor
+            .display_map
+            .fold(vec![Point::new(1, 2)..Point::new(1, 5)]);
+
+        assert_eq!(one_column_rows(&mut editor), ["let x: i32 = 5;", "f(...)"]);
     }
 
     /// An unchanged copy of a line and a removed one both break where the live
