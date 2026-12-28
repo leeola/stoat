@@ -2,9 +2,10 @@ use futures::channel::oneshot;
 use lsp_types::{
     DiagnosticOptions, DiagnosticServerCapabilities, DocumentDiagnosticReport,
     DocumentDiagnosticReportResult, NumberOrString, PositionEncodingKind, ServerCapabilities,
+    error_codes::{REQUEST_FAILED, SERVER_CANCELLED},
     request::DocumentDiagnosticRequest,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     ops::Range,
     path::{Path, PathBuf},
@@ -13,7 +14,10 @@ use std::{
 };
 use stoat::{
     EventLoop, action_handlers, app,
-    host::{FakeLsp, LspHost, LspNotification, OffsetEncoding, lsp::IncomingRequest},
+    host::{
+        FakeLsp, LspHost, LspNotification, OffsetEncoding,
+        lsp::{IncomingRequest, LspResponseError},
+    },
     lsp::{
         pull_diagnostics::{
             PullDiagnosticsOutcome, apply_pull_diagnostics, pump_lsp_pull_diagnostics,
@@ -208,6 +212,46 @@ fn a_refresh_pulls_again_without_a_key() {
     assert_eq!(
         server.observed_replies(),
         [(NumberOrString::Number(9), Ok(Value::Null))]
+    );
+}
+
+/// rust-analyzer cancels a pull when more of the project loads under it, and the
+/// answer after that is the first with a fault in it.
+#[test]
+fn a_server_that_cancels_a_pull_is_asked_again() {
+    let shown_after = |code, data: Option<Value>| {
+        let mut h = TestHarness::with_size(80, 24);
+        enable_pull_diagnostics(&h);
+        let path = seed(&mut h, &[("main.rs", "let x = 1\n")]).join("main.rs");
+        let server = h.fake_lsp().clone();
+        server.set_document_diagnostic(
+            path.to_str().expect("utf-8 path"),
+            full_report(vec![diag(0, 4, "native")], "rev-1"),
+        );
+        let refusal = LspResponseError {
+            code,
+            message: "refused".to_string(),
+            data,
+        };
+        server.refuse_next_request("textDocument/diagnostic", refusal);
+
+        open_buffer(&mut h, path.clone());
+        h.type_keys("escape");
+        [350, 550].map(|wait| {
+            h.advance_clock(Duration::from_millis(wait));
+            messages(&h, &path).len()
+        })
+    };
+
+    let retrigger = |wanted: bool| Some(json!({"retriggerRequest": wanted}));
+    assert_eq!(
+        [
+            shown_after(SERVER_CANCELLED, retrigger(true)),
+            shown_after(SERVER_CANCELLED, None),
+            shown_after(SERVER_CANCELLED, retrigger(false)),
+            shown_after(REQUEST_FAILED, None),
+        ],
+        [[0, 1], [0, 1], [0, 0], [0, 0]]
     );
 }
 

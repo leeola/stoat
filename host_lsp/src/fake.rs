@@ -628,6 +628,7 @@ struct FakeLspState {
     open_documents: BTreeMap<Uri, String>,
     request_failures_oneshot: BTreeMap<String, io::ErrorKind>,
     request_failures_persistent: BTreeMap<String, io::ErrorKind>,
+    refusals: BTreeMap<String, LspResponseError>,
     request_delays: BTreeMap<String, Duration>,
     cancelled_requests: Vec<String>,
     pending_modes: BTreeMap<&'static str, bool>,
@@ -715,6 +716,7 @@ impl FakeLsp {
                 open_documents: BTreeMap::new(),
                 request_failures_oneshot: BTreeMap::new(),
                 request_failures_persistent: BTreeMap::new(),
+                refusals: BTreeMap::new(),
                 request_delays: BTreeMap::new(),
                 cancelled_requests: Vec::new(),
                 pending_modes: BTreeMap::new(),
@@ -1432,9 +1434,22 @@ impl FakeLsp {
             .remove(method);
     }
 
+    /// Answer the next call that targets `method` with the error `refusal`, which
+    /// the caller finds inside its [`io::Error`]. Later calls behave normally.
+    pub fn refuse_next_request(&self, method: &str, refusal: LspResponseError) {
+        self.state
+            .lock()
+            .expect("FakeLsp lock poisoned")
+            .refusals
+            .insert(method.to_string(), refusal);
+    }
+
     fn take_request_failure(&self, method: &str) -> Option<io::Error> {
         let kind = {
             let mut state = self.state.lock().expect("FakeLsp lock poisoned");
+            if let Some(refusal) = state.refusals.remove(method) {
+                return Some(io::Error::other(refusal));
+            }
             if let Some(kind) = state.request_failures_oneshot.remove(method) {
                 kind
             } else if let Some(&kind) = state.request_failures_persistent.get(method) {

@@ -281,8 +281,9 @@ impl LocalLsp {
     }
 
     /// Send a JSON-RPC request and await the correlated response, deserializing
-    /// its `result` into `R`. A server error envelope becomes an `io::Error`. A
-    /// closed transport (server gone) becomes [`io::ErrorKind::BrokenPipe`].
+    /// its `result` into `R`. A server error envelope becomes an `io::Error` that
+    /// holds the [`LspResponseError`]. A closed transport (server gone) becomes
+    /// [`io::ErrorKind::BrokenPipe`].
     async fn request<P, R>(&self, method: &str, params: P) -> io::Result<R>
     where
         P: Serialize,
@@ -333,10 +334,7 @@ impl LocalLsp {
 
         match received {
             Ok(Ok(raw)) => parse_result(raw).await,
-            Ok(Err(err)) => Err(io::Error::other(format!(
-                "lsp error {}: {}",
-                err.code, err.message
-            ))),
+            Ok(Err(err)) => Err(io::Error::other(err)),
             Err(_) => Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "language server closed",
@@ -1594,7 +1592,8 @@ mod tests {
         client_capabilities, initialize_params, io, mpsc, oneshot, reader_loop, reap_child,
         transcript_slug, transcript_stem, unbounded_channel, wakes_for, write_framed, writer_loop,
     };
-    use crate::{IncomingRequest, LspHost, LspNotification};
+    use crate::{IncomingRequest, LspHost, LspNotification, LspResponseError};
+    use futures::future;
     use serde_json::{Value, json};
     use std::{
         pin::Pin,
@@ -2031,6 +2030,35 @@ mod tests {
             written_methods(&writer_rx),
             ["textDocument/hover"],
             "the request went out and nothing cancelled it",
+        );
+        let _ = lsp.child.lock().expect("child").kill();
+    }
+
+    /// The code and the data of a refusal say whether to ask again.
+    #[tokio::test]
+    async fn a_refused_request_carries_the_servers_answer() {
+        let (lsp, _writer_rx) = unanswered_transport();
+        let refusal = LspResponseError {
+            code: -32802,
+            message: "cancelled".to_string(),
+            data: Some(json!({"retriggerRequest": true})),
+        };
+
+        let request = lsp.request::<_, Value>("textDocument/diagnostic", json!({}));
+        let answer = async {
+            let mut pending = lsp.pending.lock().expect("pending map");
+            let (_, waiting) = pending.drain().next().expect("one request waits");
+            waiting
+                .send(Err(refusal.clone()))
+                .expect("the request still awaits");
+        };
+        let (answered, ()) = future::join(request, answer).await;
+
+        let err = answered.expect_err("a refusal is an error");
+        let held = err.get_ref().and_then(|err| err.downcast_ref());
+        assert_eq!(
+            (err.to_string().as_str(), held),
+            ("lsp error -32802: cancelled", Some(&refusal))
         );
         let _ = lsp.child.lock().expect("child").kill();
     }

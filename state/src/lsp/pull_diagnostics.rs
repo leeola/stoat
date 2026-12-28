@@ -18,15 +18,17 @@
 use crate::{
     app::Stoat,
     buffer::BufferId,
-    host::{LanguageServerFeature, LspHost, OffsetEncoding},
+    host::{LanguageServerFeature, LspHost, OffsetEncoding, lsp::LspResponseError},
     lsp::{hosts, util},
 };
 use lsp_types::{
-    Diagnostic, DiagnosticServerCapabilities, DocumentDiagnosticParams, DocumentDiagnosticReport,
-    DocumentDiagnosticReportResult, TextDocumentIdentifier,
+    Diagnostic, DiagnosticServerCancellationData, DiagnosticServerCapabilities,
+    DocumentDiagnosticParams, DocumentDiagnosticReport, DocumentDiagnosticReportResult,
+    TextDocumentIdentifier, error_codes::SERVER_CANCELLED,
 };
 use std::{
     future::Future,
+    io,
     path::{Path, PathBuf},
     pin::Pin,
     sync::Arc,
@@ -37,6 +39,9 @@ use std::{
 /// Debounce before pulling diagnostics, so a burst of edits collapses into a
 /// single request once typing settles.
 const PULL_DIAGNOSTICS_DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// How long a server that cancelled a pull gets before it is asked again.
+const PULL_DIAGNOSTICS_RETRY: Duration = Duration::from_millis(500);
 
 /// The outcome of a `textDocument/diagnostic` pull, ready to apply.
 ///
@@ -138,6 +143,9 @@ pub(crate) fn pull_every_file(stoat: &mut Stoat, host: &Arc<dyn LspHost>) {
 ///
 /// A request to that server that still waits is dropped. This one carries the
 /// result id of its last answer, so the server may answer Unchanged.
+///
+/// A server that cancels the pull and wants it again is asked until it answers,
+/// or until a later pull takes the place of this one.
 fn request_pull(stoat: &mut Stoat, id: BufferId, server: String, host: Arc<dyn LspHost>) {
     let buffers = &stoat.active_workspace().buffers;
     let Some(path) = buffers.path_for(id).map(Path::to_path_buf) else {
@@ -159,16 +167,43 @@ fn request_pull(stoat: &mut Stoat, id: BufferId, server: String, host: Arc<dyn L
     let executor = stoat.executor.clone();
     let task = stoat.spawn_woken(async move {
         executor.timer(PULL_DIAGNOSTICS_DEBOUNCE).await;
-        match host.document_diagnostic(params).await {
-            Ok(Some(report)) => parse_pull_report(report, path, host.offset_encoding()),
-            Ok(None) => None,
-            Err(err) => {
-                tracing::warn!(target: "stoat::lsp", ?err, "document_diagnostic request failed");
-                None
-            },
+        loop {
+            match host.document_diagnostic(params.clone()).await {
+                Ok(Some(report)) => {
+                    return parse_pull_report(report, path, host.offset_encoding());
+                },
+                Ok(None) => return None,
+                Err(err) if wants_another_pull(&err) => {
+                    executor.timer(PULL_DIAGNOSTICS_RETRY).await;
+                },
+                Err(err) => {
+                    tracing::warn!(target: "stoat::lsp", ?err, "document_diagnostic request failed");
+                    return None;
+                },
+            }
         }
     });
     stoat.pending_pull_diagnostics.insert(source, task);
+}
+
+/// Whether the server cancelled the pull that failed with `err` and wants it
+/// again.
+///
+/// rust-analyzer does so when more of the project loads under a pull. The data
+/// of the answer says whether to ask again, and the protocol takes an answer
+/// without any for a yes.
+fn wants_another_pull(err: &io::Error) -> bool {
+    let refusal = err
+        .get_ref()
+        .and_then(|err| err.downcast_ref::<LspResponseError>());
+    let Some(refusal) = refusal.filter(|refusal| refusal.code == SERVER_CANCELLED) else {
+        return false;
+    };
+
+    let data = refusal.data.clone().unwrap_or_default();
+    serde_json::from_value::<DiagnosticServerCancellationData>(data)
+        .unwrap_or_default()
+        .retrigger_request
 }
 
 /// Convert a pull report into an applicable outcome, capturing the request-time

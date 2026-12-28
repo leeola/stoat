@@ -40,6 +40,8 @@ use lsp_types::{
 };
 use serde_json::Value;
 use std::{
+    error::Error,
+    fmt::{self, Display, Formatter},
     io,
     sync::{Arc, LazyLock},
 };
@@ -172,18 +174,30 @@ impl IncomingRequest {
     }
 }
 
-/// JSON-RPC error envelope returned in place of a successful result
-/// from [`LspHost::reply`]. Mirrors the spec shape (`code`, `message`,
-/// optional `data`); `lsp_types` deliberately omits the JSON-RPC
-/// envelope so we model it locally. Code values follow the JSON-RPC
-/// 2.0 + LSP error-code conventions (e.g. `-32601` for
-/// `MethodNotFound`, `-32603` for `InternalError`).
+/// JSON-RPC error envelope that stands in place of a successful result.
+///
+/// [`LspHost::reply`] sends one to the server. A request that the server
+/// refuses fails with an [`io::Error`] that holds the server's one, so a caller
+/// can go by its code and its data.
+///
+/// Mirrors the spec shape (`code`, `message`, optional `data`), which
+/// `lsp_types` deliberately omits. Code values follow the JSON-RPC 2.0 + LSP
+/// error-code conventions (e.g. `-32601` for `MethodNotFound`, `-32603` for
+/// `InternalError`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspResponseError {
     pub code: i64,
     pub message: String,
     pub data: Option<Value>,
 }
+
+impl Display for LspResponseError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "lsp error {}: {}", self.code, self.message)
+    }
+}
+
+impl Error for LspResponseError {}
 
 /// Width of the `Position.character` offset negotiated with the
 /// server during initialization. LSP defaults to UTF-16 code units,
