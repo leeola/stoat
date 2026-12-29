@@ -4,7 +4,7 @@ use crate::{
     app::{Stoat, UpdateEffect},
     buffer::BufferId,
     diff_changes,
-    editor_state::{EditorId, EditorState, ScrollGlide},
+    editor_state::{EditorId, EditorState},
     editor_view,
     fold_reveal::PeekedFolds,
     input_history::InputHistory,
@@ -12,8 +12,8 @@ use crate::{
     jumplist,
     multi_buffer::MultiBufferSnapshot,
     search_state::{
-        CursorRegex, Displaced, LastSearch, SearchInputState, SearchText, compile_cursor_regex,
-        smart_case,
+        CursorRegex, Displaced, LastSearch, OriginView, SearchInputState, SearchText,
+        compile_cursor_regex, smart_case,
     },
     workspace::Workspace,
 };
@@ -39,20 +39,16 @@ fn open_input(stoat: &mut Stoat, direction: SearchDirection) -> UpdateEffect {
     // own editor. After it, both of these answer for that editor rather than
     // the pane's.
     let origin_jump = jumplist::live_jump(stoat);
-    let origin = pane_editor(stoat).map(|editor| {
-        (
-            editor.selections.shared_anchors(),
-            (editor.scroll_row, editor.scroll_offset),
-            editor.buffer_id,
-        )
-    });
+    let origin_view = origin_view(stoat);
+    let origin =
+        pane_editor(stoat).map(|editor| (editor.selections.shared_anchors(), editor.buffer_id));
 
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
     let input = InputView::create(ws, executor, SubmitTarget::Search, "", "insert");
-    let (origin_selections, origin_view, origin_buffer) = match origin {
-        Some((selections, view, buffer)) => (selections, view, Some(buffer)),
-        None => (Arc::from([]), (0, 0.0), None),
+    let (origin_selections, origin_buffer) = match origin {
+        Some((selections, buffer)) => (selections, Some(buffer)),
+        None => (Arc::from([]), None),
     };
     stoat.search_input = Some(SearchInputState {
         input,
@@ -83,6 +79,23 @@ pub fn pane_editor(stoat: &mut Stoat) -> Option<&mut EditorState> {
     ws.editors.get_mut(editor_id)
 }
 
+/// Where the view in focus stands, for [`restore_origin_view`] to put it back.
+///
+/// `None` with no editor in focus, and for a changes view that has no place, per
+/// [`diff_changes::view_place`].
+pub(super) fn origin_view(stoat: &mut Stoat) -> Option<OriginView> {
+    let ws = stoat.active_workspace_mut();
+    if let Some(id) = ws.focused_diff_changes_id() {
+        let state = ws.diff_changes_views.get_mut(id)?;
+        let place = diff_changes::view_place(state, &mut ws.editors)?;
+        return Some(OriginView::Stack(id, place));
+    }
+
+    let (id, _) = pane_editor_ids(ws)?;
+    let editor = ws.editors.get_mut(id)?;
+    Some(OriginView::Editor(id, editor_view::view_place(editor)))
+}
+
 /// Put the pane editor back where the open prompt found it.
 ///
 /// Both halves come back together only when the reader abandons a prompt. A
@@ -91,7 +104,7 @@ pub fn pane_editor(stoat: &mut Stoat) -> Option<&mut EditorState> {
 pub(super) fn restore_origin(
     stoat: &mut Stoat,
     selections: Arc<[Selection<Anchor>]>,
-    view: (u32, f32),
+    view: Option<OriginView>,
     peeked: PeekedFolds,
 ) {
     restore_origin_selections(stoat, selections);
@@ -107,32 +120,43 @@ pub(super) fn restore_origin_selections(stoat: &mut Stoat, selections: Arc<[Sele
     }
 }
 
-/// Put the pane editor's view back where the open prompt found it, with the
-/// folds that a preview opened folded again.
+/// Put the view in focus back where the open prompt found it, with the folds
+/// that a preview opened folded again.
 ///
 /// The row of `view` counts the rows that show with them folded, so neither
 /// goes back without the other.
 ///
 /// The view goes back as a glide rather than a jump, which
 /// [`crate::app::Stoat::tick_scroll_anim`] eases and snaps past its
-/// three-viewport bound.
-pub(super) fn restore_origin_view(stoat: &mut Stoat, view: (u32, f32), peeked: PeekedFolds) {
+/// three-viewport bound. The text that it showed comes back even when its rows
+/// moved under the prompt.
+///
+/// A view that the pane got since the prompt opened stays where it stands.
+pub(super) fn restore_origin_view(
+    stoat: &mut Stoat,
+    view: Option<OriginView>,
+    peeked: PeekedFolds,
+) {
+    let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
     let ws = stoat.active_workspace_mut();
     let Some((id, _)) = pane_editor_ids(ws) else {
         return;
     };
     peeked.close(ws, id);
 
-    let Some(editor) = ws.editors.get_mut(id) else {
-        return;
-    };
-    let (row, offset) = view;
-    if editor.scroll_row != row {
-        editor.scroll_row = row;
-        editor.scroll_glide = ScrollGlide::Page;
-    } else {
-        editor.scroll_offset = offset;
+    let focused_stack = ws.focused_diff_changes_id();
+    match view {
+        Some(OriginView::Editor(opened_over, place)) if opened_over == id => {
+            if let Some(editor) = ws.editors.get_mut(id) {
+                editor_view::return_view(editor, place, scrolloff);
+            }
+        },
+        Some(OriginView::Stack(opened_over, place)) if focused_stack == Some(opened_over) => {
+            diff_changes::return_view(stoat, place);
+        },
+        _ => return,
     }
+    stoat.view_returned = true;
 }
 
 /// Open the folds that hide a cursor of the pane editor, and fold again those of
@@ -164,8 +188,7 @@ pub(super) fn follow_folds(stoat: &mut Stoat, peeked: &mut PeekedFolds) {
 ///
 /// Over a changes view, the preview opens the fold that hides its cursor and
 /// scrolls the stack to it, as a key that moves the cursor does. So the stack
-/// shows each landing, and the restored cursor after a query that names no
-/// match, in the frame of the keystroke.
+/// shows each landing in the frame of the keystroke.
 ///
 /// The preview is deliberately silent. A query that wraps, matches nothing, or
 /// does not compile yet is an ordinary state mid-typing, so none of them raises
@@ -220,7 +243,12 @@ pub fn sync_search_preview(stoat: &mut Stoat) {
     let over_stack = stoat.active_workspace().focused_diff_changes_id().is_some();
     if !outcome.moved() {
         restore_origin_view(stoat, view, peeked);
-    } else if !over_stack {
+    } else if over_stack {
+        // The key epilogue opens the fold over a changes view's cursor and
+        // scrolls the stack to it, but it runs before this sync moves the cursor.
+        diff_changes::reveal_cursor(stoat);
+        diff_changes::follow_cursor(stoat, scrolloff);
+    } else {
         follow_folds(stoat, &mut peeked);
         if let Some(editor) = pane_editor(stoat) {
             editor_view::land_jump(editor, scrolloff);
@@ -230,13 +258,6 @@ pub fn sync_search_preview(stoat: &mut Stoat) {
             .as_mut()
             .expect("prompt still open")
             .peeked = peeked;
-    }
-
-    // The key epilogue opens the fold over a changes view's cursor and scrolls
-    // the stack to it, but it runs before this sync moves the cursor.
-    if over_stack {
-        diff_changes::reveal_cursor(stoat);
-        diff_changes::follow_cursor(stoat, scrolloff);
     }
 }
 

@@ -2533,6 +2533,7 @@ fn update_key(stoat: &mut Stoat, key: KeyEvent) -> UpdateEffect {
         editor_view::clamp_cursor_to_view(editor, scrolloff);
     }
 
+    stoat.view_returned = false;
     let before = stoat.focused_cursor_pos();
     let folds_before = FoldWatch::start(stoat);
     let workspace_before = stoat.active_workspace;
@@ -2542,7 +2543,7 @@ fn update_key(stoat: &mut Stoat, key: KeyEvent) -> UpdateEffect {
     let popup_before = stoat.pending_completion.is_some();
     let effect = stoat.handle_key(key);
     stoat.rest_left_pane(workspace_before, window_before, focus_before, pane_before);
-    let cursor_moved = stoat.focused_cursor_pos() != before;
+    let cursor_moved = stoat.focused_cursor_pos() != before && !stoat.view_returned;
 
     // A key the completion popup does not own accepts the selected
     // row and then does its own work. An unbound key has no work of
@@ -2553,7 +2554,8 @@ fn update_key(stoat: &mut Stoat, key: KeyEvent) -> UpdateEffect {
     // Re-follow the cursor when a key moved it, pulling the view
     // along so a count jump past the margin lands the view on the
     // cursor rather than stranding it on the edge. A keyboard scroll
-    // (z j / z k) never moves the cursor, so its view stays put. A
+    // (z j / z k) never moves the cursor, so its view stays put. So
+    // does a view that a prompt gave back along with its cursor. A
     // changes view scrolls its stack, since each excerpt paints at
     // the stack rows the layout gives it. Both first open the folds
     // that hide a cursor, which moves the rows the follow reads. An

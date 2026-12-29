@@ -187,6 +187,16 @@ fn key(c: char, modifiers: KeyModifiers) -> Event {
     Event::Key(KeyEvent::new(KeyCode::Char(c), modifiers))
 }
 
+fn escape() -> Event {
+    Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+}
+
+/// Add five lines ahead of the long text from outside.
+fn reload_with_lines_above(h: &mut TestHarness) {
+    h.write_file("long.txt", &("new\n".repeat(5) + &long_lines()));
+    reload_clean_buffers(&mut h.stoat);
+}
+
 fn mouse(kind: MouseEventKind) -> Event {
     Event::Mouse(MouseEvent {
         kind,
@@ -1809,5 +1819,159 @@ fn a_view_that_an_action_moved_stays_there_over_an_edit_elsewhere() {
         ],
         [(184, 36), (194, 26), (188, 32)].map(|(line, row)| (Some(line), Some(row))),
         "no edit, ten lines less, and a format that takes four lines away",
+    );
+}
+
+/// A preview takes the view to its match, and a new width moves every row while
+/// the prompt is open.
+#[test]
+fn a_prompt_that_is_left_gives_the_view_back() {
+    // A view that shows its cursor holds that row, and its top line depends on
+    // the width.
+    let held = |h: &mut TestHarness| {
+        let (line, row) = places(h)[0];
+        (line.filter(|_| row.is_none()), row)
+    };
+    let left = |keys: &str, prompt: &str, query: &str, columns: u16| {
+        let mut h = shown(&long_lines());
+        h.type_keys(keys);
+        fit(&mut h);
+        let opened_over = held(&mut h);
+
+        h.type_keys(prompt);
+        h.type_text(query);
+        fit(&mut h);
+        h.resize(columns, 41);
+        fit(&mut h);
+        h.type_keys("escape");
+        fit(&mut h);
+        (opened_over, held(&mut h))
+    };
+    let prompts_over = |keys: &str| {
+        ["/", "s"].map(|prompt| {
+            ["", "line 210 "]
+                .map(|query| [150, 90].map(|columns| left(keys, prompt, query, columns)))
+        })
+    };
+
+    assert_eq!(
+        [prompts_over("2 0 x"), prompts_over("2 0 x 4 0 z j")],
+        [(None, Some(36)), (Some(222), None)].map(|place| [[[(place, place); 2]; 2]; 2]),
+        "a view with its cursor, and one that starts below it",
+    );
+}
+
+/// The first wrap of a long text can land while a prompt is open. The scroll row
+/// of a restored view counts the wrapped rows from the start.
+#[test]
+fn a_prompt_that_is_left_behind_the_first_wrap_gives_the_view_back() {
+    let left = |scroll_row: u32, keys: &str, query: &str| {
+        let mut h = shown_unwrapped(scroll_row);
+        for c in keys.chars() {
+            h.stoat.update(key(c, KeyModifiers::NONE));
+        }
+        h.snapshot();
+        let opened_over = cursor_rows(&mut h);
+
+        h.type_keys("/");
+        h.type_text(query);
+        h.run_held_blocking();
+        fit(&mut h);
+        h.type_keys("escape");
+        fit(&mut h);
+        (opened_over, cursor_rows(&mut h), h.editor_scroll_rows())
+    };
+
+    for query in ["", "line 250 "] {
+        assert_eq!(
+            [left(0, "200ggzz", query), left(189, "", query)],
+            [
+                (vec![Some(19)], vec![Some(19)], vec![379]),
+                (vec![None], vec![None], vec![189]),
+            ],
+            "a cursor in the view and a restored scroll row, under {query:?}",
+        );
+    }
+}
+
+/// What the loop reads together goes ahead of one paint. So a key can come right
+/// behind Escape, and a reload between a keystroke and its preview.
+#[test]
+fn a_view_that_a_prompt_gives_back_waits_for_no_paint() {
+    let rows = |keys: &str, change: &dyn Fn(&mut TestHarness)| {
+        let mut h = shown(&long_lines());
+        h.type_keys(keys);
+        h.type_keys("/");
+        h.type_text("line 250 ");
+        fit(&mut h);
+
+        change(&mut h);
+        fit(&mut h);
+        cursor_rows(&mut h)
+    };
+    let left_with_a_key = |h: &mut TestHarness| {
+        for event in [escape(), key('j', KeyModifiers::NONE)] {
+            h.stoat.update(event);
+        }
+    };
+
+    assert_eq!(
+        [
+            rows("", &left_with_a_key),
+            rows("", &|h| {
+                reload_with_lines_above(h);
+                left_with_a_key(h);
+            }),
+            rows("4 0 z j", &left_with_a_key),
+            rows("", &|h| {
+                h.stoat.update(key('x', KeyModifiers::NONE));
+                reload_with_lines_above(h);
+                h.stoat.drive_background();
+            }),
+        ],
+        [[Some(23)], [Some(23)], [Some(3)], [Some(22)]],
+        "a line down, the same behind a reload and from a cursor above the view, \
+         and a query that stops matching around a reload",
+    );
+}
+
+/// A jump from outside can show another file while a prompt is open. The rows of
+/// the view that the prompt opened over say nothing about that one.
+#[test]
+fn a_prompt_that_is_left_over_another_file_keeps_the_cursor_there_in_view() {
+    let shows_cursor = |text: &str, open: &dyn Fn(&mut TestHarness)| {
+        let mut h = TestHarness::with_size(150, 41);
+        h.write_file("long.txt", text);
+        open(&mut h);
+        fit(&mut h);
+
+        h.type_keys("/");
+        goto(&mut h, "2");
+        fit(&mut h);
+        h.type_keys("escape");
+        fit(&mut h);
+        cursor_rows(&mut h)[0].is_some()
+    };
+    let over_a_file = |h: &mut TestHarness| {
+        let other = h.write_file("other.txt", &long_lines());
+        h.open_file(&other);
+        fit(h);
+        h.type_keys("2 0 0 g g 4 0 z j");
+    };
+    let over_changes = |h: &mut TestHarness| {
+        h.stage_review_scenario("/repo", &[("a.txt", "one\n", &short_lines())]);
+        h.cover_with_diff_changes(false);
+        fit(h);
+        h.type_keys("2 0 0 j");
+    };
+
+    assert_eq!(
+        [
+            shows_cursor("one\ntwo\n", &over_a_file),
+            shows_cursor(&short_lines(), &over_a_file),
+            shows_cursor(&short_lines(), &over_changes),
+        ],
+        [true; 3],
+        "a shorter file, one with as many lines, and one in place of a changes view",
     );
 }

@@ -171,8 +171,8 @@ pub struct DiffChangesState {
     /// on the cursor, which every paint applies after it fits each excerpt to
     /// the width, so the rows it counts are the rows it paints.
     pub held_screen_row: Option<u16>,
-    /// The text that a reload, a landing, or a paint in another size keeps on a
-    /// row of the view until the reader next acts.
+    /// The text that a reload, a landing, a prompt that is left, or a paint in
+    /// another size keeps on a row of the view until the reader next acts.
     pub view_hold: Option<StackHold>,
     /// The row of the view that the cursor's line stood on as of the last
     /// paint, or `None` when that paint did not show the line and once the
@@ -220,7 +220,8 @@ pub struct CursorScope {
 /// landing's held screen row becomes a hold on the cursor at the next paint,
 /// so the line keeps the row it held in the editor while the stack fills in.
 /// A landing with no such row holds the cursor on the row that it scrolled to.
-/// A paint that fits the stack to another size holds what the view showed.
+/// A paint that fits the stack to another size holds what the view showed. A
+/// prompt that is left holds what the view showed as the prompt opened.
 ///
 /// Each paint finds the seat's stack row and scrolls so that row sits on
 /// [`Self::screen_row`]. A reload edit, a relist, a parse, a rewrap, and the
@@ -241,8 +242,9 @@ pub struct StackHold {
     /// and last pages.
     ///
     /// A landing with a held screen row pads, so the line keeps the row it held
-    /// in the editor. Any other hold does not, since its seat already sits on a
-    /// row that the stack shows.
+    /// in the editor. So does a prompt that opened over a view with blank rows,
+    /// per [`view_place`]. Any other hold does not, since its seat already sits
+    /// on a row that the stack shows.
     pub(crate) pads: bool,
     /// Whether a seat on the first line of a file sits lower than
     /// [`Self::screen_row`] where the rows from the file's header to that line
@@ -2012,6 +2014,42 @@ pub fn apply_stack_hold(
     state.followed_cursor = focused_cursor(state, editors);
     hold.rested = Some(StackRest::read(state, editors));
     state.view_hold = Some(hold);
+}
+
+/// Where the view of `state` stands, for [`return_view`] to put it back, or
+/// `None` where [`view_seat`] has none.
+///
+/// The blank rows at the ends of the stack go once the view leaves them, so the
+/// place of a view that shows any pads the stack again.
+pub fn view_place(
+    state: &mut DiffChangesState,
+    editors: &mut SlotMap<EditorId, EditorState>,
+) -> Option<StackHold> {
+    let pads = state.lead_rows + state.tail_rows > 0;
+    view_seat(state, editors).map(|seat| StackHold { pads, ..seat })
+}
+
+/// Put the focused changes view back to `place`, which [`view_place`] read, and
+/// hold it there until the reader next acts.
+///
+/// The rows that [`reveal_cursor`] opened around another cursor fold again
+/// first, because the scroll of `place` counts the rows that show without them.
+///
+/// The stack goes back as a glide. The next paint swaps a stack whose rows moved
+/// since then back to its text.
+pub fn return_view(stoat: &mut Stoat, place: StackHold) {
+    reveal_cursor(stoat);
+
+    let Some(state) = stoat.active_workspace_mut().focused_diff_changes_mut() else {
+        return;
+    };
+    if let Some(rest) = place.rested {
+        state.scroll = rest.scroll;
+    }
+    // The paint turns a held row into a hold on the cursor, which would take the
+    // place of this one.
+    state.held_screen_row = None;
+    state.view_hold = Some(place);
 }
 
 /// Release the hold of `state` ahead of an input, since the view follows the

@@ -1007,6 +1007,46 @@ fn later_point(before: &Rope, drift: &TextDrift, after: &Rope, offset: usize) ->
     Some(after.clip_point(Point::new(row, was.column), Bias::Left))
 }
 
+/// Where the view of an editor stands, for [`return_view`] to put it back.
+#[derive(Clone, Copy)]
+pub struct ViewPlace {
+    scroll_row: u32,
+    scroll_frac: f32,
+    scroll_offset: f32,
+    /// The text that the view shows, or `None` for a view that has no place to
+    /// hold, per [`settled_seat`].
+    seat: Option<ViewHold>,
+}
+
+/// Where the view of `editor` stands.
+pub fn view_place(editor: &mut EditorState) -> ViewPlace {
+    ViewPlace {
+        scroll_row: editor.scroll_row,
+        scroll_frac: editor.scroll_frac,
+        scroll_offset: editor.scroll_offset,
+        seat: settled_seat(editor),
+    }
+}
+
+/// Put the view of `editor` back to `place`, which [`view_place`] read.
+///
+/// The view goes back as a glide. Text whose rows moved since then goes back to
+/// its row of the text area as a swap, and [`hold_over_fit`] keeps it there.
+pub fn return_view(editor: &mut EditorState, place: ViewPlace, scrolloff: u32) {
+    editor.scroll_frac = place.scroll_frac;
+    if editor.scroll_row != place.scroll_row {
+        editor.scroll_row = place.scroll_row;
+        editor.scroll_glide = ScrollGlide::Page;
+    } else {
+        editor.scroll_offset = place.scroll_offset;
+    }
+
+    editor.view_hold = None;
+    editor.fit_hold = place
+        .seat
+        .and_then(|seat| apply_view_hold(editor, seat, scrolloff));
+}
+
 /// The place of `editor`'s view for a session to save, or `None` when no paint
 /// has settled one.
 ///

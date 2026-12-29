@@ -1813,6 +1813,11 @@ pub struct Stoat {
     /// See also:
     /// - [`Self::drop_view_holds`] and [`Self::settle_fit_holds`], which run around an input.
     pub(crate) input_view: Option<(WorkspaceId, EditorId, u64)>,
+    /// Whether a prompt gave the view back since the last key press began.
+    ///
+    /// The view then shows what the prompt opened over, which can be without its
+    /// cursor. So the follow behind a key press leaves such a view where it is.
+    pub view_returned: bool,
     /// Buffer accumulating text typed during the current
     /// insert-mode session. `Some` while `mode == "insert"` (or
     /// equivalent), `None` outside.
@@ -3116,6 +3121,7 @@ impl Stoat {
             pending_textobject_select: None,
             search_input: None,
             input_view: None,
+            view_returned: false,
             current_insert_run: None,
             restore_cursor: false,
             group_held_for_insert: false,

@@ -1168,6 +1168,28 @@ fn escape_after_a_preview_restores_the_origin() {
     );
 }
 
+/// A trackpad scrolls by parts of a row, so a view can rest between two rows.
+#[test]
+fn escape_after_a_preview_restores_a_view_between_two_rows() {
+    let mut h = TestHarness::with_size(40, 12);
+    seed(&mut h, &lines_with(&[(80, "needle")]));
+    let editor =
+        stoat::action_handlers::search::pane_editor(&mut h.stoat).expect("pane holds an editor");
+    editor_view::wheel_scroll_by(editor, 0.5);
+    finish_glide(&mut h);
+
+    let rest = |h: &mut TestHarness| {
+        let editor = stoat::action_handlers::search::pane_editor(&mut h.stoat)
+            .expect("pane holds an editor");
+        (editor.scroll_row, editor.scroll_frac)
+    };
+    h.type_keys("/");
+    preview(&mut h, "needle");
+    let previewed = rest(&mut h);
+    h.type_keys("escape");
+    assert_eq!((previewed.0 > 1, rest(&mut h)), (true, (1, 0.5)));
+}
+
 /// Enter keeps the preview's landing, and `C-o` returns to where the search
 /// started rather than to the preview.
 #[test]

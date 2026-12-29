@@ -11,8 +11,14 @@
 //! they agree about what a pattern matches.
 
 use crate::{
-    app::Stoat, buffer::BufferId, editor_state::EditorId, fold_reveal::PeekedFolds,
-    input_view::InputView, jumplist::JumpEntry,
+    app::Stoat,
+    buffer::BufferId,
+    diff_changes::{DiffChangesId, StackHold},
+    editor_state::EditorId,
+    editor_view::ViewPlace,
+    fold_reveal::PeekedFolds,
+    input_view::InputView,
+    jumplist::JumpEntry,
 };
 use regex_cursor::{engines::meta, regex_automata::util::syntax};
 use serde::{Deserialize, Serialize};
@@ -141,6 +147,17 @@ impl SearchText {
     }
 }
 
+/// Where a prompt found the view that it opened over.
+///
+/// The place says nothing of any other view, and the pane can show another one
+/// by the time that the prompt is left.
+#[derive(Clone, Copy)]
+pub enum OriginView {
+    Editor(EditorId, ViewPlace),
+    /// A changes view, whose excerpts scroll as one stack.
+    Stack(DiffChangesId, StackHold),
+}
+
 /// Active state while the user is typing a search query into the
 /// input modal. Disposed by `search_submit` / `search_cancel`.
 ///
@@ -167,11 +184,12 @@ pub struct SearchInputState {
     /// It also bounds an extend-mode preview to origin-plus-one range, where
     /// chaining collects a range per keystroke.
     pub origin_selections: Arc<[Selection<Anchor>]>,
-    /// The pane editor's scroll position when the prompt opened, as
-    /// `(scroll_row, scroll_offset)`. Restored only when the query stops naming
-    /// a match and on cancel, so an emptied prompt glides back to where the
-    /// search started.
-    pub origin_view: (u32, f32),
+    /// Where the view stood when the prompt opened. `None` when no editor was
+    /// focused, and over a changes view with no paint yet.
+    ///
+    /// Restored only when the query stops matching and on cancel, so an emptied
+    /// prompt glides back to where the search started.
+    pub origin_view: Option<OriginView>,
     /// The jumplist entry for the origin, captured before the prompt took
     /// focus. `None` when no editor was focused.
     ///
@@ -226,11 +244,13 @@ pub struct SplitSelectionInputState {
     /// landed, so backspace walks a pattern back. The preview for `fo` is the
     /// same whether the user typed up to it or deleted down to it.
     pub origin_selections: Arc<[Selection<Anchor>]>,
-    /// The pane editor's scroll position when the prompt opened, as
-    /// `(scroll_row, scroll_offset)`. Restored when the pattern is empty or
-    /// does not compile, when a select finds no match, and on cancel. Any other
-    /// pattern leaves the view to follow its landing from where it stands.
-    pub origin_view: (u32, f32),
+    /// Where the view stood when the prompt opened, as for
+    /// [`SearchInputState::origin_view`].
+    ///
+    /// Restored when the pattern is empty or does not compile, when a select
+    /// finds no match, and on cancel. Any other pattern leaves the view to
+    /// follow its landing from where it stands.
+    pub origin_view: Option<OriginView>,
     /// The jumplist entry for the origin, captured before the prompt took
     /// focus. `None` when no editor was focused.
     ///

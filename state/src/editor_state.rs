@@ -59,7 +59,8 @@ pub enum ScrollGlide {
 /// landing again over the rows that the rewrap brings.
 ///
 /// A session saves the place of each view as such a hold, because it can come
-/// back in a window of another size.
+/// back in a window of another size. A prompt notes the place of the view that
+/// it opens over as one, because the rows can move until the prompt is left.
 ///
 /// Each paint resolves [`Self::anchor`] to a display row and scrolls so that
 /// row sits on [`Self::screen_row`]. The reload edit, a rewrap, and a diff map
@@ -385,7 +386,8 @@ pub struct EditorState {
     /// landing takes it too, per
     /// [`settle_fit_hold`](editor_view::settle_fit_hold).
     ///
-    /// A restored editor starts with the place that the session saved for it.
+    /// A restored editor starts with the place that the session saved for it. A
+    /// prompt that is left gives the place that the view had as it opened.
     pub(crate) fit_hold: Option<ViewHold>,
     /// The text that the view shows and where, for the paint after an edit from
     /// elsewhere.

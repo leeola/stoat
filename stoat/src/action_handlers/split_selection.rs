@@ -21,17 +21,14 @@ pub(super) fn open(stoat: &mut Stoat, kind: RegexSelectKind) -> UpdateEffect {
     if stoat.split_selection_input.is_some() {
         return UpdateEffect::None;
     }
-    let (origin_selections, origin_view) = search::pane_editor(stoat)
-        .map(|editor| {
-            (
-                editor.selections.shared_anchors(),
-                (editor.scroll_row, editor.scroll_offset),
-            )
-        })
-        .unwrap_or((Arc::from([]), (0, 0.0)));
     // Captured before InputView::create moves focus onto the prompt's own
     // editor.
     let origin_jump = jumplist::live_jump(stoat);
+    let origin_view = search::origin_view(stoat);
+    let origin_selections = search::pane_editor(stoat).map_or_else(
+        || Arc::from([]),
+        |editor| editor.selections.shared_anchors(),
+    );
 
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();

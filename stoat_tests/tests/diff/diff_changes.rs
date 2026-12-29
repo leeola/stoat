@@ -2721,3 +2721,114 @@ fn a_move_back_after_a_rewrap_paints_the_rows_there() {
     h.stoat.surface.pane_cache.clear();
     assert_eq!((landed != scroll, moved_back), (true, h.stoat.render()));
 }
+
+/// Where the focused stack comes to stand, as its scroll, its blank rows on top,
+/// the count of its rows, and the row of the view that shows the cursor.
+fn stack_place(h: &mut TestHarness) -> (usize, usize, usize, Option<usize>) {
+    h.stoat.drive_background();
+    paint_until_settled(h);
+    h.settle_diff_jobs();
+    paint_until_settled(h);
+
+    with_stack(h, |state, editors| {
+        let row = cursor_stack_row(state, editors)
+            .and_then(|row| row.checked_sub(state.scroll))
+            .filter(|row| *row < state.viewport_rows);
+        (state.scroll, state.lead_rows, state.rows, row)
+    })
+}
+
+/// A preview scrolls the stack to its match and opens the folded rows around it.
+/// The blank rows that a landing put on top go once the view leaves them.
+#[test]
+fn a_prompt_that_is_left_gives_the_stack_back() {
+    let left =
+        |count: usize, step: usize, open: &dyn Fn(&mut TestHarness), prompt: &str, query: &str| {
+            let [base, edited] = [false, true].map(|edit| -> String {
+                (1..=count)
+                    .map(|n| match edit && n % step == 0 {
+                        true => format!("{n} edit\n"),
+                        false => format!("{n}\n"),
+                    })
+                    .collect()
+            });
+            let mut h = TestHarness::with_size(100, 24);
+            h.stoat.set_diff_warm_auto(true);
+            h.stage_review_scenario(
+                "/repo",
+                &[("a.txt", &base, &edited), ("b.txt", &base, &edited)],
+            );
+            open(&mut h);
+            let opened_over = stack_place(&mut h);
+
+            h.type_keys(prompt);
+            h.type_text(query);
+            let previewed = stack_place(&mut h);
+            h.type_text("~");
+            let unmatched = stack_place(&mut h);
+            h.type_keys("backspace");
+            let matched = stack_place(&mut h);
+            assert!(
+                ![previewed, matched].contains(&opened_over),
+                "a match of {query} should move the stack",
+            );
+
+            with_stack(&mut h, |state, _| state.pool_swap = false);
+            h.type_keys("escape");
+            let left = stack_place(&mut h);
+            let swapped = with_stack(&mut h, |state, _| state.pool_swap);
+            ([opened_over, unmatched, left], swapped)
+        };
+    let at = |keys: &'static str, scroll: usize| {
+        move |h: &mut TestHarness| {
+            stacked(h);
+            stack_place(h);
+            h.type_keys(keys);
+            stack_place(h);
+            with_stack(h, |state, _| state.scroll += scroll);
+        }
+    };
+    let over_line_40 = |h: &mut TestHarness| {
+        h.open_file(Path::new("/repo/a.txt"));
+        h.type_keys("4 0 g g");
+        paint_until_settled(h);
+        dispatch(&mut h.stoat, &DiffChanges);
+    };
+
+    assert_eq!(
+        [
+            left(150, 1, &at("g g 1 0 0 j", 0), "/", "120"),
+            left(150, 1, &at("g g 5 0 j 5 0 x", 0), "s", "^70"),
+            left(400, 40, &at("g g 4 0 j z z", 0), "/", "120"),
+            left(400, 40, &at("g g 2 5 j", 30), "/", "77"),
+            left(400, 40, &over_line_40, "/", "120"),
+        ],
+        [
+            (82, 0, 304, Some(19)),
+            (81, 0, 304, Some(19)),
+            (30, 0, 158, Some(11)),
+            (37, 0, 158, None),
+            (0, 14, 172, Some(19)),
+        ]
+        .map(|place| ([place; 3], false)),
+        "changed lines, a selection, folds, a view below its cursor and blank rows \
+         on top should come back as a glide",
+    );
+}
+
+/// A new width moves the rows of the stack while a prompt is open.
+#[test]
+fn a_prompt_that_is_left_in_a_new_width_leaves_the_line_of_a_stack_on_its_row() {
+    let mut h = wrapping_stack([150, 150], 230);
+    show_line_35(&mut h, 1, 35, 10);
+    h.type_keys("/");
+    h.type_text("line 90:");
+    paint_until_settled(&mut h);
+    let previewed = line_35(&mut h);
+
+    resize(&mut h, 110, 41);
+    paint_until_settled(&mut h);
+    h.type_keys("escape");
+    paint_until_settled(&mut h);
+    assert_eq!((previewed, line_35(&mut h)), (None, Some(10)));
+}
