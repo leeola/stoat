@@ -1,3 +1,4 @@
+use crate::render_data_text::host_query;
 use lsp_types::{Diagnostic, DiagnosticSeverity, DiagnosticTag, Position, Range};
 use ratatui::{
     buffer::Buffer,
@@ -24,11 +25,11 @@ use stoat::{
     undercurl::UnderlineKind,
 };
 use stoat_action::{
-    Conflict, ExtendToLineEnd, MoveDown, MoveRight, OpenFile, OpenFileFinder, TableView,
+    Conflict, ExtendToLineEnd, MoveDown, MoveRight, OpenFile, OpenFileFinder, SetTheme, TableView,
 };
 use stoat_config::{LineNumbers, WrapMode};
 use stoat_text::{Bias, Point, SelectionGoal};
-use stoat_widgets::gutter::GutterRow;
+use stoat_widgets::{gutter::GutterRow, text_run};
 use stoatty_protocol::{
     PROTOCOL_VERSION,
     command::{BarCommand, Command, TextRunCommand, decode_stream},
@@ -4757,6 +4758,111 @@ fn a_narrow_pane_shows_a_column_once_it_fits() {
     assert_eq!(widths, [4, 5, 6, 20, 6].map(Some));
 }
 
+/// A pane at either edge of the window keeps the runs, the bars and the icons
+/// of its scene inside its own columns, down to widths narrower than its
+/// gutter.
+#[test]
+fn a_narrow_pane_keeps_its_components_inside() {
+    let views = NUMBERED_VIEWS.into_iter().chain(COMPONENT_VIEWS);
+    let scene = views.clone().map(|view| (None, view));
+    let pixels = views.chain([("tree", open_tree as OpenView)]);
+    for (cell, (view, open)) in scene.chain(pixels.map(|view| (Some((9, 18)), view))) {
+        for left in [true, false] {
+            let mut h = narrow_pane_on(stoatty(cell), open, left);
+            for width in 2..=16 {
+                narrow_to(&mut h, width, left);
+                h.stoat.render();
+                assert_eq!(
+                    (focused_area(&h).width, components_beside(&h)),
+                    (width, Vec::new()),
+                    "{view}, cell: {cell:?}, left: {left}"
+                );
+            }
+        }
+    }
+}
+
+/// The numbers, the rule and the icons of a gutter show from the first width on
+/// that holds them.
+#[test]
+fn a_narrow_pane_shows_a_component_once_it_fits() {
+    let first_widths = |cell, open| {
+        let mut h = narrow_pane_on(stoatty(cell), open, true);
+        let mut firsts = [None; 3];
+        for width in 2..=24 {
+            narrow_to(&mut h, width, true);
+            h.stoat.render();
+            for (first, shown) in firsts.iter_mut().zip(gutter_parts(&h)) {
+                *first = first.or(shown.then_some(width));
+            }
+        }
+        firsts
+    };
+
+    let scene = [
+        first_widths(None, open_long_text),
+        first_widths(None, open_long_diagnostics),
+        first_widths(None, open_long_diff),
+        first_widths(None, open_conflict),
+        first_widths(None, open_table),
+    ];
+    assert_eq!(
+        scene,
+        [
+            [Some(5), Some(7), None],
+            [Some(5), Some(7), Some(6)],
+            [Some(5), Some(7), None],
+            [Some(6), Some(4), None],
+            [Some(6), Some(8), None],
+        ]
+    );
+
+    let cell = Some((9, 18));
+    let pixels = [
+        first_widths(cell, open_table),
+        first_widths(cell, open_tree),
+        first_widths(cell, open_hosted_query),
+        first_widths(cell, open_table_diff),
+        first_widths(cell, open_structured_diff),
+    ];
+    assert_eq!(
+        pixels,
+        [
+            [Some(5), Some(6), None],
+            [Some(5), Some(6), None],
+            [Some(3), Some(7), None],
+            [Some(4), None, None],
+            [Some(4), Some(5), None],
+        ]
+    );
+}
+
+/// A number longer than the lead of its row shows from the first width on that
+/// holds it.
+///
+/// The lead of a pixel surface keeps its px at every font size, so one of three
+/// digits outgrows it at a cell of 30 px.
+#[test]
+fn a_narrow_pane_shows_a_long_number_once_it_fits() {
+    let first_width = |open: OpenView| {
+        let mut h = narrow_pane_on(stoatty(Some((30, 60))), open, true);
+        h.stoat.render();
+        h.type_keys("G");
+        (2..=24).find(|&width| {
+            narrow_to(&mut h, width, true);
+            h.stoat.render();
+            lane_spans(&h).iter().any(|(what, ..)| what == "200")
+        })
+    };
+    let views = [
+        open_long_table,
+        open_tree,
+        open_table_diff,
+        open_structured_diff,
+    ];
+    assert_eq!(views.map(first_width), [Some(3); 4]);
+}
+
 /// Opens a view in the focused pane.
 type OpenView = fn(&mut stoat::test_harness::TestHarness);
 
@@ -4768,8 +4874,25 @@ const NUMBERED_VIEWS: [(&str, OpenView); 4] = [
     ("table", open_table),
 ];
 
+/// More views whose gutters draw as components of the scene.
+const COMPONENT_VIEWS: [(&str, OpenView); 4] = [
+    ("diagnostics", open_long_diagnostics),
+    ("hosted query", open_hosted_query),
+    ("table diff", open_table_diff),
+    ("structured diff", open_structured_diff),
+];
+
 fn open_long_text(h: &mut stoat::test_harness::TestHarness) {
     open_settled(h, "/narrow", "line\n".repeat(300).as_bytes());
+}
+
+fn open_long_diagnostics(h: &mut stoat::test_harness::TestHarness) {
+    open_long_text(h);
+    let marks = vec![
+        diag(0, DiagnosticSeverity::ERROR),
+        diag(1, DiagnosticSeverity::HINT),
+    ];
+    h.seed_diagnostics("/narrow/a.rs", marks);
 }
 
 fn open_long_diff(h: &mut stoat::test_harness::TestHarness) {
@@ -4801,6 +4924,64 @@ fn open_table(h: &mut stoat::test_harness::TestHarness) {
     h.settle();
 }
 
+fn open_long_table(h: &mut stoat::test_harness::TestHarness) {
+    let path = h.write_file("rows.csv", &long_rows());
+    h.open_file(&path);
+    h.settle();
+}
+
+/// Open the table of [`long_records`], which shows them as a tree.
+fn open_tree(h: &mut stoat::test_harness::TestHarness) {
+    open_records(h);
+    dispatch(&mut h.stoat, &TableView);
+    h.settle();
+}
+
+fn open_hosted_query(h: &mut stoat::test_harness::TestHarness) {
+    open_records(h);
+    host_query(h, "filter id > 0");
+}
+
+fn open_records(h: &mut stoat::test_harness::TestHarness) {
+    let path = h.write_file("rows.json", &long_records());
+    h.open_file(&path);
+    h.settle();
+}
+
+fn open_table_diff(h: &mut stoat::test_harness::TestHarness) {
+    open_data_diff(h, "rows.csv", &long_rows());
+}
+
+fn open_structured_diff(h: &mut stoat::test_harness::TestHarness) {
+    open_data_diff(h, "rows.json", &long_records());
+}
+
+/// Open the data diff of the file `name`, which reads `text` and lacks its last
+/// `row` at HEAD.
+fn open_data_diff(h: &mut stoat::test_harness::TestHarness, name: &str, text: &str) {
+    let (before, after) = text.rsplit_once("row").expect("a row");
+    let head = format!("{before}{after}");
+    h.stage_review_scenario("/narrow", &[(name, &head, text)]);
+    h.stoat.active_workspace_mut().repo_root = Some(PathBuf::from("/narrow"));
+    h.open_file(&PathBuf::from("/narrow").join(name));
+    h.settle();
+    h.type_keys("space d f");
+    h.settle();
+}
+
+/// A CSV text of 200 rows.
+fn long_rows() -> String {
+    let rows = (1..=200).map(|id| format!("{id},row {id}\n"));
+    ["id,name\n".to_owned()].into_iter().chain(rows).collect()
+}
+
+/// A JSON text of 200 records, each with a nested value.
+fn long_records() -> String {
+    let record = |id| format!("  {{\"id\": {id}, \"name\": {{\"en\": \"row {id}\"}}}}");
+    let records: Vec<_> = (1..=200).map(record).collect();
+    format!("[\n{}\n]\n", records.join(",\n"))
+}
+
 /// What `open` shows in plain cells, in a pane at the `left` or the right edge
 /// of a window of 60 columns.
 ///
@@ -4810,6 +4991,15 @@ fn open_table(h: &mut stoat::test_harness::TestHarness) {
 fn narrow_pane(open: OpenView, left: bool) -> stoat::test_harness::TestHarness {
     let mut h = stoat::test_harness::TestHarness::with_size(60, 40);
     h.stoat.stoatty = false;
+    narrow_pane_on(h, open, left)
+}
+
+/// [`narrow_pane`] on the terminal of `h`.
+fn narrow_pane_on(
+    mut h: stoat::test_harness::TestHarness,
+    open: OpenView,
+    left: bool,
+) -> stoat::test_harness::TestHarness {
     h.open_side_by_side(("/narrow/l.txt", "left\n"), ("/narrow/r.txt", "right\n"));
     if left {
         h.type_action("FocusLeft()");
@@ -4817,6 +5007,99 @@ fn narrow_pane(open: OpenView, left: bool) -> stoat::test_harness::TestHarness {
     h.type_action("SplitDown()");
     open(&mut h);
     h
+}
+
+/// A stoatty of 60 by 40 cells. One with the px of a `cell` draws tables and
+/// data diffs as pixel surfaces.
+fn stoatty(cell: Option<(u16, u16)>) -> stoat::test_harness::TestHarness {
+    let mut h = stoat::test_harness::TestHarness::with_size(60, 40);
+    if cell.is_some() {
+        h.stoat.stoatty_protocol = PROTOCOL_VERSION;
+        h.stoat.surface.cell_pixels = cell;
+        h.stoat.surface.display_scale = Some(1.0);
+        let name = "ermine_night".into();
+        dispatch(&mut h.stoat, &SetTheme { name });
+    }
+    h
+}
+
+/// The components of the focused pane's lane that reach past either side of
+/// the pane.
+///
+/// A bar as wide as the pane is not among them, since it fills the pane's
+/// Island, whose sides can stand a few px outside the pane's cells.
+fn components_beside(h: &stoat::test_harness::TestHarness) -> Vec<(String, i32, i32)> {
+    let area = focused_area(h);
+    let [left, right] = [area.x, area.right()].map(|x| i32::from(x) * 16);
+    lane_spans(h)
+        .into_iter()
+        .filter(|&(_, start, end)| start < left || right < end)
+        .filter(|&(ref what, start, end)| what != "bar" || end - start < right - left)
+        .collect()
+}
+
+/// Whether the focused pane's lane draws a number, a bar as thin as a rule, and
+/// an icon.
+fn gutter_parts(h: &stoat::test_harness::TestHarness) -> [bool; 3] {
+    let spans = lane_spans(h);
+    let is_rule = |&(ref what, start, end): &(String, i32, i32)| {
+        what == "bar" && (1..=2).contains(&(end - start))
+    };
+    [
+        spans.iter().any(|(what, ..)| what.parse::<u32>().is_ok()),
+        spans.iter().any(is_rule),
+        spans.iter().any(|(what, ..)| what == "icon"),
+    ]
+}
+
+/// Each run, bar and icon of the focused pane's lane, a run as its text, with
+/// the sixteenths it starts and ends at.
+fn lane_spans(h: &stoat::test_harness::TestHarness) -> Vec<(String, i32, i32)> {
+    let span = |what: String, start: i16, width: u16| {
+        let start = i32::from(start);
+        (what, start, start + i32::from(width))
+    };
+    let run = |text: String, start, scale| {
+        let advance = text_run::advance_sixteenths(text.chars().count(), scale);
+        span(text, start, advance)
+    };
+
+    lane_commands(h)
+        .into_iter()
+        .flat_map(|command| match command {
+            Command::TextRun(at) => vec![run(at.text, at.col, at.scale)],
+            Command::TextRuns(group) => {
+                let runs = group.runs.into_iter();
+                runs.map(|(col, _, text)| run(text, col, group.scale))
+                    .collect()
+            },
+            Command::Bar(bar) => vec![span("bar".to_owned(), bar.x, bar.width)],
+            Command::Bars(group) => {
+                let bars = group.bars.into_iter();
+                bars.map(|(x, _, width, _)| span("bar".to_owned(), x, width))
+                    .collect()
+            },
+            Command::Icon(icon) => {
+                vec![span(
+                    "icon".to_owned(),
+                    icon.left as i16 * 16,
+                    u16::from(icon.size) * 16,
+                )]
+            },
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// Move the divider beside the focused pane, which stands at the `left` or the
+/// right edge of the window, to where it leaves the pane `width` cells.
+fn narrow_to(h: &mut stoat::test_harness::TestHarness, width: u16, left: bool) {
+    let area = focused_area(h);
+    let column = match left {
+        true => area.x + width,
+        false => area.right() - width - 1,
+    };
+    move_divider(h, column);
 }
 
 /// Move the divider between the window's left and right column of panes.

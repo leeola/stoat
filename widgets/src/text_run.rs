@@ -156,6 +156,19 @@ impl TextRunBatch {
         }
     }
 
+    /// Add `run` as [`Self::push`] does, or leave it out where it passes the
+    /// left or the right edge of `area`.
+    ///
+    /// The terminal clips no run to its area, so a run that passes an edge
+    /// draws over what stands beside the area. It is left out whole, since the
+    /// first digits of a number alone read as another number.
+    pub fn push_within(&mut self, area: Rect, run: TextRun<'_>) {
+        let advance = advance_sixteenths(run.text.chars().count(), run.scale);
+        if cells::within_sides(area, run.col, advance) {
+            self.push(area, run);
+        }
+    }
+
     /// Write the gathered runs into `scene` and empty the batch.
     pub fn flush(&mut self, scene: &mut ApcScene) {
         let batches = scene.batches;
@@ -440,6 +453,45 @@ mod tests {
                 single(64, grey, true, "4"),
             ]
             .concat(),
+        );
+    }
+
+    /// A run that passes a side of its area is left out whole, and one that
+    /// ends at the side sits where a push puts it.
+    #[test]
+    fn a_run_past_a_side_of_its_area_is_left_out() {
+        let mut scene = ApcScene::new();
+        scene.set_batch_protocol(true);
+        let mut batch = TextRunBatch::default();
+        for (col, text) in [(-1, "10"), (0, "20"), (16, "30"), (17, "40")] {
+            let run = TextRun {
+                col,
+                row: 0,
+                scale: 128,
+                color: [1, 1, 1],
+                bg: None,
+                text,
+                bold: false,
+                italic: false,
+                follow: 0,
+                anchor: None,
+            };
+            batch.push_within(Rect::new(3, 5, 2, 1), run);
+        }
+        batch.flush(&mut scene);
+
+        assert_eq!(
+            decode_stream(scene.buffer()),
+            [Command::TextRuns(TextRunsCommand {
+                scale: 128,
+                color: [1, 1, 1],
+                bg: None,
+                bold: false,
+                italic: false,
+                follow: 0,
+                anchor: None,
+                runs: vec![(48, 80, "20".to_owned()), (64, 80, "30".to_owned())],
+            })],
         );
     }
 

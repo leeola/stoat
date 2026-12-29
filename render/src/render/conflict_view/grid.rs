@@ -573,8 +573,8 @@ impl RowPainter<'_> {
 
     /// Push `column`'s change bar on row `y`.
     fn bar(&mut self, column: Column, y: u16, color: [u8; 3]) {
-        self.bars.push(
-            Rect::new(column.x, y, 1, 1),
+        self.bars.push_within(
+            Rect::new(column.x, y, column.width, 1),
             Bar {
                 x: BAR_X,
                 y: 0,
@@ -589,6 +589,8 @@ impl RowPainter<'_> {
 
     /// Push `num` right-aligned in `column`'s number field on row `y`, backed
     /// by the surface `bg`, in the bold face where `bold` is set.
+    ///
+    /// A column narrower than the field shows no number.
     fn number(
         &mut self,
         column: Column,
@@ -601,8 +603,8 @@ impl RowPainter<'_> {
         self.scratch.clear();
         write!(self.scratch, "{num}").expect("writing to a String is infallible");
         let advance = text_run::advance_sixteenths(self.scratch.len(), self.cols.number_scale);
-        self.numbers.push(
-            Rect::new(column.x, y, 1, 1),
+        self.numbers.push_within(
+            Rect::new(column.x, y, column.width, 1),
             TextRun {
                 col: self.cols.number_right.saturating_sub(advance) as i16,
                 row: 0,
@@ -1103,8 +1105,8 @@ pub(super) fn paint_rows(
 
     let rows = (end_row - scroll_row) as u16;
     for column in [cols.ours, cols.merged, cols.theirs] {
-        painter.bars.push(
-            Rect::new(column.x, body.y, 1, 1),
+        painter.bars.push_within(
+            Rect::new(column.x, body.y, column.width, 1),
             Bar {
                 x: cols.divider_x(),
                 y: 0,
@@ -1375,14 +1377,16 @@ fn fit(text: &str, room: u16, scale: u16) -> &str {
 /// row `y`.
 ///
 /// They sit just outside the merged column, so a chip that ends on the
-/// column's right edge never covers one.
+/// column's right edge never covers one. A side with no cells has no room for
+/// its hairline.
 fn push_hairlines(bars: &mut BarBatch, cols: &GridColumns, y: u16, rows: u16, color: [u8; 3]) {
     let height = rows * 16;
-    for (x, offset) in [(cols.merged.x, -1), (cols.merged.right(), 0)] {
-        bars.push(
-            Rect::new(x, y, 1, 1),
+    let last = (cols.ours.width * 16) as i16 - 1;
+    for (side, x) in [(cols.ours, last), (cols.theirs, 0)] {
+        bars.push_within(
+            Rect::new(side.x, y, side.width, 1),
             Bar {
-                x: offset,
+                x,
                 y: 0,
                 width: 1,
                 height,

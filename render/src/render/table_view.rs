@@ -1015,19 +1015,24 @@ pub(crate) struct GhostLine {
 /// A pixel query's gutter, the board's line numbers right-aligned in its
 /// number column and the 1 px rule after them where the box draws one, with
 /// its colors resolved once for every line.
+///
+/// The rule and each number that would pass [`TableBox::lead_limit`] are left
+/// out.
 struct QueryGutter {
     /// The text scale the numbers draw at.
     scale: u16,
     /// The sixteenths from the pane's left to where each number ends.
     end: u16,
+    /// The box's [`TableBox::lead_limit`].
+    limit: u16,
     /// The color of the cursor's line's number while the query holds the
     /// focus.
     cursor: [u8; 3],
     /// The color of every other line's number.
     muted: [u8; 3],
     /// The rule's left edge in sixteenths from the pane's left, and its color,
-    /// or `None` in a hosted head, which draws no rule, and under a theme whose
-    /// divider has no RGB value.
+    /// or `None` in a hosted head, which draws no rule, in a frame too narrow
+    /// for one, and under a theme whose divider has no RGB value.
     rule: Option<(i16, [u8; 3])>,
     /// The digits of the number a line draws, kept from line to line.
     digits: String,
@@ -1043,21 +1048,22 @@ impl QueryGutter {
         let look = scratch.look;
         let m = &look.metrics;
         let left = look.inner()[0];
+        let limit = look.lead_limit();
         let fg = |name: &str| paint::style_rgb(theme.get(name).fg);
         let number = |name: &str| scratch.faded(fg(name).unwrap_or(scratch.fallback));
 
         Self {
             scale: theme.type_scale(TypeRole::Small),
             end: m.px_cols(left + m.px(look.number_end_px())),
+            limit,
             cursor: number(scope::UI_TEXT),
             muted: number(scope::UI_TEXT_MUTED),
             rule: look
                 .gutter_rule_px()
+                .map(|px| m.px_cols(left + m.px(px)))
+                .filter(|x| x + m.cols(1) <= limit)
                 .zip(fg(scope::UI_DIVIDER))
-                .map(|(px, rgb)| {
-                    let x = m.px_cols(left + m.px(px));
-                    (i16::try_from(x).unwrap_or(i16::MAX), scratch.faded(rgb))
-                }),
+                .map(|(x, rgb)| (i16::try_from(x).unwrap_or(i16::MAX), scratch.faded(rgb))),
             digits: String::new(),
         }
     }
@@ -1114,9 +1120,12 @@ impl QueryGutter {
         self.digits.clear();
         write!(self.digits, "{number}").expect("writing to a String is infallible");
         let advance = text_run::advance_sixteenths(self.digits.len(), self.scale);
+        let Some(col) = number_col(self.end, advance, self.limit) else {
+            return;
+        };
 
         TextRun {
-            col: i16::try_from(self.end.saturating_sub(advance)).unwrap_or(i16::MAX),
+            col: i16::try_from(col).unwrap_or(i16::MAX),
             row: 0,
             scale: self.scale,
             color,
@@ -3220,7 +3229,8 @@ fn strip_run(col: u16, text: &str, color: [u8; 3], scale: u16) -> TextRun<'_> {
 ///
 /// A row with a nested value leads its number with the mark [`row_mark`] gives
 /// it in the same run. Where that run would start left of the frame's inner
-/// left, the mark's space is left out.
+/// left, the mark's space is left out. A run that would pass
+/// [`TableBox::lead_limit`] is left out whole.
 ///
 /// The body's lines run from the scroll's, each at its [`TableBox::line_top`],
 /// so the detail rows of the open row take lines of their own under it, each
@@ -3287,6 +3297,7 @@ fn paint_grid_px(
     let lead_end = look.inner()[0] + m.px(TableBox::LEAD_PX);
     let number_end = m.px_cols(lead_end - m.px(ROW_NUMBER_PAD_PX));
     let number_room = number_end.saturating_sub(m.px_cols(look.inner()[0]));
+    let number_limit = look.lead_limit();
     let mut number = String::new();
 
     let editing = state.cell_edit.as_ref().map(|edit| (edit.row, edit.column));
@@ -3317,8 +3328,10 @@ fn paint_grid_px(
 
         let mark = row_mark(state, index);
         let advance = write_lead_number(&mut number, mark, index + 1, number_room, number_scale);
-        let col = number_end.saturating_sub(advance);
-        grid_run(col, &number, number_color, number_style, number_scale).render(anchor, buf, scene);
+        if let Some(col) = number_col(number_end, advance, number_limit) {
+            grid_run(col, &number, number_color, number_style, number_scale)
+                .render(anchor, buf, scene);
+        }
 
         for px in columns {
             if editing == Some((index, px.index)) {
@@ -3377,6 +3390,16 @@ fn write_lead_number(
         },
         _ => advance,
     }
+}
+
+/// Where a number `advance` sixteenths long starts to end at `end`, or `None`
+/// where it would pass `limit`.
+///
+/// A number longer than the room before `end` starts at the pane's left and
+/// passes `end`.
+fn number_col(end: u16, advance: u16, limit: u16) -> Option<u16> {
+    let col = end.saturating_sub(advance);
+    (col + advance <= limit).then_some(col)
 }
 
 /// Draw the detail block of `span` under the open row of `scratch`'s pixel
@@ -4126,6 +4149,7 @@ fn paint_tree_px(
     );
     let number_style = row_number_style(theme);
     let number_end = m.px_cols(lead_end - m.px(ROW_NUMBER_PAD_PX));
+    let number_limit = look.lead_limit();
     let mut digits = String::new();
 
     // The body's first row holds the root row, or the tree's first row when
@@ -4157,9 +4181,10 @@ fn paint_tree_px(
             digits.clear();
             write!(digits, "{}", row.record + 1).expect("writing to a String is infallible");
             let advance = text_run::advance_sixteenths(digits.len(), small);
-            let col = number_end.saturating_sub(advance);
-            grid_run(col, &digits, fg(number_style), number_style, small)
-                .render(anchor, buf, scene);
+            if let Some(col) = number_col(number_end, advance, number_limit) {
+                grid_run(col, &digits, fg(number_style), number_style, small)
+                    .render(anchor, buf, scene);
+            }
         }
 
         let mark = match state.tree_marks && row.recovered {

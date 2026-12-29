@@ -126,6 +126,17 @@ impl BarBatch {
         }
     }
 
+    /// Add `bar` as [`Self::push`] does, or leave it out where it passes the
+    /// left or the right edge of `area`.
+    ///
+    /// The terminal clips no bar to its area, so a bar that passes an edge
+    /// draws over what stands beside the area.
+    pub fn push_within(&mut self, area: Rect, bar: Bar) {
+        if cells::within_sides(area, bar.x, bar.width) {
+            self.push(area, bar);
+        }
+    }
+
     /// Write the gathered bars into `scene` and empty the batch.
     pub fn flush(&mut self, scene: &mut ApcScene) {
         let batches = scene.batches;
@@ -247,6 +258,36 @@ mod tests {
             scene.buffer().as_slice(),
             expected.as_slice(),
             "the bar sits left of and above the area origin"
+        );
+    }
+
+    /// A bar that passes a side of its area is left out, and one that ends at
+    /// the side sits where a push puts it.
+    #[test]
+    fn a_bar_past_a_side_of_its_area_is_left_out() {
+        let mut scene = ApcScene::new();
+        scene.set_batch_protocol(true);
+        let mut batch = BarBatch::default();
+        for x in [-1, 0, 27, 28] {
+            let bar = Bar {
+                x,
+                y: 0,
+                width: 5,
+                height: 16,
+                color: [10, 20, 30],
+                radius: 0,
+                corners: 0,
+            };
+            batch.push_within(Rect::new(2, 4, 2, 1), bar);
+        }
+        batch.flush(&mut scene);
+
+        assert_eq!(
+            decode_stream(scene.buffer()),
+            [Command::Bars(BarsCommand {
+                color: [10, 20, 30],
+                bars: vec![(32, 64, 5, 16), (59, 64, 5, 16)],
+            })],
         );
     }
 

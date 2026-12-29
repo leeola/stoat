@@ -653,6 +653,17 @@ impl TableBox {
         ]
     }
 
+    /// The sixteenths from the area's left that a number or a rule of a row's
+    /// lead may reach, the frame's inner right.
+    ///
+    /// The box can stand a few px past the area, where a lead still ends at the
+    /// area's right.
+    pub fn lead_limit(&self) -> u16 {
+        let [left, _, width, _] = self.inner();
+        let right = self.metrics.px_cols(left + width);
+        right.min(self.area.width.saturating_mul(16))
+    }
+
     /// The top of the Query Editor's box, the frame's inner top.
     pub fn query_top(&self) -> u32 {
         self.inner()[1]
@@ -11894,6 +11905,23 @@ mod tests {
                 (look.query_lines, look.body_rows, look.columns()),
             ),
             ([5, 4, 1412, 830], [5, 32, 57, 78, 96], (1, 41, 156)),
+        );
+    }
+
+    /// A row's lead ends at the frame's inner right, and at the area's right in
+    /// a box that stands past the area.
+    #[test]
+    fn a_lead_ends_inside_the_frame_and_the_area() {
+        let area = Rect::new(1, 2, 80, 20);
+        let head = |right| {
+            let look = TableBox::hosted(M1, area, [1, right, 1, 1], 1, false, 0, false);
+            (look.inner()[2], look.lead_limit())
+        };
+        let view = TableBox::of(M1, area, [4, 1, 12, 1], 1, false);
+
+        assert_eq!(
+            [(view.inner()[2], view.lead_limit()), head(-9), head(1)],
+            [(708, 1269), (711, 1264), (721, 1280)],
         );
     }
 

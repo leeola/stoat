@@ -478,6 +478,78 @@ fn the_grid_draws_dividers_and_hairlines_down_its_rows() {
     );
 }
 
+/// A column leaves out a bar, a number or a divider that passes it, and a side
+/// with no cells its hairline, so none of them stands over the next column or
+/// past the view.
+#[test]
+fn a_narrow_column_leaves_out_what_passes_it() {
+    let mut h = conflict_harness(ONE_CHUNK, &[]);
+    let theme = h.stoat.theme.clone();
+    let chunk = 3 * 16;
+    let mut on_chunk = |width: u16| -> Vec<(i16, &str)> {
+        let shot = paint_over(&mut h, Rect { width, ..AREA }, theme.clone());
+        let bars = shot
+            .bars()
+            .into_iter()
+            .filter_map(|(x, y, width, height, _)| {
+                let kind = if width == 1 { "rule" } else { "bar" };
+                (y..y + height as i16).contains(&chunk).then_some((x, kind))
+            });
+        let runs = shot.runs().into_iter();
+        let numbers = runs.filter_map(|(x, y, ..)| (y == chunk).then_some((x, "number")));
+
+        let mut parts: Vec<_> = bars.chain(numbers).collect();
+        parts.sort();
+        parts
+    };
+
+    assert_eq!(
+        [3, 4, 10, 13, 16].map(&mut on_chunk),
+        [
+            vec![(7, "bar")],
+            vec![
+                (7, "bar"),
+                (15, "rule"),
+                (23, "bar"),
+                (48, "rule"),
+                (55, "bar"),
+            ],
+            vec![
+                (7, "bar"),
+                (47, "rule"),
+                (55, "bar"),
+                (90, "number"),
+                (112, "rule"),
+                (119, "bar"),
+            ],
+            vec![
+                (7, "bar"),
+                (42, "number"),
+                (63, "rule"),
+                (71, "bar"),
+                (106, "number"),
+                (132, "rule"),
+                (144, "rule"),
+                (151, "bar"),
+                (186, "number"),
+            ],
+            vec![
+                (7, "bar"),
+                (42, "number"),
+                (68, "rule"),
+                (79, "rule"),
+                (87, "bar"),
+                (122, "number"),
+                (148, "rule"),
+                (176, "rule"),
+                (183, "bar"),
+                (218, "number"),
+                (244, "rule"),
+            ],
+        ],
+    );
+}
+
 #[test]
 fn no_rgb_colors_or_no_row_under_the_header_keeps_the_cell_layout() {
     let mut h = conflict_harness(ONE_CHUNK, &[]);

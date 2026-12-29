@@ -82,6 +82,10 @@ const LABEL_CAPACITY: usize = 14;
 /// Both halves clip to the area. Lines below its last row draw nothing, and a
 /// line straddling the bottom keeps only the rows that fit, so a caller sizes
 /// the area from its pane and passes however many lines it holds.
+///
+/// An area narrower than [`Self::cell_width`] leaves out each component that
+/// passes its right edge. A number or a label is left out whole, since its
+/// first digits alone read as another line's number.
 pub struct Gutter<'a> {
     /// The lines to draw, top to bottom.
     pub lines: &'a [GutterLine],
@@ -451,6 +455,9 @@ impl Gutter<'_> {
         let mut bars = BarBatch::default();
 
         let limit = cells::span_sixteenths(area.height);
+        // A label draws as two runs and the first alone reads as a number, so
+        // both go by the label's end.
+        let numbered = cells::within_sides(area, 0, number_right);
 
         let mut top = 0u16;
         let mut logical = 0u16;
@@ -488,7 +495,7 @@ impl Gutter<'_> {
                 (head_left, head, self.number_color(line)),
                 (column_left, column, self.column_color(line)),
             ] {
-                if text.is_empty() {
+                if text.is_empty() || !numbered {
                     continue;
                 }
                 numbers.push(
@@ -510,7 +517,7 @@ impl Gutter<'_> {
 
             if let Some(open) = line.fold.filter(|_| self.fold_lane) {
                 let advance = self.number_advance(1);
-                numbers.push(
+                numbers.push_within(
                     area,
                     TextRun {
                         col: cells::signed_sixteenths(self.arrow_centre() - advance / 2),
@@ -541,7 +548,7 @@ impl Gutter<'_> {
                         _ if git.seam => 6,
                         _ => cells::span_sixteenths(line.text_rows),
                     };
-                    bars.push(
+                    bars.push_within(
                         area,
                         Bar {
                             x: cells::signed_sixteenths(self.bar_x(slot)),
@@ -561,7 +568,7 @@ impl Gutter<'_> {
         }
 
         self.attached_runs(area.height, |rows| {
-            bars.push(
+            bars.push_within(
                 area,
                 Bar {
                     x: cells::signed_sixteenths(self.separator_x()),
@@ -621,7 +628,7 @@ impl Gutter<'_> {
     ) {
         if let Some(mark) = diag.kind.and_then(lane_mark).filter(|_| self.fold_lane) {
             let advance = self.number_advance(1);
-            numbers.push(
+            numbers.push_within(
                 area,
                 TextRun {
                     col: cells::signed_sixteenths(LANE_MARK_CENTRE.saturating_sub(advance / 2)),
@@ -641,6 +648,7 @@ impl Gutter<'_> {
 
         let icon_x = self.icon_x();
         match diag.kind {
+            Some(_) if icon_x / 16 >= area.width => {},
             Some(kind) => Icon {
                 kind,
                 color: diag.color,
@@ -658,7 +666,7 @@ impl Gutter<'_> {
             ),
             None => {
                 let advance = text_run::advance_sixteenths(1, self.number_scale);
-                numbers.push(
+                numbers.push_within(
                     area,
                     TextRun {
                         col: cells::signed_sixteenths(icon_x + 16u16.saturating_sub(advance) / 2),
@@ -698,7 +706,7 @@ impl Gutter<'_> {
             false => self.icon_x() + 16u16.saturating_sub(advance) / 2,
         };
         let mut text = [0; 4];
-        numbers.push(
+        numbers.push_within(
             area,
             TextRun {
                 col: cells::signed_sixteenths(col),
@@ -1107,10 +1115,42 @@ mod tests {
 
     /// The scene `gutter` emits into an `area` of `rows` rows.
     fn emit(gutter: &Gutter<'_>, rows: u16) -> Vec<u8> {
-        let area = Rect::new(0, 0, 10, rows);
+        emit_in(gutter, Rect::new(0, 0, 10, rows))
+    }
+
+    /// The scene `gutter` emits into `area`.
+    fn emit_in(gutter: &Gutter<'_>, area: Rect) -> Vec<u8> {
         let mut scene = ApcScene::new();
         gutter.draw_components(area, &mut Buffer::empty(area), &mut scene);
         scene.buffer().to_vec()
+    }
+
+    /// What `gutter` draws on one row as its area widens from no cells to the
+    /// gutter's own width, each change after the first width that shows it.
+    ///
+    /// A run reads as its text, an icon as `icon`, and a bar as its left edge
+    /// after a `|`.
+    fn parts_by_width(gutter: &Gutter<'_>) -> Vec<String> {
+        let parts = |width| -> Vec<String> {
+            singles(&emit_in(gutter, Rect::new(0, 0, width, 1)))
+                .into_iter()
+                .map(|command| match command {
+                    Command::TextRun(run) => run.text,
+                    Command::Icon(_) => "icon".to_owned(),
+                    Command::Bar(bar) => format!("|{}", bar.x),
+                    other => format!("{other:?}"),
+                })
+                .collect()
+        };
+
+        let mut steps: Vec<(u16, Vec<String>)> = (0..=gutter.cell_width())
+            .map(|width| (width, parts(width)))
+            .collect();
+        steps.dedup_by(|later, earlier| later.1 == earlier.1);
+        steps
+            .into_iter()
+            .map(|(width, parts)| format!("{width}: {}", parts.join(" ")))
+            .collect()
     }
 
     /// Whether every run and bar `needle` encodes is among those `haystack`
@@ -1931,6 +1971,57 @@ mod tests {
                 vec!["   1:60  ".to_string()],
                 [number, COLUMN, COLUMN, COLUMN].map(rgb).to_vec(),
             ),
+        );
+    }
+
+    /// An area narrower than the gutter draws the parts it holds whole and
+    /// leaves the others out. A label's line and its column draw together.
+    #[test]
+    fn an_area_draws_the_parts_it_holds_whole() {
+        let both = marks([Some(GREEN), Some(BLUE)], false);
+        let hint = Some(Diagnostic {
+            color: GRAY,
+            kind: None,
+        });
+        let folds = |line: GutterLine| GutterLine {
+            fold: Some(true),
+            ..line
+        };
+
+        assert_eq!(
+            [
+                parts_by_width(&config(&[line(12, both, error())])),
+                parts_by_width(&config(&[line(12, None, hint)])),
+                parts_by_width(&config(&[signed(line(12, None, None))])),
+                parts_by_width(&lane(&[folds(line(12, both, error()))])),
+                parts_by_width(&lane(&[signed(line(12, None, None))])),
+                parts_by_width(&label_lane(&[folds(labeled("1:60"))])),
+            ],
+            [
+                vec![
+                    "0: ",
+                    "1: |0 |7",
+                    "3: 12 |0 |7",
+                    "4: icon 12 |0 |7",
+                    "5: icon 12 |0 |7 |75",
+                ],
+                vec!["0: ", "3: 12", "4: 12 \u{b7}", "5: 12 \u{b7} |75"],
+                vec!["0: ", "3: 12", "4: 12 \u{2195}", "5: 12 \u{2195} |75"],
+                vec![
+                    "0: ",
+                    "1: \u{25cf} |0 |7",
+                    "5: 12 \u{25cf} |0 |7",
+                    "6: 12 \u{25be} \u{25cf} |0 |7",
+                    "7: 12 \u{25be} \u{25cf} |0 |7 |96",
+                ],
+                vec!["0: ", "1: \u{2195}", "5: 12 \u{2195}", "7: 12 \u{2195} |96"],
+                vec![
+                    "0: ",
+                    "6: 1 :60",
+                    "7: 1 :60 \u{25be}",
+                    "8: 1 :60 \u{25be} |114"
+                ],
+            ],
         );
     }
 

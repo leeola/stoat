@@ -385,6 +385,20 @@ impl<'a> Surface<'a> {
         self.emit(col, end[1], spans, role);
     }
 
+    /// Draw `number` in `style` at the Small size, ending at `end`.
+    ///
+    /// One that would pass the pane's cells is left out, since a number cut
+    /// short reads as another one. One longer than the room before `end` starts
+    /// at the area's left and passes `end`.
+    fn number(&mut self, end: [u32; 2], number: &str, style: Style) {
+        let scale = self.theme.type_scale(TypeRole::Small);
+        let advance = i64::from(text_run::advance_sixteenths(number.len(), scale));
+        let col = (self.cols(self.x(end[0])) - advance).max(0);
+        if self.holds(col + advance) {
+            self.emit(col, end[1], &[(number, style)], TypeRole::Small);
+        }
+    }
+
     /// The px that `chars` chars advance at the size of `role`.
     fn advance(&self, chars: usize, role: TypeRole) -> u32 {
         let per_char = u64::from(self.theme.type_scale(role)) * u64::from(self.metrics.cell[0]);
@@ -472,6 +486,12 @@ impl<'a> Surface<'a> {
     /// The physical px from the area's left to the px `x` into the Island.
     fn x(&self, x: u32) -> i64 {
         self.origin[0] + self.px(x)
+    }
+
+    /// Whether what ends `col` sixteenths of a cell past the area's left ends
+    /// inside the pane's cells, which the Island's right side can stand past.
+    fn holds(&self, col: i64) -> bool {
+        col <= i64::from(self.area.width) * 16
     }
 
     /// The physical px of `logical` board px.
@@ -1535,6 +1555,8 @@ fn paint_tree_px(
 /// half, the line's number ending at [`ORDINAL_END_PX`], the 1 px rule at
 /// [`LEAD_PX`], and the line's text from [`TEXT_LEFT_PX`] in its tokens'
 /// colors over its tints, clipped at the half's end.
+///
+/// The number and the rule are left out where they would pass the pane's cells.
 fn paint_tree_half_px(
     surface: &mut Surface<'_>,
     grid: &PxTreeGrid<'_>,
@@ -1565,12 +1587,14 @@ fn paint_tree_half_px(
         surface.fill(at, [LANE_WIDTH_PX, ROW_PX], lane, 0, 0);
     }
 
-    let number = line.to_string();
     let number_style = fg_only(theme.get(entry_scope(grid.cursor == Some(index))));
-    let end = [xs.start + ORDINAL_END_PX, top];
-    surface.text_right(end, &[(number.as_str(), number_style)], TypeRole::Small);
-    if let Some(rule) = style_rgb(theme.get(scope::UI_DIVIDER).fg) {
-        surface.fill([xs.start + LEAD_PX, top], [1, ROW_PX], rule, 0, 0);
+    let number_end = [xs.start + ORDINAL_END_PX, top];
+    surface.number(number_end, &line.to_string(), number_style);
+    let rule_left = xs.start + LEAD_PX;
+    let rule_end = surface.cols(surface.x(rule_left + 1));
+    let rule = style_rgb(theme.get(scope::UI_DIVIDER).fg);
+    if let Some(rule) = rule.filter(|_| surface.holds(rule_end)) {
+        surface.fill([rule_left, top], [1, ROW_PX], rule, 0, 0);
     }
 
     let doc = [&grid.sides.base, &grid.sides.working][side.index()];
@@ -1845,6 +1869,8 @@ fn paint_header_px(surface: &mut Surface<'_>, grid: &PxGrid<'_>, left: u32) {
 /// then draws the lane bar where it differs from the other half, each changed
 /// cell's fill, the cursor's fill, the record's ordinal ending at
 /// [`ORDINAL_END_PX`], and each column's text.
+///
+/// The ordinal is left out where it would pass the pane's cells.
 fn paint_half_px(
     surface: &mut Surface<'_>,
     grid: &PxGrid<'_>,
@@ -1889,9 +1915,8 @@ fn paint_half_px(
     }
 
     let muted = fg_only(theme.get(scope::UI_TEXT_MUTED));
-    let ordinal = (record + 1).to_string();
-    let end = [xs.start + ORDINAL_END_PX, top];
-    surface.text_right(end, &[(ordinal.as_str(), muted)], TypeRole::Small);
+    let ordinal_end = [xs.start + ORDINAL_END_PX, top];
+    surface.number(ordinal_end, &(record + 1).to_string(), muted);
 
     let columns = grid.sides.diff.columns.iter().zip(&grid.sides.widths);
     for (column_index, ((column, &chars), px)) in columns.zip(grid.columns).enumerate() {

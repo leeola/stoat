@@ -55,6 +55,12 @@ pub(crate) fn span_sixteenths(cells: u16) -> u16 {
     (u32::from(cells) * 16).min(u32::from(u16::MAX)) as u16
 }
 
+/// Whether an element `width` sixteenths wide at `x` sixteenths from the left
+/// of `area` lies between the area's sides.
+pub(crate) fn within_sides(area: Rect, x: i16, width: u16) -> bool {
+    x >= 0 && i32::from(x) + i32::from(width) <= i32::from(area.width) * 16
+}
+
 /// Convert a wire color into the ratatui [`Color`] a cell paints with.
 ///
 /// The commands carry raw RGB triples, so every widget's degraded half crosses

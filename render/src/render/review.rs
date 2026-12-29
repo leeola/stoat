@@ -3507,8 +3507,8 @@ pub fn diff_rich_gutter_scale(
 /// `side_x` is the side's first cell, which the rich offsets count from, and
 /// `num_x` the cell gutter's number field, `digits` cells wide.
 ///
-/// An ASCII number that `inner` has no room for is left out whole, because its
-/// first digits alone read as another line's number.
+/// A number that `inner` has no room for is left out whole, because its first
+/// digits alone read as another line's number.
 #[allow(clippy::too_many_arguments)]
 fn draw_diff_num(
     rich: &mut Option<DiffRichGutter<'_>>,
@@ -3527,7 +3527,7 @@ fn draw_diff_num(
         Some(rg) => {
             let advance = text_run::advance_sixteenths(scratch.len(), rg.number_scale);
             let right_edge = (side_x - inner.x) * 16 + rg.offsets.number_right;
-            rg.numbers.push(
+            rg.numbers.push_within(
                 inner,
                 TextRun {
                     col: right_edge.saturating_sub(advance) as i16,
