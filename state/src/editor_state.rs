@@ -107,6 +107,12 @@ pub struct ViewHold {
 #[derive(Debug, Clone, Copy)]
 pub struct ViewRest {
     pub(crate) scroll_row: u32,
+    /// The tail and the head of the primary selection.
+    ///
+    /// The selection keeps both anchors over an edit from elsewhere, even one
+    /// that deletes their text. An input that deletes the selection lands a
+    /// cursor with others.
+    pub(crate) selection: (Anchor, Anchor),
     /// The caret of the primary cursor.
     pub(crate) cursor: Anchor,
     /// How many rewraps had landed. [`Self::scroll_row`] counts other rows after

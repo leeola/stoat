@@ -590,6 +590,11 @@ fn an_input_ahead_of_the_rewrap_keeps_its_place() {
                 dispatch(&mut h.stoat, &GotoFileStart);
             }),
             rows(&|h| focused(h).scroll_row += 3),
+            rows(&|h| {
+                for c in "5xd".chars() {
+                    h.stoat.update(key(c, KeyModifiers::NONE));
+                }
+            }),
         ],
         [
             [22, 22, 22],
@@ -599,10 +604,11 @@ fn an_input_ahead_of_the_rewrap_keeps_its_place() {
             [22, 22, 22],
             [0, 0, 0],
             [22, 22, 19],
+            [21, 21, 21],
         ]
         .map(|rows| rows.map(|row| vec![Some(row)])),
         "none, a mouse move, a wheel notch, a line, half a page, a jump that no \
-         input makes, a coast",
+         input makes, a coast, a deletion of five lines",
     );
 }
 
@@ -732,9 +738,35 @@ fn an_input_ahead_of_the_first_wrap_keeps_its_place() {
             rows(vec![key('d', KeyModifiers::CONTROL); 3]),
             typed("15j"),
             typed("j"),
+            typed("20j5xd"),
         ],
-        [38, 36, 36, 3, 15, 1].map(|row| [[Some(row); 2]; 2]),
+        [38, 36, 36, 3, 15, 1, 20].map(|row| [[Some(row); 2]; 2]),
     );
+}
+
+/// A deletion in one pane can take away the text under the cursor of another,
+/// which moves nothing in the other view.
+///
+/// A view that waits for its first wrap keeps its scroll row. One that loses all
+/// of its text shows what is left.
+#[test]
+fn a_view_keeps_its_place_over_a_deletion_in_another_pane() {
+    let scrolls = |mut h: TestHarness, keys: &str| {
+        dispatch(&mut h.stoat, &SplitDown);
+        h.type_keys(keys);
+        h.run_held_blocking();
+        fit(&mut h);
+        each_view(&mut h, |editor| editor.scroll_row)
+    };
+    let narrowed = {
+        let mut h = shown(&long_lines());
+        h.hold_blocking();
+        h.resize(90, 41);
+        h
+    };
+
+    assert_eq!(scrolls(shown_unwrapped(150), "x d"), [150, 0]);
+    assert_eq!(scrolls(narrowed, "g g 2 1 0 x d"), [0, 0]);
 }
 
 /// A jump from outside is no input, so the next paint holds the place it goes
@@ -862,6 +894,12 @@ fn a_jump_to_a_range_lands_again_over_the_wrapped_rows() {
                 h.stoat.update(mouse(MouseEventKind::Moved));
             }),
             rows(&|h| {
+                h.stoat.update(key(';', KeyModifiers::NONE));
+            }),
+            rows(&|h| {
+                h.stoat.update(key(';', KeyModifiers::ALT));
+            }),
+            rows(&|h| {
                 dispatch(&mut h.stoat, &SplitRight);
             }),
             rows(&|h| focused(h).set_diff_view(true)),
@@ -873,11 +911,14 @@ fn a_jump_to_a_range_lands_again_over_the_wrapped_rows() {
         [
             (vec![Some(27)], vec![Some(35)]),
             (vec![Some(27)], vec![Some(35)]),
+            (vec![Some(27)], vec![Some(35)]),
+            (vec![Some(12)], vec![Some(12)]),
             (vec![Some(27); 2], vec![Some(19); 2]),
             (vec![Some(27)], vec![Some(19)]),
             (vec![Some(27)], vec![Some(27)]),
         ],
-        "nothing, a mouse move, a split, a diff view, and one behind a move",
+        "nothing, a mouse move, a collapsed selection, a flipped one, a split, a \
+         diff view, and one behind a move",
     );
 }
 

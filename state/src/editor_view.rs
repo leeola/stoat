@@ -938,11 +938,19 @@ fn standing_landing(editor: &EditorState, hold: &ViewHold) -> Option<ViewLanding
 }
 
 /// Whether `editor` has the scroll and the cursor of `rest`.
+///
+/// Once an edit deletes the text under the cursor, the caret of `rest` resolves
+/// to where that text stood. An input that deletes a selection puts the cursor
+/// there too, so past such an edit only the anchors of the selection count.
 fn stands_at(editor: &EditorState, rest: ViewRest) -> bool {
-    let cursor = cursor_anchor(editor);
     let buffer = editor.display_map.buffer_snapshot();
+    let on_its_text = || {
+        buffer.is_anchor_valid(&rest.cursor)
+            && buffer.resolve_anchor(&rest.cursor) == buffer.resolve_anchor(&cursor_anchor(editor))
+    };
+
     rest.scroll_row == editor.scroll_row
-        && buffer.resolve_anchor(&rest.cursor) == buffer.resolve_anchor(&cursor)
+        && (rest.selection == selection_ends(editor) || on_its_text())
 }
 
 /// Where the view of `editor` sits, as the hold that keeps it there, or `None`
@@ -1020,9 +1028,16 @@ fn hold_at(editor: &mut EditorState, anchor: Option<Anchor>, screen_row: u32) ->
 fn view_rest(editor: &EditorState) -> ViewRest {
     ViewRest {
         scroll_row: editor.scroll_row,
+        selection: selection_ends(editor),
         cursor: cursor_anchor(editor),
         landed_rewraps: editor.display_map.landed_rewraps(),
     }
+}
+
+/// The tail and the head of the primary selection, as its own anchors.
+fn selection_ends(editor: &EditorState) -> (Anchor, Anchor) {
+    let selection = editor.selections.newest_anchor();
+    (selection.tail(), selection.head())
 }
 
 /// Note where a diff view stands, for the paint after its rows moved.
