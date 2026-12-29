@@ -1532,6 +1532,18 @@ pub fn frame(
     ws.panes.row_gap = status_rows;
     ws.layout(size);
 
+    // A pane with no cells paints nothing, and the place its editor holds from
+    // the last paint can lie outside a smaller window. A replay records no
+    // place, so the capture goes too, and the pane paints once it has cells.
+    let focused = ws.panes.focus();
+    if ws.panes.pane(focused).area.is_empty() {
+        forget_focused_place(ws);
+        stoat
+            .surface
+            .pane_cache
+            .remove(&(stoat.active_workspace, focused));
+    }
+
     // Synced ahead of the panes, because the bottom status rows lay their
     // segments out around the badges' chips before the badges paint.
     badges::sync_agent_badge(&mut ws.badges, ws.agent.as_ref());
@@ -3493,6 +3505,27 @@ pub(crate) fn overlay_pane(ws: &Workspace) -> Option<PaneId> {
     match stoat_state::keymap_state::view_predicate(ws) {
         Some("rebase" | "reword" | "rebase_conflict") => Some(ws.panes.focus()),
         _ => None,
+    }
+}
+
+/// Drop where the focused pane's last paint put its text and its cursor on
+/// screen.
+///
+/// The popups over the pane and the terminal cursor go by that place. A query
+/// over a file's text holds the cursor while it takes the keys, and the popups
+/// still go by the text, so both editors forget it.
+fn forget_focused_place(ws: &mut Workspace) {
+    let text = match ws.panes.pane(ws.panes.focus()).view {
+        View::Editor(id) => Some(id),
+        _ => None,
+    };
+    let cursor = ws.focused_editor().map(|(id, _)| id);
+
+    for id in text.into_iter().chain(cursor) {
+        if let Some(editor) = ws.editors.get_mut(id) {
+            editor.text_rect = None;
+            editor.cursor_screen_cell = None;
+        }
     }
 }
 

@@ -23,11 +23,19 @@ use stoat::{
     theme::scope as s,
     undercurl::UnderlineKind,
 };
-use stoat_action::{Conflict, ExtendToLineEnd, MoveDown, MoveRight, OpenFile, OpenFileFinder};
+use stoat_action::{
+    Conflict, ExtendToLineEnd, MoveDown, MoveRight, OpenFile, OpenFileFinder, TableView,
+};
 use stoat_config::{LineNumbers, WrapMode};
 use stoat_text::{Bias, Point, SelectionGoal};
 use stoat_widgets::gutter::GutterRow;
-use stoatty_protocol::command::{BarCommand, Command, TextRunCommand, decode_stream};
+use stoatty_protocol::{
+    PROTOCOL_VERSION,
+    command::{BarCommand, Command, TextRunCommand, decode_stream},
+};
+
+/// Gives the cursor to one of the editors a pane can hold.
+type HoldCursor = fn(&mut stoat::test_harness::TestHarness);
 
 fn diag(line: u32, severity: DiagnosticSeverity) -> Diagnostic {
     Diagnostic {
@@ -3813,6 +3821,43 @@ fn primary_cursor_screen_pos_matches_painted_cell() {
     }
     h.snapshot();
     assert_eq!(h.stoat.primary_cursor_screen_pos(), Some((12, 0)));
+}
+
+/// A window that leaves the focused pane no cells has no terminal cursor, and
+/// one as large as before has it in its cell again, whichever editor of the
+/// pane holds the cursor.
+#[test]
+fn primary_cursor_screen_pos_none_while_the_pane_has_no_cells() {
+    let holders: [(&str, HoldCursor); 4] = [
+        ("text", |_| {}),
+        ("hosted query", |h| h.type_keys("space T q")),
+        ("table query", |h| {
+            dispatch(&mut h.stoat, &TableView);
+            h.settle();
+            h.type_keys("Tab");
+        }),
+        ("changes view", |h| {
+            h.cover_with_diff_changes(false);
+            h.settle_diff_jobs();
+        }),
+    ];
+
+    for (holder, hold) in holders {
+        let mut h = stoat::test_harness::TestHarness::default();
+        h.stoat.stoatty_protocol = PROTOCOL_VERSION;
+        h.stage_review_scenario("/cursor-room", &[("a.json", "[]\n", "[{\"id\": 1}]\n")]);
+        h.open_file(&PathBuf::from("/cursor-room/a.json"));
+        h.settle();
+        hold(&mut h);
+
+        let (width, height) = (h.stoat.size().width, h.stoat.size().height);
+        let cursors = [width, 1, width].map(|width| {
+            h.resize(width, height);
+            h.stoat.primary_cursor_screen_pos()
+        });
+        assert!(cursors[0].is_some(), "the {holder} should hold the cursor");
+        assert_eq!(cursors, [cursors[0], None, cursors[0]], "{holder}");
+    }
 }
 
 #[test]

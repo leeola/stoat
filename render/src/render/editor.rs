@@ -133,6 +133,9 @@ type PreviewStyles = [Style; PreviewPart::ALL.len()];
 /// For the editors that are not panes. Modal inputs, the dock, the finder
 /// preview, and the rename and reword popups all paint their text this way.
 ///
+/// The part of `inner` outside `buf` paints nothing. A popup keeps a row for
+/// its input, and a low window can end above that row.
+///
 /// `chrome` is the frame's resolved theme colors. Passing them costs nothing
 /// where a caller already holds a set, and resolving one is around thirty scope
 /// lookups that a caller inside a frame has already paid for. `None` resolves a
@@ -157,7 +160,7 @@ pub fn render_editor(
 
     render_editor_with_overlay(
         editor,
-        inner,
+        inner.intersection(buf.area),
         fallback_style,
         theme,
         chrome,

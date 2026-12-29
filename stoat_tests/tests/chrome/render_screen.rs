@@ -11,6 +11,7 @@ use stoat::{
     test_harness::TestHarness,
 };
 use stoat_config::LineNumbers;
+use stoatty_protocol::PROTOCOL_VERSION;
 
 fn focused(h: &mut TestHarness) -> &mut EditorState {
     app::focused_editor_mut(&mut h.stoat).expect("focused editor")
@@ -70,6 +71,35 @@ fn a_visible_span_cuts_a_range_at_the_view_edges() {
             None,
         ],
         "both edges cut, the top edge cut, and a range wholly above the view"
+    );
+}
+
+/// A window that leaves the pane no cells leaves the text no place on screen,
+/// also while a query hosted over the text holds the keys.
+#[test]
+fn a_pane_with_no_cells_answers_no_cell() {
+    let placed = [None, Some("space T q")].map(|keys| {
+        let mut h = TestHarness::with_size(40, 12);
+        h.stoat.stoatty_protocol = PROTOCOL_VERSION;
+        let path = h.write_file("a.json", "[{\"id\": 1}]\n");
+        h.open_file(&path);
+        h.settle();
+        let (text, _) = h.stoat.focused_editor_ids().expect("focused editor");
+        if let Some(keys) = keys {
+            h.type_keys(keys);
+        }
+
+        let holds_keys = h.stoat.focused_editor_ids().map(|(id, _)| id) == Some(text);
+        let placed = [40, 1, 40].map(|width| {
+            h.resize(width, 12);
+            cell(&mut h.stoat.active_workspace_mut().editors[text], 0).is_some()
+        });
+        (holds_keys, placed)
+    });
+
+    assert_eq!(
+        placed,
+        [(true, [true, false, true]), (false, [true, false, true])],
     );
 }
 

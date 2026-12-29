@@ -1,7 +1,9 @@
-use ratatui::layout::Rect;
+use ratatui::{layout::Rect, style::Style};
 use std::path::{Path, PathBuf};
 use stoat::{
     EventLoop, app, commit_picker,
+    completion::request::COMPLETION_DEBOUNCE,
+    lsp::hover::HoverPopup,
     render::{OVERLAY_LANE, blame_card::CARD_EDGES},
     test_harness::{CommitSpec, TestHarness},
     theme::PanelRole,
@@ -11,6 +13,9 @@ use stoatty_protocol::{
     PROTOCOL_VERSION,
     command::{BorderStyle, Command, Edge, GridInsetCommand, decode_stream},
 };
+
+/// Opens a popup over the focused pane.
+type OpenPopup = fn(&mut TestHarness);
 
 /// A nudge of the overlay lane as its offset, or a panel of it as its
 /// cells, its border, its radius, and its edges.
@@ -186,6 +191,57 @@ fn a_card_over_risen_text_rises_with_it() {
             ],
         ),
     );
+}
+
+/// A window that leaves the lower of two stacked panes no cells shows no popup
+/// over that pane, and the popup shows again in a window as large as before.
+///
+/// In cells the pane keeps one row at 100 by 3. A hover box and a completion
+/// menu show there, and the card finds no room for its rows.
+#[test]
+fn a_popup_hides_while_its_pane_has_no_cells() {
+    let popups: [(&str, bool, OpenPopup); 3] = [
+        ("blame parent", false, |h| h.type_keys("K")),
+        ("hovered", true, |h| {
+            let (editor, _) = h.stoat.focused_editor_ids().expect("focused editor");
+            let line = vec![("hovered".to_string(), Style::default())];
+            h.stoat.pending_hover = Some(HoverPopup::new(vec![line], 0, editor));
+        }),
+        ("zebra", true, |h| {
+            h.type_keys("i");
+            h.type_text("ze");
+            h.advance_clock(COMPLETION_DEBOUNCE);
+        }),
+    ];
+    let text: String = (0..40).map(|i| format!("line {i}\n")).collect();
+    let text = text + "zebra\n";
+
+    for (words, in_one_row, open) in popups {
+        let shown = [false, true].map(|nudged| {
+            let h = TestHarness::with_size(100, 30);
+            let mut h = blamed_in(h, "a.rs", &[("c1", "one", &[("a.rs", &text)])], &text);
+            h.stoat.stoatty = nudged;
+            h.stoat.stoatty_protocol = PROTOCOL_VERSION;
+            h.type_keys("space a v space h a");
+            h.settle();
+            open(&mut h);
+
+            [(100, 3), (100, 2), (1, 30)].map(|small| {
+                [small, (100, 30)].map(|(width, height)| {
+                    h.resize(width, height);
+                    h.rendered_text().contains(words)
+                })
+            })
+        });
+        assert_eq!(
+            shown,
+            [
+                [[in_one_row, true], [false, true], [false, true]],
+                [[false, true]; 3],
+            ],
+            "{words:?} in cells, then nudged",
+        );
+    }
 }
 
 /// The overlay lane's nudges and grid insets, in order.

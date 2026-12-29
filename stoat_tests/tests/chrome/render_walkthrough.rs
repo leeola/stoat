@@ -22,7 +22,7 @@ use stoat::{
 use stoat_action::OpenFile;
 use stoat_config::{DataOpen, LineNumbers};
 use stoatty_protocol::{
-    SKETCH_NUDGE_PROTOCOL, command,
+    PROTOCOL_VERSION, SKETCH_NUDGE_PROTOCOL, command,
     command::{
         Command, FillCommand, NON_PANE_POOL_BASE, PoolRegionCommand, SketchCommand, SketchPhase,
         SketchShape, SketchTiming,
@@ -866,7 +866,7 @@ fn stepping_between_annotations_refills_only_the_pages_they_light() {
     // Line 2 lies on page 0, and line 51 (row 50) on page 2 of any page 17
     // to 25 rows tall.
     let mut h = harness_over(&[(2, "near"), (51, "far")], &format!("{CODE}{filler}"));
-    h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
+    h.stoat.stoatty_protocol = PROTOCOL_VERSION;
     h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
@@ -1533,6 +1533,21 @@ fn a_slide_over_risen_text_rises_with_it() {
             ([true; 5], BTreeSet::from([[0, 0]]), vec![band, [0, 0]], 0),
         ],
     );
+}
+
+/// A window that leaves the lower of two stacked panes no cells shows no card
+/// of the tour over that pane, and one as large as before shows it again.
+#[test]
+fn the_card_hides_while_its_pane_has_no_cells() {
+    let mut h = risen_tour_at(PROTOCOL_VERSION);
+    h.type_keys("space a v");
+    h.settle();
+
+    let shown = [24, 4, 24].map(|height| {
+        h.resize(120, height);
+        h.rendered_text().contains("first order")
+    });
+    assert_eq!(shown, [true, false, true]);
 }
 
 /// A step re-declares the slide it leaves under the nudge that slide went out

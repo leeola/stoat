@@ -136,8 +136,8 @@ fn clamp_into(rect: Rect, bounds: Rect) -> Rect {
 /// raised surface, below the body.
 ///
 /// No-op when [`Stoat::pending_hover`] is `None`, when the focused
-/// pane is not an editor, or when the cursor is off-screen. Returns whether it
-/// painted the popup.
+/// pane is not an editor, when the cursor is off-screen, or when the window is
+/// too small for the box. Returns whether it painted the popup.
 pub(crate) fn render_hover(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcScene) -> bool {
     let Some((popup_area, _)) = hover_popup_layout(stoat) else {
         // An unplaceable popup paints nothing, so clear its stored rects. A
@@ -615,8 +615,8 @@ pub(crate) fn hover_inset(stoat: &Stoat, popup_area: Rect) -> Option<u8> {
 /// draws the body over the footer.
 ///
 /// Returns [`None`] when no popup is anchorable, which happens with no pending
-/// hover, non-editor focus, an off-screen cursor, or a terminal too narrow for
-/// content.
+/// hover, non-editor focus, an off-screen cursor, or a terminal too small for
+/// a box around one cell of content.
 ///
 /// The single source of the placement math, shared by [`render_hover`] and the
 /// smooth-scroll emit so the live frame and the pooled body agree on geometry.
@@ -626,7 +626,8 @@ pub(crate) fn hover_inset(stoat: &Stoat, popup_area: Rect) -> Option<u8> {
 /// height stay bounded by the whole terminal frame. The popup sits below the
 /// cursor when its content fits there, and otherwise on the side with more
 /// room, shrinking to that side's free space so it never renders past the
-/// window.
+/// window. A side with fewer than the three rows of the least box has the box
+/// cover the cursor's row too.
 pub fn hover_popup_layout(stoat: &mut Stoat) -> Option<(Rect, Rect)> {
     let anchor_offset = stoat.pending_hover.as_ref()?.anchor_offset;
 
@@ -639,7 +640,7 @@ pub fn hover_popup_layout(stoat: &mut Stoat) -> Option<(Rect, Rect)> {
     let (_, cursor_screen) = cursor_popup::focused_editor_popup_ctx(stoat, anchor_offset)?;
 
     let interior_width = frame.width.saturating_sub(2);
-    if interior_width == 0 {
+    if interior_width == 0 || frame.height < 3 {
         return None;
     }
 
@@ -681,7 +682,7 @@ pub fn hover_popup_layout(stoat: &mut Stoat) -> Option<(Rect, Rect)> {
         .0
         .min(frame.x + frame.width.saturating_sub(popup_width));
     let popup_y = if below {
-        cursor_screen.1 + 1
+        (cursor_screen.1 + 1).min(frame.bottom() - popup_height)
     } else {
         cursor_screen.1.saturating_sub(popup_height).max(frame.y)
     };

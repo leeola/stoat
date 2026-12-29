@@ -775,6 +775,26 @@ fn a_squeezed_hover_box_drops_its_footer() {
     );
 }
 
+/// A low window keeps the hover box inside it, over the cursor's line where the
+/// lines under that one are too few. A window of fewer rows than the least box
+/// shows no hover.
+#[test]
+fn a_hover_box_stays_inside_a_low_window() {
+    let mut h = TestHarness::with_size(40, 12);
+    hover_over_main(&mut h, "fn foo() -> u32");
+
+    let boxes = [5, 4, 3, 2].map(|height| {
+        h.resize(40, height);
+        let area = h.stoat.pending_hover.as_ref().expect("popup").area;
+        let shown = h.rendered_text().contains("fn foo() -> u32");
+        (area.top()..area.bottom(), shown)
+    });
+    assert_eq!(
+        boxes,
+        [(1..4, true), (1..4, true), (0..3, true), (0..0, false)]
+    );
+}
+
 /// Plain prose in the body takes the theme's text color, not the box's
 /// border hue, in a scene that draws text runs and in a plain terminal.
 #[test]

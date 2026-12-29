@@ -10079,6 +10079,21 @@ fn ctrl_c_closes_the_table_name_prompt() {
     );
 }
 
+/// The prompt's box keeps a row for the name in a window that ends above that
+/// row, and the name shows once the window reaches it.
+#[test]
+fn the_table_name_prompt_stays_open_in_a_window_of_one_row() {
+    let mut h = catalog_keys();
+    name_a_table(&mut h, "top_reps");
+
+    let size = h.stoat.size();
+    let shown = [size.height, 1, size.height].map(|height| {
+        h.resize(size.width, height);
+        h.rendered_text().contains("top_reps")
+    });
+    assert_eq!(shown, [true, false, true]);
+}
+
 /// A name of three parts makes an `into` step the query checker refuses. The
 /// status reads the checker's message, and the prompt stays open with the name
 /// in it while the query stays as it was.
