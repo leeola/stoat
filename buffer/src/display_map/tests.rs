@@ -807,6 +807,30 @@ fn an_inlay_wrapping_a_paired_line_moves_its_overflow() {
     );
 }
 
+/// The lines that a fold hides stand on the wrap row that its placeholder is on.
+/// They take no row from the line the fold starts on, so each segment of that
+/// line's base line keeps a row beside it.
+#[test]
+fn a_fold_at_the_end_of_a_wrapped_paired_line_leaves_nothing_to_overflow() {
+    let rows = |hidden: &str, end: Point| {
+        let (_shared, mut map) = paired_view(&format!("alpha beta xy\n{hidden}"));
+        map.fold(vec![Point::new(3, 13)..end]);
+        block_rows(&mut map).join(",")
+    };
+    assert_eq!(
+        [
+            rows("more", Point::new(4, 4)),
+            rows("more\nand more", Point::new(5, 8)),
+            rows("} tail", Point::new(4, 0)),
+        ],
+        [
+            "buf0,buf1,buf2,buf3,buf3,buf5,buf6",
+            "buf0,buf1,buf2,buf3,buf3,buf6,buf7",
+            "buf0,buf1,buf2,buf3,buf3,buf3,buf5,buf6",
+        ],
+    );
+}
+
 /// A fold hides a row and wraps the line it starts on onto another one, so the
 /// rows of the view add up as before.
 #[test]

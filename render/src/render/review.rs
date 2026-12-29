@@ -7280,6 +7280,42 @@ mod tests {
         );
     }
 
+    /// A hint in front of a line can wrap the line's text onto the next row. A
+    /// base line still shows each of its segments, with the hint in front of its
+    /// live line or of the one below.
+    #[test]
+    fn a_hint_in_front_of_a_line_hides_no_segment_of_a_base_line() {
+        let base = format!("{}\nkeep\n", long_line(15, 8));
+        let left_rows = |hint_at: usize| {
+            let mut editor = diff_editor(&base, "a\nkeep\n");
+            let anchor = editor
+                .display_map
+                .buffer_snapshot()
+                .anchor_at(hint_at, Bias::Right);
+            let hint = (anchor, "h".repeat(20), InlayKind::Hint);
+            editor.display_map.splice_inlays(Vec::new(), vec![hint]);
+            editor.display_map.set_wrap_width(Some(20));
+
+            let area = Rect::new(0, 0, 120, 8);
+            let buf = paint_cells(&mut editor, area);
+            let mut rows: Vec<String> = (0..area.height)
+                .map(|y| line_text(&buf, y, left_text(&wide_columns())))
+                .map(|row| row.trim().to_string())
+                .collect();
+            rows.dedup();
+            rows
+        };
+
+        let (first, second) = ("a".repeat(15), continued("b".repeat(8)));
+        assert_eq!(
+            [left_rows(0), left_rows("a\n".len())],
+            [
+                vec![first.as_str(), &second, "keep", ""],
+                vec![&first, &second, "", &continued("keep".to_string()), ""],
+            ],
+        );
+    }
+
     /// The rows of `editor`'s text column in one column of 60 cells.
     fn one_column_rows(editor: &mut EditorState) -> Vec<String> {
         let area = Rect::new(0, 0, 60, 8);

@@ -1637,7 +1637,7 @@ fn resolve_block_placement(
 /// That is the row the next line opens, one past the end when the row is the
 /// last. A fold or a layout can draw the next line on this one's last row, and
 /// the block then stands under the row they share.
-fn wrap_row_after_buffer_row(
+pub(super) fn wrap_row_after_buffer_row(
     buffer_row: u32,
     wrap_snapshot: &WrapSnapshot,
     inlay_cursor: &mut InlayPointCursor<'_>,

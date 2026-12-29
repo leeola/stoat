@@ -95,24 +95,26 @@ fn buffer_row_patch(
 /// Rows buffer row `row` takes in `wrap_snapshot`, the rows a paired base line
 /// has beside it before it overflows.
 ///
-/// Counted to the next line's first wrap row rather than from this line's end,
-/// so rows that trailing inlay hints wrap onto count too. `buffer_rows` is the
-/// buffer's line count.
+/// The first is the one the line's text starts on, where the paint puts the base
+/// line's first segment. The last is the one above the place of a block below the
+/// line, where the segments that overflow go. So the rows that a trailing inlay
+/// hint or a fold's placeholder wraps onto count too.
 ///
 /// A row a fold hides answers `u32::MAX`. Its paired base line hides with it,
 /// so no segment of that line overflows into a block below the placeholder.
 /// The row a fold row opens on answers the same, since its placeholder takes
 /// the whole row.
-fn live_line_rows(wrap_snapshot: &WrapSnapshot, row: u32, buffer_rows: u32) -> u32 {
+fn live_line_rows(wrap_snapshot: &WrapSnapshot, row: u32) -> u32 {
     let tabs = wrap_snapshot.tab_snapshot();
     let folds = tabs.fold_snapshot();
     let fold_point = |row: u32| {
         let inlay = folds.inlay_snapshot().to_inlay_point(Point::new(row, 0));
         folds.to_fold_point(inlay, Bias::Right)
     };
+    let start = fold_point(row);
     // A fold collapses the rows it hides into the fold row of its first row,
     // which keeps a row of its own with the placeholder.
-    if row > 0 && fold_point(row).row() == fold_point(row - 1).row() {
+    if row > 0 && start.row() == fold_point(row - 1).row() {
         return u32::MAX;
     }
     // A fold whose placeholder takes its first row whole shows none of that
@@ -121,16 +123,15 @@ fn live_line_rows(wrap_snapshot: &WrapSnapshot, row: u32, buffer_rows: u32) -> u
         return u32::MAX;
     }
 
-    let first_wrap_row = |row: u32| {
-        wrap_snapshot
-            .to_wrap_point(tabs.to_tab_point(fold_point(row)))
-            .row()
-    };
-    let end = match row + 1 < buffer_rows {
-        true => first_wrap_row(row + 1),
-        false => wrap_snapshot.line_count(),
-    };
-    end.saturating_sub(first_wrap_row(row)).max(1)
+    let first_row = wrap_snapshot.to_wrap_point(tabs.to_tab_point(start)).row();
+    let row_below = block_map::wrap_row_after_buffer_row(
+        row,
+        wrap_snapshot,
+        &mut folds.inlay_snapshot().inlay_point_cursor(),
+        &mut folds.fold_point_cursor(),
+        &mut wrap_snapshot.wrap_point_cursor(),
+    );
+    row_below.saturating_sub(first_row).max(1)
 }
 
 /// The anchors a fold over buffer range `range` holds.
@@ -1278,13 +1279,12 @@ impl DisplayMap {
             || fold_version != self.last_fold_version
             || wrap_rows_moved(&wrap_edits, &buffer_row_edits)
         {
-            let buffer_rows = buffer_snapshot.line_count();
             let pair_modified = self.pair_modified_hunks;
             // A base line paired with a row that went shows nowhere in two
             // columns, so no part of it overflows. One column blocks the line all
             // the same.
             let live_rows = |row| match drift.later_row(row) {
-                Some(row) => live_line_rows(&wrap_snapshot, row, buffer_rows),
+                Some(row) => live_line_rows(&wrap_snapshot, row),
                 None if pair_modified => u32::MAX,
                 None => 1,
             };
