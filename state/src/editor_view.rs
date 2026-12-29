@@ -685,6 +685,10 @@ pub(crate) fn centered_scroll(
 /// held row drops it, since that is a deliberate move. A pending landing moves
 /// it to the cursor's line, on the row where the landing puts that line.
 ///
+/// A hold that waits on the cursor keeps the text under it from the first of
+/// these paints on. A jump from outside to another line of the view then
+/// scrolls nothing.
+///
 /// With no such hold, the one that [`hold_over_fit`] took ahead of the paint
 /// puts its text back on its row. It stays while a rewrap runs. A paint that
 /// opens a diff view and starts no rewrap leaves the line of the cursor to
@@ -713,7 +717,8 @@ pub fn apply_held_screen_row(editor: &mut EditorState, scrolloff: u32) {
             None => editor.fit_hold = Some(hold),
         }
     } else {
-        if let Some(hold) = editor.view_hold.take() {
+        if let Some(mut hold) = editor.view_hold.take() {
+            hold.anchor.get_or_insert_with(|| cursor_anchor(editor));
             editor.view_hold = apply_view_hold(editor, hold, scrolloff);
         }
         if editor.view_hold.is_none()
@@ -1249,7 +1254,7 @@ pub fn cursor_display_cell(editor: &mut EditorState) -> (u32, u32) {
 ///
 /// A one-char cursor on a line's last character has its head on the next
 /// line, so the caret is what keeps the cursor's own row.
-pub(crate) fn cursor_anchor(editor: &EditorState) -> Anchor {
+fn cursor_anchor(editor: &EditorState) -> Anchor {
     let buffer = editor.display_map.buffer_snapshot();
     let sel = editor.selections.newest_anchor();
     let tail_off = buffer.resolve_anchor(&sel.tail());

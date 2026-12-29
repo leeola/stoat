@@ -16,8 +16,8 @@ use stoat::{
     app::{UpdateEffect, focused_editor_mut},
     auto_reload::{
         collapse_to_offset, editor_cursor_row, ensure_auto_reload_poll, open_log_buffer, open_logs,
-        pump_auto_reload, pump_auto_reload_install, reload_all, reload_focused,
-        set_auto_reload_config, set_buffer_auto_reload, stat_and_read_buffer,
+        pump_auto_reload, pump_auto_reload_install, reload_all, reload_clean_buffers,
+        reload_focused, set_auto_reload_config, set_buffer_auto_reload, stat_and_read_buffer,
         toggle_follow_changes, toggle_follow_reload, toggle_live_reload,
     },
     buffer::BufferId,
@@ -956,24 +956,125 @@ fn a_key_after_a_reload_releases_the_view() {
     assert_eq!((held_after_reload, held(&mut h)), (true, false));
 }
 
+/// Another writer can move the cursor within a reloaded view, which holds its
+/// text and not its cursor.
+#[test]
+fn a_cursor_that_moves_in_a_reloaded_view_scrolls_nothing() {
+    let (mut h, path, _) = seated_file("/reload-seat-cursor");
+    h.fake_fs()
+        .insert_file(&path, with_lines_at(10, 30).as_bytes());
+    reload_focused(&mut h.stoat, false);
+    let _ = h.stoat.render();
+
+    place_view(&mut h, 130, 140);
+    let _ = h.stoat.render();
+    assert_eq!((view_state(&mut h).0, held(&mut h)), (130, true));
+}
+
+/// A function of `lines` lines, and one below it whose variable is `name`.
+fn two_functions(lines: usize, name: &str) -> String {
+    let above = "    1;\n".repeat(lines);
+    format!("fn a() {{\n{above}}}\n\nfn b() {{\n    let {name} = 1;\n    {name}\n}}\n")
+}
+
 /// A cursor that lands in its rewritten function keeps its screen row, though
 /// the function above it grew.
 #[test]
 fn a_reload_that_lands_the_cursor_keeps_its_screen_row() {
-    let text = |lines, name| {
-        let above = "    1;\n".repeat(lines);
-        format!("fn a() {{\n{above}}}\n\nfn b() {{\n    let {name} = 1;\n    {name}\n}}\n")
-    };
     let mut h = TestHarness::default();
     let root = Path::new("/reload-seat-landing");
-    open_plain(&mut h, root, "a.rs", text(50, "x").as_bytes());
+    open_plain(&mut h, root, "a.rs", two_functions(50, "x").as_bytes());
     let _ = h.stoat.render();
     place_view(&mut h, 40, 55);
 
-    h.fake_fs().insert_file(root.join("a.rs"), text(80, "y"));
+    h.fake_fs()
+        .insert_file(root.join("a.rs"), two_functions(80, "y"));
     reload_focused(&mut h.stoat, false);
     let _ = h.stoat.render();
     assert_eq!((focused_cursor_row(&mut h), view_state(&mut h).0), (85, 70));
+}
+
+/// Open a second tab, and go back to the file with its view placed as by
+/// [`place_view`].
+///
+/// The first wrap of the text has landed by then, since a view that waits for
+/// it holds its place over a reload too.
+fn place_view_beside_a_tab(h: &mut TestHarness, top: u32, cursor: u32) {
+    dispatch(&mut h.stoat, &NewTab);
+    dispatch(&mut h.stoat, &PrevTab);
+    h.snapshot();
+    h.settle();
+    h.snapshot();
+
+    place_view(h, top, cursor);
+    h.snapshot();
+}
+
+/// Reload `path` with each of `texts` in turn while the second tab is in front,
+/// and paint the file again. `then` follows each reload, in that tab.
+fn reload_behind_a_tab(
+    h: &mut TestHarness,
+    path: &Path,
+    texts: impl IntoIterator<Item = String>,
+    then: fn(&mut TestHarness),
+) {
+    dispatch(&mut h.stoat, &PrevTab);
+    h.snapshot();
+    for text in texts {
+        h.fake_fs().insert_file(path, text);
+        reload_clean_buffers(&mut h.stoat);
+        then(h);
+    }
+
+    dispatch(&mut h.stoat, &PrevTab);
+    h.snapshot();
+}
+
+/// A view behind a tab follows a reload at its next paint, and more reloads can
+/// come before that.
+#[test]
+fn reloads_behind_a_tab_keep_the_screen_text() {
+    let shown: Vec<String> = (100..122).map(|n| format!("l{n}")).collect();
+    for (reloads, cursor) in [(1, 105), (2, 105), (3, 105), (1, 5), (2, 5), (3, 5)] {
+        let (mut h, path, _) = seated_file("/reload-tab");
+        place_view_beside_a_tab(&mut h, 100, cursor);
+
+        let texts = (1..=reloads).map(|n| with_lines_at(10, 30 * n));
+        reload_behind_a_tab(&mut h, &path, texts, |_| {});
+        assert_eq!(
+            screen_text(&mut h),
+            shown,
+            "{reloads} reloads with the cursor on row {cursor} should keep the text"
+        );
+    }
+}
+
+/// Each reload lands the cursor with its function. An input in the tab in front
+/// puts the view behind it back on its row ahead of the next one, and so does a
+/// look at the file.
+#[test]
+fn reloads_behind_a_tab_land_the_cursor_on_its_screen_row() {
+    let between: [fn(&mut TestHarness); 3] = [
+        |_| {},
+        |h| h.type_keys("j"),
+        |h| {
+            for _ in 0..2 {
+                dispatch(&mut h.stoat, &PrevTab);
+                h.snapshot();
+            }
+        },
+    ];
+    let rows = between.map(|then| {
+        let mut h = TestHarness::default();
+        let root = Path::new("/reload-tab-landing");
+        open_plain(&mut h, root, "a.rs", two_functions(110, "x").as_bytes());
+        place_view_beside_a_tab(&mut h, 105, 114);
+
+        let texts = [two_functions(130, "y"), two_functions(170, "z")];
+        reload_behind_a_tab(&mut h, &root.join("a.rs"), texts, then);
+        (focused_cursor_row(&mut h), cursor_screen_row(&mut h))
+    });
+    assert_eq!(rows, [(174, 9); 3]);
 }
 
 /// The view keeps its rows also where the file ends above its last one.

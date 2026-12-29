@@ -1056,6 +1056,10 @@ fn item_landings(
 /// Where each view of buffer `id` sits before a reload edits it, as
 /// [`editor_view::view_seat`] reads it.
 ///
+/// A view that no paint has shown since an earlier reload keeps the seat of that
+/// one. Its rows moved with the text and its scroll still waits for the paint,
+/// so the two show a place that the reader never saw.
+///
 /// An editor in `skip`, and one that has no place yet, takes no seat.
 ///
 /// An excerpt editor of a changes view takes no seat either. Each paint of the
@@ -1074,7 +1078,8 @@ fn seat_views(stoat: &mut Stoat, id: BufferId, skip: &[EditorId]) -> Vec<(Editor
             editor.buffer_id == id && !skip.contains(editor_id) && !stacked(*editor_id)
         })
         .filter_map(|(editor_id, editor)| {
-            let seat = editor_view::view_seat(editor)?;
+            let waiting = editor.view_hold.filter(|hold| hold.rested.is_none());
+            let seat = waiting.or_else(|| editor_view::view_seat(editor))?;
             Some((editor_id, seat))
         })
         .collect()
@@ -1082,20 +1087,16 @@ fn seat_views(stoat: &mut Stoat, id: BufferId, skip: &[EditorId]) -> Vec<(Editor
 
 /// Hold each view of `seats` on its seat from the next paint on.
 ///
-/// A seat that holds the cursor reads the cursor's caret here, after the
-/// reload's landings moved it, so a landed cursor keeps the screen row the
-/// cursor held before.
+/// A seat on the cursor stays on it up to that paint. This reload can land the
+/// cursor on other text, and so can each one that comes before the paint, and
+/// the cursor keeps its screen row over all of them.
 fn hold_views(stoat: &mut Stoat, seats: Vec<(EditorId, ViewHold)>) {
     let ws = stoat.active_workspace_mut();
     for (editor_id, seat) in seats {
         let Some(editor) = ws.editors.get_mut(editor_id) else {
             continue;
         };
-        let anchor = seat
-            .anchor
-            .unwrap_or_else(|| editor_view::cursor_anchor(editor));
         editor.view_hold = Some(ViewHold {
-            anchor: Some(anchor),
             keeps_top: editor.scroll_row == 0,
             rested: None,
             landing: None,
