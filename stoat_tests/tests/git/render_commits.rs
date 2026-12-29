@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use stoat::{
+    action_handlers::dispatch,
     commit_graph::GraphRow,
     commit_list::CommitListState,
     host::{CommitInfo, GitHost},
@@ -14,6 +15,7 @@ use stoat::{
     theme::scope,
     theme_colors::{blend, style_rgb},
 };
+use stoat_action::OpenCommits;
 use stoatty_protocol::{
     command,
     command::{
@@ -80,6 +82,39 @@ fn a_legend_entry_past_the_list_stays_off_the_header() {
         .take(23)
         .collect();
     assert_eq!(header, format!("{:<22}\u{2502}", " graph"));
+}
+
+/// The rule beside the list stands whole in a pane of any width, with a history
+/// that ends on the screen, a first page in flight, and a repo with no commits.
+#[test]
+fn a_message_in_the_list_leaves_the_rule_whole() {
+    for (commits, landed) in [(1, true), (1, false), (0, true)] {
+        let mut h = TestHarness::default();
+        let history = [("a1000000", "feat: root", &[][..])];
+        h.seed_linear_history("/repo", &history[..commits]);
+        h.stoat.active_workspace_mut().git_root = "/repo".into();
+        if !landed {
+            h.hold_blocking();
+        }
+        dispatch(&mut h.stoat, &OpenCommits);
+        h.settle();
+
+        for width in 10..=40 {
+            h.resize(width, 12);
+            let buf = h.rendered_buffer();
+            let ws = h.stoat.active_workspace();
+            let pane = ws.panes.pane(ws.panes.focus()).area;
+            let detail = commits_detail_rect(pane, None).expect("the pane shows the view");
+            let rule: String = (pane.y..pane.bottom())
+                .map(|y| buf[(detail.x - 1, y)].symbol())
+                .collect();
+            assert_eq!(
+                rule,
+                "\u{2502}".repeat(usize::from(pane.height)),
+                "{commits} commits, landed: {landed}, {width} columns"
+            );
+        }
+    }
 }
 
 /// Inside stoatty each legend swatch is a bar in its lane's tip color, set

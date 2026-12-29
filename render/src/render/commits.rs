@@ -403,7 +403,7 @@ pub(crate) fn paint_commit_rows(
         } else {
             "no commits"
         };
-        write_str(buf, area.x, area.y, msg, dim);
+        write_message(buf, area, area.y, msg, dim);
         return;
     }
 
@@ -504,11 +504,17 @@ pub(crate) fn paint_commit_rows(
 
     if state.pending_load.is_some() && end == state.commits.len() && end - top < rows_visible {
         let y = area.y + (end - top) as u16;
-        write_str(buf, area.x, y, "loading more...", dim);
+        write_message(buf, area, y, "loading more...", dim);
     } else if state.reached_end && end == state.commits.len() && end - top < rows_visible {
         let y = area.y + (end - top) as u16;
-        write_str(buf, area.x, y, "(end of history)", dim);
+        write_message(buf, area, y, "(end of history)", dim);
     }
+}
+
+/// Write `message`, a line that stands in for content, on row `y` of `area`, cut
+/// at the area's right edge.
+fn write_message(buf: &mut Buffer, area: Rect, y: u16, message: &str, style: Style) {
+    write_str_clipped(buf, area.x, y, message, style, area.right());
 }
 
 /// One ref badge beside a commit row.
@@ -767,7 +773,7 @@ fn render_commit_detail_pane(
 ) {
     let dim = theme.get(stoat_state::theme::scope::VCS_COMMIT_METADATA);
     let Some(commit) = state.commits.get(state.selected) else {
-        write_str(buf, area.x, area.y, "no selection", dim);
+        write_message(buf, area, area.y, "no selection", dim);
         return;
     };
     let sha = commit.sha.clone();
@@ -829,7 +835,7 @@ fn render_commit_detail_pane(
             buf,
             &mut *scene,
         ),
-        None => write_str(buf, text_area.x, files_y, "loading summary...", dim),
+        None => write_message(buf, text_area, files_y, "loading summary...", dim),
     }
 
     if label_y >= end_y {
@@ -855,8 +861,8 @@ fn render_commit_detail_pane(
                 );
             }
         },
-        Some(None) => write_str(buf, text_area.x, preview_area.y, "no changes", dim),
-        None => write_str(buf, text_area.x, preview_area.y, "loading preview...", dim),
+        Some(None) => write_message(buf, text_area, preview_area.y, "no changes", dim),
+        None => write_message(buf, text_area, preview_area.y, "loading preview...", dim),
     }
 }
 
@@ -2100,10 +2106,11 @@ pub fn render_commit_preview(
 mod tests {
     use super::{
         BadgeRow, BadgeStyles, LANE_BAR_WIDTH, MIN_DETAIL_COLUMNS, MIN_LIST_COLUMNS, PreviewDials,
-        RefBadge, RefKind, SideColors, body_rows, clamped_line_scroll, commit_list_width,
-        file_at_line, file_columns, file_path_lines, initials, paint_badges, paint_commit_meta,
-        paint_row_side, preview_row_count, render_commit_detail_pane, render_commit_files,
-        render_commit_preview, render_file_preview, render_preview_label, row_badges, stat_share,
+        RefBadge, RefKind, SideColors, TEXT_INSET, body_rows, clamped_line_scroll,
+        commit_list_width, file_at_line, file_columns, file_path_lines, initials, paint_badges,
+        paint_commit_meta, paint_commit_rows, paint_row_side, preview_row_count,
+        render_commit_detail_pane, render_commit_files, render_commit_preview, render_file_preview,
+        render_preview_label, row_badges, stat_share,
     };
     use crate::render::{
         paint::{dim_rgb, luma, style_rgb},
@@ -2112,7 +2119,7 @@ mod tests {
         },
     };
     use ratatui::{
-        buffer::Buffer,
+        buffer::{Buffer, Cell},
         layout::Rect,
         style::{Color, Modifier, Style},
     };
@@ -2123,8 +2130,9 @@ mod tests {
         sync::Arc,
     };
     use stoat_language::{Language, LanguageRegistry};
+    use stoat_scheduler::Task;
     use stoat_state::{
-        commit_list::{CommitListState, CommitRefs},
+        commit_list::{CommitListState, CommitRefs, PageLoad, SelectionSearch},
         diff_map::{ChangeKind, ProseChange},
         display_map::{DEFAULT_TAB_SIZE, WRAP_MARK, highlights::HighlightStyle},
         git_status::StatusDials,
@@ -2383,18 +2391,13 @@ mod tests {
     }
 
     /// The first cell in `row` whose symbol is `ch`.
-    fn cell_with(buf: &Buffer, row: u16, ch: &str) -> ratatui::buffer::Cell {
+    fn cell_with(buf: &Buffer, row: u16, ch: &str) -> Cell {
         let area = *buf.area();
         cell_in(buf, row, ch, area.x..area.x + area.width)
     }
 
     /// [`cell_with`] bounded to a column range, for a symbol both sides carry.
-    fn cell_in(
-        buf: &Buffer,
-        row: u16,
-        ch: &str,
-        columns: std::ops::Range<u16>,
-    ) -> ratatui::buffer::Cell {
+    fn cell_in(buf: &Buffer, row: u16, ch: &str, columns: std::ops::Range<u16>) -> Cell {
         columns
             .map(|x| buf[(x, row)].clone())
             .find(|cell| cell.symbol() == ch)
@@ -2765,6 +2768,16 @@ mod tests {
     /// The detail pane of a commit of one file at `path`, painted into the top
     /// `height` rows of a 40 by 20 buffer.
     fn detail_pane(path: &str, height: u16) -> Buffer {
+        let mut state = one_commit();
+        state.summaries.insert("c".into(), vec![change(path, 3, 1)]);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 20));
+        paint_detail(&mut state, Rect::new(0, 0, 40, height), &mut buf);
+        buf
+    }
+
+    /// The list of a repo with the one commit `c`, before its summary and its
+    /// preview load.
+    fn one_commit() -> CommitListState {
         let git = FakeGit::new();
         git.add_repo("/repo");
         let repo = git.discover(Path::new("/repo")).expect("the repo");
@@ -2778,18 +2791,81 @@ mod tests {
             time: 0,
             parents: Vec::new(),
         }];
-        state.summaries.insert("c".into(), vec![change(path, 3, 1)]);
-        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 20));
+        state
+    }
+
+    fn paint_detail(state: &mut CommitListState, area: Rect, buf: &mut Buffer) {
         render_commit_detail_pane(
-            &mut state,
+            state,
             Path::new("/repo"),
             &Theme::empty(),
-            Rect::new(0, 0, 40, height),
+            area,
             PreviewDials::shipped(),
-            &mut buf,
+            buf,
             &mut stoat_widgets::ApcScene::new(),
         );
-        buf
+    }
+
+    fn paint_list(state: &mut CommitListState, area: Rect, buf: &mut Buffer) {
+        let scene = &mut stoat_widgets::ApcScene::new();
+        paint_commit_rows(state, area, 0, &Theme::empty(), true, buf, scene);
+    }
+
+    /// Give `state` a page load that has not landed.
+    fn load_a_page(state: &mut CommitListState) {
+        state.pending_load = Some(Task::ready(PageLoad {
+            commits: Vec::new(),
+            reached_end: false,
+            selection: SelectionSearch::NotAsked,
+            refs: CommitRefs::default(),
+        }));
+    }
+
+    /// A message in place of the list's rows or of the detail's parts reads as
+    /// far as its half of the view has room, and writes no cell past that half.
+    #[test]
+    fn a_message_ends_at_the_edge_of_its_half() {
+        type Paint = fn(&mut CommitListState, Rect, &mut Buffer);
+        type Set = fn(&mut CommitListState);
+        let cases: [(&str, Paint, [u16; 2], Set); 8] = [
+            ("no commits", paint_list, [0, 0], |state| {
+                state.commits.clear();
+            }),
+            ("loading commits...", paint_list, [0, 0], |state| {
+                state.commits.clear();
+                load_a_page(state);
+            }),
+            ("loading more...", paint_list, [0, 1], load_a_page),
+            ("(end of history)", paint_list, [0, 1], |state| {
+                state.reached_end = true;
+            }),
+            ("no selection", paint_detail, [0, 0], |state| {
+                state.commits.clear();
+            }),
+            ("loading summary...", paint_detail, [TEXT_INSET, 3], |_| {}),
+            ("loading preview...", paint_detail, [TEXT_INSET, 6], |_| {}),
+            ("no changes", paint_detail, [TEXT_INSET, 6], |state| {
+                state.preview_sessions.insert_empty("c".into());
+            }),
+        ];
+
+        for (message, paint, [inset, y], set) in cases {
+            for width in 0..=20 {
+                let mut state = one_commit();
+                set(&mut state);
+                let mut buf = Buffer::filled(Rect::new(0, 0, 30, 8), Cell::new("."));
+                paint(&mut state, Rect::new(4, 0, width, 8), &mut buf);
+
+                let room = usize::from(width.saturating_sub(2 * inset));
+                let shown: String = message.chars().take(room).collect();
+                let row = ".".repeat(usize::from(4 + inset)) + &shown;
+                assert_eq!(
+                    row_text_at(&buf, y),
+                    format!("{row:.<30}"),
+                    "{message} in {width} cells"
+                );
+            }
+        }
     }
 
     /// The first row of `buf` whose text starts with `word`.

@@ -4719,7 +4719,8 @@ fn a_pane_of_one_column_paints() {
 /// to widths that hold no line number.
 #[test]
 fn a_narrow_pane_leaves_its_neighbors_cells() {
-    for (view, open) in NUMBERED_VIEWS {
+    let commits = [("commits", open_history as OpenView)];
+    for (view, open) in NUMBERED_VIEWS.into_iter().chain(commits) {
         for left in [true, false] {
             let mut h = narrow_pane(open, left);
             for width in 2..=12 {
@@ -4922,6 +4923,12 @@ fn open_table(h: &mut stoat::test_harness::TestHarness) {
     let path = h.write_file("rows.csv", "id,name\n1,one\n2,two\n");
     h.open_file(&path);
     h.settle();
+}
+
+/// Open the commits view on a history that ends on the screen.
+fn open_history(h: &mut stoat::test_harness::TestHarness) {
+    h.seed_linear_history("/history", &[("c1", "one", &[("a.rs", "1\n")])]);
+    h.open_commits("/history");
 }
 
 fn open_long_table(h: &mut stoat::test_harness::TestHarness) {
