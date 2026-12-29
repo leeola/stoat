@@ -14,10 +14,15 @@ use tokio::sync::mpsc::error::TryRecvError;
 
 /// Open the live code-search modal over the workspace, unless one is already
 /// open.
+///
+/// The focused pane drops to normal mode, because the menu that opened the
+/// search must not stay on it once the search closes.
 pub(crate) fn open_code_search(stoat: &mut Stoat) -> UpdateEffect {
     if stoat.code_search.is_some() {
         return UpdateEffect::None;
     }
+    stoat.set_focused_mode("normal".into());
+
     let target_lang = focused_buffer_language(stoat);
     let executor = stoat.executor.clone();
 

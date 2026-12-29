@@ -9,10 +9,8 @@ use stoat::{
     test_harness::{TestHarness, editor, large_text},
 };
 
-/// Open the code-search modal with a `.rs` file focused, leaving it in regex
-/// mode. The focused rust buffer resolves rust as the target language, so
-/// Shift-Tab into AST mode is available.
-fn open_over_focused(files: &[(&str, &str)], focus: &str) -> TestHarness {
+/// Show `focus` out of `files`, all of them in the repository at `/repo`.
+fn show_file(files: &[(&str, &str)], focus: &str) -> TestHarness {
     let mut h = TestHarness::default();
     let root = PathBuf::from("/repo");
     for (name, contents) in files {
@@ -27,6 +25,14 @@ fn open_over_focused(files: &[(&str, &str)], focus: &str) -> TestHarness {
         },
     );
     h.settle();
+    h
+}
+
+/// Open the code-search modal with a `.rs` file focused, leaving it in regex
+/// mode. The focused rust buffer resolves rust as the target language, so
+/// Shift-Tab into AST mode is available.
+fn open_over_focused(files: &[(&str, &str)], focus: &str) -> TestHarness {
+    let mut h = show_file(files, focus);
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCodeSearch);
     h
 }
@@ -646,6 +652,25 @@ fn escape_disposes_the_scratch_buffers() {
         h.stoat.active_workspace().buffers.len(),
         before,
         "closing disposes the scratch buffers"
+    );
+}
+
+/// The pane behind the search takes the keys again when the search closes, so
+/// the menu that opened the search has to be closed by then.
+#[test]
+fn the_search_leaves_the_space_menu() {
+    let pane_behind = |close: &str| {
+        let mut h = show_file(&[("a.rs", "alpha\nbeta\n")], "a.rs");
+        h.type_keys("space /");
+        run_query(&mut h, "beta");
+        h.type_keys(close);
+
+        let (_, offset) = h.stoat.focused_cursor_pos().expect("focused cursor");
+        (h.stoat.focused_mode().to_owned(), offset)
+    };
+    assert_eq!(
+        ["escape", "enter"].map(pane_behind),
+        [("normal".to_owned(), 0), ("normal".to_owned(), 6)],
     );
 }
 
