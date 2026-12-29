@@ -517,7 +517,10 @@ pub fn render_editor_with_overlay(
     // Inset the text rect by the column and the gutter, and record the width so
     // click-to-offset subtracts the same shift. Written after the
     // `row_severity` borrow ends.
-    let text_inset = blame_w + gutter_w;
+    //
+    // The paints below run up to the rect's right edge. In a pane narrower than
+    // its gutter the rect is empty, and it ends where the pane does.
+    let text_inset = (blame_w + gutter_w).min(inner.width);
     let inner = Rect {
         x: inner.x + text_inset,
         y: inner.y,

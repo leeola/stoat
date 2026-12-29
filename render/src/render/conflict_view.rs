@@ -74,9 +74,10 @@ pub enum ConflictTarget {
 /// no live scene gets, resolved once per frame.
 ///
 /// Three equal columns (ours, center, theirs) separated by two one-cell rules.
-/// The center always keeps a one-cell state gutter, a five-cell number gutter,
-/// and its text. The side columns keep a five-cell number gutter only at or
-/// above [`CONFLICT_SIDE_NUM_MIN`]. Below it they drop it.
+/// The center keeps a one-cell state gutter, a five-cell number gutter, and its
+/// text. It drops the number gutter when its column cannot hold it. The side
+/// columns keep a five-cell number gutter only at or above
+/// [`CONFLICT_SIDE_NUM_MIN`]. Below it they drop it.
 pub struct ConflictColumns {
     ours_num_x: u16,
     ours_text_x: u16,
@@ -92,6 +93,7 @@ pub struct ConflictColumns {
     pub sep2_x: u16,
     side_w: usize,
     center_w: usize,
+    center_nums: bool,
     side_nums: bool,
 }
 
@@ -137,6 +139,7 @@ impl ConflictColumns {
             sep2_x,
             side_w,
             center_w,
+            center_nums: center_text_x <= sep2_x,
             side_nums,
         }
     }
@@ -446,6 +449,10 @@ pub fn render_conflict_rows(
         return;
     }
 
+    // One column has no room for the two rules between the three columns.
+    if inner.width < 2 {
+        return;
+    }
     let cols = ConflictColumns::compute(inner);
     paint_conflict_rows(
         snapshot,
@@ -552,15 +559,17 @@ fn paint_conflict_rows(
 
         match row_states[(display_row - scroll_row) as usize].kind {
             stoat_state::diff_rows::DiffRowKind::BufferRow { buffer_row } => {
-                render_side_num(
-                    buf,
-                    &mut num_text,
-                    cols.center_num_x,
-                    y,
-                    buffer_row + 1,
-                    dim,
-                    4,
-                );
+                if cols.center_nums {
+                    render_side_num(
+                        buf,
+                        &mut num_text,
+                        cols.center_num_x,
+                        y,
+                        buffer_row + 1,
+                        dim,
+                        4,
+                    );
+                }
                 paint_highlighted_row(
                     snapshot,
                     display_row,
@@ -588,7 +597,9 @@ fn paint_conflict_rows(
                 );
             },
             stoat_state::diff_rows::DiffRowKind::Block { .. } => {
-                render_empty_num(buf, cols.center_num_x, y, dim);
+                if cols.center_nums {
+                    render_empty_num(buf, cols.center_num_x, y, dim);
+                }
             },
         }
 

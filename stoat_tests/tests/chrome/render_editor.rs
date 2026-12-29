@@ -1,7 +1,7 @@
 use lsp_types::{Diagnostic, DiagnosticSeverity, DiagnosticTag, Position, Range};
 use ratatui::{
     buffer::Buffer,
-    layout::Rect,
+    layout::{Position as CellPosition, Rect},
     style::{Color, Modifier},
 };
 use std::path::PathBuf;
@@ -15,8 +15,9 @@ use stoat::{
     display_map::GutterNumbering,
     multi_buffer::ShownRange,
     render::{
-        review,
+        BlankedBuffer, blank_buffer, review,
         review::{DiffColumns, DiffDials, DiffLayout},
+        themed_blank,
     },
     test_harness::editor::place_cursor,
     theme::scope as s,
@@ -4635,4 +4636,190 @@ fn hidden_run_draws(
         })
     });
     [bar].into_iter().chain(runs).collect()
+}
+
+/// Five splits of a window of 30 columns leave panes narrower than their
+/// gutter, the last of them with the focus at the window's right edge.
+#[test]
+fn splits_down_to_panes_narrower_than_their_gutter_paint() {
+    let mut h = stoat::test_harness::TestHarness::with_size(30, 12);
+    open_long_text(&mut h);
+    for _ in 0..5 {
+        h.type_action("SplitRight()");
+    }
+    h.stoat.render();
+
+    let panes = &h.stoat.active_workspace().panes;
+    let widths: Vec<u16> = panes
+        .split_panes()
+        .map(|(_, pane)| pane.area.width)
+        .collect();
+    assert_eq!(widths, [4, 4, 4, 4, 4, 5]);
+}
+
+/// Only a window of one column gives a pane one column, since a divider leaves
+/// it two.
+#[test]
+fn a_pane_of_one_column_paints() {
+    for (view, open) in NUMBERED_VIEWS {
+        let mut h = stoat::test_harness::TestHarness::with_size(40, 12);
+        h.stoat.stoatty = false;
+        open(&mut h);
+        h.resize(1, 12);
+
+        assert_eq!(focused_area(&h).width, 1, "{view}");
+    }
+}
+
+/// A pane at either edge of the window repaints within its own columns, down
+/// to widths that hold no line number.
+#[test]
+fn a_narrow_pane_leaves_its_neighbors_cells() {
+    for (view, open) in NUMBERED_VIEWS {
+        for left in [true, false] {
+            let mut h = narrow_pane(open, left);
+            for width in 2..=12 {
+                move_divider(&mut h, if left { width } else { 59 - width });
+                assert_eq!(
+                    (focused_area(&h).width, cells_changed_beside(&mut h)),
+                    (width, Vec::new()),
+                    "{view}, left: {left}"
+                );
+            }
+        }
+    }
+}
+
+/// The number of a view's second line and the two status bars of a changed one
+/// show from the first width on that holds them.
+#[test]
+fn a_narrow_pane_shows_a_column_once_it_fits() {
+    let first_width = |open, mark| {
+        let mut h = narrow_pane(open, true);
+        (2..=24).find(|&width| {
+            move_divider(&mut h, width);
+            let buf = h.stoat.render();
+            focused_area(&h)
+                .rows()
+                .any(|row| row_text(&buf, row.y, width).contains(mark))
+        })
+    };
+    let widths = [
+        first_width(open_long_text, "2"),
+        first_width(open_long_diff, "2"),
+        first_width(open_long_diff, "\u{258e}\u{258e}"),
+        first_width(open_conflict, "2"),
+        first_width(open_table, "2"),
+    ];
+    assert_eq!(widths, [4, 5, 6, 20, 6].map(Some));
+}
+
+/// Opens a view in the focused pane.
+type OpenView = fn(&mut stoat::test_harness::TestHarness);
+
+/// The views that draw a column of line or row numbers.
+const NUMBERED_VIEWS: [(&str, OpenView); 4] = [
+    ("text", open_long_text),
+    ("diff", open_long_diff),
+    ("conflict", open_conflict),
+    ("table", open_table),
+];
+
+fn open_long_text(h: &mut stoat::test_harness::TestHarness) {
+    open_settled(h, "/narrow", "line\n".repeat(300).as_bytes());
+}
+
+fn open_long_diff(h: &mut stoat::test_harness::TestHarness) {
+    open_long_text(h);
+    h.seed_current_diff_map(&"line\n".repeat(300).replacen("line", "base", 1));
+    stoat::app::focused_editor_mut(&mut h.stoat)
+        .expect("focused editor")
+        .set_diff_view(true);
+}
+
+/// Pick theirs, which leaves the merged column without a line beside the second
+/// one of ours.
+fn open_conflict(h: &mut stoat::test_harness::TestHarness) {
+    let git_root = h.stoat.active_workspace().git_root.clone();
+    h.fake_git().add_repo(git_root).conflicted_file(
+        "f.txt",
+        Some("base\nbase\nend\n"),
+        Some("ours\nours\nend\n"),
+        Some("theirs\nend\n"),
+    );
+    dispatch(&mut h.stoat, &Conflict);
+    h.settle();
+    h.type_action("ConflictPickTheirs()");
+}
+
+fn open_table(h: &mut stoat::test_harness::TestHarness) {
+    let path = h.write_file("rows.csv", "id,name\n1,one\n2,two\n");
+    h.open_file(&path);
+    h.settle();
+}
+
+/// What `open` shows in plain cells, in a pane at the `left` or the right edge
+/// of a window of 60 columns.
+///
+/// The pane stands under another one beside a neighbor of the window's height,
+/// where a diff and a conflict view cannot widen over the whole window. The
+/// window is tall enough to keep the hints box of a conflict off its first rows.
+fn narrow_pane(open: OpenView, left: bool) -> stoat::test_harness::TestHarness {
+    let mut h = stoat::test_harness::TestHarness::with_size(60, 40);
+    h.stoat.stoatty = false;
+    h.open_side_by_side(("/narrow/l.txt", "left\n"), ("/narrow/r.txt", "right\n"));
+    if left {
+        h.type_action("FocusLeft()");
+    }
+    h.type_action("SplitDown()");
+    open(&mut h);
+    h
+}
+
+/// Move the divider between the window's left and right column of panes.
+fn move_divider(h: &mut stoat::test_harness::TestHarness, column: u16) {
+    let panes = &mut h.stoat.active_workspace_mut().panes;
+    let at = panes.split_panes().next().expect("a pane").1.area.right();
+    let (node, gap) = panes.divider_at(at, 0).expect("a divider");
+    panes.set_divider(node, gap, column, 0);
+}
+
+fn focused_area(h: &stoat::test_harness::TestHarness) -> Rect {
+    let panes = &h.stoat.active_workspace().panes;
+    panes.pane(panes.focus()).area
+}
+
+/// Repaint only the focused pane over the held cells of its two neighbors, and
+/// answer the cells outside of it that the repaint changed.
+fn cells_changed_beside(h: &mut stoat::test_harness::TestHarness) -> Vec<CellPosition> {
+    let area = focused_area(h);
+    let pane = (
+        h.stoat.active_workspace,
+        h.stoat.active_workspace().panes.focus(),
+    );
+
+    h.stoat.render();
+    let mut painted = Buffer::empty(h.stoat.size());
+    let (holds, _) = h.stoat.paint_into(&mut painted, None);
+    let before = painted.clone();
+    let held_before = h.stoat.pane_replays_held;
+
+    h.stoat.surface.pane_cache.remove(&pane);
+    let BlankedBuffer {
+        mut buffer,
+        blank,
+        holds,
+    } = blank_buffer(painted, themed_blank(&h.stoat.theme), holds);
+    h.stoat.paint_into(&mut buffer, Some((&blank, holds)));
+    assert_eq!(
+        h.stoat.pane_replays_held - held_before,
+        2,
+        "both neighbors should stay unpainted"
+    );
+
+    before
+        .area
+        .positions()
+        .filter(|&at| !area.contains(at) && before[at] != buffer[at])
+        .collect()
 }

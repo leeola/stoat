@@ -1748,6 +1748,7 @@ fn paint_regions(
     let cells = CellStyles::new(frame.theme);
     let previews = state.previews();
     let number_width = usize::from(regions.gutter.saturating_sub(1));
+    let numbered = regions.gutter <= regions.body.width;
     let mut number = String::new();
     let editing = state.cell_edit.as_ref().map(|edit| (edit.row, edit.column));
     let offered = add_offer(state, grid_focused);
@@ -1775,7 +1776,9 @@ fn paint_regions(
 
         let ordinal = u32::try_from(index + 1).unwrap_or(u32::MAX);
         let x = regions.body.x;
-        paint::render_side_num(buf, &mut number, x, y, ordinal, numbers, number_width);
+        if numbered {
+            paint::render_side_num(buf, &mut number, x, y, ordinal, numbers, number_width);
+        }
         if let Some(mark) = row_mark(state, index).and_then(|mark| mark.chars().next()) {
             text::write_cell(buf, x, y, mark, numbers);
         }
@@ -4964,7 +4967,7 @@ pub(crate) fn paint_query(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) -> Option<QueryText> {
-    if area.height == 0 {
+    if area.is_empty() {
         return None;
     }
     let theme = frame.theme;

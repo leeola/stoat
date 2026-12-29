@@ -2793,11 +2793,12 @@ fn base_token_spans(
 ///
 /// The first cell carries the git bar `▎` in `change_scope`, and the second
 /// the state bar `▎` in the scope [`theme_colors::mark_state_scope`] gives `state`.
-/// With `seam` set, the git cell takes the gutter's `▔` deletion mark. A cell
-/// outside the buffer gets no paint.
+/// With `seam` set, the git cell takes the gutter's `▔` deletion mark. A cell at
+/// or past `right`, the pane's right edge, gets no paint.
 fn paint_status_bars(
     buf: &mut Buffer,
     (x, y): (u16, u16),
+    right: u16,
     change_scope: &str,
     state: MarkState,
     seam: bool,
@@ -2808,7 +2809,7 @@ fn paint_status_bars(
         (x + 1, '▎', theme_colors::mark_state_scope(theme, state)),
     ];
     for (cell_x, mark, scope) in cells {
-        if cell_x < buf.area.x + buf.area.width {
+        if cell_x < right {
             buf[(cell_x, y)].set_char(mark).set_style(theme.get(scope));
         }
     }
@@ -3505,6 +3506,9 @@ pub fn diff_rich_gutter_scale(
 ///
 /// `side_x` is the side's first cell, which the rich offsets count from, and
 /// `num_x` the cell gutter's number field, `digits` cells wide.
+///
+/// An ASCII number that `inner` has no room for is left out whole, because its
+/// first digits alone read as another line's number.
 #[allow(clippy::too_many_arguments)]
 fn draw_diff_num(
     rich: &mut Option<DiffRichGutter<'_>>,
@@ -3539,7 +3543,11 @@ fn draw_diff_num(
                 },
             );
         },
-        None => render_side_num(buf, scratch, num_x, y, num, dim_style, digits.into()),
+        None => {
+            if num_x + digits < inner.right() {
+                render_side_num(buf, scratch, num_x, y, num, dim_style, digits.into());
+            }
+        },
     }
 }
 
@@ -3597,7 +3605,15 @@ fn draw_diff_status(
                 );
             }
         },
-        None => paint_status_bars(buf, (status_x, y), change_scope, state, seam, theme),
+        None => paint_status_bars(
+            buf,
+            (status_x, y),
+            inner.right(),
+            change_scope,
+            state,
+            seam,
+            theme,
+        ),
     }
 }
 
