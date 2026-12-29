@@ -135,10 +135,10 @@ define_action!(
      never writes into it, so the file keeps every byte, and text typed into \
      the layout lands in the file at the cursor. A one-line or minified file \
      opens laid out. The choice belongs to the file's buffer, so every pane \
-     that shows the file follows it. A YAML, CSV, or TSV file and a file \
-     shown as text set a status that says so, and so does a file whose \
-     layout would differ from its text in more than 100,000 places, which \
-     stays as written.",
+     that shows the file follows it, except a diff, which shows the text as \
+     written. A YAML, CSV, or TSV file, a file shown as text, and a diff set \
+     a status that says so, and so does a file whose layout would differ from \
+     its text in more than 100,000 places, which stays as written.",
     ActionPriority::Common,
     command_name = "view-format"
 );

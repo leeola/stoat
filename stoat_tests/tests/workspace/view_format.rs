@@ -12,6 +12,7 @@ use stoat::{
     test_fixture::mouse_event,
     test_harness::{TestHarness, editor, keys},
     theme::scope,
+    workspace::diff,
 };
 use stoat_action::{CollapseSelection, DeleteSelection, SaveBuffer, ShowText};
 use stoat_text::Point;
@@ -380,6 +381,56 @@ fn the_text_presentation_sets_a_status() {
         (
             Some("View Format needs Data View"),
             vec![row("1", RESPONSE)]
+        ),
+    );
+}
+
+/// A diff sets each line beside the base line it replaced, which has no layout.
+/// So a file shows as written in a diff view from the moment the view opens. The
+/// next frame after it closes shows the file laid out, with its long list open.
+#[test]
+fn a_diff_view_shows_a_laid_out_file_as_written_until_it_closes() {
+    let shown = |h: &mut TestHarness| {
+        let (tails, rows) = tails_and_rows(h);
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+        (editor.view_formatted(), tails, rows)
+    };
+    let record = format!(r#"{{"text":"{}"}}"#, "x".repeat(200));
+    let (mut h, _) = open(
+        "records.json",
+        &format!("[\n{}\n]", vec![record; 300].join(",\n")),
+    );
+    let opened = shown(&mut h);
+    diff::enter_diff_view(&mut h.stoat);
+    let entered = shown(&mut h);
+    h.stoat.drive_background();
+    let framed = shown(&mut h);
+    action_handlers::review::exit_diff_view(&mut h.stoat);
+    h.stoat.drive_background();
+
+    let (laid_out, written) = ((true, 0, 902), (false, 0, 302));
+    assert_eq!(
+        [opened, entered, framed, shown(&mut h)],
+        [laid_out, written, written, laid_out]
+    );
+}
+
+/// The toggle in a diff view changes nothing but the status, so the file shows
+/// as before once the view closes.
+#[test]
+fn a_diff_view_sets_a_status() {
+    let (mut h, _) = open("response.json", RESPONSE);
+    diff::enter_diff_view(&mut h.stoat);
+    h.type_keys("space T v");
+    let status = h.stoat.pending_message.clone();
+    action_handlers::review::exit_diff_view(&mut h.stoat);
+    h.settle();
+
+    assert_eq!(
+        (status.as_deref(), rows(&mut h)),
+        (
+            Some("View Format does not show in a diff"),
+            response_laid_out()
         ),
     );
 }

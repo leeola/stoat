@@ -242,8 +242,8 @@ struct BufferEntry {
     /// Format, or `None` while the shape of its text decides.
     ///
     /// The choice describes the text rather than a pane, so every pane over
-    /// the buffer shows it the same way. It lasts the session and is not
-    /// persisted.
+    /// the buffer shows it the same way, except for a diff view, which shows
+    /// the text as written. It lasts the session and is not persisted.
     view_format: Option<bool>,
 }
 

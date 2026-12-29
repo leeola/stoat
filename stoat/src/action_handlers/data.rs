@@ -65,6 +65,10 @@ const NO_LAYOUT: &str = "View Format reads json and ron";
 /// The status of the View Format key on a data file shown as plain text.
 const NEEDS_DATA_VIEW: &str = "View Format needs Data View";
 
+/// The status of the View Format key in a diff view, which shows its file as
+/// written whatever the choice.
+const NO_DIFF_LAYOUT: &str = "View Format does not show in a diff";
+
 /// The status of a sort on a YAML, CSV, or TSV file.
 const NO_SORT: &str = "sort reads json and ron";
 
@@ -418,11 +422,13 @@ fn shows_structured_text(stoat: &Stoat, buffer: BufferId) -> bool {
 /// and as written when it shows in View Format.
 ///
 /// The choice is the buffer's, so every pane over the buffer follows it, and
-/// the structured store draws or takes away the layout at its next pump. A
-/// file with no layout, a file shown as text, and a focus that shows no data
-/// file change nothing and set a status that says so. A file whose layout is
-/// too large to draw records the choice and sets a status that it stays as
-/// written.
+/// the structured store draws or takes away the layout at its next pump. A diff
+/// view shows its file as written whatever the choice.
+///
+/// A file with no layout, a file shown as text, a diff view, and a focus that
+/// shows no data file change nothing and set a status that says so. A file
+/// whose layout is too large to draw records the choice and sets a status that
+/// it stays as written.
 ///
 /// A file that no parse has laid out yet, as one that opened as written, has
 /// no layout to measure here. The structured pump sets its status once the
@@ -435,10 +441,12 @@ pub(super) fn toggle_view_format(stoat: &mut Stoat) -> UpdateEffect {
     let focused = stoat
         .focused_presentation()
         .zip(stoat.active_workspace().focused_buffer());
+    let in_diff = app::focused_editor_mut(stoat).is_some_and(|editor| editor.diff_view);
     let status = match focused {
         None => Some(NO_DATA_VIEW),
         Some(((format, _), _)) if !structured::has_layout(format) => Some(NO_LAYOUT),
         Some(((_, Presentation::Text), _)) => Some(NEEDS_DATA_VIEW),
+        Some(_) if in_diff => Some(NO_DIFF_LAYOUT),
         Some(((format, Presentation::DataView), buffer)) => {
             let ws = stoat.active_workspace_mut();
             let on = structured::shows_view_format(&ws.buffers, buffer, format);

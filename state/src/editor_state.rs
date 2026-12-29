@@ -571,7 +571,8 @@ pub struct EditorState {
     /// persisted.
     pub(crate) data_creases: (u64, Vec<CreaseId>),
     /// The layout the structured store drew over the editor's text in View
-    /// Format, or `None` while the editor shows its text as written.
+    /// Format, or `None` while the editor shows its text as written, as a diff
+    /// view does.
     ///
     /// Transient state, not persisted.
     pub(crate) view_format: Option<ViewFormat>,
@@ -837,15 +838,16 @@ impl EditorState {
     /// splicing back off.
     ///
     /// Enabling it shows the whole buffer again first, since the diff view
-    /// lays its rows out against whole-file rows. The folded tails of long
-    /// lists open too, since each could hide a change. The lists fold again
-    /// once the view is off.
+    /// lays its rows out against whole-file rows. View Format's layout goes too,
+    /// since a base line has none, and the folded tails of long lists open,
+    /// since each could hide a change. Both come back once the view is off.
     pub fn set_diff_view(&mut self, on: bool) {
         if on != self.diff_view {
             editor_view::note_seat(self);
         }
         if on {
             self.clear_shown_ranges();
+            structured::remove_layout(self);
             structured::open_tails(self);
             self.tails_settled = false;
         }

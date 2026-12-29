@@ -214,6 +214,59 @@ fn a_changes_view_paints_its_excerpts_under_their_file_headers() {
     );
 }
 
+/// A JSON file of one line opens in View Format. A base line has no layout, so
+/// both sides of a diff show the line as the file has it, and each row of the
+/// base line once, also after the key of View Format. The covered pane keeps its
+/// layout.
+#[test]
+fn a_changes_view_shows_a_one_line_json_file_as_written() {
+    let first = |x: u32| format!(r#"{{"alpha": [1, 2, 3], "beta": {{"x": {x}, "y": 2}},"#);
+    let rest = r#""gamma": [4, 5], "delta": 6}"#;
+    let [head, work] = [1, 9].map(|x| format!("{} {rest}\n", first(x)));
+    let mut h = changes_view(120, 8, &[("a.json", &head, &work)]);
+    h.stoat.stoatty = false;
+
+    let rows = |h: &mut TestHarness| {
+        let buf = h.render_composited();
+        let ws = h.stoat.active_workspace();
+        let inner = ws.panes.pane(ws.panes.focus()).area;
+        let cols = DiffColumns::compute(inner, DiffLayout::diff_view(2, None));
+        let sides = [
+            (cols.left_text_x, cols.left_content_w as u16),
+            (cols.right_text_x, cols.right_content_w as u16),
+        ];
+        [1, 2, 3].map(|row| sides.map(|(x, width)| cells(&buf, x, width, inner.y + row)))
+    };
+    let opened = rows(&mut h);
+    h.type_keys("space T v");
+    h.settle();
+
+    let second = format!("\u{21b3} {rest}");
+    let written = [
+        [first(1), first(9)],
+        [second.clone(), second],
+        [String::new(), String::new()],
+    ];
+    assert_eq!(
+        (
+            h.stoat.pending_message.clone().as_deref(),
+            [opened, rows(&mut h)]
+        ),
+        (
+            Some("View Format does not show in a diff"),
+            [written.clone(), written]
+        ),
+    );
+
+    let editors = h.stoat.active_workspace().editors.values();
+    let laid_out = editors.filter(|editor| editor.view_formatted());
+    assert_eq!(
+        laid_out.map(|editor| editor.diff_view).collect::<Vec<_>>(),
+        [false],
+        "the covered pane alone should keep its layout",
+    );
+}
+
 /// A turn to Text and back folds the long lists of a file as an open does. The
 /// excerpt of the file still shows the change deep in each list.
 #[test]

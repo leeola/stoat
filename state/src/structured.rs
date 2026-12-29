@@ -930,12 +930,12 @@ impl BufferEdits {
 ///
 /// While an editor shows the buffer in Data View and View Format is on, by the
 /// reader's choice or else by the shape of the text, every editor of the
-/// buffer draws the last document's canonical layout over its text, and a
-/// turn to View Format with no layout standing parses at once. A cursor on a
-/// blank the layout comes to hide steps past the hidden blanks. The layout
-/// comes off when View Format turns off, when it would differ from the text in
-/// more than 100,000 places, and when the buffer turns away or leaves the
-/// store.
+/// buffer outside of a diff view draws the last document's canonical layout
+/// over its text, and a turn to View Format with no layout standing parses at
+/// once. A cursor on a blank the layout comes to hide steps past the hidden
+/// blanks. The layout comes off when View Format turns off, when it would
+/// differ from the text in more than 100,000 places, and when the buffer turns
+/// away or leaves the store.
 ///
 /// The parse that first lays a document out sets the status
 /// [`TOO_LARGE_STATUS`] when it lands with a layout too large to draw while
@@ -1506,6 +1506,9 @@ fn crease(editors: &mut SlotMap<EditorId, EditorState>, buffer: BufferId, folds:
 /// Brings the View Format of each editor of `buffer` in line with `layout`,
 /// the gaps of the document parsed from the buffer version beside them, or
 /// takes it away for `None`, answering whether any editor changed.
+///
+/// A diff view sets each line beside the base line it replaced, and a base line
+/// has no layout. So an editor that shows a diff takes none either.
 fn format_view(
     editors: &mut SlotMap<EditorId, EditorState>,
     buffer: BufferId,
@@ -1516,7 +1519,7 @@ fn format_view(
         .values_mut()
         .filter(|editor| editor.buffer_id == buffer)
     {
-        changed |= match layout {
+        changed |= match layout.filter(|_| !editor.diff_view) {
             Some((revision, gaps)) => install_layout(editor, revision, gaps),
             None => remove_layout(editor),
         };
@@ -2133,7 +2136,7 @@ fn fold_layout(editor: &mut EditorState, snapshot: &DisplaySnapshot, drawn: &[Dr
 ///
 /// The inlays and the folds over hidden runs go, and the gutter shows what it
 /// did before the layout.
-fn remove_layout(editor: &mut EditorState) -> bool {
+pub(crate) fn remove_layout(editor: &mut EditorState) -> bool {
     let Some(held) = editor.view_format.take() else {
         return false;
     };
