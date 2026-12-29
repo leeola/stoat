@@ -17,6 +17,7 @@ use stoat::{
     },
     review_walk::{ReturnRef, ReviewWalk},
     selection::SelectionsCollection,
+    table::TABLE_RUN_DEBOUNCE,
     term_session::TermId,
     test_fixture::{fake_term_session, table::SALES_CSV, with_extended_windows},
     test_harness::{draw_type_at_full_cell, editor, keys, stoat},
@@ -185,6 +186,42 @@ fn set_theme_recolors_retained_tree_sitter_tokens() {
         dark,
         "switching back restores the original color rather than sticking"
     );
+}
+
+/// A parse takes the style table of its start along. The JSON file is colored
+/// by the parse of its document, the Rust file by its tree.
+#[test]
+fn a_parse_that_a_theme_switch_overtakes_lands_in_the_new_theme() {
+    let themed = |name| {
+        let mut h = stoat::test_harness::TestHarness::with_size(80, 8);
+        let path = h.write_file(name, "{\"a\": 1}\n");
+        h.open_file(&path);
+        h.snapshot();
+
+        h.hold_blocking();
+        h.edit_focused(0..0, " ");
+        h.snapshot();
+        h.advance_clock(TABLE_RUN_DEBOUNCE);
+        dispatch(
+            &mut h.stoat,
+            &SetTheme {
+                name: "gruvbox-light".to_string(),
+            },
+        );
+        h.run_held_blocking();
+        h.settle();
+        h.snapshot();
+
+        let interner = h.stoat.syntax_styles.interner.clone();
+        let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let snapshot = editor.display_map.snapshot();
+        snapshot
+            .semantic_token_highlights()
+            .values()
+            .map(|channel| !channel.is_empty() && Arc::ptr_eq(&channel.interner, &interner))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(["a.rs", "a.json"].map(themed), [[true], [true]]);
 }
 
 /// A saved config can bring another theme. The tokens on the screen take it as

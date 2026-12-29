@@ -603,11 +603,17 @@ pub fn pump_lsp_semantic_tokens(stoat: &mut Stoat) -> bool {
             outcome.result_id,
             outcome.data,
         );
+
+        // The reply brings the style table of its request. A server that still
+        // loads the project can answer after the theme has changed.
+        let channel = outcome
+            .channel
+            .with_interner(stoat.syntax_styles.interner.clone());
         apply_semantic_tokens(
             stoat,
             outcome.buffer,
             outcome.version,
-            outcome.channel,
+            channel,
             outcome.kinds,
         );
     }

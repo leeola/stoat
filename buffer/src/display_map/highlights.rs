@@ -346,8 +346,10 @@ impl BufferSemanticTokens {
     /// The same tokens resolved through a different interner.
     ///
     /// For a theme switch, where style ids keep their meaning but the styles
-    /// behind them change. The search index carries over because it is an
-    /// argmax over resolved anchor ends, and re-interning moves no anchor.
+    /// behind them change. Tokens built off the run loop need it as they land,
+    /// because a switch can overtake them. The search index carries over because
+    /// it is an argmax over resolved anchor ends, and re-interning moves no
+    /// anchor.
     pub fn with_interner(&self, interner: Arc<HighlightStyleInterner>) -> Self {
         Self {
             segments: self.segments.clone(),

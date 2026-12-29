@@ -2716,7 +2716,7 @@ impl Workspace {
             }
         });
         for out in completed {
-            self.install_parse_output(out, executor, redraw_notify, &mut installed);
+            self.install_parse_output(out, syntax_styles, executor, redraw_notify, &mut installed);
         }
 
         let mut visible = std::mem::take(&mut self.visible_buffers);
@@ -2917,9 +2917,13 @@ impl Workspace {
     /// Shared by the two ways a parse arrives, a completed background job and
     /// one the run loop ran inline, so the two cannot drift into installing
     /// different things.
+    ///
+    /// The tokens take the colors of `syntax_styles`. A background job brings
+    /// the style table of its start, and the theme can change while it runs.
     fn install_parse_output(
         &mut self,
         out: ParseJobOutput,
+        syntax_styles: &SyntaxStyles,
         executor: &Executor,
         redraw_notify: &Arc<Notify>,
         installed: &mut Vec<ParseLanding>,
@@ -2959,8 +2963,12 @@ impl Workspace {
             self.buffers
                 .store_token_spans(out.buffer_id, out.token_spans.clone());
         }
+
+        let token_channel = out
+            .token_channel
+            .with_interner(syntax_styles.interner.clone());
         self.buffers
-            .store_tokens(out.buffer_id, out.token_channel.clone());
+            .store_tokens(out.buffer_id, token_channel.clone());
         // An editor of a data file in Data View draws the structured store's
         // channel, so the parse's tokens reach only the registry, which Text
         // and every reader of the tree take them from.
@@ -2974,7 +2982,7 @@ impl Workspace {
                 }
                 editor.display_map.set_semantic_token_channel(
                     out.buffer_id,
-                    out.token_channel.clone(),
+                    token_channel.clone(),
                     restyled,
                 );
             }

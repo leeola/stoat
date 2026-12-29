@@ -840,6 +840,38 @@ fn a_cached_reinstall_after_a_theme_switch_uses_the_new_theme() {
     );
 }
 
+/// A reply takes the style table of its request along, and a server that is
+/// still starting can answer long after a theme switch.
+#[test]
+fn a_reply_that_a_theme_switch_overtakes_lands_in_the_new_theme() {
+    let mut h = TestHarness::with_size(24, 4);
+    enable_semantic_tokens(&h);
+    let root = seed(&mut h, &[("a.rs", "let x = y\n")]);
+    let path = root.join("a.rs");
+    open_buffer(&mut h, path.clone());
+    one_full_token(&path)(&h);
+    h.type_keys("escape");
+
+    action_handlers::dispatch(
+        &mut h.stoat,
+        &stoat_action::SetTheme {
+            name: "gruvbox-light".to_string(),
+        },
+    );
+    assert_eq!(lsp_token_count(&mut h), 0, "the reply should still be out");
+    h.advance_clock(Duration::from_millis(550));
+
+    let interner = h.stoat.syntax_styles.interner.clone();
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let snapshot = editor.display_map.snapshot();
+    let themed: Vec<bool> = snapshot
+        .lsp_token_highlights()
+        .values()
+        .map(|channel| channel.len() == 1 && std::sync::Arc::ptr_eq(&channel.interner, &interner))
+        .collect();
+    assert_eq!(themed, [true]);
+}
+
 /// An applied token carries the shared theme table's id for its scope, not
 /// an id minted per response. That is what lets a theme switch recolor
 /// retained tokens by swapping the table.

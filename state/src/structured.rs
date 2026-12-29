@@ -630,7 +630,10 @@ impl Entry {
     /// A parse that read the text replaces the document, its channel, its
     /// facts, its fold ranges, its notes, its problems, and its layout, and one
     /// that failed leaves them in place.
-    fn land(&mut self, redraw: &Arc<Notify>) -> bool {
+    ///
+    /// The channel takes the colors of `styles`. The parse brings the style
+    /// table of its start, and the theme can change while it runs.
+    fn land(&mut self, styles: &SyntaxStyles, redraw: &Arc<Notify>) -> bool {
         let Some((version, parsed)) = self.job.poll(redraw) else {
             return false;
         };
@@ -645,7 +648,7 @@ impl Entry {
         }) = parsed
         {
             self.doc = Some((version, doc));
-            self.channel = Some(channel);
+            self.channel = Some(channel.with_interner(styles.interner.clone()));
             self.facts = Some(Arc::new(facts));
             self.folds = Some(folds);
             self.marks = Some(Arc::new(marks));
@@ -1013,7 +1016,7 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         };
         let entry = ws.structured.entries.entry(buffer).or_default();
         let unasked = matches!(entry.layout, Layout::Unasked);
-        let landed = entry.land(redraw_notify);
+        let landed = entry.land(syntax_styles, redraw_notify);
         too_large |= unasked
             && matches!(entry.layout, Layout::TooLarge)
             && ws.buffers.view_format(buffer) == Some(true);
