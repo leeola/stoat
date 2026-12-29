@@ -274,6 +274,9 @@ pub(super) struct RowAt {
     /// The sixteenths from the anchor's left to where the row's first char
     /// draws.
     pub(super) col: u16,
+    /// The sixteenths from there that the row has room for, which no run and no
+    /// bar of it passes.
+    pub(super) room: u16,
     /// The text scale, which sets how far each char advances.
     pub(super) scale: u16,
     /// The height of a bar under a run, in sixteenths of a cell.
@@ -281,15 +284,22 @@ pub(super) struct RowAt {
 }
 
 impl RowAt {
-    /// A row of output on `anchor` from `col` sixteenths at `scale`, whose bar
-    /// under a run is one body line high, the cell height of `m` less 1 px.
-    pub(super) fn body(anchor: Rect, col: u16, scale: u16, m: &RowMetrics) -> RowAt {
+    /// A row of output on `anchor` from `col` sixteenths over `room` more at
+    /// `scale`, whose bar under a run is one body line high, the cell height of
+    /// `m` less 1 px.
+    pub(super) fn body(anchor: Rect, (col, room): (u16, u16), scale: u16, m: &RowMetrics) -> RowAt {
         RowAt {
             anchor,
             col,
+            room,
             scale,
             height: high16(m, u32::from(m.cell[1]).saturating_sub(m.px(1))),
         }
+    }
+
+    /// The chars, or the columns of a grid, that the row has room for.
+    fn chars(&self) -> usize {
+        pixel_rows::chars_within(self.room, self.scale)
     }
 }
 
@@ -462,7 +472,9 @@ pub fn render_run_pane(
 /// [`cmd_line::cmd_line_runs`] draws a Cmd Line, and a grid row as
 /// [`paint_pixel_grid_row`] draws one, 10 px in. A report row, a Stub's row,
 /// and the error line draw as spans 10 px in, and the hint does too at the
-/// [`TypeRole::Caption`] size.
+/// [`TypeRole::Caption`] size. Each of these is cut at the content's right,
+/// because a grid keeps the width that its Cmd started with and a report row is
+/// as long as its text.
 ///
 /// After the lines come the bar beside each body that carries one, 2 px wide at
 /// the content's left from the top of its first line on show to the bottom of
@@ -490,6 +502,7 @@ fn paint_pixel_stack(
     let cell_width = u32::from(m.cell[0].max(1));
     let width16 = u16::try_from((b.width * 16 + cell_width / 2) / cell_width).unwrap_or(u16::MAX);
     let (gap16, body16) = (m.cols(6), m.cols(10));
+    let body_at = |row: Rect, scale: u16| RowAt::body(row, (body16, body_room(b)), scale, &m);
     let caption = theme.type_scale(TypeRole::Caption);
     let dim = style_rgb(theme.get(stoat_state::theme::scope::UI_TEXT_DIM).fg).unwrap_or_default();
     let colors = CellColors {
@@ -534,7 +547,7 @@ fn paint_pixel_stack(
                     cmd_line::cmd_line_runs(buf, row, width16, gap16, &header.line(), theme, scene);
                 },
                 OutputLine::GridRow(grid, row_idx, selection) => {
-                    let at = RowAt::body(row, body16, b.scale, &m);
+                    let at = body_at(row, b.scale);
                     paint_pixel_grid_row(
                         grid, row_idx, selection, &at, colors, &mut pen, buf, scene,
                     );
@@ -544,13 +557,13 @@ fn paint_pixel_stack(
                         true => caption,
                         false => b.scale,
                     };
-                    let at = RowAt::body(row, body16, scale, &m);
+                    let at = body_at(row, scale);
                     paint_pixel_body_row(body_row, &at, theme, dim, &mut pen, buf, scene);
                 },
                 OutputLine::Error(msg) => {
-                    pen.ink(None, scene);
                     let error = theme.get(stoat_state::theme::scope::UI_ERROR);
-                    pixel_rows::emit_spans(&[(msg, error)], body16, b.scale, row, dim, buf, scene);
+                    let at = body_at(row, b.scale);
+                    paint_pixel_spans(&[(msg, error)], &at, dim, &mut pen, buf, scene);
                 },
             }
         }
@@ -604,6 +617,18 @@ fn paint_pixel_stack(
     scene.nudge([0, 0]);
 }
 
+/// The sixteenths from the first char of a body line of `b` to the content's
+/// right.
+///
+/// They come from one rounding of the px between the two, so a line has room
+/// for as many chars as [`RunBox::columns`] counts. The difference of the
+/// content's width and the line's start, each in rounded sixteenths, holds one
+/// char less at some widths, and a full row would lose its last char.
+fn body_room(b: &RunBox) -> u16 {
+    let m = b.metrics;
+    m.px_cols(b.width.saturating_sub(m.px(10)))
+}
+
 /// Draw row `row_idx` of `grid` as runs and bars where `at` places them.
 ///
 /// Each longest stretch of cells with one color, weight, and slant draws as one
@@ -617,6 +642,10 @@ fn paint_pixel_stack(
 /// columns past them. A cell advances as one char at `at.scale`, so a row's
 /// runs stand on its grid columns. A wide char ends its run, so the blank cell
 /// after it, its covered half, starts no run of its own.
+///
+/// The runs and the bars end after the columns that fit the room of `at`. A
+/// wide char with room for its first column alone draws no glyph, as it would
+/// draw past the room.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_pixel_grid_row(
     grid: &VtermGrid,
@@ -629,7 +658,8 @@ pub(super) fn paint_pixel_grid_row(
     scene: &mut stoat_widgets::ApcScene,
 ) {
     let row = grid.row(row_idx);
-    let width = usize::from(grid.width());
+    let fits = at.chars();
+    let width = usize::from(grid.width()).min(fits);
     let cols = match selection {
         Some(_) => width,
         None => row.len().min(width),
@@ -693,8 +723,9 @@ pub(super) fn paint_pixel_grid_row(
         text.clear();
         while col < cols && face(col) == style {
             let ch = cell(col).ch;
+            let wide = UnicodeWidthChar::width(ch) == Some(2);
             col += 1;
-            if ch == ' ' && first.is_none() {
+            if (ch == ' ' && first.is_none()) || (wide && col == fits) {
                 continue;
             }
             first.get_or_insert(col - 1);
@@ -702,7 +733,7 @@ pub(super) fn paint_pixel_grid_row(
             if ch != ' ' {
                 kept = text.len();
             }
-            if UnicodeWidthChar::width(ch) == Some(2) {
+            if wide {
                 break;
             }
         }
@@ -729,8 +760,8 @@ pub(super) fn paint_pixel_grid_row(
     }
 }
 
-/// Draw `row`, a row of a report, a Stub's row, or a hint, as spans where `at`
-/// places them, with no ink in force.
+/// Draw `row`, a row of a report, a Stub's row, or a hint, as
+/// [`paint_pixel_spans`] draws spans.
 ///
 /// Each span draws in the foreground of its tone's scope, as
 /// [`paint_body_row`] draws it in cells, and a scope with no RGB foreground
@@ -752,8 +783,22 @@ pub(super) fn paint_pixel_body_row(
             (text.as_str(), Style::default().fg(fg.unwrap_or_default()))
         })
         .collect();
+    paint_pixel_spans(&spans, at, fallback, pen, buf, scene);
+}
+
+/// Draw the chars of `spans` that fit the room of `at` where it places them,
+/// with no ink in force, as [`pixel_rows::emit_spans`] draws spans.
+fn paint_pixel_spans(
+    spans: &[(&str, Style)],
+    at: &RowAt,
+    fallback: [u8; 3],
+    pen: &mut Pen,
+    buf: &mut Buffer,
+    scene: &mut stoat_widgets::ApcScene,
+) {
     pen.ink(None, scene);
-    pixel_rows::emit_spans(&spans, at.col, at.scale, at.anchor, fallback, buf, scene);
+    let shown = pixel_rows::clip_spans(spans, at.chars());
+    pixel_rows::emit_spans(&shown, at.col, at.scale, at.anchor, fallback, buf, scene);
 }
 
 /// The style of the bar beside `block`'s body, or `None` for a block that
@@ -1222,8 +1267,8 @@ impl Body<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Body, Buffer, GridSelection, Modifier, OutputLine, Rect, StatusPart, Style, block_line,
-        paint_grid_row, status_parts, window_offsets,
+        Body, Buffer, GridSelection, Modifier, OutputLine, Rect, RowMetrics, RunBox, StatusPart,
+        Style, block_line, body_room, paint_grid_row, pixel_rows, status_parts, window_offsets,
     };
     use crate::render::test_fixture::render_run_pane::{
         block_with, finished, status, status_theme,
@@ -1347,6 +1392,25 @@ mod tests {
             [0, 1, 2, 3, 4, 5],
             "the selection reaches past the two written cells"
         );
+    }
+
+    /// A Cmd that starts on a stack gets the columns of its body lines, so a
+    /// line has to have room for them all at any size of cell, pane, and text.
+    #[test]
+    fn a_body_line_has_room_for_a_full_row() {
+        let short: Vec<(u16, u16, u16)> = (6..=24)
+            .flat_map(|cell| (20..=200).map(move |width| (cell, width)))
+            .flat_map(|(cell, width)| [208, 232, 256].map(|scale| (cell, width, scale)))
+            .filter(|&(cell, width, scale)| {
+                let metrics = RowMetrics {
+                    cell: [cell, 2 * cell],
+                    scale: 1.0,
+                };
+                let b = RunBox::of(metrics, scale, Rect::new(0, 0, width, 24), [0; 4]);
+                pixel_rows::chars_within(body_room(&b), scale) < usize::from(b.columns())
+            })
+            .collect();
+        assert_eq!(short, Vec::new());
     }
 
     #[test]

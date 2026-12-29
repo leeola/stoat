@@ -567,6 +567,13 @@ const PIXEL_PROMPT_RULE: [u8; 3] = [9, 9, 9];
 /// The area of the first box, 60 cells by 12 under an Island flush with it.
 const PIXEL_AREA: Rect = Rect::new(0, 0, 60, 12);
 
+/// An area whose body line holds 26 chars, fewer than the grid of a Cmd that
+/// [`stacked`] runs.
+const NARROW_AREA: Rect = Rect::new(0, 0, 30, 12);
+
+/// As many chars as a body line of [`NARROW_AREA`] holds.
+const LETTERS: &str = "abcdefghijklmnopqrstuvwxyz";
+
 /// A theme with the plate's two surfaces, the run scopes, and the colors of
 /// a block's lines, for a stack at the board's pixels.
 fn pixel_theme() -> Theme {
@@ -589,10 +596,16 @@ fn pixel_theme() -> Theme {
     Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads")
 }
 
-/// Paint the Run pane of `h` into [`PIXEL_AREA`] at the board's pixels of
-/// `M1` under [`pixel_theme`], through a scene that reads nudges and inks,
+/// Paint the Run pane of `h` into [`PIXEL_AREA`] as [`pixel_painted_in`] does,
 /// with the pane holding the focus where `focused` holds.
 fn pixel_painted(h: &mut TestHarness, focused: bool) -> (Buffer, ApcScene) {
+    pixel_painted_in(h, PIXEL_AREA, focused)
+}
+
+/// Paint the Run pane of `h` into `area` at the board's pixels of `M1` under
+/// [`pixel_theme`], through a scene that reads nudges and inks, with the pane
+/// holding the focus where `focused` holds.
+fn pixel_painted_in(h: &mut TestHarness, area: Rect, focused: bool) -> (Buffer, ApcScene) {
     let Workspace {
         runs,
         cmds,
@@ -602,7 +615,6 @@ fn pixel_painted(h: &mut TestHarness, focused: bool) -> (Buffer, ApcScene) {
         ..
     } = h.stoat.active_workspace_mut();
     let run = runs.values_mut().next().expect("an open run");
-    let area = PIXEL_AREA;
     let mut buf = Buffer::empty(area);
     let mut scene = ApcScene::new();
     scene.set_nudge_protocol(true);
@@ -658,8 +670,8 @@ fn runs_under(placed: &[([i16; 2], Command)], nudge: [i16; 2]) -> Vec<&TextRunCo
 
 /// The inks, the runs as their text, col, and color, and the bars as their
 /// x, width, height, and color, that `placed` draws after the header and
-/// before the prompt, which stands under the nudge `[12, 9]` in
-/// [`PIXEL_AREA`].
+/// before the prompt, which stands under the nudge `[12, 9]` in an area 12
+/// cells high.
 fn body_paint(placed: &[([i16; 2], Command)]) -> Vec<String> {
     let header = placed.first().map(|(at, _)| *at);
     placed
@@ -798,6 +810,128 @@ fn a_cell_background_and_a_selection_draw_a_bar_one_body_line_high() {
             vec!["bar 18 32 15 [4, 4, 4]", "run X 18 [2, 2, 2]"],
         ],
     );
+}
+
+/// A Cmd's grid keeps the width it started with. In a pane that got narrower,
+/// its rows end after the chars that the body line holds, with their
+/// background and their selection, and a row that fits draws whole.
+#[test]
+fn the_rows_of_a_grid_end_at_the_right_of_a_narrower_pane() {
+    let rows = |lead: &str, rest: &str, selected: bool| {
+        let output = format!("{lead}{LETTERS}{rest}");
+        let mut h = stacked(&[("ls", output.as_bytes(), Some(0))]);
+        for block in h.stoat.active_workspace_mut().cmds.values_mut() {
+            block.selection = selected.then_some(GridSelection {
+                anchor: (0, 0),
+                head: (40, 0),
+            });
+        }
+        let (_, scene) = pixel_painted_in(&mut h, NARROW_AREA, false);
+        body_paint(&placed(&scene))
+    };
+
+    let plain = format!("run {LETTERS} 18 [4, 4, 4]");
+    assert_eq!(
+        [
+            rows("", "", false),
+            rows("", "0123456789", false),
+            rows("\x1b[41m", "0123456789", false),
+            rows("", "0123456789", true),
+        ],
+        [
+            vec![plain.clone()],
+            vec![plain.clone()],
+            vec![
+                "ink Some(1)".to_owned(),
+                "bar 18 416 15 [4, 4, 4]".to_owned(),
+                "ink None".to_owned(),
+                plain,
+            ],
+            vec![
+                "bar 18 416 15 [4, 4, 4]".to_owned(),
+                format!("run {LETTERS} 18 [2, 2, 2]"),
+            ],
+        ],
+    );
+}
+
+/// A wide char draws over two columns. One that has room for its first alone
+/// leaves that column to its background. One that has room for both draws at
+/// the end of a line too, where the grid keeps no cell for the second.
+#[test]
+fn a_wide_char_with_no_room_for_its_second_half_draws_no_glyph() {
+    let paint = |lead: &str, letters: usize| {
+        let output = format!("{lead}{}\u{5b57}\r\n", &LETTERS[..letters]);
+        let mut h = stacked(&[("ls", output.as_bytes(), Some(0))]);
+        let (_, scene) = pixel_painted_in(&mut h, NARROW_AREA, false);
+        body_paint(&placed(&scene))
+    };
+    assert_eq!(
+        [paint("", 24), paint("\x1b[41m", 25)],
+        [
+            vec![format!("run {}\u{5b57} 18 [4, 4, 4]", &LETTERS[..24])],
+            vec![
+                "ink Some(1)".to_owned(),
+                "bar 18 416 15 [4, 4, 4]".to_owned(),
+                "ink None".to_owned(),
+                format!("run {} 18 [4, 4, 4]", &LETTERS[..25]),
+            ],
+        ],
+    );
+}
+
+/// The rows of a report, the hint after them, and an error line end at the
+/// content's right too.
+#[test]
+fn the_rows_of_a_report_end_at_the_right_of_a_narrower_pane() {
+    let mut h = stacked(&[
+        ("nope", b"", None),
+        ("cargo test", ONE_FAILURE.as_bytes(), Some(101)),
+    ]);
+    for block in h.stoat.active_workspace_mut().cmds.values_mut() {
+        if block.command == "nope" {
+            block.error = Some("no such file: /w/some/long/path".to_owned());
+        }
+    }
+    let (_, scene) = pixel_painted_in(&mut h, NARROW_AREA, false);
+
+    assert_eq!(
+        body_rows(&placed(&scene)),
+        [
+            "no such file: /w/some/long",
+            "1 passed  1 failed  3 test",
+            "\u{2717} render::chrome::tests::z",
+            "  assertion `left == right",
+            "\u{22ef} 25 lines of output \u{b7} t t",
+            "C-r run again \u{b7} Enter go t",
+        ],
+    );
+}
+
+/// The text of each body line that `placed` draws, with each run on the column
+/// it stands on, counted from 10 px into the content. The runs of a header and
+/// of the prompt stand between two of these columns.
+fn body_rows(placed: &[([i16; 2], Command)]) -> Vec<String> {
+    let mut rows: Vec<(([i16; 2], i16), String)> = Vec::new();
+    for (nudge, cmd) in placed {
+        let Command::TextRun(run) = cmd else {
+            continue;
+        };
+        let Some(col) = usize::try_from(run.col - 18)
+            .ok()
+            .filter(|col| col % 16 == 0)
+        else {
+            continue;
+        };
+        let at = (*nudge, run.row);
+        if rows.last().is_none_or(|(last, _)| *last != at) {
+            rows.push((at, String::new()));
+        }
+        if let Some((_, text)) = rows.last_mut() {
+            *text = format!("{text:<width$}{}", run.text, width = col / 16);
+        }
+    }
+    rows.into_iter().map(|(_, text)| text).collect()
 }
 
 /// A failed block draws a bar 2 px wide beside its body, from the top of

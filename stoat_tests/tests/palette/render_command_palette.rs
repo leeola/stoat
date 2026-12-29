@@ -302,11 +302,18 @@ fn pick_palette(pick: &str, output: ShellOutput) -> TestHarness {
     h
 }
 
+/// The commands and the Islands that [`pixel_palette_on`] answers for the cell
+/// of [`M1`].
+fn pixel_palette(h: &mut TestHarness) -> (Vec<Command>, Vec<(Rect, [Edge; 4])>) {
+    pixel_palette_on(h, M1.cell)
+}
+
 /// The commands, less the ends of their runs, that the open palette of `h`
 /// paints into the harness's area under a live scene whose lists lay their
-/// rows out by [`M1`], for a terminal that starts a page at its pool's
-/// inset and reads `ink` frames, and the Islands among them.
-fn pixel_palette(h: &mut TestHarness) -> (Vec<Command>, Vec<(Rect, [Edge; 4])>) {
+/// rows out by a `cell` of that many px at the display scale of [`M1`], for a
+/// terminal that starts a page at its pool's inset and reads `ink` frames, and
+/// the Islands among them.
+fn pixel_palette_on(h: &mut TestHarness, cell: [u16; 2]) -> (Vec<Command>, Vec<(Rect, [Edge; 4])>) {
     let mut palette = h.stoat.command_palette.take().expect("the palette is open");
     let specs = std::mem::take(&mut h.stoat.cli_specs);
     let theme = h.stoat.theme.clone();
@@ -315,8 +322,8 @@ fn pixel_palette(h: &mut TestHarness) -> (Vec<Command>, Vec<(Rect, [Edge; 4])>) 
     let mut buf = Buffer::empty(area);
     let mut scene = stoat_widgets::ApcScene::new();
     scene.set_nudge_protocol(true);
-    scene.set_scaled_cell(Some(M1.cell));
-    scene.set_pixel_rows(Some((M1.cell, M1.scale)));
+    scene.set_scaled_cell(Some(cell));
+    scene.set_pixel_rows(Some((cell, M1.scale)));
     scene.set_ink_protocol(true);
     render_command_palette(
         &mut palette,
@@ -470,6 +477,36 @@ fn a_pixel_run_block_island_is_twelve_pixels_and_seventeen_a_line_high() {
             Some((header_rows + 3, Edge::Outset(13))),
         ),
     );
+}
+
+/// A window that got narrower leaves less room than the Cmd's grid has
+/// columns. A row is cut after the columns that a Cmd started on this plate
+/// has, on a 7 px cell too, where 10 px beside each end take more than two
+/// cells.
+#[test]
+fn the_rows_of_a_run_block_end_inside_a_narrower_plate() {
+    let output = "0123456789".repeat(6);
+    let mut h = run_block_over("echo", output.as_bytes(), true);
+    h.resize(50, 40);
+
+    let mut rows = |cell: [u16; 2]| {
+        let (commands, islands) = pixel_palette_on(&mut h, cell);
+        let [(island, _)] = islands[..] else {
+            panic!("one Island, got {islands:?}");
+        };
+        let runs: Vec<(i16, String)> = commands
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::TextRun(run) if run.text.starts_with("0123") => {
+                    Some((run.col - island.x as i16 * 16, run.text))
+                },
+                _ => None,
+            })
+            .collect();
+        (island.width, runs)
+    };
+    let cut = |col: i16| (46, vec![(col, output[..44].to_owned())]);
+    assert_eq!([rows([9, 18]), rows([7, 14])], [cut(12), cut(21)]);
 }
 
 /// A running build's progress bar draws 5 px under the top of the Island's

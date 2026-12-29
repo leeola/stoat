@@ -13,7 +13,7 @@
 //!
 //! [`PAGE_NUDGE_PROTOCOL`]: stoatty_protocol::PAGE_NUDGE_PROTOCOL
 
-use crate::render::{chrome, paint::style_rgb};
+use crate::render::{chrome, paint::style_rgb, text::clip_to_width};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -259,6 +259,21 @@ pub(crate) fn emit_spans<S: AsRef<str>>(
 /// [`text_run::advance_sixteenths`] rounds an advance.
 pub(crate) fn chars_within(room: u16, scale: u16) -> usize {
     (usize::from(room) * 16 + 7) / usize::from(scale.max(1))
+}
+
+/// The spans of `spans` cut to their first `chars` chars.
+pub(crate) fn clip_spans<S: AsRef<str>>(spans: &[(S, Style)], chars: usize) -> Vec<(&str, Style)> {
+    let mut left = chars;
+    spans
+        .iter()
+        .map_while(|(text, style)| {
+            (left > 0).then(|| {
+                let shown = clip_to_width(text.as_ref(), left);
+                left -= shown.chars().count();
+                (shown, *style)
+            })
+        })
+        .collect()
 }
 
 /// Draw `bar` on the line of `area` that holds its top pixel row, under the

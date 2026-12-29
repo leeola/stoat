@@ -961,6 +961,11 @@ pub fn block_pixels(
 /// Each line starts 10 px inside the Island's side, and the bar draws 5 px
 /// under the row's top from 10 px inside each side. The paint ends with no ink
 /// and no nudge in force.
+///
+/// A line is cut where the bar ends, because the plate can be narrower than the
+/// one that the Cmd started on. On a cell under 8 px wide, the bar ends before
+/// the last column of a Cmd that starts on this plate, and the cut comes after
+/// that column.
 #[allow(clippy::too_many_arguments)]
 fn paint_block_pixel_lines(
     cmd: &Cmd,
@@ -983,11 +988,13 @@ fn paint_block_pixel_lines(
     let row_at = |px: u16| Rect::new(body.x, body.y + px / h, body.width, 1);
     let mut pen = run_pane::Pen::at(0);
 
+    let width = body.width.saturating_mul(16).saturating_sub(2 * col);
+    let room = width.max(body.width.saturating_sub(2).saturating_mul(16));
+
     let bar = match progress {
         Some((done, total)) => {
             pen.nudge((5 % h) as i16, scene);
             pen.ink(None, scene);
-            let width = body.width.saturating_mul(16).saturating_sub(2 * col);
             run_pane::paint_progress(row_at(5), col, width, done, total, theme, buf, scene);
             8
         },
@@ -997,7 +1004,7 @@ fn paint_block_pixel_lines(
     for (line, index) in (first..content).enumerate() {
         let px = 2 + bar + (h - 1) * line as u16;
         pen.nudge((px % h) as i16, scene);
-        let at = run_pane::RowAt::body(row_at(px), col, ui, &m);
+        let at = run_pane::RowAt::body(row_at(px), (col, room), ui, &m);
         match report {
             Some(rows) => {
                 run_pane::paint_pixel_body_row(&rows[index], &at, theme, dim, &mut pen, buf, scene)
@@ -3112,7 +3119,7 @@ fn paint_doc_pixels(
             continue;
         }
         let anchor = placer.line(&m, doc, top, scene);
-        let shown = clip_spans(&text.lines[index], pixel_rows::chars_within(room, ui));
+        let shown = pixel_rows::clip_spans(&text.lines[index], pixel_rows::chars_within(room, ui));
         pixel_rows::emit_spans(&shown, PIXEL_DOC_COLUMN, ui, anchor, fallback, buf, scene);
     }
     placer.end(scene);
@@ -3160,14 +3167,14 @@ fn paint_doc_name_line(
 
     let spans = text.lines.first().map_or(&[][..], Vec::as_slice);
     let (name, aliases) = spans.split_at(spans.len().min(1));
-    let name = clip_spans(name, room_from(PIXEL_DOC_COLUMN, FULL_CELL_SCALE));
+    let name = pixel_rows::clip_spans(name, room_from(PIXEL_DOC_COLUMN, FULL_CELL_SCALE));
     let name_end = PIXEL_DOC_COLUMN + advance(&name, FULL_CELL_SCALE);
     let alias_x = name_end + gap;
     let aliases: Vec<(&str, Style)> = aliases
         .iter()
         .map(|(alias, style)| (alias.trim_start(), *style))
         .collect();
-    let aliases = clip_spans(&aliases, room_from(alias_x, ui));
+    let aliases = pixel_rows::clip_spans(&aliases, room_from(alias_x, ui));
     let mut end = match aliases.is_empty() {
         true => name_end,
         false => alias_x + advance(&aliases, ui),
@@ -3221,7 +3228,7 @@ fn paint_doc_name_line(
         end = x + width;
     }
     let note_x = end + gap;
-    let note = clip_spans(&text.note, room_from(note_x, ui));
+    let note = pixel_rows::clip_spans(&text.note, room_from(note_x, ui));
     pixel_rows::emit_spans(&note, note_x, ui, anchor, fallback, buf, scene);
 }
 
@@ -3951,7 +3958,7 @@ fn paint_pixel_palette_rows(
                     },
                     None => {
                         let room = pixel_rows::chars_within(desc_end.saturating_sub(col), scale);
-                        let shown = clip_spans(spans, room);
+                        let shown = pixel_rows::clip_spans(spans, room);
                         pixel_rows::emit_spans(&shown, col, scale, anchor, fallback, buf, scene);
                     },
                 }
@@ -4008,21 +4015,6 @@ fn pixel_columns(list: &PaletteList<'_>, ui: u16) -> [(u16, Option<u16>); 4] {
             (ui, None),
         ],
     }
-}
-
-/// The spans of `spans` cut to their first `chars` chars.
-fn clip_spans<S: AsRef<str>>(spans: &[(S, Style)], chars: usize) -> Vec<(&str, Style)> {
-    let mut left = chars;
-    spans
-        .iter()
-        .map_while(|(text, style)| {
-            (left > 0).then(|| {
-                let shown = clip_to_width(text.as_ref(), left);
-                left -= shown.chars().count();
-                (shown, *style)
-            })
-        })
-        .collect()
 }
 
 /// The chars that a line of the palette's doc holds in `layout`.
