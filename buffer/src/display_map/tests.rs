@@ -626,6 +626,25 @@ fn typing_inside_a_paired_line_keeps_its_blocks() {
     );
 }
 
+/// Two columns and one can wrap at the same width, and then the layout alone
+/// says which base lines take rows of their own.
+#[test]
+fn a_change_of_layout_moves_the_base_lines_of_a_replaced_line() {
+    let (_shared, mut map) = paired_view("alpha beta x");
+    let rows = [true, false, true].map(|pair| {
+        map.set_pair_modified_hunks(pair);
+        block_rows(&mut map).join(",")
+    });
+    assert_eq!(
+        rows,
+        [
+            "buf0,buf1,buf2,buf3,    gamma,buf4,buf5",
+            "buf0,buf1,buf2,alpha beta ,    gamma,buf3,buf4,buf5",
+            "buf0,buf1,buf2,buf3,    gamma,buf4,buf5",
+        ],
+    );
+}
+
 /// In two columns a base line shows beside its live line, so it goes with that
 /// line, overflow and all. One column blocks the whole base line, which stays.
 #[test]

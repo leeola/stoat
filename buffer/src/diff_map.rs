@@ -34,6 +34,10 @@ pub(crate) struct DeletedBlockKey {
     /// The first of the hunk's base lines. Another base text can hold another
     /// line at the same bytes, and each block carries the number of its line.
     base_start: u32,
+    /// The live rows that a base line can stand beside, none in the unified
+    /// layout. Both layouts can wrap at the same width, and then this alone tells
+    /// their blocks apart.
+    paired: u32,
     /// The geometry the hunk's base lines broke under.
     wrap: Option<WrapGeometry>,
     /// Rows each index-paired live line takes. In the two-column layout a
@@ -1567,6 +1571,7 @@ impl DiffMap {
                 buffer_end: hunk.buffer_line_range.end,
                 base_bytes: hunk.base_byte_range.clone(),
                 base_start: line_of(&self.base_line_starts, hunk.base_byte_range.start),
+                paired: self.paired_rows(hunk, pair_modified),
                 wrap,
                 live_rows: match (wrap, pair_modified) {
                     (None, true) => Vec::new(),

@@ -934,6 +934,33 @@ fn a_resize_resplits_the_standing_blocks() {
     );
 }
 
+/// Two columns in a window of 120 and one column in a window of 59 wrap at the
+/// same width, so the layout alone says which removed lines take a row.
+#[test]
+fn a_resize_moves_a_replaced_run_into_the_rows_of_the_other_layout() {
+    let mut h = diff_harness("a\nb\nc\ntail", "new\ntail");
+    let painted = [120, 59, 120].map(|width| {
+        h.resize(width, 10);
+        h.snapshot();
+
+        let buf = h.rendered_buffer();
+        let rows = [0, 1, 2, 3, 4].map(|y| {
+            let row = line_text(buf, y, 0..width);
+            let parts = row.split([' ', '│']).filter(|part| !part.is_empty());
+            parts.collect::<Vec<_>>().join(" ")
+        });
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
+        (editor.display_map.wrap_width(), rows)
+    });
+
+    let wide = ["1 a 1 new", "2 b", "3 c", "4 tail 2 tail", ""];
+    let narrow = ["1 a", "2 b", "3 c", "1 new", "2 tail"];
+    assert_eq!(
+        painted,
+        [wide, narrow, wide].map(|rows| (Some(52), rows.map(String::from))),
+    );
+}
+
 /// A modified line and its base both outrun the columns, so each wraps
 /// beside the other row for row, with the numbers on the first row alone.
 #[test]
