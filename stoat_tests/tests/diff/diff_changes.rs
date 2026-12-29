@@ -1,3 +1,4 @@
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::buffer::Buffer;
 use slotmap::SlotMap;
 use std::{
@@ -13,10 +14,10 @@ use stoat::{
     debounce,
     debounce::FS_WATCH_DEBOUNCE,
     diff_changes::{
-        DiffChangesState, Excerpt, ExcerptStats, ExpandDir, Landing, StackStamp, cursor_point,
-        cursor_stack_row, excerpt_rows, excerpt_stats, expand_from_cursor, follow_cursor,
-        header_rows, hidden_lines, kept_rows, layout_stack, listed_files, place_cursor, press_cell,
-        pump_diff_changes_stack, reveal_cursor, select_row, toggle_file,
+        DiffChangesState, Excerpt, ExcerptStats, ExpandDir, Landing, StackHold, StackStamp,
+        cursor_point, cursor_stack_row, excerpt_rows, excerpt_stats, expand_from_cursor,
+        follow_cursor, header_rows, hidden_lines, kept_rows, layout_stack, listed_files,
+        place_cursor, press_cell, pump_diff_changes_stack, reveal_cursor, select_row, toggle_file,
     },
     diff_map::{DiffHunkStatus, DiffMap, DiffStatus},
     display_map::{DisplayPoint, InlayPoint},
@@ -29,8 +30,10 @@ use stoat::{
         diff::{DiffBase, WorktreeBase},
     },
 };
-use stoat_action::{CloseDiffChanges, DeleteSelection, DiffChanges, SaveBuffer, SplitRight, Undo};
-use stoat_config::MinimapMode;
+use stoat_action::{
+    CloseDiffChanges, DeleteSelection, DiffChanges, SaveBuffer, SplitRight, ToggleWrap, Undo,
+};
+use stoat_config::{MinimapMode, WrapMode};
 use stoat_text::Point;
 
 /// A hunk on a file's first line has no fold above it, so its Scope takes a
@@ -2328,4 +2331,366 @@ fn a_move_back_after_a_reload_paints_the_rows_there() {
     h.stoat.surface.pane_cache.clear();
 
     assert_eq!(moved_back, h.stoat.render());
+}
+
+/// `count` lines that start with their number, as `line 35:`. Every tenth is 90
+/// characters long, and with `edit` every third one from line 10 on is edited.
+fn wrapping_lines(count: usize, edit: bool) -> String {
+    (1..=count)
+        .map(|n| {
+            let words = if n % 10 == 0 {
+                " word".repeat(16)
+            } else {
+                String::new()
+            };
+            let mark = if edit && n >= 10 && n % 3 == 1 {
+                " edit"
+            } else {
+                ""
+            };
+            format!("line {n}:{words}{mark}\n")
+        })
+        .collect()
+}
+
+/// A changes view in 40 rows of `cols` columns over `a.txt` and `b.txt`, two
+/// files of `counts` [`wrapping_lines`].
+fn wrapping_stack(counts: [usize; 2], cols: u16) -> TestHarness {
+    let mut h = TestHarness::with_size(cols, 41);
+    let [a, b] = counts.map(|count| [false, true].map(|edit| wrapping_lines(count, edit)));
+    h.stage_review_scenario("/repo", &[("a.txt", &a[0], &a[1]), ("b.txt", &b[0], &b[1])]);
+    stacked(&mut h);
+    paint_until_settled(&mut h);
+    h
+}
+
+/// Put the cursor on line `cursor` of file `index` of a [`wrapping_stack`], and
+/// scroll line 35 of that file to row `row` of the view.
+fn show_line_35(h: &mut TestHarness, index: usize, cursor: u32, row: usize) {
+    move_cursor(h, index, cursor);
+    let _ = h.stoat.render();
+    with_stack(h, |state, editors| {
+        let excerpt = &state.excerpts[index];
+        let snapshot = editors[excerpt.editor_id].display_map.snapshot();
+        let line = snapshot.buffer_to_display(Point::new(34, 0)).row as usize;
+        state.scroll = excerpt.top + header_rows(excerpt) + line - row;
+    });
+    paint_until_settled(h);
+    assert_eq!(line_35(h), Some(row as u16), "line 35 should start there");
+}
+
+fn move_cursor(h: &mut TestHarness, index: usize, line: u32) {
+    with_stack(h, |state, editors| {
+        state.focused = index;
+        let editor = &mut editors[state.excerpts[index].editor_id];
+        place_cursor(editor, Point::new(line - 1, 0));
+    });
+}
+
+/// Paint until no rewrap is on its way.
+fn paint_until_settled(h: &mut TestHarness) {
+    let _ = h.stoat.render();
+    h.settle();
+    let _ = h.stoat.render();
+}
+
+/// The row on which the next paint shows the start of line 35.
+fn line_35(h: &mut TestHarness) -> Option<u16> {
+    let buf = h.stoat.render();
+    (0..buf.area.height).find(|&y| {
+        let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+        row.contains("line 35:")
+    })
+}
+
+fn resize(h: &mut TestHarness, cols: u16, rows: u16) {
+    h.stoat.update(Event::Resize(cols, rows));
+}
+
+/// In fewer rows the stack scrolls only until the `scrolloff` margin stands
+/// under the cursor's line. A line inside the margin, where the wheel can leave
+/// it, only has to stay in the view.
+#[test]
+fn fewer_rows_leave_the_margin_under_the_cursor_of_a_stack() {
+    let shown = |row: usize, rows: u16| {
+        let mut h = wrapping_stack([90; 2], 150);
+        show_line_35(&mut h, 1, 35, row);
+        resize(&mut h, 150, rows);
+        line_35(&mut h)
+    };
+    assert_eq!(
+        [
+            shown(20, 27),
+            shown(20, 13),
+            shown(10, 13),
+            shown(38, 40),
+            shown(38, 13),
+        ],
+        [20, 8, 8, 38, 11].map(Some),
+        "views of 26, 12, 12, 39 and 12 rows",
+    );
+}
+
+/// A landing shows the cursor's line on the row it had in the editor, also
+/// inside the margin. A lower view leaves the margin under a line that had it.
+#[test]
+fn a_landing_keeps_the_margin_of_a_lower_view() {
+    let rows = |row: u16| {
+        let mut h = wrapping_stack([90; 2], 150);
+        show_line_35(&mut h, 1, 35, 10);
+        with_stack(&mut h, |state, _| state.held_screen_row = Some(row));
+        let landed = line_35(&mut h);
+        resize(&mut h, 150, 13);
+        [landed, line_35(&mut h)]
+    };
+    assert_eq!(
+        [rows(20), rows(38)],
+        [[20, 8], [38, 11]].map(|rows| rows.map(Some)),
+    );
+}
+
+/// Another width wraps other lines above the view, in the cursor's file and in
+/// the file over it. One column shows a changed line below the line it replaces
+/// and two columns beside it.
+///
+/// The stack holds the cursor's line on its row, and a view that was scrolled
+/// away from the cursor holds its first line.
+#[test]
+fn a_new_width_leaves_the_line_of_a_stack_on_its_row() {
+    let shown = |cols: u16, change: fn(&mut TestHarness)| {
+        [(35, 20), (12, 1)].map(|(cursor, row)| {
+            let mut h = wrapping_stack([90; 2], cols);
+            show_line_35(&mut h, 1, cursor, row);
+            change(&mut h);
+            line_35(&mut h)
+        })
+    };
+    assert_eq!(
+        [
+            shown(150, |h| resize(h, 110, 41)),
+            shown(150, |h| resize(h, 230, 41)),
+            shown(150, |h| resize(h, 90, 41)),
+            shown(90, |h| resize(h, 150, 41)),
+            shown(150, |h| {
+                dispatch(&mut h.stoat, &ToggleWrap);
+            }),
+            shown(150, |h| {
+                h.stoat.settings.editor_wrap = Some(WrapMode::None);
+                let _ = h.stoat.render();
+                h.type_keys("Escape");
+                resize(h, 90, 41);
+            }),
+        ],
+        [[Some(20), Some(1)]; 6],
+        "narrower, wider, one column, two columns, no wrap, and one column with \
+         no wrap",
+    );
+}
+
+/// The first line of the view stays on its row, also when a scroll left the
+/// cursor in the frame of the new width. The hold of an earlier width does not
+/// take that scroll back.
+#[test]
+fn a_scroll_in_the_frame_of_a_new_width_stays() {
+    let row = |earlier: u16| {
+        let mut h = wrapping_stack([90; 2], 150);
+        show_line_35(&mut h, 1, 33, 20);
+        resize(&mut h, earlier, 41);
+        let _ = h.stoat.render();
+
+        with_stack(&mut h, |state, _| state.scroll += 19);
+        resize(&mut h, 110, 41);
+        line_35(&mut h)
+    };
+    assert_eq!([row(150), row(230)], [Some(1); 2]);
+}
+
+/// The next paint scrolls to a cursor that left the view since the last one,
+/// also when that paint fits another size.
+#[test]
+fn a_cursor_that_left_the_view_shows_in_a_new_size() {
+    let mut h = wrapping_stack([90; 2], 150);
+    show_line_35(&mut h, 1, 35, 20);
+    with_stack(&mut h, |state, _| state.scroll += 40);
+    let _ = h.stoat.render();
+
+    move_cursor(&mut h, 1, 34);
+    resize(&mut h, 110, 41);
+    assert_eq!(
+        line_35(&mut h),
+        Some(2),
+        "line 34 should show under the header"
+    );
+}
+
+/// The rows that a diff shows as removed can push the cursor's line out of the
+/// view ahead of the paint that fits another size.
+#[test]
+fn a_diff_ahead_of_a_new_size_leaves_the_line_of_a_stack_on_its_row() {
+    let mut h = wrapping_stack([90; 2], 150);
+    show_line_35(&mut h, 1, 35, 20);
+    let id = with_stack(&mut h, |state, _| state.excerpts[1].buffer_id);
+    let gone: String = (0..40).map(|n| format!("gone {n}\n")).collect();
+    let [base, work] = [false, true].map(|edit| wrapping_lines(90, edit));
+
+    h.stoat
+        .active_workspace_mut()
+        .install_test_diff_map(id, map_of(&(gone + &base), &work));
+    pump_diff_changes_stack(&mut h.stoat);
+    resize(&mut h, 110, 41);
+    assert_eq!(line_35(&mut h), Some(20));
+}
+
+/// A file that comes into the stack takes its first width, which is no new size
+/// of the view. The stack keeps its scroll while the cursor's line shows.
+#[test]
+fn a_file_that_comes_in_over_the_view_leaves_the_scroll() {
+    let mut h = wrapping_stack([90; 2], 150);
+    show_line_35(&mut h, 1, 35, 20);
+    let before = stack_view(&mut h);
+
+    repo(&mut h).modified("0.txt", "0\n", "1\n");
+    h.fake_fs().insert_file("/repo/0.txt", "1\n");
+    report_write(&mut h, "0.txt");
+    h.advance_clock(FS_WATCH_DEBOUNCE);
+    h.settle_diff_jobs();
+    assert_eq!((line_35(&mut h), stack_view(&mut h)), (Some(23), before));
+}
+
+/// Finish the rewraps that wait in the held pool. The next read of the rows
+/// lands them.
+fn finish_rewraps(h: &mut TestHarness) {
+    h.run_held_blocking();
+    h.run_until_parked();
+}
+
+/// A stack of a short file over a file that rewraps on the pool, painted in 110
+/// columns while the rewrap to that width waits.
+fn stack_ahead_of_its_rewrap(cursor: u32, row: usize) -> TestHarness {
+    let mut h = wrapping_stack([20, 300], 150);
+    show_line_35(&mut h, 1, cursor, row);
+    h.hold_blocking();
+    resize(&mut h, 110, 41);
+    let _ = h.stoat.render();
+    h
+}
+
+fn mouse(kind: MouseEventKind) -> Event {
+    Event::Mouse(MouseEvent {
+        kind,
+        column: 40,
+        row: 10,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+/// A file of 100 rows or more rewraps on the pool, so an input can come ahead of
+/// the rows of the new width.
+///
+/// Each triple has the row of line 35 where the rewrap finishes ahead of the
+/// input, right behind it, and behind the next paint.
+#[test]
+fn an_input_ahead_of_the_rewrap_keeps_the_place_of_a_stack() {
+    let rows = |(cursor, row): (u32, usize), input: Option<Event>| {
+        [0, 1, 2].map(|finishes| {
+            let mut h = stack_ahead_of_its_rewrap(cursor, row);
+            for at in 0..3 {
+                if at == finishes {
+                    finish_rewraps(&mut h);
+                }
+                match (at, input.clone()) {
+                    (0, Some(input)) => {
+                        h.stoat.update(input);
+                    },
+                    _ => {
+                        let _ = h.stoat.render();
+                    },
+                }
+            }
+            line_35(&mut h)
+        })
+    };
+    let line_down = Event::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+
+    let [shown, scrolled] = [(35, 20), (12, 1)];
+    assert_eq!(
+        [
+            rows(shown, None),
+            rows(scrolled, None),
+            rows(shown, Some(mouse(MouseEventKind::Moved))),
+            rows(shown, Some(mouse(MouseEventKind::ScrollUp))),
+            rows(scrolled, Some(mouse(MouseEventKind::ScrollUp))),
+            rows(shown, Some(line_down)),
+        ],
+        [20, 1, 20, 21, 2, 20].map(|row| [Some(row); 3]),
+        "none and none away from the cursor, a mouse move, a wheel notch and one \
+         away from the cursor, a line down",
+    );
+}
+
+/// A rewrap can land while an input acts. The scroll then counts rows that are
+/// gone, so a step that the input took over them is lost.
+#[test]
+fn a_rewrap_that_lands_behind_an_input_keeps_the_line_of_a_stack_on_its_row() {
+    let mut h = stack_ahead_of_its_rewrap(35, 20);
+    h.stoat.drop_view_holds();
+    with_stack(&mut h, |state, _| state.scroll -= 3);
+    finish_rewraps(&mut h);
+    h.stoat.settle_fit_holds();
+    assert_eq!(line_35(&mut h), Some(20));
+}
+
+/// The hold that a landing takes goes ahead of the one that the input released.
+#[test]
+fn a_landing_ahead_of_the_rewrap_keeps_its_own_row() {
+    let mut h = stack_ahead_of_its_rewrap(12, 1);
+    h.stoat.drop_view_holds();
+    move_cursor(&mut h, 1, 35);
+    with_stack(&mut h, |state, _| {
+        state.view_hold = Some(StackHold::on_cursor(10, 40));
+    });
+    finish_rewraps(&mut h);
+    h.stoat.settle_fit_holds();
+    assert_eq!(line_35(&mut h), Some(10));
+}
+
+/// A wide view has too few rows above a line near the top of the stack to show
+/// it on its row, and so has a narrow one until its rows land. A mouse move ahead
+/// of them leaves the line its row.
+#[test]
+fn a_mouse_move_over_too_few_rows_leaves_the_line_its_row() {
+    let mut h = wrapping_stack([300, 20], 110);
+    show_line_35(&mut h, 0, 35, 34);
+    resize(&mut h, 230, 41);
+    paint_until_settled(&mut h);
+
+    h.hold_blocking();
+    resize(&mut h, 110, 41);
+    let ahead = line_35(&mut h);
+    h.stoat.update(mouse(MouseEventKind::Moved));
+    finish_rewraps(&mut h);
+    assert_eq!((ahead, line_35(&mut h)), (Some(30), Some(34)));
+}
+
+/// The paint that takes the rows of a rewrap moves the stack, so it caches no
+/// pane under the scroll it leaves. A move back to that scroll paints the rows
+/// there, as a fresh paint does.
+///
+/// Two paints ahead of the rewrap let the paint behind it capture, since a
+/// capture skips the second of two frames whose keys moved.
+#[test]
+fn a_move_back_after_a_rewrap_paints_the_rows_there() {
+    let mut h = stack_ahead_of_its_rewrap(35, 20);
+    for _ in 0..2 {
+        let _ = h.stoat.render();
+    }
+    let scroll = stack_view(&mut h).0;
+    finish_rewraps(&mut h);
+    let _ = h.stoat.render();
+    let landed = stack_view(&mut h).0;
+
+    with_stack(&mut h, |state, _| state.scroll = scroll);
+    let moved_back = h.stoat.render();
+    h.stoat.surface.pane_cache.clear();
+    assert_eq!((landed != scroll, moved_back), (true, h.stoat.render()));
 }

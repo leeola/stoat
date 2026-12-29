@@ -172,7 +172,7 @@ pub(crate) fn render_diff_changes(
     let inner = pane.area;
     let (inner, strip) = split_minimap_strip(inner, frame.minimap_enabled);
     state.minimap_rect = strip;
-    state.content_rect = Some(inner);
+    let painted = state.content_rect.replace(inner);
     if let Some(editor) = state
         .focused_excerpt()
         .and_then(|excerpt| editors.get_mut(excerpt.editor_id))
@@ -199,6 +199,10 @@ pub(crate) fn render_diff_changes(
         return;
     }
 
+    // Read with the rows and the widths of the last paint, which the fit below
+    // replaces.
+    let seat = diff_changes::view_seat(state, editors);
+    let mut resized = painted.is_some_and(|rect| rect.as_size() != inner.as_size());
     state.viewport_rows = inner.height as usize;
     let rich = review::diff_rich_gutter_scale(scene.live(), frame.theme, text_style);
     // Every excerpt sizes its gutters for the widest count among them, so the
@@ -216,6 +220,7 @@ pub(crate) fn render_diff_changes(
     for excerpt in &state.excerpts {
         if let Some(editor) = editors.get_mut(excerpt.editor_id) {
             editor.stack_gutter_digits = Some(digits);
+            let wrapped = editor.display_map.wrap_width();
             fit_diff_view(
                 editor,
                 inner,
@@ -224,15 +229,20 @@ pub(crate) fn render_diff_changes(
                 digits,
                 rich,
             );
+            resized |= wrapped.is_some() && wrapped != editor.display_map.wrap_width();
         }
     }
     diff_changes::layout_stack(state, editors);
-    if let Some(row) = state.held_screen_row.take() {
-        let last = state.viewport_rows.saturating_sub(1);
-        state.view_hold = Some(StackHold::on_cursor(usize::from(row).min(last)));
+    if resized {
+        state.view_hold = seat;
     }
-    diff_changes::apply_stack_hold(state, editors);
-    diff_changes::keep_cursor_line(state, editors);
+    if let Some(row) = state.held_screen_row.take() {
+        let rows = state.viewport_rows;
+        let screen_row = usize::from(row).min(rows.saturating_sub(1));
+        state.view_hold = Some(StackHold::on_cursor(screen_row, rows));
+    }
+    diff_changes::apply_stack_hold(state, editors, frame.scrolloff);
+    diff_changes::keep_cursor_line(state, editors, frame.scrolloff);
     diff_changes::trim_pads(state, editors);
     let cursor = diff_changes::focused_cursor(state, editors);
     if let Some(row) = diff_changes::cursor_stack_row(state, editors) {

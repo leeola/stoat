@@ -3362,14 +3362,17 @@ fn a_move_to_the_top_of_a_later_file_shows_it_from_its_header() {
 }
 
 /// A diff brings rows above the cursor's line and takes them away as an edit
-/// changes it, and as the window gets room for two columns, which show a
-/// replaced line beside its replacement. The scroll stays, and a line that
-/// leaves the view that way comes back on the row it had. The pinned header
-/// covers its row, so a line under it is out of the view too.
+/// changes it. The scroll stays, and a line that leaves the view that way comes
+/// back on the row it had. The pinned header covers its row, so a line under it
+/// is out of the view too.
+///
+/// A window with room for two columns takes rows from above the line too, since
+/// it shows a replaced line beside its replacement. The line keeps its row there,
+/// or goes up where the stack has too few rows above it.
 ///
 /// The first line of a file goes down as far as the rows from its header to it
 /// need, or to the middle of a view that is too short for them. A shorter window
-/// shows the line on its last row.
+/// shows the line over the margin.
 #[test]
 fn a_stack_that_moves_its_rows_keeps_the_cursors_line_in_view() {
     type Step = fn(&mut TestHarness);
@@ -3386,6 +3389,25 @@ fn a_stack_that_moves_its_rows_keeps_the_cursors_line_in_view() {
         },
     ];
     let [short, tall]: [Step; 2] = [|h| h.resize(80, 12), |h| h.resize(80, 30)];
+    let [low_then_narrow, lower]: [Step; 2] = [
+        |h| {
+            for (cols, rows) in [(130, 20), (80, 30)] {
+                h.type_keys("Escape");
+                h.resize(cols, rows);
+            }
+        },
+        |h| h.resize(80, 25),
+    ];
+    let [low_and_narrow, short_and_centered]: [Step; 2] = [
+        |h| {
+            h.type_keys("Escape");
+            h.resize(80, 12);
+        },
+        |h| {
+            h.stoat.settings.scrolloff = Some(99);
+            h.resize(80, 13);
+        },
+    ];
 
     let views = |replaced: usize, (row, scroll): (u32, usize), steps: [Step; 2]| {
         let [base, text] = ["r", "n"].map(|prefix| {
@@ -3416,17 +3438,19 @@ fn a_stack_that_moves_its_rows_keeps_the_cursors_line_in_view() {
     assert_eq!(
         [
             views(20, (0, 0), [wide, narrow]),
+            views(26, (0, 0), [wide, narrow]),
             views(40, (0, 27), [wide, narrow]),
             views(20, (60, 27), [wide, narrow]),
             views(20, (60, 28), [wide, narrow]),
         ],
         [
             at([(0, 1), (0, 21)]),
+            at([(0, 1), (0, 27)]),
             at([(0, 1), (27, 14)]),
-            at([(27, 1), (27, 22)]),
+            at([(6, 22), (27, 22)]),
             at([(7, 21), (28, 21)]),
         ],
-        "a wide view should take twenty or forty rows from above the line",
+        "a wide view should take the replaced rows from above the line",
     );
     assert_eq!(
         views(40, (4, 0), [wide, cut]),
@@ -3435,12 +3459,29 @@ fn a_stack_that_moves_its_rows_keeps_the_cursors_line_in_view() {
     );
     assert_eq!(
         views(20, (60, 28), [short, tall]),
-        at([(39, 10), (28, 21)]),
-        "the line should stand on the last of eleven rows",
+        at([(42, 7), (28, 21)]),
+        "the line should stand on the eighth of eleven rows",
+    );
+    assert_eq!(
+        [
+            views(8, (0, 0), [short, tall]),
+            views(5, (0, 2), [short, tall]),
+            views(21, (0, 0), [low_then_narrow, lower]),
+            views(8, (0, 0), [wide, low_and_narrow]),
+            views(8, (0, 0), [short_and_centered, tall]),
+        ],
+        [
+            at([(2, 7), (0, 9)]),
+            at([(2, 4), (2, 4)]),
+            at([(0, 22), (2, 20)]),
+            at([(0, 1), (4, 5)]),
+            at([(4, 5), (0, 9)]),
+        ],
+        "the margin should go ahead of the header",
     );
     assert_eq!(
         views(20, (0, 0), [jump, wide]),
-        at([(21, 28), (21, 7)]),
+        at([(21, 28), (0, 28)]),
         "a cursor that moved out of the view should take the least scroll",
     );
 }

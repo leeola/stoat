@@ -1932,6 +1932,7 @@ pub fn frame(
         // the scroll, and then its cells are not the ones the key stands for.
         let key = key.filter(|key| match pane.view {
             View::Editor(id) => ws.editors[id].scroll_row == key.scroll_row,
+            View::DiffChanges(id) => ws.diff_changes_views[id].scroll as u32 == key.scroll_row,
             _ => true,
         });
         if let Some(key) = key {

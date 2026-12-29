@@ -19,7 +19,7 @@ use crate::{
     cursor_motion,
     data_view::{self, DataFormat, Presentation},
     debounce,
-    diff_changes::{REVEAL_FADE, REVEAL_HOLD},
+    diff_changes::{self, REVEAL_FADE, REVEAL_HOLD},
     display_map::{
         DisplaySnapshot,
         syntax_theme::{self, SyntaxStyles},
@@ -6727,21 +6727,26 @@ impl Stoat {
         self.focus_location(at)
     }
 
-    /// Release every view and changes view stack of the active workspace that
-    /// a reload holds, since the reader acted and the view follows them again.
+    /// Release the holds on every view and changes view stack of the active
+    /// workspace, since the reader acted and the view follows them again.
     pub fn drop_view_holds(&mut self) {
         let scrolloff = self.settings.scrolloff.unwrap_or(3);
         let ws = self.active_workspace_mut();
         for (_, editor) in ws.editors.iter_mut() {
             editor_view::release_holds(editor, scrolloff);
         }
-        for (_, state) in ws.diff_changes_views.iter_mut() {
-            state.view_hold = None;
-        }
+        ws.rewrap_holds = ws
+            .diff_changes_views
+            .iter_mut()
+            .filter_map(|(id, state)| {
+                let hold = diff_changes::release_hold(state, &mut ws.editors, scrolloff)?;
+                Some((id, hold))
+            })
+            .collect();
     }
 
-    /// Hold the place that an input gave each view of the active workspace
-    /// whose rewrap still runs.
+    /// Hold the place that an input gave each view and changes view stack of the
+    /// active workspace whose rewrap still runs.
     ///
     /// Call it after the input that [`Self::drop_view_holds`] came before.
     pub fn settle_fit_holds(&mut self) {
@@ -6749,6 +6754,11 @@ impl Stoat {
         let ws = self.active_workspace_mut();
         for (_, editor) in ws.editors.iter_mut() {
             editor_view::settle_fit_hold(editor, scrolloff);
+        }
+        for (id, hold) in std::mem::take(&mut ws.rewrap_holds) {
+            if let Some(state) = ws.diff_changes_views.get_mut(id) {
+                diff_changes::settle_hold(state, &mut ws.editors, hold, scrolloff);
+            }
         }
     }
 

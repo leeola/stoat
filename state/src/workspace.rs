@@ -25,7 +25,7 @@ use crate::{
     conflict_session::ConflictSession,
     data_diff::{DataDiffId, DataDiffState},
     debounce::{INDEX_EDIT_DEBOUNCE, MissedEvents},
-    diff_changes::{self, DiffChangesId, DiffChangesState},
+    diff_changes::{self, DiffChangesId, DiffChangesState, StackHold},
     display_map::{CachedHighlightEndpoints, DisplayPoint, syntax_theme::SyntaxStyles},
     editor_state::{EditorId, EditorState},
     git_status::Note,
@@ -457,6 +457,17 @@ pub struct Workspace {
     /// and no file reopens. While parked it covers no view and no pane shows
     /// it, so its buffers count as hidden.
     pub parked_diff_changes: Option<DiffChangesState>,
+    /// The holds that an input released from the changes views whose excerpts
+    /// rewrap on the pool, up to the end of that input.
+    ///
+    /// Held here rather than by the changes view, so a view that the input parks
+    /// comes back with none.
+    ///
+    /// See also:
+    /// - [`Stoat::drop_view_holds`](crate::app::Stoat::drop_view_holds) and
+    ///   [`Stoat::settle_fit_holds`](crate::app::Stoat::settle_fit_holds), which run around the
+    ///   input.
+    pub(crate) rewrap_holds: Vec<(DiffChangesId, StackHold)>,
     /// The buffers a disposed changes view opened, which the stack's pump
     /// closes when nothing else needs them.
     ///
@@ -780,6 +791,7 @@ impl Workspace {
             restored_commit_lists: HashMap::new(),
             diff_changes_views: SlotMap::with_key(),
             parked_diff_changes: None,
+            rewrap_holds: Vec::new(),
             diff_changes_released: Vec::new(),
             diff_changes_epoch: 0,
             tables: SlotMap::with_key(),
