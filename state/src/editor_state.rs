@@ -12,7 +12,7 @@ use crate::{
     minimap::density::Density,
     multi_buffer::{MultiBuffer, ShownRange},
     selection::SelectionsCollection,
-    structured::{ListTailFold, ParseFacts, ViewFormat},
+    structured::{self, ListTailFold, ParseFacts, ViewFormat},
     table::{HeadRows, TableLayout},
 };
 use ratatui::{layout::Rect, style::Color};
@@ -645,8 +645,17 @@ pub struct EditorState {
     ///
     /// The structured store folds the tail of each list of more than 200
     /// items when a document first lands in the editor, and drops a record
-    /// once its fold is gone. Transient state, not persisted.
+    /// once its fold is gone. A diff view holds none, since a folded tail could
+    /// hide a change. Transient state, not persisted.
     pub list_tails: Vec<ListTailFold>,
+    /// Whether the structured store gave the editor the folds that long lists
+    /// open with, so a later document leaves their tails as the reader has
+    /// them.
+    ///
+    /// A diff view and a turn away from Data View open those folds and clear
+    /// this, so the lists fold once either is over. Transient state, not
+    /// persisted.
+    pub(crate) tails_settled: bool,
     /// The notes the editor draws after the ends of its lines, such as the
     /// size of each container of a structured file in Data View.
     ///
@@ -796,6 +805,7 @@ impl EditorState {
             sort_target: None,
             save_delta: None,
             list_tails: Vec::new(),
+            tails_settled: false,
             marks: None,
             conflict_layout: None,
             cursor_screen_cell: None,
@@ -827,13 +837,17 @@ impl EditorState {
     /// splicing back off.
     ///
     /// Enabling it shows the whole buffer again first, since the diff view
-    /// lays its rows out against whole-file rows.
+    /// lays its rows out against whole-file rows. The folded tails of long
+    /// lists open too, since each could hide a change. The lists fold again
+    /// once the view is off.
     pub fn set_diff_view(&mut self, on: bool) {
         if on != self.diff_view {
             editor_view::note_seat(self);
         }
         if on {
             self.clear_shown_ranges();
+            structured::open_tails(self);
+            self.tails_settled = false;
         }
         self.diff_view = on;
         self.display_map.set_show_deleted_blocks(on);

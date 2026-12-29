@@ -214,6 +214,27 @@ fn a_changes_view_paints_its_excerpts_under_their_file_headers() {
     );
 }
 
+/// A turn to Text and back folds the long lists of a file as an open does. The
+/// excerpt of the file still shows the change deep in each list.
+#[test]
+fn a_changes_view_keeps_its_rows_over_a_turn_to_text_and_back() {
+    let lists = |x: u32| {
+        let items: Vec<String> = (1..=300)
+            .map(|n| format!("  {}", if n == 250 { x } else { n }))
+            .collect();
+        let items = items.join(",\n");
+        format!("{{\n\"a\": [\n{items}\n],\n\"b\": [\n{items}\n]\n}}\n")
+    };
+    let mut h = changes_view(120, 30, &[("a.json", &lists(250), &lists(9))]);
+    let before = h.render_composited();
+    h.type_keys("space T t space T t");
+    h.settle();
+
+    let after = h.render_composited();
+    let changes = (0..30).filter(|&y| cells(&after, 0, 120, y).ends_with(" 9,"));
+    assert_eq!((changes.count(), after == before), (2, true));
+}
+
 /// The deepest soften leaves an excerpt's changed base word readable, as
 /// it does in the per-file diff view.
 ///

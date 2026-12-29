@@ -12,6 +12,7 @@ use stoat::{
     data_view::Presentation,
     display_map::{Crease, CreaseId, FoldPlaceholder, InlayPoint, PreviewPart, PreviewText},
     editor_state::ScrollGlide,
+    editor_view,
     host::ShellOutput,
     table::TABLE_RUN_DEBOUNCE,
     test_fixture::mouse_event,
@@ -1103,6 +1104,68 @@ fn a_list_turned_back_to_data_view_folds_its_tail_unless_the_cursor_is_in_it() {
         [as_text, back, with_the_cursor_in_the_tail],
         [(vec![], 502), (vec![(500, 3)], 5), (vec![], 502)]
     );
+}
+
+/// A folded tail could hide a change, so a long list shows whole in a diff view,
+/// whether its document lands before the view opens or after. Once the view
+/// closes, the list folds as it does when its file opens.
+#[test]
+fn a_long_list_shows_whole_in_a_diff_view_and_folds_once_it_closes() {
+    let shown = |landed_first: bool| {
+        let mut h = TestHarness::with_size(60, 16);
+        let path = h.write_file("records.json", &numbers(500));
+        h.open_file(&path);
+        if landed_first {
+            h.settle();
+        }
+
+        diff::enter_diff_view(&mut h.stoat);
+        let entered = (tails(&mut h), display_rows(&mut h));
+        h.settle();
+        let settled = (tails(&mut h), display_rows(&mut h));
+        action_handlers::review::exit_diff_view(&mut h.stoat);
+        h.settle();
+        [entered, settled, (tails(&mut h), display_rows(&mut h))]
+    };
+
+    let expected = [(vec![], 502), (vec![], 502), (vec![(500, 3)], 5)];
+    assert_eq!([true, false].map(shown), [expected.clone(), expected]);
+}
+
+/// The long list above the cursor opens with a diff view and folds once the view
+/// closes, and the line of the cursor stays on its screen row.
+#[test]
+fn a_diff_over_a_long_list_keeps_the_cursor_on_its_row() {
+    let cursor = |h: &mut TestHarness| {
+        h.settle();
+        h.snapshot();
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+        let row = editor_view::cursor_display_row(editor);
+        (row, row - editor.scroll_row)
+    };
+    let text = format!("{{\n\"a\": {},\n\"b\": {}\n}}", numbers(500), numbers(500));
+    let mut h = open_data("records.json", &text);
+    h.type_keys("6 j");
+    let folded = cursor(&mut h);
+    diff::enter_diff_view(&mut h.stoat);
+    let whole = cursor(&mut h);
+    action_handlers::review::exit_diff_view(&mut h.stoat);
+
+    assert_eq!([folded, whole, cursor(&mut h)], [(6, 6), (503, 6), (6, 6)]);
+}
+
+/// A search folds the tail that it peeked into again once it closes, but not in
+/// a diff view that opened in between.
+#[test]
+fn a_closed_search_folds_no_tail_in_a_diff_view() {
+    let mut h = open_data("records.json", &numbers(500));
+    h.type_keys("/ 4 0 0");
+    app::focused_editor_mut(&mut h.stoat)
+        .expect("an editor")
+        .set_diff_view(true);
+    h.type_keys("escape");
+
+    assert_eq!((tails(&mut h), display_rows(&mut h)), (vec![], 502));
 }
 
 /// A harness showing `text` as the structured file `name`, which opens in

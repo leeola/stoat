@@ -381,9 +381,12 @@ fn open(editor: &mut EditorState, ids: &HashSet<FoldId>) -> bool {
 
 /// Put `folds` back into `editor`, unless it shows another buffer than the one
 /// they were opened in.
+///
+/// A list's tail stays open in a diff view, where it could hide a change.
 fn fold_again(editor: &mut EditorState, folds: Vec<PeekedFold>) {
     for fold in folds {
-        if fold.range.start.buffer_id != Some(editor.buffer_id) {
+        let elsewhere = fold.range.start.buffer_id != Some(editor.buffer_id);
+        if elsewhere || (editor.diff_view && fold.tail.is_some()) {
             continue;
         }
         editor

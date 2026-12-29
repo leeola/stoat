@@ -902,7 +902,9 @@ impl BufferEdits {
 ///
 /// An editor that takes the creases while it holds none also folds the tail of
 /// each list of more than 200 items past its third item. A later landing folds
-/// no tail, and drops each editor's record of a tail whose fold is gone.
+/// no tail, and drops each editor's record of a tail whose fold is gone. A diff
+/// view holds no folded tail, since one could hide a change, so the lists fold
+/// once the view closes.
 ///
 /// While an editor shows the buffer in Data View, every editor of the buffer
 /// also draws the line notes of the last document, and it gives them up when
@@ -1492,7 +1494,10 @@ fn crease(editors: &mut SlotMap<EditorId, EditorState>, buffer: BufferId, folds:
         .filter(|editor| editor.buffer_id == buffer)
     {
         match folds {
-            Some(folds) => install_folds(editor, folds),
+            Some(folds) => {
+                install_folds(editor, folds);
+                settle_tails(editor, &folds.tails);
+            },
             None => take_folds(editor),
         }
     }
@@ -1683,11 +1688,6 @@ fn sort_target(ws: &Workspace, open: &BTreeMap<String, DataOpen>, id: EditorId) 
 /// A data fold keeps the placeholder it was folded under, so each one whose
 /// container's label differs from its own folds again under the container's
 /// label.
-///
-/// An editor that held no data creases also folds the document's list tails,
-/// so the default applies when a document first lands in the editor, and a
-/// later landing folds none. An editor in View Format folds none either, since
-/// its layout keeps them open.
 fn install_folds(editor: &mut EditorState, folds: &Folds) {
     let set = match &folds.laid {
         Some(laid) if editor.view_format.is_some() => laid,
@@ -1697,7 +1697,7 @@ fn install_folds(editor: &mut EditorState, folds: &Folds) {
         return;
     }
 
-    let (held, stale) = mem::take(&mut editor.data_creases);
+    let (_, stale) = mem::take(&mut editor.data_creases);
     editor.display_map.remove_creases(stale);
     let creases = set
         .ranges
@@ -1707,8 +1707,22 @@ fn install_folds(editor: &mut EditorState, folds: &Folds) {
     editor.data_creases = (set.hash, ids);
 
     relabel(editor, set);
-    if held == 0 && editor.view_format.is_none() {
-        fold_tails(editor, &folds.tails);
+}
+
+/// Folds the tail of each list of `tails` in `editor`, unless the editor took
+/// these folds before or shows a diff.
+///
+/// So the lists fold when a document first lands in the editor and once a diff
+/// view over it closes, and a later landing folds none. An editor in View
+/// Format folds none either, since its layout keeps them open.
+fn settle_tails(editor: &mut EditorState, tails: &[Tail]) {
+    if editor.diff_view || editor.tails_settled {
+        return;
+    }
+
+    editor.tails_settled = true;
+    if editor.view_format.is_none() {
+        fold_tails(editor, tails);
     }
 }
 
@@ -1754,6 +1768,14 @@ fn fold_tails(editor: &mut EditorState, tails: &[Tail]) {
         });
     }
     editor.display_map.fold_with(folds);
+}
+
+/// Opens the folded tail of each list of `editor`.
+pub(crate) fn open_tails(editor: &mut EditorState) {
+    editor.list_tails.clear();
+    editor
+        .display_map
+        .remove_folds_tagged(TypeId::of::<ListTail>());
 }
 
 /// The fold over `tail`'s list tail in `snapshot`, while it stands.
@@ -1834,6 +1856,7 @@ fn take_folds(editor: &mut EditorState) {
     let (_, creases) = mem::take(&mut editor.data_creases);
     editor.display_map.remove_creases(creases);
     editor.list_tails.clear();
+    editor.tails_settled = false;
     let tags = [
         Some(TypeId::of::<DataFold>()),
         Some(TypeId::of::<ListTail>()),
@@ -1894,10 +1917,7 @@ fn install_layout(editor: &mut EditorState, revision: u64, gaps: &[LayoutGap]) -
         return false;
     }
 
-    editor.list_tails.clear();
-    editor
-        .display_map
-        .remove_folds_tagged(TypeId::of::<ListTail>());
+    open_tails(editor);
 
     let snapshot = editor.display_map.snapshot();
     let drawn = drawing_gaps(&snapshot, gaps);
