@@ -1150,7 +1150,7 @@ fn a_saved_session_holds_the_grid_under_the_diff() {
         .and_then(|table| table.covered.clone());
     toggle(&mut h);
     let saved = {
-        let state = h.stoat.active_workspace().to_state();
+        let state = h.stoat.active_workspace_mut().to_state();
         state.panes.pane(state.panes.focus()).view.clone()
     };
 

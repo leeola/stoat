@@ -171,7 +171,7 @@ mod tests {
         let fake = FakeFs::new();
         let exec = Arc::new(TestScheduler::new()).executor();
         let git_root = PathBuf::from("/proj");
-        let ws = Workspace::new(git_root.clone(), &exec, crate::test_notify());
+        let mut ws = Workspace::new(git_root.clone(), &exec, crate::test_notify());
 
         let state_path = PathBuf::from("/state/hash/7.ron");
         ws.save_state(&state_path, &fake).unwrap();

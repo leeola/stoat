@@ -54,12 +54,15 @@ pub enum ScrollGlide {
 /// too, so the line that the reader is on stays on the screen. Such a hold ends
 /// with the first paint after which no rewrap runs.
 ///
+/// A session saves the place of each view as such a hold, because it can come
+/// back in a window of another size.
+///
 /// Each paint resolves [`Self::anchor`] to a display row and scrolls so that
 /// row sits on [`Self::screen_row`]. The reload edit, a rewrap, and a diff map
 /// that lands later each move the anchor's display row, and the paint after
 /// each one scrolls to match. The hold ends when another writer moved the
 /// scroll from where the last paint left it.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ViewHold {
     /// The text to keep, or `None` for the primary cursor.
     pub(crate) anchor: Option<Anchor>,
@@ -80,12 +83,15 @@ pub struct ViewHold {
     /// the text above its bottom margin.
     pub(crate) rows: u32,
     /// The view as the last paint left it, `None` before the first one.
+    ///
+    /// A session leaves it out, because it counts the rewraps of one run.
+    #[serde(skip)]
     pub rested: Option<ViewRest>,
 }
 
 /// What a view stood on when its hold was last read, which tells whether the
 /// reader moved it since.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct ViewRest {
     pub(crate) scroll_row: u32,
     /// The caret of the primary cursor.
@@ -311,7 +317,9 @@ pub struct EditorState {
     ///
     /// [`hold_over_fit`](editor_view::hold_over_fit) takes it ahead of each
     /// paint of a pane. It outlives the paint only while a rewrap runs, because
-    /// the rows move once more when that lands. Transient, not persisted.
+    /// the rows move once more when that lands.
+    ///
+    /// A restored editor starts with the place that the session saved for it.
     pub(crate) fit_hold: Option<ViewHold>,
     /// Whether the last paint showed the diff view.
     ///
@@ -704,6 +712,11 @@ pub struct EditorStateSnapshot {
     /// saved. `None` on files that predate the field.
     #[serde(default)]
     pub(crate) pending_landing: Option<PendingLanding>,
+    /// The place of the view, for a window of another size, in which
+    /// [`Self::scroll_row`] counts other rows. `None` for a view that no paint
+    /// has shown, and on files that predate the field.
+    #[serde(default)]
+    pub(crate) seat: Option<ViewHold>,
 }
 
 impl EditorStateSnapshot {
@@ -714,7 +727,11 @@ impl EditorStateSnapshot {
             Some(PendingLanding::Block { start, end, .. }) => Some([start, end]),
             _ => None,
         };
-        self.selections.anchors().chain(block.into_iter().flatten())
+        let seat = self.seat.as_ref().and_then(|seat| seat.anchor.as_ref());
+        self.selections
+            .anchors()
+            .chain(block.into_iter().flatten())
+            .chain(seat)
     }
 
     /// Rewrite every anchor into the buffer's text through `remap`, for the
@@ -725,6 +742,9 @@ impl EditorStateSnapshot {
         if let Some(PendingLanding::Block { start, end, .. }) = &mut self.pending_landing {
             *start = remap(start);
             *end = remap(end);
+        }
+        if let Some(anchor) = self.seat.as_mut().and_then(|seat| seat.anchor.as_mut()) {
+            *anchor = remap(anchor);
         }
     }
 }
@@ -1014,8 +1034,9 @@ impl EditorState {
             .chain(self.pick_marks.iter())
     }
 
-    pub(crate) fn snapshot(&self) -> EditorStateSnapshot {
+    pub(crate) fn snapshot(&mut self) -> EditorStateSnapshot {
         EditorStateSnapshot {
+            seat: editor_view::saved_seat(self),
             buffer_id: self.buffer_id,
             scroll_row: self.scroll_row,
             selections: self.selections.clone(),
@@ -1035,6 +1056,9 @@ impl EditorState {
         state.selections = snap.selections;
         state.move_source_cursor = snap.move_source_cursor;
         state.pending_landing = snap.pending_landing;
+        if let Some(seat) = snap.seat {
+            editor_view::restore_seat(&mut state, seat);
+        }
         state
     }
 }

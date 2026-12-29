@@ -4,10 +4,12 @@
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use std::path::PathBuf;
 use stoat::{
     EventLoop,
     action_handlers::dispatch,
     app::focused_editor_mut,
+    auto_reload::reload_clean_buffers,
     display_map::{DisplayPoint, InlayKind},
     editor_state::{EditorId, EditorState},
     editor_view::cursor_display_row,
@@ -15,7 +17,7 @@ use stoat::{
     register::Register,
     test_harness::TestHarness,
 };
-use stoat_action::{Action, GotoFileStart, SplitDown, SplitRight, ToggleWrap};
+use stoat_action::{Action, GotoFileStart, NewTab, PrevTab, SplitDown, SplitRight, ToggleWrap};
 use stoat_config::WrapMode;
 use stoat_text::{Bias, Point};
 
@@ -41,6 +43,23 @@ fn long_lines() -> String {
 
 fn short_lines() -> String {
     (1..=300).map(|n| format!("line {n}\n")).collect()
+}
+
+/// Save the session, and bring it back in a window of `columns` and `rows`, up
+/// to the first paint.
+fn restart(h: &mut TestHarness, columns: u16, rows: u16) {
+    let session = PathBuf::from("/state/session.ron");
+    h.stoat.workspaces[h.stoat.active_workspace]
+        .save_state(&session, &*h.stoat.fs_host)
+        .expect("the session saves");
+    h.run_held_blocking();
+
+    h.resize(columns, rows);
+    let target = h.create_workspace();
+    h.set_active_workspace(target);
+    h.stoat.spawn_workspace_restore(target, session);
+    h.settle();
+    h.stoat.drive_background();
 }
 
 /// Paint until no rewrap is on its way.
@@ -675,6 +694,84 @@ fn a_restored_view_keeps_its_scroll_row_over_the_first_wrap() {
     h.run_held_blocking();
     fit(&mut h);
     assert_eq!(h.editor_scroll_rows(), [189]);
+}
+
+/// The scroll row of a saved view counts the rows of the window that the
+/// session closed in.
+#[test]
+fn a_session_in_another_window_size_keeps_the_cursor_on_its_screen_row() {
+    let rows = |columns, rows| {
+        let mut h = shown(&long_lines());
+        restart(&mut h, columns, rows);
+
+        h.hold_blocking();
+        h.snapshot();
+        let ahead = cursor_rows(&mut h);
+        h.run_held_blocking();
+        fit(&mut h);
+        [ahead, cursor_rows(&mut h)]
+    };
+    assert_eq!(
+        [(150, 41), (220, 41), (90, 41), (150, 14)].map(|(columns, lines)| rows(columns, lines)),
+        [22, 22, 22, 9].map(|row| [vec![Some(row)], vec![Some(row)]]),
+        "ahead of the first wrap and behind it, in the same window, in a wider, a \
+         narrower and a lower one",
+    );
+}
+
+#[test]
+fn a_session_keeps_the_place_that_each_view_closed_at() {
+    let views = |close: &dyn Fn(&mut TestHarness)| {
+        let mut h = shown(&long_lines());
+        close(&mut h);
+        restart(&mut h, 90, 41);
+        fit(&mut h);
+        (top_lines(&mut h), cursor_rows(&mut h))
+    };
+    assert_eq!(
+        [
+            views(&|h| {
+                focused(h).scroll_row = 100;
+                h.snapshot();
+            }),
+            views(&|h| {
+                h.seed_current_diff_map(&("gone\n".repeat(60) + &long_lines()));
+                focused(h).set_diff_view(true);
+                fit(h);
+            }),
+            views(&|h| {
+                h.hold_blocking();
+                h.resize(220, 41);
+            }),
+        ],
+        [
+            (vec![Some(50)], vec![None]),
+            (vec![Some(193)], vec![Some(22)]),
+            (vec![Some(193)], vec![Some(22)]),
+        ],
+        "a view without its cursor, a diff view and a view that rewraps",
+    );
+}
+
+/// A reload behind a tab moves the text, and the view follows it at its next
+/// paint. The session can end before that.
+#[test]
+fn a_session_keeps_the_place_of_a_view_that_waits_behind_a_tab() {
+    let mut h = shown(&short_lines());
+    dispatch(&mut h.stoat, &NewTab);
+    fit(&mut h);
+    h.write_file("long.txt", &("new\n".repeat(40) + &short_lines()));
+    reload_clean_buffers(&mut h.stoat);
+    h.settle();
+    h.stoat.drive_background();
+
+    restart(&mut h, 150, 41);
+    dispatch(&mut h.stoat, &PrevTab);
+    fit(&mut h);
+    assert_eq!(
+        (top_lines(&mut h), cursor_rows(&mut h)),
+        (vec![Some(220)], vec![Some(22)]),
+    );
 }
 
 /// A replayed macro can scroll the new pane of a split before it paints.

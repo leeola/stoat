@@ -2995,9 +2995,9 @@ fn a_closed_tab_leaves_the_result_to_another_tab() {
 /// while an edit of its text waits for the pump that takes it back.
 #[test]
 fn a_session_saves_the_file_under_a_result() {
-    let (h, editor, file) = reshaped(BY_TIER);
-    let saved = || {
-        let state = h.stoat.active_workspace().to_state();
+    let (mut h, editor, file) = reshaped(BY_TIER);
+    let saved = |h: &mut TestHarness| {
+        let state = h.stoat.active_workspace_mut().to_state();
         let editors = state.editors.iter().map(|(id, _)| *id);
         let buffers = state.buffers.entries.iter().map(|entry| entry.id);
         (
@@ -3006,7 +3006,7 @@ fn a_session_saves_the_file_under_a_result() {
             buffers.collect::<BTreeSet<_>>(),
         )
     };
-    let rests = saved();
+    let rests = saved(&mut h);
     edit_file(&h, result_buffer(&h, editor), 0..1, "");
 
     let query = hosted_table(&h, editor);
@@ -3015,7 +3015,7 @@ fn a_session_saves_the_file_under_a_result() {
         BTreeSet::from([editor, query.query_editor]),
         BTreeSet::from([file, query.query_buffer]),
     );
-    assert_eq!([rests, saved()], [expected.clone(), expected]);
+    assert_eq!([rests, saved(&mut h)], [expected.clone(), expected]);
 }
 
 /// A commits list that opened over a result saves the file as the view that its
@@ -3029,7 +3029,7 @@ fn a_saved_commits_list_over_a_result_covers_the_file() {
     action_handlers::dispatch(&mut h.stoat, &OpenCommits);
     h.settle();
 
-    let lists = h.stoat.active_workspace().to_state().commit_lists;
+    let lists = h.stoat.active_workspace_mut().to_state().commit_lists;
     let covered: Vec<Option<View>> = lists.into_iter().map(|(_, list)| list.covered).collect();
     assert_eq!(
         (results_held(&h), covered),
@@ -4157,9 +4157,9 @@ fn a_close_of_the_other_buffers_in_a_preview_keeps_its_file() {
 /// the pump that takes it back.
 #[test]
 fn a_session_saves_nothing_of_a_preview() {
-    let (h, editor, file) = reshaped_at_root(PAID_OUT);
+    let (mut h, editor, file) = reshaped_at_root(PAID_OUT);
     edit_file(&h, result_buffer(&h, editor), 0..1, "");
-    let saved = h.stoat.active_workspace().to_state().buffers.entries;
+    let saved = h.stoat.active_workspace_mut().to_state().buffers.entries;
 
     let buffers: BTreeSet<_> = saved.iter().map(|entry| entry.id).collect();
     let query = hosted_table(&h, editor).query_buffer;
@@ -7637,7 +7637,7 @@ fn opening_the_same_file_again_keeps_the_table() {
 fn a_saved_session_restores_a_csv_as_a_table() {
     let mut h = TestHarness::default();
     open(&mut h, "sales.csv", SALES_CSV);
-    let state = save_session(&h);
+    let state = save_session(&mut h);
     restore_session(&mut h, state);
     let name = h
         .stoat
@@ -7649,10 +7649,9 @@ fn a_saved_session_restores_a_csv_as_a_table() {
 }
 
 /// Saves the active workspace of `h` to a state file, whose path it answers.
-fn save_session(h: &TestHarness) -> PathBuf {
+fn save_session(h: &mut TestHarness) -> PathBuf {
     let state = PathBuf::from("/state/session.ron");
-    h.stoat
-        .active_workspace()
+    h.stoat.workspaces[h.stoat.active_workspace]
         .save_state(&state, &*h.stoat.fs_host)
         .expect("the session saves");
     state
@@ -8220,9 +8219,9 @@ fn a_saved_session_holds_the_covered_editor() {
     let mut h = TestHarness::default();
     let editor = open(&mut h, "sales.csv", SALES_CSV);
     show_table(&mut h);
-    let active = saved_view(&h.stoat.active_workspace().to_state().panes);
+    let active = saved_view(&h.stoat.active_workspace_mut().to_state().panes);
     action_handlers::dispatch(&mut h.stoat, &NewTab);
-    let state = h.stoat.active_workspace().to_state();
+    let state = h.stoat.active_workspace_mut().to_state();
     let parked: Vec<View> = state.tabs.iter().flatten().map(saved_view).collect();
 
     assert_eq!(
@@ -11164,10 +11163,10 @@ fn a_file_table_reports_no_run_time() {
 /// which a restore opens again.
 #[test]
 fn a_saved_session_holds_a_relation_view_by_its_path_and_name() {
-    let h = duck_table("stoat.duckdb", SALES_SQL);
+    let mut h = duck_table("stoat.duckdb", SALES_SQL);
 
     assert_eq!(
-        saved_view(&h.stoat.active_workspace().to_state().panes),
+        saved_view(&h.stoat.active_workspace_mut().to_state().panes),
         View::Database {
             path: PathBuf::from("/test/stoat.duckdb"),
             relation: Some(RelationRef {
@@ -11185,7 +11184,7 @@ fn a_saved_session_holds_a_relation_view_by_its_path_and_name() {
 #[test]
 fn a_saved_session_restores_a_relation_view() {
     let mut h = duck_table("stoat.duckdb", SALES_SQL);
-    let state = save_session(&h);
+    let state = save_session(&mut h);
     restore_session(&mut h, state);
 
     assert_eq!(
@@ -11207,7 +11206,7 @@ fn a_saved_session_restores_a_relation_view() {
 #[test]
 fn a_restore_without_the_relation_shows_the_closed_label() {
     let mut h = duck_table("stoat.duckdb", SALES_SQL);
-    let state = save_session(&h);
+    let state = save_session(&mut h);
     h.fake_duck
         .seed(
             "/test/stoat.duckdb",
@@ -11224,8 +11223,8 @@ fn a_restore_without_the_relation_shows_the_closed_label() {
 /// does.
 #[test]
 fn a_saved_catalog_view_says_it_holds_a_panel() {
-    let h = catalog_table("stoat.duckdb", &catalog_sql());
-    let ws = h.stoat.active_workspace();
+    let mut h = catalog_table("stoat.duckdb", &catalog_sql());
+    let ws = h.stoat.active_workspace_mut();
     let view = saved_view(&ws.to_state().panes);
 
     assert_eq!(
@@ -11250,7 +11249,7 @@ fn a_saved_catalog_view_says_it_holds_a_panel() {
 #[test]
 fn a_restored_catalog_view_shows_its_panel() {
     let mut h = catalog_table("stoat.duckdb", &catalog_sql());
-    let state = save_session(&h);
+    let state = save_session(&mut h);
     restore_session(&mut h, state);
     h.snapshot();
     let catalog = focused_table(&h)
@@ -12367,19 +12366,19 @@ fn kept(file: &str, queries: &[&str]) -> Vec<(PathBuf, Vec<String>)> {
 fn a_query_is_remembered_once_its_editor_gives_the_keys_back() {
     let (mut h, ..) = rooted_query(&format!("{PAID}  "));
     h.advance_clock(table::TABLE_RUN_DEBOUNCE);
-    let history = |h: &TestHarness| h.stoat.active_workspace().to_state().query_history;
+    let history = |h: &mut TestHarness| h.stoat.active_workspace_mut().to_state().query_history;
 
-    let typed = history(&h);
+    let typed = history(&mut h);
     h.type_keys("Tab");
     let now = commit_picker::now_epoch(&h.stoat.executor);
-    let left = history(&h);
+    let left = history(&mut h);
     h.advance_clock(Duration::from_secs(60));
 
     let paid = vec![(
         PathBuf::from("orders.json"),
         vec![(PAID.to_string(), Some(now))],
     )];
-    assert_eq!([typed, left, history(&h)], [vec![], paid.clone(), paid]);
+    assert_eq!([typed, left, history(&mut h)], [vec![], paid.clone(), paid]);
 }
 
 /// A query that its run refuses is not remembered, also where only its `into` is refused

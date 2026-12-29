@@ -5966,8 +5966,7 @@ fn async_session_restore_installs_into_a_fresh_workspace() {
     h.settle();
 
     let state_path = PathBuf::from("/state/session.ron");
-    h.stoat
-        .active_workspace()
+    h.stoat.workspaces[h.stoat.active_workspace]
         .save_state(&state_path, &*h.stoat.fs_host)
         .expect("save state");
 
@@ -6023,8 +6022,7 @@ fn save_a_session(h: &mut stoat::test_harness::TestHarness) -> (PathBuf, PathBuf
     h.settle();
 
     let state_path = PathBuf::from("/state/session.ron");
-    h.stoat
-        .active_workspace()
+    h.stoat.workspaces[h.stoat.active_workspace]
         .save_state(&state_path, &*h.stoat.fs_host)
         .expect("save state");
     (file, state_path)
@@ -6099,8 +6097,7 @@ fn a_restored_session_reopens_the_terminal_of_a_parked_tab() {
         ws.new_tab(&executor);
     }
     let state_path = PathBuf::from("/state/session.ron");
-    h.stoat
-        .active_workspace()
+    h.stoat.workspaces[h.stoat.active_workspace]
         .save_state(&state_path, &*h.stoat.fs_host)
         .expect("save state");
 
@@ -6220,8 +6217,7 @@ fn a_restored_list_keeps_the_readers_place() {
     };
     let saved = place(&h);
     let state_path = PathBuf::from("/state/session.ron");
-    h.stoat
-        .active_workspace()
+    h.stoat.workspaces[h.stoat.active_workspace]
         .save_state(&state_path, &*h.stoat.fs_host)
         .expect("save state");
 
@@ -6337,8 +6333,7 @@ fn save_a_session_with_a_window_layout(
         .seat_layout(LayoutSlot::Main, &executor);
 
     let state_path = PathBuf::from("/state/session.ron");
-    h.stoat
-        .active_workspace()
+    h.stoat.workspaces[h.stoat.active_workspace]
         .save_state(&state_path, &*h.stoat.fs_host)
         .expect("save state");
     state_path
@@ -6415,8 +6410,7 @@ fn save_a_session_focused_on_a_dock(
     ws.focus = FocusTarget::Dock(dock);
 
     let state_path = PathBuf::from("/state/session.ron");
-    h.stoat
-        .active_workspace()
+    h.stoat.workspaces[h.stoat.active_workspace]
         .save_state(&state_path, &*h.stoat.fs_host)
         .expect("save state");
     (FocusTarget::Dock(dock), state_path)
@@ -6440,8 +6434,7 @@ fn save_a_session_with_a_parked_tab(
     action_handlers::dispatch(&mut h.stoat, &stoat_action::PrevTab);
 
     let state_path = PathBuf::from("/state/session.ron");
-    h.stoat
-        .active_workspace()
+    h.stoat.workspaces[h.stoat.active_workspace]
         .save_state(&state_path, &*h.stoat.fs_host)
         .expect("save state");
     state_path
@@ -6510,8 +6503,7 @@ fn a_session_restored_in_the_background_respawns_its_terminal_on_the_switch() {
         ws.panes.pane_mut(pane).view = View::Terminal(TermId::default());
     }
     let state_path = PathBuf::from("/state/session.ron");
-    h.stoat
-        .active_workspace()
+    h.stoat.workspaces[h.stoat.active_workspace]
         .save_state(&state_path, &*h.stoat.fs_host)
         .expect("save state");
     let target = restore_into_a_background_workspace(&mut h, state_path);
@@ -6542,8 +6534,7 @@ fn async_session_restore_drops_when_the_target_was_edited() {
     h.settle();
 
     let state_path = PathBuf::from("/state/session.ron");
-    h.stoat
-        .active_workspace()
+    h.stoat.workspaces[h.stoat.active_workspace]
         .save_state(&state_path, &*h.stoat.fs_host)
         .expect("save state");
 
@@ -6590,8 +6581,7 @@ fn a_target_under_the_saved_uid(
 ) -> (WorkspaceId, WorkspaceUid, PathBuf) {
     let uid = h.stoat.active_workspace().uid;
     let state_path = PathBuf::from(format!("/state/hash/{uid}.ron"));
-    h.stoat
-        .active_workspace()
+    h.stoat.workspaces[h.stoat.active_workspace]
         .save_state(&state_path, &*h.stoat.fs_host)
         .expect("save state");
 

@@ -48,7 +48,7 @@ fn create_workspace(stoat: &mut Stoat, parent: Option<WorkspaceUid>) -> Workspac
 
 pub(super) fn copy_workspace(stoat: &mut Stoat) -> UpdateEffect {
     let git_root = stoat.active_workspace().git_root.clone();
-    let mut state = stoat.active_workspace().to_state();
+    let mut state = stoat.active_workspace_mut().to_state();
     // The copy must not inherit any in-flight rebase pointer from its
     // source. It ties to half-applied git state that belongs to the
     // original workspace. A blame checkout's walk ties to the source's

@@ -1056,7 +1056,7 @@ fn item_landings(
 /// Where each view of buffer `id` sits before a reload edits it, as
 /// [`editor_view::view_seat`] reads it.
 ///
-/// An editor in `skip`, and one no paint has sized, takes no seat.
+/// An editor in `skip`, and one that has no place yet, takes no seat.
 ///
 /// An excerpt editor of a changes view takes no seat either. Each paint of the
 /// stack sets the scroll of that editor, and [`diff_changes::seat_stacks`]

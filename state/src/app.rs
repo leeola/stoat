@@ -5703,12 +5703,12 @@ impl Stoat {
     /// write a throwaway session file. The holder of Global Panes is never
     /// saved, since it is no session.
     pub fn save_workspace(&mut self, workspace: WorkspaceId) {
-        let Some(ws) = self.workspaces.get(workspace) else {
+        let ws = self.workspaces.get(workspace);
+        let Some(path) = ws.and_then(|ws| self.workspace_save_path(ws)) else {
             return;
         };
-        let Some(path) = self.workspace_save_path(ws) else {
-            return;
-        };
+
+        let ws = &mut self.workspaces[workspace];
         let (state, meta) = (ws.to_state(), ws.meta());
         let gate = Arc::clone(&ws.save_gate);
         let seq = gate.issue();
@@ -5743,11 +5743,12 @@ impl Stoat {
     /// workspace deletes the files this writes. A deferred write would lose the
     /// race in the first case and win it in the second, resurrecting the state
     /// of a workspace that was just closed.
-    pub fn save_workspace_now(&self, ws: &Workspace) {
-        let Some(path) = self.workspace_save_path(ws) else {
+    pub fn save_workspace_now(&mut self, workspace: WorkspaceId) {
+        let ws = self.workspaces.get(workspace);
+        let Some(path) = ws.and_then(|ws| self.workspace_save_path(ws)) else {
             return;
         };
-        if let Err(err) = ws.save_state(&path, &*self.fs_host) {
+        if let Err(err) = self.workspaces[workspace].save_state(&path, &*self.fs_host) {
             tracing::warn!(?path, ?err, "failed to save workspace state");
         }
     }
@@ -5770,9 +5771,9 @@ impl Stoat {
 
     /// Persist every open workspace. Invoked on quit so workspaces that were
     /// left in the background get their latest state written out.
-    pub fn save_all_workspaces(&self) {
-        for ws in self.workspaces.values() {
-            self.save_workspace_now(ws);
+    pub fn save_all_workspaces(&mut self) {
+        for id in self.workspaces.keys().collect::<Vec<_>>() {
+            self.save_workspace_now(id);
         }
     }
 

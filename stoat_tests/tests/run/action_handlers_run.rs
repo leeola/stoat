@@ -1709,8 +1709,7 @@ fn a_run_pane_line_survives_a_restart() {
     let exec = h.stoat.executor.clone();
     let path = PathBuf::from("/state/workspace.ron");
     let fs = h.fake_fs().clone();
-    h.stoat
-        .active_workspace()
+    h.stoat.workspaces[h.stoat.active_workspace]
         .save_state(&path, &*fs)
         .expect("the state saves");
 

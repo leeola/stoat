@@ -244,11 +244,11 @@ fn cd_carries_the_saved_session_to_the_new_root() {
         });
         harness
             .stoat
-            .save_workspace_now(harness.stoat.active_workspace());
+            .save_workspace_now(harness.stoat.active_workspace);
         let gate = Arc::clone(&harness.stoat.active_workspace().save_gate);
         let queued = gate.issue();
         let (state, meta) = {
-            let ws = harness.stoat.active_workspace();
+            let ws = harness.stoat.active_workspace_mut();
             (ws.to_state(), ws.meta())
         };
         if fail_new_write {
@@ -908,9 +908,9 @@ fn closing_or_deleting_an_open_workspace_retires_its_saves() {
 
 /// Whether a save issued to `gate` writes, measured with a write of the
 /// active workspace to a scratch path.
-fn gate_lands_a_write(gate: &SaveGate, stoat: &Stoat) -> bool {
+fn gate_lands_a_write(gate: &SaveGate, stoat: &mut Stoat) -> bool {
     let seq = gate.issue();
-    let ws = stoat.active_workspace();
+    let ws = &mut stoat.workspaces[stoat.active_workspace];
     persist::write_state_gated(
         gate,
         seq,

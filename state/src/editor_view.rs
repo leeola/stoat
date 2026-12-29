@@ -768,15 +768,50 @@ pub fn hold_over_fit(editor: &mut EditorState, scrolloff: u32) {
     }
 
     settle_fit_hold(editor, scrolloff);
-    if editor.fit_hold.is_some() {
-        return;
-    }
+    editor.fit_hold = settled_seat(editor);
+}
 
-    // A long text shows unwrapped until its first wrap lands, while the scroll
-    // row of a restored view counts the wrapped rows.
-    if !rewraps(editor) {
-        editor.fit_hold = view_seat(editor);
+/// The place of `editor`'s view for a session to save, or `None` when no paint
+/// has settled one.
+///
+/// A place that waits for the next paint goes ahead of the rows, which show
+/// other text until then. A scroll since releases it, as it does at the paint.
+///
+/// See also:
+/// - [`restore_seat`], which gives the place to the restored editor.
+pub(crate) fn saved_seat(editor: &mut EditorState) -> Option<ViewHold> {
+    let scroll_row = editor.scroll_row;
+    let holds = |hold: &ViewHold| hold.rested.is_none_or(|rest| rest.scroll_row == scroll_row);
+
+    let hold = editor.view_hold.filter(holds);
+    if hold.is_some() || editor.viewport_rows.is_none() {
+        return hold.or(editor.fit_hold.filter(holds));
     }
+    settled_seat(editor)
+}
+
+/// Hold the view of `editor`, which a session just brought back, at `seat` from
+/// its first paint on.
+///
+/// The editor has to stand on the scroll row and the cursor of the session. A
+/// scroll ahead of the first paint releases the place, as in [`share_seat`].
+pub(crate) fn restore_seat(editor: &mut EditorState, seat: ViewHold) {
+    editor.fit_hold = Some(ViewHold {
+        rested: Some(view_rest(editor)),
+        ..seat
+    });
+}
+
+/// [`view_seat`], or `None` for a view with no hold whose rows are still to
+/// move.
+///
+/// A long text shows unwrapped until its first wrap lands, while the scroll row
+/// of a view that a session restored with no place counts the wrapped rows.
+fn settled_seat(editor: &mut EditorState) -> Option<ViewHold> {
+    if editor.fit_hold.is_none() && rewraps(editor) {
+        return None;
+    }
+    view_seat(editor)
 }
 
 /// Whether every row of `editor` is still to move, with a rewrap to the width
@@ -823,7 +858,8 @@ pub(crate) fn release_holds(editor: &mut EditorState, scrolloff: u32) {
 /// scroll row then counts rows that are gone, so it matters little who wrote it.
 ///
 /// The hold stays, because the next paint can fit the text to one more width.
-/// The one that [`share_seat`] gave an editor waits for the first paint.
+/// The one that [`share_seat`] or [`restore_seat`] gave an editor waits for the
+/// first paint.
 pub(crate) fn settle_fit_hold(editor: &mut EditorState, scrolloff: u32) {
     if editor.viewport_rows.is_none() {
         return;
@@ -860,7 +896,7 @@ fn rests(editor: &mut EditorState, hold: &ViewHold) -> bool {
 }
 
 /// Where the view of `editor` sits, as the hold that keeps it there, or `None`
-/// before a paint has sized the view.
+/// for a view that no paint has sized and that was given no place.
 ///
 /// A view with its cursor on screen holds the cursor, which then never leaves
 /// the view and draws no follow. Any other view holds the first of its rows
@@ -868,8 +904,8 @@ fn rests(editor: &mut EditorState, hold: &ViewHold) -> bool {
 /// since the last paint, and [`EditorState::diff_seat`] has it from before that.
 ///
 /// The hold over a fit goes ahead of all these. Its text can stand on another
-/// row until the rewrap lands, and the view of a split shows nothing until its
-/// first paint.
+/// row until the rewrap lands, and the view of a split or of a restored session
+/// shows nothing until its first paint.
 pub(crate) fn view_seat(editor: &mut EditorState) -> Option<ViewHold> {
     if editor.fit_hold.is_some() {
         return editor.fit_hold;
@@ -930,7 +966,7 @@ fn hold_at(editor: &mut EditorState, anchor: Option<Anchor>, screen_row: u32) ->
     }
 }
 
-fn view_rest(editor: &mut EditorState) -> ViewRest {
+fn view_rest(editor: &EditorState) -> ViewRest {
     ViewRest {
         scroll_row: editor.scroll_row,
         cursor: cursor_anchor(editor),
@@ -1135,14 +1171,13 @@ pub fn cursor_display_cell(editor: &mut EditorState) -> (u32, u32) {
 ///
 /// A one-char cursor on a line's last character has its head on the next
 /// line, so the caret is what keeps the cursor's own row.
-pub(crate) fn cursor_anchor(editor: &mut EditorState) -> Anchor {
-    let snapshot = editor.display_map.snapshot();
-    let buffer_snapshot = snapshot.buffer_snapshot();
+pub(crate) fn cursor_anchor(editor: &EditorState) -> Anchor {
+    let buffer = editor.display_map.buffer_snapshot();
     let sel = editor.selections.newest_anchor();
-    let tail_off = buffer_snapshot.resolve_anchor(&sel.tail());
-    let head_off = buffer_snapshot.resolve_anchor(&sel.head());
-    let cursor = cursor_offset(buffer_snapshot.rope(), tail_off, head_off);
-    buffer_snapshot.anchor_at(cursor, Bias::Right)
+    let tail_off = buffer.resolve_anchor(&sel.tail());
+    let head_off = buffer.resolve_anchor(&sel.head());
+    let cursor = cursor_offset(buffer.rope(), tail_off, head_off);
+    buffer.anchor_at(cursor, Bias::Right)
 }
 
 /// The dual of [`ensure_cursor_in_view`]: move the cursor to the view rather

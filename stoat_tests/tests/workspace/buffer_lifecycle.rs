@@ -844,8 +844,7 @@ fn a_large_file_shows_in_the_session_that_is_restored_while_it_reads() {
     let mut h = TestHarness::with_size(80, 24);
     h.open_side_by_side(("/left.txt", "left\n"), ("/right.txt", "right\n"));
     let session = PathBuf::from("/state/session.ron");
-    h.stoat
-        .active_workspace()
+    h.stoat.workspaces[h.stoat.active_workspace]
         .save_state(&session, &*h.stoat.fs_host)
         .expect("save state");
 
@@ -881,8 +880,7 @@ fn what_a_start_opens_shows_in_the_session_that_it_restores() {
     let shown = |session: &str| {
         let mut h = TestHarness::with_size(80, 24);
         h.open_side_by_side(("/left.txt", "left\n"), ("/right.txt", "right\n"));
-        h.stoat
-            .active_workspace()
+        h.stoat.workspaces[h.stoat.active_workspace]
             .save_state(Path::new("/state/session.ron"), &*h.stoat.fs_host)
             .expect("save state");
         let new = h.write_file("new.txt", "new\n");

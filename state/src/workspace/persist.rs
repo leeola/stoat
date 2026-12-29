@@ -448,7 +448,16 @@ impl Workspace {
 
     /// Build a serializable snapshot of everything the workspace currently
     /// knows how to round-trip.
-    pub fn to_state(&self) -> WorkspaceStateV1 {
+    ///
+    /// Each view saves its place as well as its scroll row, and the read of a
+    /// place brings the display rows of the view up to date.
+    pub fn to_state(&mut self) -> WorkspaceStateV1 {
+        let mut editors: Vec<(EditorId, EditorStateSnapshot)> = self
+            .editors
+            .iter_mut()
+            .map(|(id, state)| (id, state.snapshot()))
+            .collect();
+
         // The editor and buffer of a window layout that is one untouched scratch
         // pane are left out with it, or they would come back as an editor no
         // pane shows.
@@ -470,13 +479,7 @@ impl Workspace {
             .values()
             .filter_map(|table| table.derived.as_ref());
         unwritten.extend(results.map(|result| result.editor));
-
-        let editors: Vec<(EditorId, EditorStateSnapshot)> = self
-            .editors
-            .iter()
-            .filter(|(id, _)| !unwritten.contains(id))
-            .map(|(id, state)| (id, state.snapshot()))
-            .collect();
+        editors.retain(|(id, _)| !unwritten.contains(id));
 
         let buffers = {
             let held: HashSet<BufferId> =
@@ -583,7 +586,7 @@ impl Workspace {
     ///
     /// The write goes through [`Self::save_gate`] as the newest save, so it
     /// writes nothing once the workspace is retired.
-    pub fn save_state(&self, path: &Path, fs: &dyn FsHost) -> io::Result<()> {
+    pub fn save_state(&mut self, path: &Path, fs: &dyn FsHost) -> io::Result<()> {
         let seq = self.save_gate.issue();
         let mut state = self.to_state();
         state.resolve_reanchors();
@@ -1014,10 +1017,10 @@ pub fn write_state_gated(
 /// The anchors of one editor or one jump, resolved against the live buffer and
 /// waiting to be re-taken against the seed that will replace it.
 ///
-/// The offsets run start then end of each selection, in selection order, and
-/// the block of an editor's waiting landing comes last. That is the order
-/// [`EditorStateSnapshot::anchors`] yields an editor's and the order both
-/// [`EditorStateSnapshot::reanchor`] and
+/// The offsets run start then end of each selection, in selection order. An
+/// editor's go on with the block of its waiting landing and end with the text
+/// that its view keeps. That is the order [`EditorStateSnapshot::anchors`]
+/// yields an editor's and the order both [`EditorStateSnapshot::reanchor`] and
 /// [`JumpList::reanchor_entry`](crate::jumplist::JumpList::reanchor_entry)
 /// consume them, so the two halves pair up positionally.
 #[derive(Debug)]
@@ -1041,7 +1044,7 @@ enum SavedTree {
 /// What a [`PendingReanchor`]'s endpoints are re-taken into.
 #[derive(Debug)]
 enum ReanchorTarget {
-    /// An editor's selection set and its waiting landing.
+    /// An editor's selection set, its waiting landing and the place of its view.
     Editor(EditorId),
     /// One entry of a pane's jumplist, in the tree `tree` addresses.
     Jump {
@@ -1230,9 +1233,9 @@ pub(crate) fn restore_parts(mut state: WorkspaceStateV1) -> (BufferRegistry, Wor
 /// Put `editor` on one block cursor at the start of its saved scroll row, for a
 /// buffer whose file changed while stoat was closed.
 ///
-/// The saved selections and the block of a waiting landing stand at offsets in
-/// the text the file held before, so none of them still means anything. The row
-/// clamps to the buffer's last row.
+/// The saved selections, the block of a waiting landing and the place of the
+/// view stand at offsets in the text the file held before, so none of them still
+/// means anything. The row clamps to the buffer's last row.
 fn reset_drifted_editor(editor: &mut EditorState) {
     let snapshot = editor.display_map.buffer_snapshot();
     let rope = snapshot.rope();
@@ -1241,6 +1244,7 @@ fn reset_drifted_editor(editor: &mut EditorState) {
     editor.selections.set_block_cursor(offset, &snapshot);
     editor.move_source_cursor = None;
     editor.pending_landing = None;
+    editor.fit_hold = None;
 }
 
 fn remap_editor_views_in_panes(panes: &mut PaneTree, remap: &HashMap<EditorId, EditorId>) {
@@ -1309,6 +1313,8 @@ fn stale_replacement(view: &View) -> Option<View> {
 mod tests {
     use super::*;
     use crate::{
+        display_map::DisplayPoint,
+        editor_state::PendingLanding,
         editor_view,
         host::FakeFs,
         jumplist::{JumpEntry, JumpList, JumpView},
@@ -1336,6 +1342,24 @@ mod tests {
         Arc::new(TestScheduler::new()).executor()
     }
 
+    /// [`EditorStateSnapshot`] as it stood before tabs, for [`LegacyState`].
+    #[derive(Serialize)]
+    struct LegacyEditor {
+        buffer_id: BufferId,
+        scroll_row: u32,
+        selections: SelectionsCollection,
+    }
+
+    impl From<EditorStateSnapshot> for LegacyEditor {
+        fn from(s: EditorStateSnapshot) -> Self {
+            Self {
+                buffer_id: s.buffer_id,
+                scroll_row: s.scroll_row,
+                selections: s.selections,
+            }
+        }
+    }
+
     /// [`WorkspaceStateV1`] as it stood before tabs, for writing a file that
     /// genuinely lacks the fields rather than one edited to look like it does.
     #[derive(Serialize)]
@@ -1345,7 +1369,7 @@ mod tests {
         panes: PaneTree,
         docks: SlotMap<DockId, DockPanel>,
         focus: FocusTargetSnap,
-        editors: Vec<(EditorId, EditorStateSnapshot)>,
+        editors: Vec<(EditorId, LegacyEditor)>,
         buffers: BufferRegistrySnapshot,
         rebase: Option<RebaseState>,
         rebase_active: Option<ActiveRebaseSnap>,
@@ -1362,7 +1386,11 @@ mod tests {
                 panes: s.panes,
                 docks: s.docks,
                 focus: s.focus,
-                editors: s.editors,
+                editors: s
+                    .editors
+                    .into_iter()
+                    .map(|(id, editor)| (id, editor.into()))
+                    .collect(),
                 buffers: s.buffers,
                 rebase: s.rebase,
                 rebase_active: s.rebase_active,
@@ -1476,14 +1504,14 @@ mod tests {
         let path = PathBuf::from("/gated/state.ron");
         let meta_path = super::super::registry::meta_path_for(&path);
         let gate = SaveGate::default();
-        let write = |ws: &Workspace, seq| {
+        let write = |ws: &mut Workspace, seq| {
             write_state_gated(&gate, seq, &ws.to_state(), &ws.meta(), &path, &fake).unwrap()
         };
 
         ws.name = "new".to_string();
-        let newer = write(&ws, 2);
+        let newer = write(&mut ws, 2);
         ws.name = "old".to_string();
-        let older = write(&ws, 1);
+        let older = write(&mut ws, 1);
         let on_disk = {
             let mut buf = Vec::new();
             fake.read(&path, &mut buf).unwrap();
@@ -1494,7 +1522,7 @@ mod tests {
         fake.remove_file(&path).unwrap();
         fake.remove_file(&meta_path).unwrap();
         gate.retire();
-        let retired = write(&ws, 3);
+        let retired = write(&mut ws, 3);
 
         assert_eq!(
             (
@@ -1578,7 +1606,7 @@ mod tests {
     /// fresh workspace written to a fresh fake.
     fn gated_write_lands(gate: &SaveGate, seq: u64) -> bool {
         let exec = executor();
-        let ws = new_laid_out_workspace(PathBuf::from("/gated"), &exec);
+        let mut ws = new_laid_out_workspace(PathBuf::from("/gated"), &exec);
         let path = PathBuf::from("/gated/state.ron");
         write_state_gated(gate, seq, &ws.to_state(), &ws.meta(), &path, &FakeFs::new())
             .expect("the write runs")
@@ -1907,6 +1935,94 @@ mod tests {
         );
     }
 
+    /// A session can come back in a window of another size, where the saved
+    /// scroll row counts other rows.
+    ///
+    /// Text typed above the lines makes the save write the history compacted.
+    /// Nothing says where the lines went in a file that was rewritten while
+    /// stoat was closed.
+    #[test]
+    fn a_restored_view_keeps_its_place_in_a_window_of_another_size() {
+        let place = |cursor: u32, typed: usize, rewritten: bool| {
+            let (fake, exec) = (FakeFs::new(), executor());
+            let (mut ws, id) = viewed(&fake, &exec, cursor);
+            {
+                let buffer = ws.buffers.get(id).expect("the file is open");
+                let mut guard = buffer.write().expect("buffer poisoned");
+                for _ in 0..typed {
+                    guard.edit(0..0, "x");
+                }
+            }
+
+            ws.save_state(&notes_state_path(), &fake)
+                .expect("the state saves");
+            if rewritten {
+                fake.insert_file(notes_path(), numbered_lines().replace("line", "text"));
+            }
+            let (mut fresh, _) = restore_by_reference(&fake, &exec, &notes_state_path());
+            narrowed_place(editor_over(&mut fresh, id))
+        };
+
+        let compacted = crate::buffer::OPS_COMPACT_THRESHOLD;
+        assert_eq!(
+            [0, compacted].map(|typed| [place(52, typed, false), place(10, typed, false)]),
+            [[(49, Some(5)), (30, None)]; 2],
+            "the cursor's line should stand above the margin, and the first line of a view \
+             without its cursor on the first row",
+        );
+        assert_eq!(
+            place(52, 0, true),
+            (15, None),
+            "a view of a rewritten file should keep its scroll row",
+        );
+    }
+
+    /// A session can end before a paint has shown each tab that it brought back.
+    #[test]
+    fn a_view_that_no_paint_has_shown_keeps_its_place_for_the_next_session() {
+        let place = |scroll_row: u32| {
+            let (fake, exec) = (FakeFs::new(), executor());
+            let (mut ws, id) = viewed(&fake, &exec, 52);
+            for _ in 0..2 {
+                ws.save_state(&notes_state_path(), &fake)
+                    .expect("the state saves");
+                ws = restore_by_reference(&fake, &exec, &notes_state_path()).0;
+                editor_over(&mut ws, id).scroll_row = scroll_row;
+            }
+            narrowed_place(editor_over(&mut ws, id))
+        };
+
+        assert_eq!(
+            [place(30), place(34)],
+            [(49, Some(5)), (17, None)],
+            "a view that something scrolled should keep its scroll row",
+        );
+    }
+
+    /// A compacted save resolves the anchors of an editor in one pass and takes
+    /// them again in another, which pair up by position.
+    #[test]
+    fn an_editor_takes_its_anchors_again_in_the_order_it_yields_them() {
+        let (fake, exec) = (FakeFs::new(), executor());
+        let (mut ws, id) = viewed(&fake, &exec, 10);
+        let editor = editor_over(&mut ws, id);
+        let buffer = editor.display_map.buffer_snapshot();
+        let mut snap = editor.snapshot();
+        snap.pending_landing = Some(PendingLanding::Block {
+            start: buffer.anchor_at(8, Bias::Left),
+            end: buffer.anchor_at(16, Bias::Right),
+            scrolloff: 3,
+        });
+
+        let yielded: Vec<Anchor> = snap.anchors().copied().collect();
+        let mut taken = Vec::new();
+        snap.reanchor(|anchor| {
+            taken.push(*anchor);
+            *anchor
+        });
+        assert_eq!((yielded.len(), taken), (5, yielded));
+    }
+
     #[test]
     fn a_missing_file_restores_as_an_empty_buffer_at_its_path() {
         let (fake, exec, path) = (FakeFs::new(), executor(), notes_path());
@@ -2011,7 +2127,7 @@ mod tests {
         let mut ws = new_laid_out_workspace(PathBuf::from("/by-reference"), &exec);
         open_on_disk(&mut ws, &fake, &format!("{SENTINEL}\n"), &exec);
 
-        let body = saved_body(&ws, &fake);
+        let body = saved_body(&mut ws, &fake);
         assert_eq!(
             (body.contains(SENTINEL), body.contains("DiskSeed")),
             (false, true),
@@ -2032,7 +2148,7 @@ mod tests {
             guard.mark_clean();
         }
 
-        let body = saved_body(&ws, &fake);
+        let body = saved_body(&mut ws, &fake);
         assert_eq!(
             (body.contains(SENTINEL), body.contains("DiskSeed")),
             (true, false),
@@ -2056,7 +2172,7 @@ mod tests {
             }
         }
 
-        let body = saved_body(&ws, &fake);
+        let body = saved_body(&mut ws, &fake);
         assert_eq!(
             (body.contains(SENTINEL), body.contains("DiskSeed")),
             (true, false),
@@ -2081,7 +2197,7 @@ mod tests {
         }
 
         for restart in 1..=2 {
-            let body = saved_body(&ws, &fake);
+            let body = saved_body(&mut ws, &fake);
             let (fresh, drifted) = restore_by_reference(&fake, &exec, &notes_state_path());
             let cursor = {
                 let editor = fresh
@@ -2198,6 +2314,41 @@ mod tests {
         id
     }
 
+    /// 80 lines of seven columns.
+    fn numbered_lines() -> String {
+        (0..80).map(|row| format!("line {row:02}\n")).collect()
+    }
+
+    /// A workspace whose view of 40 rows shows [`numbered_lines`] from line 30
+    /// on, with the cursor on line `cursor`.
+    fn viewed(fake: &FakeFs, exec: &Executor, cursor: u32) -> (Workspace, BufferId) {
+        let mut ws = new_laid_out_workspace(PathBuf::from("/by-reference"), exec);
+        let id = open_on_disk(&mut ws, fake, &numbered_lines(), exec);
+
+        let editor = editor_over(&mut ws, id);
+        let buffer = editor.display_map.buffer_snapshot();
+        let offset = buffer.rope().point_to_offset(Point::new(cursor, 0));
+        editor.selections.set_block_cursor(offset, &buffer);
+        editor.viewport_rows = Some(40);
+        editor.scroll_row = 30;
+        (ws, id)
+    }
+
+    /// The line that the first row of `editor` shows and the row of its cursor,
+    /// or `None` for a cursor out of view, after a paint of 9 rows in which each
+    /// of [`numbered_lines`] takes two.
+    fn narrowed_place(editor: &mut EditorState) -> (u32, Option<u32>) {
+        editor.viewport_rows = Some(9);
+        editor.display_map.set_wrap_width(Some(5));
+        editor_view::apply_held_screen_row(editor, 3);
+
+        let top = DisplayPoint::new(editor.scroll_row, 0);
+        let line = editor.display_map.snapshot().display_to_buffer(top);
+        let row = editor_view::cursor_display_row(editor).checked_sub(editor.scroll_row);
+        let line = line.expect("the first row shows text").row;
+        (line, row.filter(|row| *row < 9))
+    }
+
     /// The editor of `ws` that holds buffer `id`.
     fn editor_over(ws: &mut Workspace, id: BufferId) -> &mut EditorState {
         ws.editors
@@ -2207,7 +2358,7 @@ mod tests {
     }
 
     /// The body that a save of `ws` writes to [`notes_state_path`].
-    fn saved_body(ws: &Workspace, fake: &FakeFs) -> String {
+    fn saved_body(ws: &mut Workspace, fake: &FakeFs) -> String {
         let state_path = notes_state_path();
         ws.save_state(&state_path, fake).expect("the state saves");
         crate::file_content::read_string_via_host(fake, &state_path).expect("the state reads")
@@ -2562,7 +2713,7 @@ mod tests {
         let exec = executor();
         let mut ws = new_laid_out_workspace(PathBuf::from("/seat"), &exec);
         ws.panes.split(Axis::Vertical);
-        let save = |ws: &Workspace| {
+        let save = |ws: &mut Workspace| {
             let state = ws.to_state();
             let layout = ron::ser::to_string(&(&state.panes, &state.focus))
                 .expect("the main layout serializes");
@@ -2570,9 +2721,9 @@ mod tests {
             (layout, tabs)
         };
 
-        let (main_layout, main_tabs) = save(&ws);
+        let (main_layout, main_tabs) = save(&mut ws);
         ws.seat_layout(LayoutSlot::Window("w2".to_owned()), &exec);
-        let (seated_layout, seated_tabs) = save(&ws);
+        let (seated_layout, seated_tabs) = save(&mut ws);
 
         assert_eq!(
             (seated_layout, main_tabs, seated_tabs),
@@ -2793,7 +2944,7 @@ mod tests {
         let ws_dir = PathBuf::from("/legacy");
         let exec = executor();
 
-        let ws = new_laid_out_workspace(ws_dir.clone(), &exec);
+        let mut ws = new_laid_out_workspace(ws_dir.clone(), &exec);
         let state_path = ws_dir.join("state.ron");
 
         // Serialized through a struct that never had the fields, which is a
@@ -2819,7 +2970,7 @@ mod tests {
     fn a_state_file_without_window_layouts_restores_none() {
         let fake = FakeFs::new();
         let exec = executor();
-        let ws = new_laid_out_workspace(PathBuf::from("/legacy"), &exec);
+        let mut ws = new_laid_out_workspace(PathBuf::from("/legacy"), &exec);
         let state_path = PathBuf::from("/legacy/state.ron");
         let body = ron::ser::to_string(&LegacyState::from(ws.to_state())).unwrap();
         fake.write(&state_path, body.as_bytes()).unwrap();
@@ -2833,6 +2984,25 @@ mod tests {
             (body.contains("windows"), fresh.window_layouts.len()),
             (false, 0),
             "a file without window layouts should restore none",
+        );
+    }
+
+    /// A file from before views saved their place lacks the field, so the view
+    /// has its scroll row alone.
+    #[test]
+    fn a_state_file_without_view_places_restores_the_scroll_row() {
+        let (fake, exec) = (FakeFs::new(), executor());
+        let (mut ws, id) = viewed(&fake, &exec, 52);
+        let body = ron::ser::to_string(&LegacyState::from(ws.to_state())).unwrap();
+        fake.write(&notes_state_path(), body.as_bytes()).unwrap();
+
+        let (mut fresh, _) = restore_by_reference(&fake, &exec, &notes_state_path());
+        assert_eq!(
+            (
+                body.contains("seat"),
+                narrowed_place(editor_over(&mut fresh, id))
+            ),
+            (false, (15, None)),
         );
     }
 
@@ -3946,7 +4116,7 @@ mod tests {
         let scheduler = Arc::new(TestScheduler::new());
         let exec = scheduler.executor();
 
-        let ws = new_laid_out_workspace(ws_dir.clone(), &exec);
+        let mut ws = new_laid_out_workspace(ws_dir.clone(), &exec);
         let original_uid = ws.uid;
 
         let state_path = ws_dir.join("state.ron");
@@ -4140,7 +4310,7 @@ mod tests {
     #[test]
     fn legacy_state_without_palette_history_loads_empty() {
         let exec = executor();
-        let ws = new_laid_out_workspace(PathBuf::from("/test"), &exec);
+        let mut ws = new_laid_out_workspace(PathBuf::from("/test"), &exec);
 
         let body =
             ron::ser::to_string_pretty(&ws.to_state(), ron::ser::PrettyConfig::default()).unwrap();
@@ -4250,7 +4420,7 @@ mod tests {
     #[test]
     fn legacy_state_without_search_history_loads_empty() {
         let exec = executor();
-        let ws = new_laid_out_workspace(PathBuf::from("/test"), &exec);
+        let mut ws = new_laid_out_workspace(PathBuf::from("/test"), &exec);
 
         let body =
             ron::ser::to_string_pretty(&ws.to_state(), ron::ser::PrettyConfig::default()).unwrap();
@@ -4295,7 +4465,7 @@ mod tests {
     #[test]
     fn legacy_state_without_last_search_loads_none() {
         let exec = executor();
-        let ws = new_laid_out_workspace(PathBuf::from("/test"), &exec);
+        let mut ws = new_laid_out_workspace(PathBuf::from("/test"), &exec);
 
         let body =
             ron::ser::to_string_pretty(&ws.to_state(), ron::ser::PrettyConfig::default()).unwrap();
@@ -4334,7 +4504,7 @@ mod tests {
         let ws_dir = PathBuf::from("/test");
         let exec = executor();
 
-        let ws = new_laid_out_workspace(ws_dir.clone(), &exec);
+        let mut ws = new_laid_out_workspace(ws_dir.clone(), &exec);
         let path = ws_dir.join(format!("{}.ron", ws.uid));
         ws.save_state(&path, &fake).unwrap();
         ws.save_state(&path, &fake).unwrap();
@@ -4350,9 +4520,9 @@ mod tests {
         let scheduler = Arc::new(TestScheduler::new());
         let exec = scheduler.executor();
 
-        let ws_a = new_laid_out_workspace(ws_dir.clone(), &exec);
+        let mut ws_a = new_laid_out_workspace(ws_dir.clone(), &exec);
         scheduler.advance_clock(Duration::from_nanos(1));
-        let ws_b = new_laid_out_workspace(ws_dir.clone(), &exec);
+        let mut ws_b = new_laid_out_workspace(ws_dir.clone(), &exec);
         assert_ne!(ws_a.uid, ws_b.uid);
 
         let path_a = ws_dir.join(format!("{}.ron", ws_a.uid));

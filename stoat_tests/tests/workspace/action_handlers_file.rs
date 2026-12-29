@@ -1113,8 +1113,7 @@ fn a_crlf_file_holding_a_lone_carriage_return_round_trips() {
 /// `--continue` does.
 fn restore_session(h: &mut TestHarness) {
     let state_path = PathBuf::from("/state/session.ron");
-    h.stoat
-        .active_workspace()
+    h.stoat.workspaces[h.stoat.active_workspace]
         .save_state(&state_path, &*h.stoat.fs_host)
         .expect("save state");
 

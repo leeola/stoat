@@ -876,7 +876,7 @@ fn session_with_a_left_layout() -> WorkspaceStateV1 {
     h.stoat.focus_window(left);
     h.stoat.active_workspace_mut().panes.split(Axis::Vertical);
     h.stoat.focus_window(MAIN_WINDOW);
-    h.stoat.active_workspace().to_state()
+    h.stoat.active_workspace_mut().to_state()
 }
 
 /// A harness that loaded a windows file of `rows`, with the session of
