@@ -4283,7 +4283,7 @@ pub(crate) fn goto_edge_change(stoat: &mut Stoat, last: bool) -> UpdateEffect {
     } else {
         fold_reveal::reveal_focused_cursors(stoat);
         if let Some(editor) = focused_editor_mut(stoat) {
-            editor_view::reveal_jump(editor, scrolloff);
+            editor_view::follow_jump(editor, scrolloff);
         }
     }
     UpdateEffect::Redraw

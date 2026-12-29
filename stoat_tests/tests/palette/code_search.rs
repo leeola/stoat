@@ -1,6 +1,8 @@
 use ast_grep_core::Pattern;
+use crossterm::event::Event;
 use std::path::{Path, PathBuf};
 use stoat::{
+    EventLoop,
     code_search::{SearchMatch, SearchMode, ast, ast::AstLang},
     debounce::{CODE_SEARCH_AST_DEBOUNCE, CODE_SEARCH_DEBOUNCE},
     render::modal_surfaces,
@@ -595,6 +597,35 @@ fn enter_lands_on_the_match_in_a_large_file() {
         [
             (PathBuf::from("/repo/big.txt"), 1 << 20),
             (PathBuf::from("/repo/a.txt"), 0),
+        ],
+    );
+}
+
+/// The pick opens the file in an editor that no paint has measured, so its view
+/// lands in the rows that the pane has.
+#[test]
+fn enter_shows_the_match_in_a_low_window() {
+    let rows: String = (1..=300)
+        .map(|row| match row {
+            200 => "beta\n".to_owned(),
+            _ => format!("row {row}\n"),
+        })
+        .collect();
+    let mut h = open_over_focused(&[("a.txt", "alpha\n"), ("long.txt", &rows)], "a.txt");
+    run_query(&mut h, "beta");
+    h.stoat.update(Event::Resize(40, 8));
+    h.type_keys("enter");
+    h.snapshot();
+
+    let shown: Vec<String> = h
+        .rendered_text()
+        .lines()
+        .filter_map(|line| Some(line.split_once('\u{2502}')?.1.trim_end().to_owned()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "row 197", "row 198", "row 199", "beta", "row 201", "row 202", "row 203"
         ],
     );
 }

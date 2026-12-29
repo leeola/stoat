@@ -1629,7 +1629,9 @@ pub fn collapse_to_offset(editor: &mut EditorState, offset: usize, scrolloff: u3
         Some(_) => {
             ensure_cursor_in_view(editor, scrolloff);
         },
-        None => editor_view::reveal_jump(editor, scrolloff),
+        None => {
+            editor_view::follow_jump(editor, scrolloff);
+        },
     }
 }
 

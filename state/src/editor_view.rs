@@ -225,9 +225,20 @@ pub fn ensure_cursor_in_view(editor: &mut EditorState, scrolloff: u32) -> bool {
 /// An editor whose [`PendingLanding`] waits for the paint keeps its scroll. The
 /// paint brings the cursor into view, and it leaves a view alone that shows the
 /// cursor already, so a follow ahead of it would take the landing's place.
+///
+/// An editor that no paint has measured keeps its scroll too, and counts as
+/// moved. Its next paint puts the cursor on the held screen row, or else lands
+/// it as [`PendingLanding::Center`] has it, in the rows that the paint measures.
 pub fn follow_jump(editor: &mut EditorState, scrolloff: u32) -> bool {
     if editor.pending_landing.is_some() {
         return false;
+    }
+    if editor.viewport_rows.is_none() {
+        // A landing comes after a held row, and would center one at the edge.
+        if editor.held_screen_row.is_none() {
+            editor.pending_landing = Some(PendingLanding::Center { scrolloff });
+        }
+        return true;
     }
 
     let prev = editor.scroll_row;
@@ -240,22 +251,6 @@ pub fn follow_jump(editor: &mut EditorState, scrolloff: u32) -> bool {
     }
 
     scrolled
-}
-
-/// Bring the cursor into view after a jump that no key press follows, such as
-/// one that waited for a diff.
-///
-/// An editor that no paint has measured keeps its scroll. The next paint lands
-/// it as [`PendingLanding::Center`] has it, in the rows that the paint measures.
-///
-/// See also:
-/// - [`follow_jump`], which any other editor takes.
-pub fn reveal_jump(editor: &mut EditorState, scrolloff: u32) {
-    if editor.viewport_rows.is_some() {
-        follow_jump(editor, scrolloff);
-        return;
-    }
-    editor.pending_landing = Some(PendingLanding::Center { scrolloff });
 }
 
 /// Land a jump as `landing` says, in the rows that the last paint of `editor`

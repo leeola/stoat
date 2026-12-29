@@ -822,6 +822,9 @@ fn move_from_a_widened_pane_unwidens_and_still_moves() {
 fn split_inherits_source_cursor_and_scroll() {
     let mut stoat = stoat();
     editor::seed_focused_buffer(&mut stoat, &"x\n".repeat(100));
+    focused_editor_mut(&mut stoat)
+        .expect("focused editor")
+        .viewport_rows = Some(20);
 
     // Drive real keypresses so the update path's view-follow scrolls the
     // source pane, matching a user who navigated before splitting.

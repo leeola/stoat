@@ -77,6 +77,38 @@ fn a_global_mark_lands_in_a_large_file_that_is_closed() {
     assert_eq!((focused_path(&h), h.primary_head_offset()), (big, 1 << 20));
 }
 
+/// The file opens in an editor that no paint has measured, so its view lands in
+/// the rows that the pane has, also when the lines wrap in it.
+#[test]
+fn a_global_mark_shows_its_line_in_a_file_that_was_closed() {
+    let shown = |tail: &str| -> Vec<u32> {
+        let mut h = TestHarness::with_size(40, 10);
+        let rows: String = (1..=300).map(|row| format!("row {row} {tail}\n")).collect();
+        let far = h.write_file("far.txt", &rows);
+        let near = h.write_file("near.txt", "one\ntwo\n");
+        h.open_file(&far);
+        h.stoat
+            .collapse_focused_cursor_to(rows.find("row 200 ").expect("a row"));
+        stoat::action_handlers::dispatch(&mut h.stoat, &action::SetMark);
+        h.type_keys("A");
+        stoat::action_handlers::dispatch(&mut h.stoat, &action::ForceCloseBuffer);
+        h.open_file(&near);
+
+        stoat::action_handlers::dispatch(&mut h.stoat, &action::GotoMark);
+        h.type_keys("A");
+        h.snapshot();
+        h.rendered_text()
+            .lines()
+            .filter_map(|line| line.split_once("\u{2502}row ")?.1.split(' ').next())
+            .map(|row| row.parse().expect("a row number"))
+            .collect()
+    };
+    assert_eq!(
+        [shown(""), shown(&"word ".repeat(12))],
+        [(196..=204).collect::<Vec<_>>(), vec![199, 200, 201]],
+    );
+}
+
 /// Every workspace numbers its buffers from the same start, so the file of the
 /// other workspace has the buffer id of the marked one.
 #[test]

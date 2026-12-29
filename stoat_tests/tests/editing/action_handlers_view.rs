@@ -725,6 +725,30 @@ fn a_block_in_an_unpainted_editor_lands_with_its_text_at_the_paint() {
     );
 }
 
+/// The first follow asks for the paint that lands the view, and the next one
+/// leaves the landing to that paint.
+#[test]
+fn a_follow_in_an_unpainted_editor_lands_at_the_paint() {
+    let mut h = unpainted_framing_harness();
+    let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+    movement::set_cursor_row(editor, 100);
+    editor.scroll_row = 0;
+    let followed = [follow_jump(editor, 3), follow_jump(editor, 3)];
+    let ahead_of_the_paint = editor.scroll_row;
+    h.snapshot();
+
+    let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+    assert_eq!(
+        (
+            followed,
+            ahead_of_the_paint,
+            (editor.viewport_rows, editor.scroll_row),
+            (editor.scroll_glide, editor.pending_landing),
+        ),
+        ([true, false], 0, (Some(11), 95), (ScrollGlide::None, None)),
+    );
+}
+
 /// Keys typed ahead of a paint can split a pane whose jump waits for that
 /// paint.
 #[test]
