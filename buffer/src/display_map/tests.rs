@@ -6,7 +6,7 @@ use super::{
     highlights::HighlightEndpoints, sampler,
 };
 use crate::{
-    buffer::{BufferId, TextBuffer},
+    buffer::{BufferId, TextBuffer, TextBufferSnapshot},
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap},
     multi_buffer::{MultiBuffer, ShownRange},
 };
@@ -377,6 +377,176 @@ fn a_line_removed_at_the_top_shows_above_the_first_row() {
     );
 }
 
+/// Diff the text of `diffed` against `base`, and land the answer on `buffer`.
+fn land_diff(buffer: &RwLock<TextBuffer>, base: &str, diffed: &TextBufferSnapshot) {
+    let text = diffed.visible_text.to_string();
+    let mut diff_map = DiffMap::from_structural_changes(
+        structural_diff::diff(base, &text),
+        Arc::new(base.to_string()),
+        &text,
+    );
+    diff_map.anchor_hunks(diffed);
+    buffer.write().expect("poisoned").diff_map = Some(diff_map);
+}
+
+/// A map over `buffer` that shows the removed lines of its diff in one column.
+fn removed_lines_view(buffer: &Arc<RwLock<TextBuffer>>) -> DisplayMap {
+    let mut map = DisplayMap::new(
+        MultiBuffer::singleton(buffer.clone()),
+        test_executor(),
+        crate::test_notify(),
+    );
+    map.set_show_deleted_blocks(true);
+    map
+}
+
+/// A buffer of `text` diffed against `base`, and its [`removed_lines_view`].
+fn diffed_view(base: &str, text: &str) -> (Arc<RwLock<TextBuffer>>, DisplayMap) {
+    let buffer = Arc::new(RwLock::new(TextBuffer::with_text(BufferId::new(0), text)));
+    let diffed = buffer.read().expect("poisoned").snapshot.clone();
+    land_diff(&buffer, base, &diffed);
+    let map = removed_lines_view(&buffer);
+    (buffer, map)
+}
+
+/// The text of each display row, with a `-` ahead of each removed line.
+fn stacked_text(map: &mut DisplayMap) -> String {
+    let snapshot = map.snapshot();
+    (0..snapshot.line_count())
+        .map(|row| match snapshot.classify_row(row) {
+            BlockRowKind::BufferRow { .. } => snapshot.display_line(row),
+            BlockRowKind::Block { block, line_index } => format!("-{}", block.get_line(line_index)),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A byte range of a text and what takes its place.
+type TextEdit<'a> = (Range<usize>, &'a str);
+
+/// Lines open and go beside the removed ones before the next diff lands, which
+/// leaves each removed line below the last line that is above it in the base.
+///
+/// Replaced lines pair in order with the ones they replaced, so a line that goes
+/// from among them moves each removed line below it.
+#[test]
+fn a_removed_line_keeps_its_place_while_its_diff_is_older_than_the_text() {
+    let after = |edits: &[TextEdit<'_>]| {
+        let base = "a\n1\nb\nc\n2\nd\ne\n3\nf";
+        let (buffer, mut map) = diffed_view(base, "a\nb\nc\nd\ne\nf");
+        let settled = stacked_text(&mut map);
+
+        let mut rows = String::new();
+        for (range, typed) in edits {
+            let mut buffer = buffer.write().expect("poisoned");
+            buffer.edit(range.clone(), typed);
+            drop(buffer);
+            rows = stacked_text(&mut map);
+        }
+        map.set_wrap_width(Some(40));
+        assert_eq!(
+            [&mut map, &mut removed_lines_view(&buffer)].map(stacked_text),
+            [rows.clone(), rows.clone()],
+            "a new width and a view that opens should show the same rows",
+        );
+
+        for _ in edits {
+            buffer.write().expect("poisoned").undo();
+        }
+        assert_eq!(
+            stacked_text(&mut map),
+            settled,
+            "an undo should bring each row back",
+        );
+        rows
+    };
+
+    let retyped = (0..11, "t\nu\nv\nw\nx\ny");
+    assert_eq!(
+        [
+            after(&[(0..0, "n\n")]),
+            after(&[(2..2, "n\n")]),
+            after(&[(0..2, "")]),
+            after(&[(2..6, "")]),
+            after(&[(0..6, "")]),
+            after(&[retyped.clone(), (0..0, "n\n")]),
+            after(&[retyped, (0..2, "")]),
+        ],
+        [
+            "n a -1 b c -2 d e -3 f",
+            "a -1 n b c -2 d e -3 f",
+            "-1 b c -2 d e -3 f",
+            "a -1 -2 d e -3 f",
+            "-1 -2 d e -3 f",
+            "n -1 t u -2 v w -3 x y",
+            "u -1 v w -2 x y -3",
+        ],
+    );
+}
+
+/// The text moves on while a diff runs. A view that does not paint meanwhile
+/// takes the edits and the landing in one sync.
+#[test]
+fn a_diff_that_lands_on_a_later_text_shows_its_removed_lines_in_place() {
+    let landed =
+        |[base, text]: [&str; 2], first: TextEdit<'_>, base_then: &str, later: TextEdit<'_>| {
+            [true, false].map(|paints| {
+                let (buffer, mut map) = diffed_view(base, text);
+                map.snapshot();
+
+                let edit = |(range, typed): &TextEdit<'_>| {
+                    let mut buffer = buffer.write().expect("poisoned");
+                    buffer.edit(range.clone(), typed);
+                    buffer.snapshot.clone()
+                };
+                let diffed = edit(&first);
+                edit(&later);
+                if paints {
+                    map.snapshot();
+                }
+                land_diff(&buffer, base_then, &diffed);
+                stacked_text(&mut map)
+            })
+        };
+
+    let base = "a\n1\nb\nc\n2\nd\ne\n3\nf";
+    let far_down = "x\ny\nz\na\n1\nb\nc\n2\nd\ne\n3\nf";
+    assert_eq!(
+        [
+            landed(
+                [base, "a\nb\nc\n2\nd\ne\n3\nf"],
+                (6..8, ""),
+                base,
+                (0..0, "x\ny\nz\n"),
+            ),
+            landed(
+                [base, "a\n1\nb\nc\nd\ne\nf"],
+                (0..4, "n\na\n"),
+                base,
+                (4..8, ""),
+            ),
+            landed(
+                ["m\nm\n1\nm\nm", "m\nm\nm\nm"],
+                (0..2, ""),
+                "m\nm\n1\nm",
+                (5..5, "!"),
+            ),
+            landed(
+                [far_down, "x\ny\nz\na\nb\nc\nd\ne\nf"],
+                (0..6, ""),
+                "a\nb\nc\nd\ne\nf",
+                (11..11, "!"),
+            ),
+        ],
+        [
+            ["x y z a -1 b c -2 d e 3 f"; 2],
+            ["n a -1 -2 d e -3 f"; 2],
+            ["m m -1 m!"; 2],
+            ["a b c d e f!"; 2],
+        ],
+    );
+}
+
 /// A buffer whose text from row 3 on is `from_row_3`, then "five", with row 3
 /// paired as a Modified hunk against the base line "alpha beta gamma", and
 /// deleted blocks shown at wrap width 12.
@@ -389,7 +559,7 @@ fn paired_view(from_row_3: &str) -> (Arc<RwLock<TextBuffer>>, DisplayMap) {
     let base = "alpha beta gamma\n";
     let text = format!("one\ntwo\nthree\n{from_row_3}\nfive\n");
     let mut buffer = TextBuffer::with_text(BufferId::new(0), &text);
-    buffer.diff_map = Some(DiffMap::from_hunks(
+    let mut diff_map = DiffMap::from_hunks(
         [DiffHunk {
             status: DiffHunkStatus::Modified,
             unstaged_lines: std::iter::once(3..4).collect(),
@@ -402,7 +572,9 @@ fn paired_view(from_row_3: &str) -> (Arc<RwLock<TextBuffer>>, DisplayMap) {
             token_detail: None,
         }],
         Some(Arc::new(base.to_string())),
-    ));
+    );
+    diff_map.set_text(&buffer.snapshot);
+    buffer.diff_map = Some(diff_map);
     let shared = Arc::new(RwLock::new(buffer));
     let mut map = DisplayMap::new(
         MultiBuffer::singleton(shared.clone()),
@@ -451,6 +623,36 @@ fn typing_inside_a_paired_line_keeps_its_blocks() {
         (block_rows(&mut map), map.inserted_diff_block_ids.clone()),
         (rows, ids),
         "the rows and the block ids stand as they were",
+    );
+}
+
+/// In two columns a base line shows beside its live line, so it goes with that
+/// line, overflow and all. One column blocks the whole base line, which stays.
+#[test]
+fn a_removed_paired_line_takes_its_overflow_along() {
+    let rows = |pair: bool| {
+        let (shared, mut map) = paired_view("alpha");
+        map.set_pair_modified_hunks(pair);
+        let before = block_rows(&mut map);
+
+        let start = "one\ntwo\nthree\n".len();
+        let end = start + "alpha\n".len();
+        shared.write().expect("poisoned").edit(start..end, "");
+        [before, block_rows(&mut map)].map(|rows| rows.join(","))
+    };
+
+    assert_eq!(
+        [rows(true), rows(false)],
+        [
+            [
+                "buf0,buf1,buf2,buf3,    gamma,buf4,buf5",
+                "buf0,buf1,buf2,buf3,buf4",
+            ],
+            [
+                "buf0,buf1,buf2,alpha beta ,    gamma,buf3,buf4,buf5",
+                "buf0,buf1,buf2,alpha beta ,    gamma,buf3,buf4",
+            ],
+        ],
     );
 }
 

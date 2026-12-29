@@ -14,6 +14,7 @@ use crate::{
     buffer::BufferId,
     diff_map::{DeletedBlockKey, DiffMap, DiffStatus, TokenDetail},
     multi_buffer::{MultiBuffer, MultiBufferSnapshot, ShownRange},
+    text_drift::TextDrift,
 };
 pub use block_map::{
     Block, BlockChunks, BlockContext, BlockId, BlockMap, BlockPlacement, BlockPoint,
@@ -1065,9 +1066,9 @@ impl DisplayMap {
     /// every one of their rows for rebuild and hands back fresh ids for blocks
     /// that never moved.
     ///
-    /// A hunk's blocks, one per base line, stand or go together. They are
-    /// inserted in one call, so their ids ascend in base-line order, which is
-    /// the order the block map renders blocks that share a placement in.
+    /// A hunk's blocks, one per base line, stand or go together. They go in at
+    /// the rows of the diff, and [`BlockMap::place_diff_blocks`] moves them to
+    /// the live ones.
     fn resplice_diff_blocks(
         &mut self,
         signature: Vec<DeletedBlockKey>,
@@ -1233,6 +1234,12 @@ impl DisplayMap {
         // A deleted-line block stands on a whole-file row, which is some other
         // text in the joined rows of shown ranges.
         let show_deleted_blocks = self.show_deleted_blocks && !buffer_snapshot.shows_ranges();
+        let drift = match &diff_map {
+            Some(dm) if show_deleted_blocks => dm.drift(&buffer_snapshot),
+            _ => TextDrift::default(),
+        };
+        self.block_map.carry_block_placements(&buffer_row_edits);
+
         // A rewrap changes how many rows a paired live line takes, and with it
         // where the base line beside it overflows, while no hunk moves.
         if diff_version != self.last_diff_version
@@ -1242,7 +1249,15 @@ impl DisplayMap {
             || wrap_rows_moved(&wrap_edits, &buffer_row_edits)
         {
             let buffer_rows = buffer_snapshot.line_count();
-            let live_rows = |row| live_line_rows(&wrap_snapshot, row, buffer_rows);
+            let pair_modified = self.pair_modified_hunks;
+            // A base line paired with a row that went shows nowhere in two
+            // columns, so no part of it overflows. One column blocks the line all
+            // the same.
+            let live_rows = |row| match drift.later_row(row) {
+                Some(row) => live_line_rows(&wrap_snapshot, row, buffer_rows),
+                None if pair_modified => u32::MAX,
+                None => 1,
+            };
             let signature = if show_deleted_blocks {
                 diff_map
                     .as_ref()
@@ -1267,10 +1282,9 @@ impl DisplayMap {
             self.last_pair_modified_hunks = self.pair_modified_hunks;
             self.last_wrap_geometry = wrap;
         }
-        let buffer_row_edits = self.place_hidden_runs(&buffer_snapshot, buffer_row_edits);
-        let block_snapshot = self
-            .block_map
-            .sync(wrap_snapshot, &wrap_edits, &buffer_row_edits);
+        self.block_map.place_diff_blocks(&drift);
+        self.place_hidden_runs(&buffer_snapshot);
+        let block_snapshot = self.block_map.sync(wrap_snapshot, &wrap_edits);
 
         let snapshot = DisplaySnapshot {
             whole: buffer_snapshot
@@ -1298,27 +1312,17 @@ impl DisplayMap {
     }
 
     /// Place a hidden-run row for each label of `buffer_snapshot`'s shown
-    /// ranges, unless the rows standing were placed for its table, and return
-    /// the row patch the block sync is left to carry.
+    /// ranges, unless the rows standing were placed for its table.
     ///
-    /// The rows are placed on the text the edit produced. The block sync
-    /// carries placements across its patch before it builds, which would move
-    /// them by the very edit they were placed after, and under shown ranges
-    /// that edit replaces the text whole and sends every row to the first. So
-    /// the standing blocks are carried here, before the rows go in, and the
-    /// sync gets an empty patch.
-    fn place_hidden_runs(
-        &mut self,
-        buffer_snapshot: &MultiBufferSnapshot,
-        buffer_row_edits: Patch<u32>,
-    ) -> Patch<u32> {
+    /// The rows are placed on the text the edit produced, so they go in after
+    /// the standing blocks were carried over that edit.
+    fn place_hidden_runs(&mut self, buffer_snapshot: &MultiBufferSnapshot) {
         let table = buffer_snapshot.shown_table_id();
         if table == self.hidden_run_table {
-            return buffer_row_edits;
+            return;
         }
         self.hidden_run_table = table;
 
-        self.block_map.carry_block_placements(&buffer_row_edits);
         self.block_map
             .remove(&self.hidden_runs.keys().copied().collect());
 
@@ -1332,7 +1336,6 @@ impl DisplayMap {
             .collect();
         let ids = self.block_map.insert(blocks);
         self.hidden_runs = Arc::new(ids.into_iter().zip(labels).collect());
-        Patch::empty()
     }
 
     /// Rewrite `snapshot`'s highlight fields from the current ones.

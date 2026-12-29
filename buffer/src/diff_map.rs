@@ -1996,6 +1996,8 @@ fn base_line_block(
     props.diff_status = Some(status);
     props.first_segment = first_segment;
     props.base_line = Some(base_line);
+    props.diff_placement = Some(placement);
+    props.priority = base_line as usize;
     props
 }
 

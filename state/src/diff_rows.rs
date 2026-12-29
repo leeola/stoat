@@ -176,7 +176,7 @@ fn build_diff_row_states(
                     base_line: block.0.base_line,
                     continuation: segment > 0,
                     refined: false,
-                    removal_tick: takes_removal_tick(snapshot, display_row, block, &drift),
+                    removal_tick: takes_removal_tick(snapshot, display_row, block),
                     change_spans: Vec::new(),
                 };
             },
@@ -236,31 +236,27 @@ fn build_diff_row_states(
 /// Each removed base line is a block of its own. The blocks of one removal sit
 /// together below one live row, or above row 0, so only the first row of the
 /// run ticks. The tick marks a gap that the right column leaves blank. It stays
-/// off when the live row above or below the gap carries a bar, because that bar
-/// already marks the spot.
-fn takes_removal_tick(
-    snapshot: &DisplaySnapshot,
-    display_row: u32,
-    block: &Block,
-    drift: &TextDrift,
-) -> bool {
+/// off when the row that the diff has above or below the gap carries a bar,
+/// because that bar already marks the spot.
+fn takes_removal_tick(snapshot: &DisplaySnapshot, display_row: u32, block: &Block) -> bool {
+    let Some(placement) = block.0.diff_placement else {
+        return false;
+    };
     if block.0.diff_status != Some(DiffHunkStatus::Deleted) {
         return false;
     }
+
     let opens_run = display_row == 0
         || matches!(
             snapshot.classify_row(display_row - 1),
             BlockRowKind::BufferRow { .. }
         );
-    let row = block.0.placement.start();
-    let beside = match block.0.placement {
+    let row = placement.start();
+    let mut beside = match placement {
         BlockPlacement::Above(_) => row..row + 1,
         _ => row..row + 2,
     };
-    opens_run
-        && beside
-            .filter_map(|row| drift.earlier_row(row))
-            .all(|row| snapshot.line_diff_status(row) == DiffStatus::Unchanged)
+    opens_run && beside.all(|row| snapshot.line_diff_status(row) == DiffStatus::Unchanged)
 }
 
 /// Write into `out` the display-column ranges to wash on `display_row`, one of
@@ -438,7 +434,7 @@ mod tests {
     /// layout, which shows the line that a modified row replaced beside it.
     #[test]
     fn a_row_keeps_its_mark_and_base_line_while_the_diff_is_older_than_the_text() {
-        let base = "one\ntwo\nthree\nfour\nfive\nsix\n";
+        let base = "one\ngone\ntwo\nthree\nfour\nfive\nsix\n";
         let text = "one\ntwo\nthree x\nfour\nnew\nfive\n";
         let edited = |range: std::ops::Range<usize>, with: &str| {
             let (mut editor, buffer) = diff_editor_and_buffer(base, text);
@@ -449,12 +445,12 @@ mod tests {
         };
 
         assert_eq!(
-            [edited(4..4, ""), edited(4..4, "open\n"), edited(4..8, "")]
+            [edited(0..0, ""), edited(0..0, "open\n"), edited(4..8, "")]
                 .map(|rows| rows.join("\n")),
             [
-                "1 one\n2 two\n3 ~ three[ x]\n4 four\n. + new\n5 five\n6 -^ six\n7",
-                "1 one\n. open\n2 two\n3 ~ three[ x]\n4 four\n. + new\n5 five\n6 -^ six\n7",
-                "1 one\n3 ~ three[ x]\n4 four\n. + new\n5 five\n6 -^ six\n7",
+                "1 one\n2 -^ gone\n3 two\n4 ~ three[ x]\n5 four\n. + new\n6 five\n7 -^ six\n8",
+                ". open\n1 one\n2 -^ gone\n3 two\n4 ~ three[ x]\n5 four\n. + new\n6 five\n7 -^ six\n8",
+                "1 one\n2 -^ gone\n4 ~ three[ x]\n5 four\n. + new\n6 five\n7 -^ six\n8",
             ],
         );
     }

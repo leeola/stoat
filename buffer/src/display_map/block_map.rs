@@ -5,7 +5,7 @@ use super::{
     tab_map::TabPoint,
     wrap_map::{WrapPoint, WrapPointCursor, WrapSnapshot},
 };
-use crate::{diff_map::DiffHunkStatus, multi_buffer::MultiBufferSnapshot};
+use crate::{diff_map::DiffHunkStatus, multi_buffer::MultiBufferSnapshot, text_drift::TextDrift};
 use ratatui::text::Line;
 use std::{
     cmp::Ordering,
@@ -174,6 +174,12 @@ pub struct BlockProperties {
     /// The base line that the block's rows show, `None` for a block that is no
     /// removed line of a diff.
     pub base_line: Option<u32>,
+    /// Where a removed line of a diff stands among the rows that the diff ran
+    /// against, `None` for any other block.
+    ///
+    /// [`Self::placement`] moves with the text, which can be a few edits ahead
+    /// of the diff.
+    pub diff_placement: Option<BlockPlacement>,
 }
 
 impl std::fmt::Debug for BlockProperties {
@@ -199,6 +205,7 @@ impl BlockProperties {
             priority: 0,
             first_segment: 0,
             base_line: None,
+            diff_placement: None,
         }
     }
 
@@ -217,6 +224,7 @@ impl BlockProperties {
             priority: 0,
             first_segment: 0,
             base_line: None,
+            diff_placement: None,
         }
     }
 }
@@ -234,6 +242,8 @@ pub struct CustomBlock {
     pub first_segment: u32,
     /// See [`BlockProperties::base_line`].
     pub base_line: Option<u32>,
+    /// See [`BlockProperties::diff_placement`].
+    pub diff_placement: Option<BlockPlacement>,
     /// Memoized default-context render, filled on first line access.
     ///
     /// The per-row line accessors render with the constant
@@ -630,6 +640,7 @@ impl BlockMap {
                 priority: props.priority,
                 first_segment: props.first_segment,
                 base_line: props.base_line,
+                diff_placement: props.diff_placement,
                 rendered: OnceLock::new(),
             });
             self.touched_placements.push(block.placement);
@@ -662,15 +673,14 @@ impl BlockMap {
     ///
     /// A placement is a plain buffer row. Without this an edit above a block
     /// leaves it pointing at whatever text slid into that row, and only the
-    /// block's owner removing and re-inserting it can put it back. That
-    /// re-splice is what the diff view currently pays on every refresh.
+    /// block's owner removing and re-inserting it can put it back.
     ///
     /// A block whose rows were replaced outright has nothing left to point at,
     /// so it collapses to the start of the replacement.
     ///
-    /// [`Self::sync`] carries its own patch first. A caller placing blocks on
-    /// the rows after an edit carries the patch here before inserting them, then
-    /// syncs with an empty one, so the edit does not move them again.
+    /// The carry comes ahead of every block that is placed on the rows after the
+    /// edit, so the edit does not move that one too, and ahead of
+    /// [`Self::sync`], which reads each placement against the text it syncs.
     pub(super) fn carry_block_placements(&mut self, buffer_row_edits: &Patch<u32>) {
         if buffer_row_edits.is_empty() || self.custom_blocks.is_empty() {
             return;
@@ -763,6 +773,7 @@ impl BlockMap {
                 priority: block.priority,
                 first_segment: block.first_segment,
                 base_line: block.base_line,
+                diff_placement: block.diff_placement,
                 // The closures behind this memo are pure over what they captured
                 // at construction, so moving the block does not stale it.
                 rendered: block.rendered.clone(),
@@ -779,16 +790,52 @@ impl BlockMap {
         );
     }
 
-    /// `buffer_row_edits` restates the same change as `wrap_edits` in buffer
-    /// rows, which is the space custom block placements live in.
+    /// Stand each removed line of a diff right below the row that the diff has
+    /// above it, which `drift` finds in the live text.
+    ///
+    /// Lines open and go beside a removed line before the next diff lands, and a
+    /// carry over one edit after another does not tell which side of them it
+    /// belongs on. When the row above it went, the line stands below the nearest
+    /// one that stayed, and with none left it tops the text. So the removed lines
+    /// and the rows between them keep the order of the base text.
+    pub(super) fn place_diff_blocks(&mut self, drift: &TextDrift) {
+        let mut any_moved = false;
+        for Block(block) in &mut self.custom_blocks {
+            let Some(diff_placement) = block.diff_placement else {
+                continue;
+            };
+            let placement = match diff_placement {
+                BlockPlacement::Below(row) => match drift.later_row_at_or_above(row) {
+                    Some(row) => BlockPlacement::Below(row),
+                    None => BlockPlacement::Above(0),
+                },
+                top => top,
+            };
+            if placement == block.placement {
+                continue;
+            }
+
+            self.touched_placements.extend([block.placement, placement]);
+            Arc::make_mut(block).placement = placement;
+            any_moved = true;
+        }
+
+        if any_moved {
+            self.custom_blocks
+                .sort_by_key(|block| block.0.placement.start_row());
+        }
+    }
+
+    /// Rebuild the rows that `wrap_edits` changed, and those that a block came to
+    /// or left.
+    ///
+    /// Every placement must stand on the rows of `wrap_snapshot` already, as
+    /// [`Self::carry_block_placements`] leaves it.
     pub fn sync(
         &mut self,
         wrap_snapshot: Arc<WrapSnapshot>,
         wrap_edits: &Patch<u32>,
-        buffer_row_edits: &Patch<u32>,
     ) -> BlockSnapshot {
-        self.carry_block_placements(buffer_row_edits);
-
         let mut edits = if self.deferred_edits.is_empty() {
             wrap_edits.clone()
         } else {
@@ -2116,7 +2163,7 @@ mod tests {
             WrapMap::new(tab_snapshot, None, test_executor(), crate::test_notify());
         let mut block_map = BlockMap::new();
         block_map.insert(props.to_vec());
-        block_map.sync(wrap_snapshot, &Patch::empty(), &Patch::empty())
+        block_map.sync(wrap_snapshot, &Patch::empty())
     }
 
     /// A map and the wrap snapshot to sync it against, kept apart so a test can
@@ -2147,7 +2194,7 @@ mod tests {
         block_map: &mut BlockMap,
         wrap_snapshot: &Arc<super::WrapSnapshot>,
     ) -> super::BlockSnapshot {
-        block_map.sync(wrap_snapshot.clone(), &Patch::empty(), &Patch::empty())
+        block_map.sync(wrap_snapshot.clone(), &Patch::empty())
     }
 
     /// The version moves when the transforms are rebuilt and holds when the
@@ -2236,7 +2283,7 @@ mod tests {
         );
         let mut block_map = BlockMap::new();
         block_map.insert(props.to_vec());
-        block_map.sync(wrap_snapshot, &Patch::empty(), &Patch::empty())
+        block_map.sync(wrap_snapshot, &Patch::empty())
     }
 
     /// Wrap-space clipping answers on whichever row the position it chose lives
@@ -2357,6 +2404,7 @@ mod tests {
             priority: props.priority,
             first_segment: props.first_segment,
             base_line: props.base_line,
+            diff_placement: props.diff_placement,
             rendered: OnceLock::new(),
         }));
 
@@ -2580,6 +2628,7 @@ mod tests {
             priority: 0,
             first_segment: 0,
             base_line: None,
+            diff_placement: None,
             rendered: OnceLock::new(),
         }));
 
@@ -2675,7 +2724,7 @@ mod tests {
         let (_, wrap_snapshot) =
             WrapMap::new(tab_snapshot, None, test_executor(), crate::test_notify());
         let mut block_map = BlockMap::new();
-        let snapshot = block_map.sync(wrap_snapshot, &Patch::empty(), &Patch::empty());
+        let snapshot = block_map.sync(wrap_snapshot, &Patch::empty());
 
         let buf = snapshot.block_to_buffer(BlockPoint::new(0, 5)).unwrap();
         assert_eq!(buf, Point::new(0, 2));
@@ -2776,8 +2825,8 @@ mod tests {
         let mut block_map = BlockMap::new();
         block_map.insert(vec![text_block(BlockPlacement::Below(0), "deleted")]);
 
-        let snap1 = block_map.sync(Arc::clone(&wrap_snapshot), &Patch::empty(), &Patch::empty());
-        let snap2 = block_map.sync(wrap_snapshot, &Patch::empty(), &Patch::empty());
+        let snap1 = block_map.sync(Arc::clone(&wrap_snapshot), &Patch::empty());
+        let snap2 = block_map.sync(wrap_snapshot, &Patch::empty());
 
         assert_eq!(snap1.total_lines(), snap2.total_lines());
     }
@@ -2788,7 +2837,7 @@ mod tests {
         let mut block_map = BlockMap::new();
         let ids = block_map.insert(vec![text_block(BlockPlacement::Below(0), "deleted")]);
 
-        let snap1 = block_map.sync(Arc::clone(&wrap_snapshot), &Patch::empty(), &Patch::empty());
+        let snap1 = block_map.sync(Arc::clone(&wrap_snapshot), &Patch::empty());
         assert_eq!(snap1.total_lines(), 3);
 
         block_map.remove(&ids.into_iter().collect());
@@ -2797,7 +2846,7 @@ mod tests {
             "deleted\nextra line",
         )]);
 
-        let snap2 = block_map.sync(wrap_snapshot, &Patch::empty(), &Patch::empty());
+        let snap2 = block_map.sync(wrap_snapshot, &Patch::empty());
         assert_eq!(snap2.total_lines(), 4);
     }
 
@@ -2809,9 +2858,7 @@ mod tests {
     fn an_incremental_splice_agrees_with_a_full_rebuild() {
         let content: String = (0..12).map(|i| format!("line{i}\n")).collect();
         let wrap_snapshot = create_wrap_snapshot(&content);
-        let sync = |map: &mut BlockMap| {
-            map.sync(Arc::clone(&wrap_snapshot), &Patch::empty(), &Patch::empty())
-        };
+        let sync = |map: &mut BlockMap| map.sync(Arc::clone(&wrap_snapshot), &Patch::empty());
 
         let mut block_map = BlockMap::new();
         let ids = block_map.insert(vec![
@@ -3215,11 +3262,11 @@ mod tests {
         ]);
         assert_eq!(ids.len(), 2);
 
-        let snap = block_map.sync(Arc::clone(&wrap_snapshot), &Patch::empty(), &Patch::empty());
+        let snap = block_map.sync(Arc::clone(&wrap_snapshot), &Patch::empty());
         assert_eq!(snap.total_lines(), 5);
 
         block_map.remove(&[ids[0]].into_iter().collect());
-        let snap = block_map.sync(wrap_snapshot, &Patch::empty(), &Patch::empty());
+        let snap = block_map.sync(wrap_snapshot, &Patch::empty());
         assert_eq!(snap.total_lines(), 4);
     }
 
@@ -3273,7 +3320,7 @@ mod tests {
 
         let mut block_map = BlockMap::new();
         block_map.insert(blocks);
-        block_map.sync(wrap_snapshot, &Patch::empty(), &Patch::empty())
+        block_map.sync(wrap_snapshot, &Patch::empty())
     }
 
     /// A block's rows hold no buffer text, so clipping has to move off them and

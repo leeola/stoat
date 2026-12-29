@@ -81,13 +81,40 @@ impl TextDrift {
     /// The row that `row` of the later text was in the earlier one, or `None`
     /// for a row that the edits opened.
     pub fn earlier_row(&self, row: u32) -> Option<u32> {
-        let edits = self.rows.edits();
-        let passed = edits.partition_point(|edit| edit.new.start <= row);
-        match passed.checked_sub(1).map(|last| &edits[last]) {
+        match self.last_edit(row, |edit| &edit.new) {
             Some(edit) if row < edit.new.end => None,
             Some(edit) => Some(row - edit.new.end + edit.old.end),
             None => Some(row),
         }
+    }
+
+    /// The row that `row` of the earlier text is in the later one, or `None`
+    /// for a row that the edits removed.
+    pub fn later_row(&self, row: u32) -> Option<u32> {
+        match self.last_edit(row, |edit| &edit.old) {
+            Some(edit) if row < edit.old.end => None,
+            Some(edit) => Some(row - edit.old.end + edit.new.end),
+            None => Some(row),
+        }
+    }
+
+    /// The row that `row` of the earlier text, or the nearest row above it that
+    /// the edits left, is in the later one.
+    ///
+    /// `None` when the edits removed `row` and every row above it.
+    pub fn later_row_at_or_above(&self, row: u32) -> Option<u32> {
+        match self.last_edit(row, |edit| &edit.old) {
+            Some(edit) if row < edit.old.end => edit.new.start.checked_sub(1),
+            _ => self.later_row(row),
+        }
+    }
+
+    /// The last edit of the rows that starts at or above `row`, in the text whose
+    /// rows `side` picks.
+    fn last_edit(&self, row: u32, side: fn(&Edit<u32>) -> &Range<u32>) -> Option<&Edit<u32>> {
+        let edits = self.rows.edits();
+        let passed = edits.partition_point(|edit| side(edit).start <= row);
+        edits[..passed].last()
     }
 
     /// Whether `other` finds each row, and each of `offsets`, where this does.
@@ -186,6 +213,8 @@ mod tests {
 
     /// The row of `before` that each row of the text after `edits` was. An edit
     /// is a byte range of `before` and the text that takes its place.
+    ///
+    /// Panics when the lookups in the other direction disagree with the answer.
     fn earlier_rows(before: &str, edits: &[(Range<usize>, &str)]) -> Vec<Option<u32>> {
         let (mut after, mut patch, mut copied) = (String::new(), Patch::empty(), 0);
         for (range, text) in edits {
@@ -199,11 +228,24 @@ mod tests {
         }
         after.push_str(&before[copied..]);
 
-        let after = Rope::from(after.as_str());
-        let drift = TextDrift::between(patch, &Rope::from(before), &after);
-        (0..=after.max_point().row)
+        let (before, after) = (Rope::from(before), Rope::from(after.as_str()));
+        let drift = TextDrift::between(patch, &before, &after);
+        let earlier: Vec<_> = (0..=after.max_point().row)
             .map(|row| drift.earlier_row(row))
-            .collect()
+            .collect();
+
+        let later = |row| {
+            let found = earlier.iter().position(|&from| from == Some(row));
+            found.map(|row| row as u32)
+        };
+        for row in 0..=before.max_point().row {
+            assert_eq!(
+                (drift.later_row(row), drift.later_row_at_or_above(row)),
+                (later(row), (0..=row).rev().find_map(later)),
+                "row {row} should lead to the row that came from it",
+            );
+        }
+        earlier
     }
 
     #[test]
