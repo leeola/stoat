@@ -1259,10 +1259,12 @@ impl DiffMap {
     /// `fresh`, from which [`Self::drift`] measures the edits to come.
     ///
     /// A diff can run without the base highlights, which cost a parse of the
-    /// base text. A map that lacks them takes `fresh` for them alone, and a map
-    /// that has them keeps them when `fresh` brings nothing else.
+    /// base text. A map that lacks them, or that has those of another theme,
+    /// takes `fresh` for them alone. A map that has them keeps them when `fresh`
+    /// lacks them and brings nothing else.
     pub fn renew(&mut self, fresh: Self, buffer: &MultiBufferSnapshot) -> bool {
-        let brings_highlights = self.base_highlights.is_none() && fresh.base_highlights.is_some();
+        let brings_highlights =
+            fresh.base_highlights.is_some() && fresh.base_highlights != self.base_highlights;
         if !brings_highlights && self.renders_same_as(&fresh) && self.drifts_as(&fresh, buffer) {
             self.text = fresh.text;
             return false;
@@ -1302,7 +1304,7 @@ impl DiffMap {
     /// own.
     ///
     /// The base highlights are left out. They follow from the base text and the
-    /// style table, and [`Self::renew`] answers for a map that lacks them.
+    /// style table, and [`Self::renew`] compares them on its own.
     ///
     /// Deliberately not the version. A version is minted per construction, and
     /// preserving it across a recompute that changed nothing is the whole point
@@ -3591,9 +3593,10 @@ mod tests {
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
-        display_map::{BlockPlacement, BlockProperties, WrapGeometry},
+        display_map::{BlockPlacement, BlockProperties, HighlightStyle, WrapGeometry},
         multi_buffer::MultiBuffer,
     };
+    use ratatui::style::Color;
     use std::sync::Arc;
     use stoat_language::structural_diff::{
         BufferRef, ChangeKind as LangChangeKind, DiffChange, MoveMetadata, MoveSource, Side,
@@ -3932,10 +3935,11 @@ mod tests {
     }
 
     /// A diff without highlights for the base text can land before one that has
-    /// them, and after it. The last case has another base text, which the
-    /// installed highlights do not fit.
+    /// them, and after it. Another theme gives the same text other highlights.
+    /// The last case has another base text, which the installed highlights do
+    /// not fit.
     #[test]
-    fn a_renewed_map_takes_the_base_highlights_it_lacks_and_keeps_those_it_has() {
+    fn a_renewed_map_takes_base_highlights_it_does_not_have_and_keeps_those_it_has() {
         use crate::{
             buffer::{BufferId, TextBuffer},
             multi_buffer::MultiBuffer,
@@ -3944,32 +3948,42 @@ mod tests {
 
         let buffer = Arc::new(RwLock::new(TextBuffer::with_text(BufferId::new(0), "a\n")));
         let snapshot = MultiBuffer::singleton(buffer).snapshot();
-        let map = |base: &str, highlighted: bool| {
+        let map = |base: &str, color: Option<Color>| {
             let mut dm = DiffMap::from_hunks([], Some(Arc::new(base.to_string())));
-            if highlighted {
-                dm.set_base_highlights(Arc::new(vec![Vec::new()]));
+            if color.is_some() {
+                let style = HighlightStyle {
+                    foreground: color,
+                    ..HighlightStyle::default()
+                };
+                dm.set_base_highlights(Arc::new(vec![vec![(0..1, style)]]));
             }
             dm
         };
         let renewed = |mut installed: DiffMap, fresh: DiffMap| {
             let news = installed.renew(fresh, &snapshot);
-            (news, installed.base_highlights.is_some())
+            let color = installed
+                .base_highlights_for_line(0)
+                .and_then(|spans| spans[0].1.foreground);
+            (news, color)
         };
 
+        let (red, blue) = (Some(Color::Red), Some(Color::Blue));
         assert_eq!(
             [
-                renewed(map("a\n", false), map("a\n", false)),
-                renewed(map("a\n", false), map("a\n", true)),
-                renewed(map("a\n", true), map("a\n", false)),
-                renewed(map("a\n", true), map("a\n", true)),
-                renewed(map("a\n", true), map("b\n", false)),
+                renewed(map("a\n", None), map("a\n", None)),
+                renewed(map("a\n", None), map("a\n", red)),
+                renewed(map("a\n", red), map("a\n", None)),
+                renewed(map("a\n", red), map("a\n", red)),
+                renewed(map("a\n", red), map("a\n", blue)),
+                renewed(map("a\n", red), map("b\n", None)),
             ],
             [
-                (false, false),
-                (true, true),
-                (false, true),
-                (false, true),
-                (true, false)
+                (false, None),
+                (true, red),
+                (false, red),
+                (false, red),
+                (true, blue),
+                (true, None),
             ],
         );
     }

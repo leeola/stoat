@@ -2207,6 +2207,12 @@ impl Workspace {
         self.diff_changes_epoch += 1;
     }
 
+    /// Owe every buffer's diff map the colors of the style table in use. See
+    /// [`DiffState::recolor`].
+    pub fn recolor_diffs(&mut self) {
+        self.diff.recolor();
+    }
+
     /// Whether `id`'s installed diff map was computed for the buffer's current
     /// content and the current git state.
     ///

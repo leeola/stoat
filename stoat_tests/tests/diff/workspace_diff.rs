@@ -1,4 +1,5 @@
 use futures::{FutureExt, future};
+use ratatui::style::Color;
 use std::{
     collections::HashMap,
     ops::Range,
@@ -15,6 +16,7 @@ use stoat::{
         DiffHunk, DiffHunkStatus, DiffMap, DiffStatus, GutterMark, MarkKind, MarkState,
         ProseChange, StagedMark,
     },
+    display_map::syntax_theme::highlight_id_for_key,
     pane::View,
     test_fixture::workspace_diff::span_prose,
     test_harness::{TestHarness, editor},
@@ -27,7 +29,7 @@ use stoat::{
         },
     },
 };
-use stoat_action::{DiffAgainstIndex, OpenFile, ToggleStageHunk, ToggleTab};
+use stoat_action::{DiffAgainstIndex, OpenFile, SetTheme, ToggleStageHunk, ToggleTab};
 
 /// The bar reads the totals and a file list reads the per-file counts, so
 /// both come off one stored tally rather than two walks that could disagree.
@@ -906,6 +908,77 @@ fn a_wanted_map_without_hunks_gets_its_colors_from_the_drive() {
         [wanted, wanted_map(&h, buffer_id)],
         [(0, false, true, false), (0, true, false, true)],
     );
+}
+
+/// The highlights of the base text hold resolved colors, which a change of the
+/// theme makes wrong. A diff in flight, for the drive or for a hop to a changed
+/// file, still lands with them. The right colors come with no clock advance, and
+/// hunks that are in stay in meanwhile, so a walk over them waits for nothing.
+#[test]
+fn a_theme_change_recolors_the_base_text() {
+    let recolors = |state: &str, reach: &dyn Fn(&mut TestHarness, BufferId) -> bool| {
+        let (mut h, buffer_id) = wanted_harness();
+        h.settle_diff_jobs();
+        let before = keyword_colors(&h, buffer_id);
+        assert!(reach(&mut h, buffer_id), "the diff should be {state}");
+
+        let hunks_in = |h: &TestHarness| {
+            let ws = h.stoat.active_workspace();
+            ws.diff_map_current(buffer_id) || ws.hunks_installed(buffer_id)
+        };
+        let held = hunks_in(&h);
+        let theme = "gruvbox-light".to_string();
+        action_handlers::dispatch(&mut h.stoat, &SetTheme { name: theme });
+        assert_eq!(hunks_in(&h), held, "the hunks of a diff {state}");
+        for _ in 0..3 {
+            h.stoat.drive_background();
+            h.settle();
+        }
+
+        let after = keyword_colors(&h, buffer_id);
+        assert_ne!(before.1, after.1, "the theme should change its keywords");
+        assert_eq!((before.0, after.0), (before.1, after.1), "{state}");
+    };
+
+    recolors("settled", &|h, id| {
+        h.stoat.active_workspace().diff_map_current(id)
+    });
+    recolors("in a job", &|h, id| {
+        h.edit_focused(0..0, "// a\n");
+        h.stoat.drive_background();
+        h.advance_clock(DIFF_SETTLE + std::time::Duration::from_millis(1));
+        h.stoat.drive_background();
+        h.stoat.active_workspace().diff.jobs.contains_key(&id)
+    });
+    recolors("in a hop", &|h, id| {
+        h.edit_focused(0..0, "// a\n");
+        action_handlers::review::ensure_diff_map(&mut h.stoat, id, Some(file_hop()));
+        h.stoat.active_workspace().diff.want_pending(id)
+    });
+    recolors("without colors", &|h, id| {
+        h.edit_focused(0..0, "// a\n");
+        h.settle_diff_map(id);
+        h.stoat.active_workspace().hunks_installed(id)
+    });
+}
+
+/// The color of the keyword that starts the base text of the buffer's diff, and
+/// the color that the theme gives a keyword.
+fn keyword_colors(h: &TestHarness, buffer_id: BufferId) -> (Option<Color>, Option<Color>) {
+    let ws = h.stoat.active_workspace();
+    let buffer = ws.buffers.get(buffer_id).expect("buffer");
+    let guard = buffer.read().expect("poisoned");
+    let base = guard
+        .diff_map
+        .as_ref()
+        .and_then(|dm| dm.base_highlights_for_line(0))
+        .expect("the base text has its colors");
+
+    let styles = &h.stoat.syntax_styles;
+    let keyword = highlight_id_for_key("keyword")
+        .and_then(|id| styles.id_for_highlight(id))
+        .expect("keyword resolves");
+    (base[0].1.foreground, styles.interner[keyword].foreground)
 }
 
 /// The hunks-only map of a want has no anchors. It still knows the text it ran

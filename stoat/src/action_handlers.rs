@@ -1876,6 +1876,7 @@ fn set_theme(stoat: &mut Stoat, name: &str) -> UpdateEffect {
                 for editor in ws.editors.values_mut() {
                     editor.display_map.swap_style_interner(&interner);
                 }
+                ws.recolor_diffs();
             }
 
             // A preview session bakes its per-line styles at build, so the

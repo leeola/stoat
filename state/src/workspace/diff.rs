@@ -258,9 +258,10 @@ pub struct DiffState {
     /// The buffer version each buffer's hunks-only map landed for.
     ///
     /// Such a map holds the hunks and none of the diff view's colors, so it
-    /// does not count as current. The drive passes its settle gate at this
-    /// version, since a buffer that was opened and not typed in has no burst
-    /// to wait out, and the colors arrive a frame later.
+    /// does not count as current. After a change of the theme every map counts
+    /// as one, because the colors it holds are those of the theme before. The
+    /// drive passes its settle gate at this version, since neither case has a
+    /// typing burst to wait out, and the colors arrive a frame later.
     hunks_only: HashMap<BufferId, u64>,
     /// Buffer edit version each buffer's `diff_map` was last populated for.
     ///
@@ -543,6 +544,26 @@ impl DiffState {
         // The cached blobs were read from the git state this call is reacting
         // to having changed, so they are exactly what must not be reused.
         self.base_text.clear();
+    }
+
+    /// Owe every buffer's diff map its colors, for a style table other than the
+    /// one that the highlights of its base text were resolved through.
+    ///
+    /// The hunks, the blobs, and the tally stand. A diff in flight resolves the
+    /// colors through the table it started with, so its map does not count as
+    /// current once it lands, and the drive runs the diff again.
+    pub(super) fn recolor(&mut self) {
+        for job in self.jobs.values_mut() {
+            job.superseded = true;
+        }
+        for want in self.wants.values_mut() {
+            want.whole = false;
+        }
+
+        // A hunks-only map that stands beside a whole one landed after it.
+        for (id, version) in self.versions.drain() {
+            self.hunks_only.entry(id).or_insert(version);
+        }
     }
 
     /// Stale every buffer's diff map for a new base, and drop the jobs in
@@ -1365,7 +1386,8 @@ pub struct DiffWant {
     /// paints, and its blobs and its marker do not count.
     superseded: bool,
     /// The job is the drive's, with the tree pass, the colors, and anchors, so
-    /// its map counts as current once it lands.
+    /// its map counts as current once it lands. A change of the theme clears
+    /// the flag, because the job resolves the colors through the theme before.
     pub whole: bool,
 }
 
