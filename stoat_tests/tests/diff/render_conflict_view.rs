@@ -9,20 +9,49 @@ use stoat_widgets::ApcScene;
 use stoatty_protocol::command::{Command, decode_stream};
 
 /// Open the conflict view on one three-stage file in a `width`-wide harness.
+fn conflict_harness(width: u16, ancestor: &str, ours: &str, theirs: &str) -> TestHarness {
+    conflict_files_harness(width, 24, &[("f.txt", [ancestor, ours, theirs])])
+}
+
+/// Open the conflict view on `files`, each with its ancestor, ours, and theirs
+/// text.
 ///
 /// The harness paints for a terminal with no scene, so the view keeps the
 /// cell layout these tests read.
-fn conflict_harness(width: u16, ancestor: &str, ours: &str, theirs: &str) -> TestHarness {
-    let mut h = TestHarness::with_size(width, 24);
+fn conflict_files_harness(width: u16, height: u16, files: &[(&str, [&str; 3])]) -> TestHarness {
+    let mut h = TestHarness::with_size(width, height);
     h.stoat.stoatty = false;
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
-    h.fake_git()
-        .add_repo("/repo")
-        .with_fs(h.fake_fs())
-        .conflicted_file("f.txt", Some(ancestor), Some(ours), Some(theirs));
+
+    let mut repo = h.fake_git().add_repo("/repo").with_fs(h.fake_fs());
+    for (name, [ancestor, ours, theirs]) in files {
+        repo.conflicted_file(name, Some(ancestor), Some(ours), Some(theirs));
+    }
+
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Conflict);
     h.settle();
     h
+}
+
+/// Open the conflict view in `rows` text rows on two files, each with its one
+/// conflict on line 121.
+fn two_long_files(rows: u16) -> TestHarness {
+    let [base, ours_a, ours_b, theirs] = ["BASE", "OURS A", "OURS B", "THEIRS"].map(long_stage);
+    let files = [
+        ("a.txt", [&*base, &ours_a, &theirs]),
+        ("b.txt", [&*base, &ours_b, &theirs]),
+    ];
+    conflict_files_harness(150, rows + 1, &files)
+}
+
+/// A text of 200 lines with `edit` on line 121.
+fn long_stage(edit: &str) -> String {
+    (0..200)
+        .map(|i| match i {
+            120 => format!("{edit}\n"),
+            _ => format!("line {i:03}\n"),
+        })
+        .collect()
 }
 
 /// The MergeGrid fills a side with no line on the row with the absent fill
@@ -166,6 +195,16 @@ fn split_columns(frame: &str) -> Vec<(String, String, String)> {
         .collect()
 }
 
+/// The screen row and the ours text of the conflict that the view shows, or
+/// `None` when no conflict is on the screen.
+fn shown_conflict(h: &mut TestHarness) -> Option<(usize, String)> {
+    split_columns(&h.snapshot().content)
+        .into_iter()
+        .map(|(ours, ..)| ours)
+        .enumerate()
+        .find(|(_, ours)| ours.contains("OURS"))
+}
+
 /// The focused editor's conflict state paired with a snapshot of its center
 /// buffer, which is what `derived` is keyed on.
 fn view_and_snapshot(
@@ -292,17 +331,11 @@ fn the_center_draws_a_wide_glyph_as_the_sides_do() {
 
 #[test]
 fn side_columns_stay_aligned_while_scrolled() {
-    let stage = |edit: &str| -> String {
-        (0..200)
-            .map(|i| match i {
-                120 => format!("{edit}\n"),
-                _ => format!("line {i:03}\n"),
-            })
-            .collect()
-    };
-    let base: String = (0..200).map(|i| format!("line {i:03}\n")).collect();
+    let [base, ours, theirs] = ["line 120", "OURS EDIT", "THEIRS EDIT"].map(long_stage);
+    let mut h = conflict_harness(150, &base, &ours, &theirs);
+    // The first paint lands the view on the conflict, whatever its scroll row.
+    h.snapshot();
 
-    let mut h = conflict_harness(150, &base, &stage("OURS EDIT"), &stage("THEIRS EDIT"));
     // Park the marker band one row below the top so it renders clear of the
     // conflict hint box, which the view always overlays bottom-right.
     stoat::app::focused_editor_mut(&mut h.stoat)
@@ -322,4 +355,32 @@ fn side_columns_stay_aligned_while_scrolled() {
         ("121 OURS EDIT", "121 THEIRS EDIT"),
         "and the scrolled conflict band still carries both sides",
     );
+}
+
+/// The step runs as an action with no key, because the follow after a key
+/// lands the view too.
+#[test]
+fn a_low_window_shows_the_first_conflict_of_each_file() {
+    let mut h = two_long_files(12);
+    let opened = shown_conflict(&mut h);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ConflictNextFile);
+    assert_eq!(
+        [opened, shown_conflict(&mut h)],
+        [
+            Some((5, "121 OURS A".into())),
+            Some((5, "121 OURS B".into()))
+        ],
+    );
+}
+
+#[test]
+fn a_file_shown_in_a_taller_window_lands_in_the_rows_of_a_low_one() {
+    let mut h = two_long_files(40);
+    h.snapshot();
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ConflictNextFile);
+    h.resize(150, 13);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ConflictPrevFile);
+    assert_eq!(shown_conflict(&mut h), Some((5, "121 OURS A".into())));
 }

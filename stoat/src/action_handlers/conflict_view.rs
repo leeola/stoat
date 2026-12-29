@@ -1197,7 +1197,11 @@ fn land_first_chunk_current(stoat: &mut Stoat) {
     };
 
     land_cursor(stoat, editor_id, offset);
-    scroll_cursor_into_view(stoat, editor_id);
+
+    let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
+    if let Some(editor) = stoat.active_workspace_mut().editors.get_mut(editor_id) {
+        editor_view::follow_jump(editor, scrolloff);
+    }
 }
 
 /// Land the cursor on the newly-opened view's first conflict chunk and push the
@@ -1223,7 +1227,7 @@ fn land_first_chunk(stoat: &mut Stoat, offset: Option<usize>, origin: Option<Jum
     if jumped {
         let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
         if let Some(editor) = focused_editor_mut(stoat) {
-            editor_view::ensure_cursor_in_view(editor, scrolloff);
+            editor_view::follow_jump(editor, scrolloff);
         }
         if let Some(entry) = origin {
             jumplist::push_entry(stoat, entry);

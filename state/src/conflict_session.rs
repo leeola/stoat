@@ -466,6 +466,10 @@ pub fn show_file(stoat: &mut Stoat, workspace: WorkspaceId, target: usize) -> bo
     session.current = target;
     session.pending_clobber = None;
 
+    // The pane can have another height than when it last showed the file.
+    if let Some(editor) = ws.editors.get_mut(next) {
+        editor.viewport_rows = None;
+    }
     replace_column(ws, column, next);
     set_chip_menu(ws, None);
     stoat.conflict_hover = None;
