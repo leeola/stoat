@@ -2913,8 +2913,8 @@ fn severity_colors_resolve_under_the_shipped_theme() {
 }
 
 /// The chrome is resolved once and reused across frames, so it has to
-/// notice a theme replacement. Not every replacement bumps `theme_epoch`,
-/// which is why the cache keys on the theme handle instead.
+/// notice a theme replacement. The cache keys on the theme handle, so it
+/// needs no bump of `theme_epoch` for that.
 #[test]
 fn the_chrome_resolves_once_and_refreshes_on_a_new_theme() {
     let mut h = stoat::test_harness::TestHarness::default();
@@ -2934,8 +2934,6 @@ fn the_chrome_resolves_once_and_refreshes_on_a_new_theme() {
         "an unchanged theme reuses what was already resolved",
     );
 
-    // A theme replacement that leaves theme_epoch alone, which is what
-    // reloading the config does.
     let epoch = h.stoat.theme_epoch;
     h.stoat.theme = std::sync::Arc::new(stoat::theme::Theme::empty());
     stoat::render::editor::refresh_chrome(&mut h.stoat);

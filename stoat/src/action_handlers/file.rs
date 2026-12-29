@@ -889,8 +889,10 @@ fn finish_pending_save(stoat: &mut Stoat, pending: &PendingSave) {
 /// rather than resolved here so the decision stays independent of the
 /// environment.
 ///
-/// stoat re-applies its own config in-process. The hosting terminal's is only
-/// reported to it, since the terminal owns that file and re-reads it itself.
+/// stoat re-applies its own config in-process, and sends the hosting terminal
+/// the default colors of the theme that it brings. The terminal's own config is
+/// only reported to it, since the terminal owns that file and re-reads it
+/// itself.
 ///
 /// Does nothing when `config.auto_reload` is off, or when `path` is any other
 /// file.
@@ -906,6 +908,7 @@ pub fn maybe_apply_config_save(
     }
     if stoat_config == Some(path) {
         stoat.reload_user_config(text);
+        apc_emit::emit_theme_default_colors(stoat);
     } else if stoatty_config == Some(path) {
         apc_emit::emit_config_reload(stoat);
         stoat.set_status("stoatty config reloaded");

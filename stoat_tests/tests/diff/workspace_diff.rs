@@ -917,27 +917,38 @@ fn a_wanted_map_without_hunks_gets_its_colors_from_the_drive() {
 #[test]
 fn a_theme_change_recolors_the_base_text() {
     let recolors = |state: &str, reach: &dyn Fn(&mut TestHarness, BufferId) -> bool| {
-        let (mut h, buffer_id) = wanted_harness();
-        h.settle_diff_jobs();
-        let before = keyword_colors(&h, buffer_id);
-        assert!(reach(&mut h, buffer_id), "the diff should be {state}");
+        for by_config in [false, true] {
+            let (mut h, buffer_id) = wanted_harness();
+            h.settle_diff_jobs();
+            let before = keyword_colors(&h, buffer_id);
+            assert!(reach(&mut h, buffer_id), "the diff should be {state}");
 
-        let hunks_in = |h: &TestHarness| {
-            let ws = h.stoat.active_workspace();
-            ws.diff_map_current(buffer_id) || ws.hunks_installed(buffer_id)
-        };
-        let held = hunks_in(&h);
-        let theme = "gruvbox-light".to_string();
-        action_handlers::dispatch(&mut h.stoat, &SetTheme { name: theme });
-        assert_eq!(hunks_in(&h), held, "the hunks of a diff {state}");
-        for _ in 0..3 {
-            h.stoat.drive_background();
-            h.settle();
+            let hunks_in = |h: &TestHarness| {
+                let ws = h.stoat.active_workspace();
+                ws.diff_map_current(buffer_id) || ws.hunks_installed(buffer_id)
+            };
+            let held = hunks_in(&h);
+            if by_config {
+                h.stoat
+                    .reload_user_config("on init { theme = \"gruvbox-light\"; }");
+            } else {
+                let name = "gruvbox-light".to_string();
+                action_handlers::dispatch(&mut h.stoat, &SetTheme { name });
+            }
+            assert_eq!(hunks_in(&h), held, "the hunks of a diff {state}");
+            for _ in 0..3 {
+                h.stoat.drive_background();
+                h.settle();
+            }
+
+            let after = keyword_colors(&h, buffer_id);
+            assert_ne!(before.1, after.1, "the theme should change its keywords");
+            assert_eq!(
+                (before.0, after.0),
+                (before.1, after.1),
+                "{state}, by config {by_config}"
+            );
         }
-
-        let after = keyword_colors(&h, buffer_id);
-        assert_ne!(before.1, after.1, "the theme should change its keywords");
-        assert_eq!((before.0, after.0), (before.1, after.1), "{state}");
     };
 
     recolors("settled", &|h, id| {

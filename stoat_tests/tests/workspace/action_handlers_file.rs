@@ -206,6 +206,27 @@ fn config_save_swaps_the_keymap_settings_and_theme() {
     assert_eq!(h.stoat.pending_message.as_deref(), Some("config reloaded"));
 }
 
+/// The terminal fills what no cell covers with its default colors, so a saved
+/// config hands it those of its theme as `:theme` does.
+#[test]
+fn config_save_hands_the_terminal_the_default_colors_of_its_theme() {
+    let mut h = TestHarness::default();
+    let config = Path::new("/cfg/config.stcfg");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    h.stoat.set_apc_tx(tx);
+
+    stoat::action_handlers::file::maybe_apply_config_save(
+        &mut h.stoat,
+        config,
+        RELOADED_CONFIG,
+        Some(config),
+        None,
+    );
+
+    let sent: Vec<Vec<u8>> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    assert_eq!(sent, [b"\x1b]10;#abcdef\x1b\\"]);
+}
+
 #[test]
 fn config_save_with_a_syntax_error_keeps_the_running_config() {
     let mut h = TestHarness::default();

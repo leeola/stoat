@@ -2680,8 +2680,8 @@ pub struct Stoat {
     ///
     /// Every pooled surface paints theme colors, so a page buffered in the
     /// terminal goes stale the moment the theme does. The pool content versions
-    /// hash this in, which is what makes a `:theme` switch refill them instead of
-    /// gliding old-theme pixels back onto the screen.
+    /// hash this in, which is what makes a `:theme` switch or a saved config
+    /// refill them instead of gliding old-theme pixels back onto the screen.
     pub theme_epoch: u64,
     /// Counts the changes to what a pane paints from outside its display map.
     ///
@@ -2745,8 +2745,7 @@ pub struct Stoat {
     /// render's `refresh_chrome` when the theme has been replaced.
     ///
     /// Keyed on the theme's identity rather than [`Self::theme_epoch`], because
-    /// the epoch tracks pooled-surface staleness rather than the theme itself
-    /// and a config reload replaces the theme without bumping it.
+    /// the epoch tracks pooled-surface staleness rather than the theme itself.
     pub chrome: Option<(Arc<crate::theme::Theme>, ResolvedChrome)>,
     /// The palettes the minimap strips declare beside
     /// [`Self::minimap_class_table`]'s own, or `None` while the minimap is off.
@@ -3351,6 +3350,7 @@ impl Stoat {
         self.minimap_class_table = minimap_class_table;
 
         syntax_theme::install_highlight_maps(&self.language_registry, &self.syntax_styles);
+        self.recolor_syntax();
         // The theme, the syntax styles, and the settings the renderer reads
         // directly all just moved, and a parse failure returned above without
         // touching any of them.
@@ -3360,6 +3360,45 @@ impl Stoat {
             None => self.set_status("config reloaded"),
             Some(status) => self.set_status(status),
         }
+    }
+
+    /// Give the colors of [`Self::syntax_styles`] to everything that holds
+    /// others.
+    ///
+    /// The tokens of a buffer hold theme keys, so they take the style table at
+    /// once, with no parse and no request to a server. A diff's base text and a
+    /// commit's patch hold resolved colors, so these build again off the run
+    /// loop. A diff shows its old colors until then.
+    pub fn recolor_syntax(&mut self) {
+        let interner = self.syntax_styles.interner.clone();
+        for (_, ws) in self.workspaces.iter_mut() {
+            ws.buffers.swap_token_interners(&interner);
+            ws.structured.swap_token_interners(&interner);
+            for editor in ws.editors.values_mut() {
+                editor.display_map.swap_style_interner(&interner);
+            }
+            ws.recolor_diffs();
+
+            // A preview session bakes its per-line styles at build, so the
+            // cached ones and any build already in flight carry the old theme.
+            for commits in ws.commit_lists.values_mut() {
+                commits.preview_sessions.clear();
+                commits.pending_preview = None;
+                commits.requested_preview = None;
+            }
+        }
+
+        if let Some(picker) = self.commit_picker.as_mut() {
+            picker.preview_sessions.clear();
+            picker.pending_preview = None;
+            picker.requested_preview = None;
+        }
+        if let Some(panel) = self.git_status.as_mut() {
+            panel.invalidate_stack();
+        }
+        crate::commit_preview::reload(self);
+
+        self.theme_epoch += 1;
     }
 
     /// Stand up the notice that the config binds `unknown_actions`, replacing

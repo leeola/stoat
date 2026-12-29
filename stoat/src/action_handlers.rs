@@ -1859,44 +1859,14 @@ fn open_last_picker(stoat: &mut Stoat) -> UpdateEffect {
 /// the problem.
 ///
 /// Per-language highlight maps are not rebuilt, because they index the static
-/// theme-key table and only the resolved colors change. For the same reason
-/// tokens already produced are recolored by pointing them at the new style
-/// table rather than by reparsing or re-requesting them, which would leave them
-/// showing the previous theme until an edit or a server response arrived.
+/// theme-key table and only the resolved colors change.
 fn set_theme(stoat: &mut Stoat, name: &str) -> UpdateEffect {
     match stoat.theme_pool.resolve(name) {
         Ok(theme) => {
             stoat.theme = Arc::new(theme);
             stoat.syntax_styles = SyntaxStyles::from_theme(&stoat.theme);
 
-            let interner = stoat.syntax_styles.interner.clone();
-            for (_, ws) in stoat.workspaces.iter_mut() {
-                ws.buffers.swap_token_interners(&interner);
-                ws.structured.swap_token_interners(&interner);
-                for editor in ws.editors.values_mut() {
-                    editor.display_map.swap_style_interner(&interner);
-                }
-                ws.recolor_diffs();
-            }
-
-            // A preview session bakes its per-line styles at build, so the
-            // cached ones and any build already in flight carry the old theme.
-            for (_, ws) in stoat.workspaces.iter_mut() {
-                for commits in ws.commit_lists.values_mut() {
-                    commits.preview_sessions.clear();
-                    commits.pending_preview = None;
-                    commits.requested_preview = None;
-                }
-            }
-            if let Some(picker) = stoat.commit_picker.as_mut() {
-                picker.preview_sessions.clear();
-                picker.pending_preview = None;
-                picker.requested_preview = None;
-            }
-            if let Some(panel) = stoat.git_status.as_mut() {
-                panel.invalidate_stack();
-            }
-            commit_preview::reload(stoat);
+            stoat.recolor_syntax();
 
             // The class table is rebuilt and the stores are kept. A class is a
             // theme-key index, so what a store holds means the same under the
@@ -1904,7 +1874,6 @@ fn set_theme(stoat: &mut Stoat, name: &str) -> UpdateEffect {
             // next frame. A theme that changes which scopes have a foreground
             // moves the table's class version, and each strip recolors.
             stoat.minimap_class_table = crate::minimap::ClassTable::from_theme(&stoat.theme);
-            stoat.theme_epoch += 1;
             stoat.paint_generation += 1;
             apc_emit::emit_theme_default_colors(stoat);
             UpdateEffect::Redraw

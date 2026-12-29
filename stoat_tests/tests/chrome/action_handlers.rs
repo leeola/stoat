@@ -187,6 +187,31 @@ fn set_theme_recolors_retained_tree_sitter_tokens() {
     );
 }
 
+/// A saved config can bring another theme. The tokens on the screen take it as
+/// they do from `:theme`, and so do the pages that a terminal buffers.
+#[test]
+fn a_config_reload_recolors_retained_tree_sitter_tokens() {
+    let mut h = stoat::test_harness::TestHarness::with_size(24, 4);
+    let path = h.write_file("a.rs", "fn a() {}\n");
+    h.open_file(&path);
+    h.snapshot();
+    let before = keyword_channel_color(&mut h);
+
+    h.stoat
+        .reload_user_config("on init { theme = \"gruvbox-light\"; }");
+    assert_eq!(h.stoat.theme_epoch, 1, "the reload should stale the pages");
+    let reloaded = keyword_channel_color(&mut h);
+    assert_ne!(reloaded, before, "the reload should recolor the keyword");
+
+    dispatch(
+        &mut h.stoat,
+        &SetTheme {
+            name: "gruvbox-light".to_string(),
+        },
+    );
+    assert_eq!(reloaded, keyword_channel_color(&mut h));
+}
+
 /// A minimap class is a theme-key index, so what a strip holds means the
 /// same under any palette. Rebuilding it re-resolves every token on the run
 /// loop and re-sends every line for a change of colors alone.
