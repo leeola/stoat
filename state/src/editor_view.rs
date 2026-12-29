@@ -9,7 +9,7 @@
 use crate::{
     cursor_motion,
     display_map::{DisplayPoint, DisplaySnapshot},
-    editor_state::{EditorState, PendingLanding, ScrollGlide, ViewHold, ViewRest},
+    editor_state::{EditorState, PendingLanding, ScrollGlide, ViewHold, ViewLanding, ViewRest},
 };
 use std::ops::Range;
 use stoat_text::{Anchor, Bias, SelectionGoal, cursor_offset};
@@ -324,13 +324,15 @@ pub fn land(editor: &mut EditorState, landing: PendingLanding) -> bool {
 /// See also:
 /// - [`apply_held_screen_row`], which lands the view at the paint.
 pub fn land_ahead_of_paint(editor: &mut EditorState) {
-    let waiting = (editor.held_screen_row, editor.pending_landing);
-    if editor.viewport_rows.is_some() || waiting == (None, None) {
+    if editor.viewport_rows.is_some() {
         return;
     }
+    let Some(landing) = waiting_landing(editor) else {
+        return;
+    };
 
     editor.viewport_rows = Some(DEFAULT_VIEWPORT_ROWS);
-    land_waiting(editor);
+    land_view(editor, landing);
     editor.viewport_rows = None;
 }
 
@@ -660,7 +662,7 @@ pub(crate) fn centered_scroll(
 }
 
 /// Scroll `editor` so its primary cursor's row sits on the held screen row, or
-/// land its pending jump, and drop each once the rows it measured are final.
+/// land its pending jump.
 ///
 /// The paint calls this after it fits the display to the width, so the row it
 /// measures is the row it paints. A held row past the view's last row holds on
@@ -673,9 +675,10 @@ pub(crate) fn centered_scroll(
 /// on screen to glide from.
 ///
 /// A new width on a long file rewraps on the pool, and the paints before the
-/// rewrap lands show the rows of the old wrapping. The landing moves every row
-/// below a line that wraps differently, so both stay over those paints and
-/// place the cursor again on the paint after the landing.
+/// rewrap lands show the rows of the old wrapping. The rewrap moves every row
+/// below a line that wraps differently, so the paint after it places the cursor
+/// again, as the held row or the landing had it. Either one ends as soon as the
+/// scroll or the cursor moves, because the reader has gone on from there.
 ///
 /// A reload's [`ViewHold`] scrolls so its text sits on its screen row again,
 /// on every paint until the reader next acts. It keeps the wheel fraction. A
@@ -696,34 +699,48 @@ pub fn apply_held_screen_row(editor: &mut EditorState, scrolloff: u32) {
         .fit_hold
         .take()
         .filter(|hold| !opens_diff || hold.anchor.is_some() || rewraps(editor));
-    if editor.held_screen_row.is_some() {
-        editor.view_hold = None;
-    }
-    if editor.pending_landing.is_none() {
+
+    if let Some(landing) = waiting_landing(editor) {
+        editor.held_screen_row = None;
+        editor.pending_landing = None;
+
+        if landing.held_screen_row.is_some() {
+            editor.view_hold = None;
+        }
+        let hold = land_view(editor, landing);
+        match editor.view_hold {
+            Some(_) => hold_cursor(editor),
+            None => editor.fit_hold = Some(hold),
+        }
+    } else {
         if let Some(hold) = editor.view_hold.take() {
             editor.view_hold = apply_view_hold(editor, hold, scrolloff);
         }
         if editor.view_hold.is_none()
             && let Some(hold) = fit_hold
         {
-            editor.fit_hold = apply_view_hold(editor, hold, scrolloff)
-                .filter(|_| editor.display_map.rewrap_pending());
+            editor.fit_hold = apply_view_hold(editor, hold, scrolloff);
         }
     }
-    land_waiting(editor);
-    if editor.pending_landing.is_some() && editor.view_hold.is_some() {
-        hold_cursor(editor);
-    }
+
     if !editor.display_map.rewrap_pending() {
-        editor.held_screen_row = None;
-        editor.pending_landing = None;
+        editor.fit_hold = None;
     }
 }
 
-/// Scroll `editor` to its held screen row or its pending landing, and leave
-/// both waiting.
-fn land_waiting(editor: &mut EditorState) {
-    if let Some(screen_row) = editor.held_screen_row {
+/// What the next paint of `editor` has to land, or `None` for nothing.
+fn waiting_landing(editor: &EditorState) -> Option<ViewLanding> {
+    let landing = ViewLanding {
+        held_screen_row: editor.held_screen_row,
+        jump: editor.pending_landing,
+    };
+    (landing.held_screen_row.is_some() || landing.jump.is_some()).then_some(landing)
+}
+
+/// Scroll `editor` as `landing` has it, as a swap, and answer the hold that
+/// makes the landing again over other rows.
+fn land_view(editor: &mut EditorState, landing: ViewLanding) -> ViewHold {
+    if let Some(screen_row) = landing.held_screen_row {
         let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS).max(1);
         let cursor_row = cursor_display_row(editor);
         let line_count = editor.display_map.snapshot().line_count();
@@ -734,13 +751,15 @@ fn land_waiting(editor: &mut EditorState) {
         editor.scroll_offset = editor.scroll_row as f32;
         editor.scroll_glide = ScrollGlide::None;
     }
-    let landed = match editor.pending_landing {
-        Some(landing) => land(editor, landing),
-        None => false,
-    };
-    if landed {
+    if landing.jump.is_some_and(|jump| land(editor, jump)) {
         editor.scroll_offset = editor.scroll_row as f32;
         editor.scroll_glide = ScrollGlide::None;
+    }
+
+    let screen_row = cursor_display_row(editor).saturating_sub(editor.scroll_row);
+    ViewHold {
+        landing: Some(landing),
+        ..hold_at(editor, None, screen_row)
     }
 }
 
@@ -762,7 +781,7 @@ pub fn hold_over_fit(editor: &mut EditorState, scrolloff: u32) {
         editor.first_rest = Some(view_rest(editor));
     }
 
-    if editor.held_screen_row.is_some() || editor.pending_landing.is_some() {
+    if waiting_landing(editor).is_some() {
         editor.fit_hold = None;
         return;
     }
@@ -871,6 +890,7 @@ pub(crate) fn release_holds(editor: &mut EditorState, scrolloff: u32) {
 ///
 /// Once a rewrap has landed, the view goes back to the text of the hold. The
 /// scroll row then counts rows that are gone, so it matters little who wrote it.
+/// Only a view that nothing moved makes its [`ViewHold::landing`] again.
 ///
 /// A view with no hold takes one while a rewrap runs, because that can land
 /// ahead of the next paint. One that waits for its first wrap takes none.
@@ -893,6 +913,7 @@ pub(crate) fn settle_fit_hold(editor: &mut EditorState, scrolloff: u32) {
     let seat = view_seat(editor);
     let landed = editor.display_map.landed_rewraps();
     if hold.rested.map(|rest| rest.landed_rewraps) != Some(landed) {
+        hold.landing = standing_landing(editor, &hold);
         hold.rested = Some(view_rest(editor));
         editor.fit_hold = apply_view_hold(editor, hold, scrolloff);
         return;
@@ -908,6 +929,12 @@ pub(crate) fn settle_fit_hold(editor: &mut EditorState, scrolloff: u32) {
 /// last read.
 fn rests(editor: &EditorState, hold: &ViewHold) -> bool {
     hold.rested.is_some_and(|rest| stands_at(editor, rest))
+}
+
+/// The landing of `hold`, or `None` once the scroll or the cursor of `editor`
+/// moved since `hold` was last read.
+fn standing_landing(editor: &EditorState, hold: &ViewHold) -> Option<ViewLanding> {
+    hold.landing.filter(|_| rests(editor, hold))
 }
 
 /// Whether `editor` has the scroll and the cursor of `rest`.
@@ -986,6 +1013,7 @@ fn hold_at(editor: &mut EditorState, anchor: Option<Anchor>, screen_row: u32) ->
         wrap_width: editor.display_map.snapshot().wrap_width(),
         rows: editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS),
         rested: Some(view_rest(editor)),
+        landing: None,
     }
 }
 
@@ -1043,6 +1071,10 @@ pub fn keep_cursor_line(editor: &mut EditorState, scrolloff: u32) {
 /// answer the hold to keep, or `None` once another writer moved the scroll
 /// away from where the last paint left it.
 ///
+/// A hold with a [`ViewHold::landing`] makes that again instead, and answers
+/// the row that it gives the cursor's line. A cursor that moved since ends the
+/// landing.
+///
 /// The move keeps `scroll_frac` and is a swap, so it clears a glide and marks
 /// the pool for one, which the terminal takes with no ease. A view that rests
 /// on its row already stays as it is, with any glide to that row.
@@ -1054,6 +1086,14 @@ fn apply_view_hold(
     let rested = hold.rested.map(|rest| rest.scroll_row);
     if rested.is_some_and(|row| row != editor.scroll_row) {
         return None;
+    }
+
+    hold.landing = standing_landing(editor, &hold);
+    if let Some(landing) = hold.landing {
+        let from = editor.scroll_row;
+        let landed = land_view(editor, landing);
+        editor.pool_swap |= editor.scroll_row != from;
+        return Some(landed);
     }
 
     let target = hold_target(editor, &mut hold, scrolloff);

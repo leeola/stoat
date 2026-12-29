@@ -54,6 +54,9 @@ pub enum ScrollGlide {
 /// too, so the line that the reader is on stays on the screen. Such a hold ends
 /// with the first paint after which no rewrap runs.
 ///
+/// So does a paint that lands a jump while a rewrap runs. That hold makes the
+/// landing again over the rows that the rewrap brings.
+///
 /// A session saves the place of each view as such a hold, because it can come
 /// back in a window of another size.
 ///
@@ -87,6 +90,16 @@ pub struct ViewHold {
     /// A session leaves it out, because it counts the rewraps of one run.
     #[serde(skip)]
     pub rested: Option<ViewRest>,
+    /// The landing that brought the view here, to make again over the rows that
+    /// a rewrap brings.
+    ///
+    /// A jump to a range frames all of its lines, which take other rows by
+    /// then. One line on its row would not keep the rest of them in the view.
+    ///
+    /// The landing counts for as long as the view stands on [`Self::rested`]. A
+    /// session saves its jump in [`EditorStateSnapshot::pending_landing`].
+    #[serde(skip)]
+    pub(crate) landing: Option<ViewLanding>,
 }
 
 /// What a view stood on when its hold was last read, which tells whether the
@@ -99,6 +112,14 @@ pub struct ViewRest {
     /// How many rewraps had landed. [`Self::scroll_row`] counts other rows after
     /// the next one.
     pub(crate) landed_rewraps: u64,
+}
+
+/// All that a paint lands in one editor, the held row ahead of the jump.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ViewLanding {
+    /// See [`EditorState::held_screen_row`].
+    pub(crate) held_screen_row: Option<u32>,
+    pub(crate) jump: Option<PendingLanding>,
 }
 
 /// The landing that the next paint gives a jump into an editor with no painted
@@ -717,8 +738,9 @@ pub struct EditorStateSnapshot {
     pub(crate) scroll_row: u32,
     pub(crate) selections: SelectionsCollection,
     pub(crate) move_source_cursor: Option<(u32, usize)>,
-    /// The landing of a jump that no paint had shown when the session was
-    /// saved. `None` on files that predate the field.
+    /// The landing of a jump that was still to be made when the session was
+    /// saved, because no paint had shown it or a rewrap was to move its rows.
+    /// `None` on files that predate the field.
     #[serde(default)]
     pub(crate) pending_landing: Option<PendingLanding>,
     /// The place of the view, for a window of another size, in which
@@ -1045,13 +1067,14 @@ impl EditorState {
     }
 
     pub(crate) fn snapshot(&mut self) -> EditorStateSnapshot {
+        let seat = editor_view::saved_seat(self);
         EditorStateSnapshot {
-            seat: editor_view::saved_seat(self),
+            seat,
             buffer_id: self.buffer_id,
             scroll_row: self.scroll_row,
             selections: self.selections.clone(),
             move_source_cursor: self.move_source_cursor,
-            pending_landing: self.pending_landing,
+            pending_landing: self.pending_landing.or_else(|| seat?.landing?.jump),
         }
     }
 

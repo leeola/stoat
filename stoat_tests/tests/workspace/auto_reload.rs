@@ -1476,6 +1476,7 @@ fn a_followed_line_keeps_its_row_when_its_hunks_land() {
     let rows = [
         (Written::InTheDiffView, 12..112),
         (Written::BehindAnotherFile, 150..250),
+        (Written::BehindAnotherFile, 150..155),
         (Written::InTheChangesView, 12..112),
         (Written::BelowTheChangesViewsRows, 12..112),
     ]
@@ -1485,8 +1486,25 @@ fn a_followed_line_keeps_its_row_when_its_hunks_land() {
     });
     assert_eq!(
         rows,
-        [13, 14, 12, 14].map(|row| [(Some(row), false), (Some(row), true)]),
+        [13, 14, 14, 12, 14].map(|row| [(Some(row), false), (Some(row), true)]),
     );
+}
+
+/// A file that no pane shows wraps on the pool, and its hunks can land in the
+/// same pass.
+#[test]
+fn a_followed_line_keeps_its_row_when_its_hunks_land_with_the_first_wrap() {
+    let mut h = narrow_follow_harness(Written::BehindAnotherFile);
+    let file = Path::new("/repo/long.txt");
+    h.fake_fs()
+        .insert_file(file, long_text(150..155, "WRITTEN\n"));
+    assert!(follow_change_now(&mut h.stoat, file));
+    h.run_until_parked();
+    h.stoat.drive_background();
+
+    let ahead = frame_row(&mut h, "WRITTEN");
+    h.settle();
+    assert_eq!((ahead, frame_row(&mut h, "WRITTEN")), (Some(14), Some(14)));
 }
 
 /// The lines that a write removes at the top of a file come in above the line

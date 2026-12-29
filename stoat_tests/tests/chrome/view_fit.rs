@@ -4,7 +4,7 @@
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use std::path::PathBuf;
+use std::{mem, path::PathBuf};
 use stoat::{
     EventLoop,
     action_handlers::dispatch,
@@ -19,7 +19,9 @@ use stoat::{
     test_harness::TestHarness,
     walkthrough,
 };
-use stoat_action::{Action, GotoFileStart, NewTab, PrevTab, SplitDown, SplitRight, ToggleWrap};
+use stoat_action::{
+    Action, GotoFileStart, GotoLineStart, NewTab, PrevTab, SplitDown, SplitRight, ToggleWrap,
+};
 use stoat_config::WrapMode;
 use stoat_text::{Bias, Point};
 use tokio::sync::oneshot;
@@ -58,6 +60,28 @@ fn shown_unwrapped(scroll_row: u32) -> TestHarness {
     focused(&mut h).scroll_row = scroll_row;
     h.snapshot();
     h
+}
+
+/// Open [`long_lines`] with a jump from outside to `range`, up to its first
+/// paint. The pool holds the first wrap, so the lines show unwrapped.
+fn shown_by_a_jump(range: &str) -> TestHarness {
+    let mut h = TestHarness::with_size(150, 41);
+    h.write_file("long.txt", &long_lines());
+    h.hold_blocking();
+    goto(&mut h, range);
+    h.snapshot();
+    h
+}
+
+/// Go to `range` of the long text as `stoat api goto` does, which is no input.
+fn goto(h: &mut TestHarness, range: &str) {
+    let uid = h.stoat.active_workspace().uid;
+    h.stoat.handle_agent_control(AgentControl::Goto {
+        uid,
+        path: PathBuf::from("/test/long.txt"),
+        spec: walkthrough::parse_range(range).expect("a range"),
+        reply: oneshot::channel().0,
+    });
 }
 
 /// Save the session, and bring it back in a window of `columns` and `rows`, up
@@ -718,13 +742,7 @@ fn an_input_ahead_of_the_first_wrap_keeps_its_place() {
 #[test]
 fn a_jump_from_outside_ahead_of_the_first_wrap_keeps_its_line_on_the_row() {
     let mut h = shown_unwrapped(0);
-    let uid = h.stoat.active_workspace().uid;
-    h.stoat.handle_agent_control(AgentControl::Goto {
-        uid,
-        path: PathBuf::from("/test/long.txt"),
-        spec: walkthrough::parse_range("200").expect("a range"),
-        reply: oneshot::channel().0,
-    });
+    goto(&mut h, "200");
     h.snapshot();
 
     let ahead = cursor_rows(&mut h);
@@ -734,6 +752,144 @@ fn a_jump_from_outside_ahead_of_the_first_wrap_keeps_its_line_on_the_row() {
         (ahead, cursor_rows(&mut h)),
         (vec![Some(19)], vec![Some(19)]),
     );
+}
+
+/// A jump that opens a long text lands over its unwrapped rows, and again once
+/// the first wrap has moved them. The second landing would undo what moved the
+/// view in between.
+///
+/// Each pair holds the cursor's row ahead of the first wrap and behind it, for
+/// a wrap that lands ahead of the next paint and for one that lands behind it.
+#[test]
+fn what_moves_the_view_behind_a_jump_ahead_of_the_first_wrap_stays() {
+    let rows = |follow: &dyn Fn(&mut TestHarness)| {
+        [false, true].map(|painted| {
+            let mut h = shown_by_a_jump("200");
+            follow(&mut h);
+            if painted {
+                h.snapshot();
+            }
+
+            let ahead = cursor_rows(&mut h)[0];
+            h.run_held_blocking();
+            h.run_until_parked();
+            fit(&mut h);
+            [ahead, cursor_rows(&mut h)[0]]
+        })
+    };
+    let sent = |events: &[Event]| {
+        rows(&|h| {
+            for event in events {
+                h.stoat.update(event.clone());
+            }
+        })
+    };
+    let typed = |keys: &str| {
+        let keys: Vec<Event> = keys.chars().map(|c| key(c, KeyModifiers::NONE)).collect();
+        sent(&keys)
+    };
+
+    assert_eq!(
+        [rows(&|_| ()), sent(&[mouse(MouseEventKind::Moved)])],
+        [[[Some(19), Some(20)]; 2]; 2],
+        "nothing and a mouse move should let the jump land again",
+    );
+    assert_eq!(
+        [
+            typed("10j"),
+            typed("50j"),
+            typed("zt"),
+            sent(&[key('d', KeyModifiers::CONTROL)]),
+            sent(&vec![mouse(MouseEventKind::ScrollDown); 20]),
+            rows(&|h| {
+                goto(h, "100-110");
+                h.snapshot();
+            }),
+            rows(&|h| {
+                for c in "/line 100".chars() {
+                    h.stoat.update(key(c, KeyModifiers::NONE));
+                }
+                h.stoat.drive_background();
+            }),
+            rows(&|h| {
+                h.write_file("long.txt", &("new\n".repeat(5) + &long_lines()));
+                reload_clean_buffers(&mut h.stoat);
+                h.snapshot();
+            }),
+            rows(&|h| {
+                focused(h).held_screen_row = Some(5);
+                h.snapshot();
+                h.stoat.update(key('j', KeyModifiers::NONE));
+            }),
+        ],
+        [
+            Some(29),
+            Some(36),
+            Some(0),
+            Some(19),
+            None,
+            Some(24),
+            Some(19),
+            Some(19),
+            Some(6),
+        ]
+        .map(|row| [[row; 2]; 2]),
+        "keys, the wheel, another jump from outside, the preview of a search, a \
+         reload, and a line down from a held row",
+    );
+}
+
+/// The lines of a range take more rows once they wrap. A view that kept the
+/// cursor's line on its row would lose the first ones.
+///
+/// A split and a diff view are narrower, and the range takes more rows there
+/// than the view has. A cursor that moved ahead of the switch keeps its row.
+#[test]
+fn a_jump_to_a_range_lands_again_over_the_wrapped_rows() {
+    let rows = |follow: &dyn Fn(&mut TestHarness)| {
+        let mut h = shown_by_a_jump("200-215");
+        follow(&mut h);
+        h.snapshot();
+        let ahead = cursor_rows(&mut h);
+        h.run_held_blocking();
+        fit(&mut h);
+        (ahead, cursor_rows(&mut h))
+    };
+    assert_eq!(
+        [
+            rows(&|_| ()),
+            rows(&|h| {
+                h.stoat.update(mouse(MouseEventKind::Moved));
+            }),
+            rows(&|h| {
+                dispatch(&mut h.stoat, &SplitRight);
+            }),
+            rows(&|h| focused(h).set_diff_view(true)),
+            rows(&|h| {
+                dispatch(&mut h.stoat, &GotoLineStart);
+                focused(h).set_diff_view(true);
+            }),
+        ],
+        [
+            (vec![Some(27)], vec![Some(35)]),
+            (vec![Some(27)], vec![Some(35)]),
+            (vec![Some(27); 2], vec![Some(19); 2]),
+            (vec![Some(27)], vec![Some(19)]),
+            (vec![Some(27)], vec![Some(27)]),
+        ],
+        "nothing, a mouse move, a split, a diff view, and one behind a move",
+    );
+}
+
+/// The rows that the first wrap brings are other ones, so the terminal has
+/// nothing to glide over.
+#[test]
+fn a_jump_that_lands_again_over_the_wrapped_rows_draws_no_glide() {
+    let mut h = shown_by_a_jump("200");
+    let ahead = mem::take(&mut focused(&mut h).pool_swap);
+    h.run_held_blocking();
+    fit(&mut h);
+    assert_eq!((ahead, focused(&mut h).pool_swap), (false, true));
 }
 
 /// The rows of an edit in 100 rows or more come from the pool too.
@@ -870,6 +1026,26 @@ fn a_session_keeps_the_place_that_each_view_closed_at() {
         ],
         "a view without its cursor, a diff view and a view that rewraps",
     );
+}
+
+/// The session can end between the two landings of a jump into a long text. A
+/// reload ahead of that takes the place of the second one.
+#[test]
+fn a_session_lands_a_jump_again_that_waits_for_the_first_wrap() {
+    let row = |follow: &dyn Fn(&mut TestHarness)| {
+        let mut h = shown_by_a_jump("200-215");
+        follow(&mut h);
+        restart(&mut h, 150, 41);
+        fit(&mut h);
+        cursor_rows(&mut h)[0]
+    };
+    let reload = |h: &mut TestHarness| {
+        h.write_file("long.txt", &("new\n".repeat(5) + &long_lines()));
+        reload_clean_buffers(&mut h.stoat);
+        h.run_until_parked();
+        h.stoat.drive_background();
+    };
+    assert_eq!([row(&|_| ()), row(&reload)], [Some(35), Some(27)]);
 }
 
 /// A reload behind a tab moves the text, and the view follows it at its next
