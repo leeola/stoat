@@ -1273,6 +1273,27 @@ fn the_tree_draws_path_type_value_and_schema() {
     );
 }
 
+/// A tree in cells in a pane too narrow for its columns cuts the one that
+/// reaches the pane's edge and draws none after it.
+///
+/// The value column starts at cell 54, and a 60 cell terminal's last two cells
+/// stay blank, so the column's name and the coupon's value keep 3 chars and
+/// U+2026, and the coupon's schema note draws nowhere.
+#[test]
+fn a_narrow_tree_in_cells_cuts_its_columns_at_the_edge() {
+    let h = shown_in_cells_at(60, "orders.json", ORDERS_JSON);
+    let shown = rows(&h, 11);
+    let row = |path: &str, kind: &str, value: &str| format!("{path:<36}{kind:<18}{value}");
+
+    assert_eq!(
+        [&shown[3], &shown[10]],
+        [
+            &row("      path", "type", "val\u{2026}"),
+            &row("            coupon", "string", "\"ER\u{2026}"),
+        ],
+    );
+}
+
 /// The tree opens under a root row that reads `$`, the path of the whole
 /// result, typed as an array of the result's 3 records. The root row draws no
 /// value and no note, and each record's row stands two cells right of it.
@@ -4601,6 +4622,28 @@ fn an_open_row_draws_its_block_at_the_board_offsets() {
             ],
             row_number(&h, "\u{25b8}3"),
         ),
+    );
+}
+
+/// A detail row in a frame too narrow for its texts cuts the one that reaches
+/// a cell's pad before the frame's inner right and draws none after it.
+///
+/// That bound leaves the label 28 px in a 12 cell terminal and the type 18 px
+/// in a 24 cell one. A harness draws both sizes at a full cell of 9 px, so they
+/// keep 3 and 2 chars, U+2026 among them.
+#[test]
+fn a_narrow_pixel_detail_cuts_its_texts_at_the_frame() {
+    let runs = |width| {
+        let mut h = duck_in_pixels_at(width, ORDERS_SQL);
+        h.type_keys("j h l");
+        h.snapshot();
+        let texts = line_runs(&h, grid_line(&h, 1, Some(2)) + 2);
+        texts.into_iter().map(|(.., text)| text).collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        [12, 24].map(runs),
+        [vec!["cu\u{2026}"], vec!["customer", "S\u{2026}"]],
     );
 }
 

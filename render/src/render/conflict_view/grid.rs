@@ -1213,7 +1213,9 @@ struct Pill {
 /// The ring is a stroke with no fill, since a filled panel hides the row tints
 /// under it, so the cells under the ring carry the hover's wash instead. The
 /// pill's cells hold its text, [`PILL_PAD`] at each side of it, and the
-/// [`PILL_END`] the pill stands in from the ring's right edge.
+/// [`PILL_END`] the pill stands in from the ring's right edge. An area too
+/// narrow for them shows the ring alone, since the first words of the text do
+/// not say which side a press takes.
 fn draw_hover(area: Rect, pill: Pill, buf: &mut Buffer, scene: &mut ApcScene) {
     let stroke = |radius: u8, fill: Option<[u8; 3]>, edges: [Edge; 4]| Panel {
         style: BorderStyle::Rounded,
@@ -1233,9 +1235,10 @@ fn draw_hover(area: Rect, pill: Pill, buf: &mut Buffer, scene: &mut ApcScene) {
     stroke(RING_RADIUS, None, Edge::symmetric(0, 0)).draw_components(area, scene);
 
     let advance = text_run::advance_sixteenths(pill.text.chars().count(), pill.scale);
-    let cells = (advance + 2 * PILL_PAD + PILL_END)
-        .div_ceil(16)
-        .min(area.width);
+    let cells = (advance + 2 * PILL_PAD + PILL_END).div_ceil(16);
+    if cells > area.width {
+        return;
+    }
     let at = Rect::new(area.right() - cells, area.bottom() - 1, cells, 1);
     let edges = [
         Edge::Inset(PILL_INSET),

@@ -297,6 +297,29 @@ fn an_alt_hover_rings_one_line() {
     );
 }
 
+/// The pill stands on the ring from the first side on that holds its 24 cells,
+/// and a side one cell narrower shows the ring alone.
+#[test]
+fn a_side_too_narrow_for_the_pill_shows_the_ring_alone() {
+    let mut h = hovered_harness(ConflictHover {
+        chunk: 0,
+        side: Side::Ours,
+        merge_row: None,
+    });
+    let theme = h.stoat.theme.clone();
+
+    let shots = [74, 75].map(|width| {
+        let shot = paint_over(&mut h, Rect { width, ..AREA }, theme.clone());
+        (shot.panels(), shot.pill().is_some())
+    });
+    let ring = |width| (0, 3, width, 5, SUCCESS, 2, None);
+    let pill = (0, 7, 24, 1, SUCCESS, 4, Some(CHROME));
+    assert_eq!(
+        shots,
+        [(vec![ring(23)], false), (vec![ring(24), pill], true)],
+    );
+}
+
 /// A chunk a pick settled takes no pick from the pointer, so a hover left over
 /// it draws no ring and no pill.
 #[test]
@@ -680,12 +703,17 @@ impl GridShot {
 
 /// [`grid_shot`] of [`ONE_CHUNK`] with the pointer resting over `hover`.
 fn hovered_shot(hover: ConflictHover) -> GridShot {
+    paint(&mut hovered_harness(hover))
+}
+
+/// [`conflict_harness`] of [`ONE_CHUNK`] with the pointer resting over `hover`.
+fn hovered_harness(hover: ConflictHover) -> TestHarness {
     let mut h = conflict_harness(ONE_CHUNK, &[]);
     focused_editor_mut(&mut h.stoat)
         .expect("center editor")
         .conflict_frame
         .hover = Some(hover);
-    paint(&mut h)
+    h
 }
 
 /// The 6/16 change bar of `column`'s cell on row `y`.

@@ -11,15 +11,18 @@ use stoat::{
     action_handlers::dispatch,
     auto_reload::ReloadFlash,
     buffer::BufferId,
+    conflict_session::ConflictHover,
     diagnostic_spans::RowSeverity,
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, MarkKind, MarkState, StagedMark, TokenDetail},
     display_map::GutterNumbering,
+    merge_view::Side,
     multi_buffer::ShownRange,
     render::{
         BlankedBuffer, blank_buffer, review,
         review::{DiffColumns, DiffDials, DiffLayout},
         themed_blank,
     },
+    test_fixture::table::ORDERS_SQL,
     test_harness::editor::place_cursor,
     theme::scope as s,
     undercurl::UnderlineKind,
@@ -4719,8 +4722,8 @@ fn a_pane_of_one_column_paints() {
 /// to widths that hold no line number.
 #[test]
 fn a_narrow_pane_leaves_its_neighbors_cells() {
-    let commits = [("commits", open_history as OpenView)];
-    for (view, open) in NUMBERED_VIEWS.into_iter().chain(commits) {
+    let views: [(&str, OpenView); 2] = [("commits", open_history), ("tree", open_tree)];
+    for (view, open) in NUMBERED_VIEWS.into_iter().chain(views) {
         for left in [true, false] {
             let mut h = narrow_pane(open, left);
             for width in 2..=12 {
@@ -4760,17 +4763,16 @@ fn a_narrow_pane_shows_a_column_once_it_fits() {
 }
 
 /// A pane at either edge of the window keeps the runs, the bars and the icons
-/// of its scene inside its own columns, down to widths narrower than its
-/// gutter.
+/// of its scene inside its own columns, from widths narrower than its gutter
+/// up to ones that cut a tree's types and the value of a detail row.
 #[test]
 fn a_narrow_pane_keeps_its_components_inside() {
     let views = NUMBERED_VIEWS.into_iter().chain(COMPONENT_VIEWS);
     let scene = views.clone().map(|view| (None, view));
-    let pixels = views.chain([("tree", open_tree as OpenView)]);
-    for (cell, (view, open)) in scene.chain(pixels.map(|view| (Some((9, 18)), view))) {
+    for (cell, (view, open)) in scene.chain(views.map(|view| (Some((9, 18)), view))) {
         for left in [true, false] {
             let mut h = narrow_pane_on(stoatty(cell), open, left);
-            for width in 2..=16 {
+            for width in 2..=40 {
                 narrow_to(&mut h, width, left);
                 h.stoat.render();
                 assert_eq!(
@@ -4875,12 +4877,17 @@ const NUMBERED_VIEWS: [(&str, OpenView); 4] = [
     ("table", open_table),
 ];
 
-/// More views whose gutters draw as components of the scene.
-const COMPONENT_VIEWS: [(&str, OpenView); 4] = [
+/// More views that draw their gutters or their texts as components of the
+/// scene.
+const COMPONENT_VIEWS: [(&str, OpenView); 8] = [
     ("diagnostics", open_long_diagnostics),
     ("hosted query", open_hosted_query),
     ("table diff", open_table_diff),
     ("structured diff", open_structured_diff),
+    ("tree", open_tree),
+    ("details", open_details),
+    ("hovered ours", |h| open_hovered_conflict(h, Side::Ours)),
+    ("hovered theirs", |h| open_hovered_conflict(h, Side::Theirs)),
 ];
 
 fn open_long_text(h: &mut stoat::test_harness::TestHarness) {
@@ -4942,6 +4949,43 @@ fn open_tree(h: &mut stoat::test_harness::TestHarness) {
     open_records(h);
     dispatch(&mut h.stoat, &TableView);
     h.settle();
+}
+
+/// Open a relation with the details of its second row open.
+fn open_details(h: &mut stoat::test_harness::TestHarness) {
+    let path = PathBuf::from("/narrow/rows.duckdb");
+    h.fake_fs().insert_file(&path, b"");
+    h.fake_duck
+        .seed(&path, ORDERS_SQL)
+        .expect("the database seeds");
+    h.open_file(&path);
+    h.settle();
+
+    let ws = h.stoat.active_workspace_mut();
+    ws.focused_table_mut().expect("a table").catalog = None;
+    h.stoat.render();
+    h.type_keys("j h l j j j");
+    let ws = h.stoat.active_workspace();
+    let details = &ws.focused_table().expect("a table").details;
+    assert!(!details.is_empty(), "the second row should be open");
+}
+
+/// Open a conflict with the pointer over `side` of its unresolved chunk.
+fn open_hovered_conflict(h: &mut stoat::test_harness::TestHarness, side: Side) {
+    let git_root = h.stoat.active_workspace().git_root.clone();
+    h.fake_git().add_repo(git_root).conflicted_file(
+        "f.txt",
+        Some("base\nend\n"),
+        Some("ours\nend\n"),
+        Some("theirs\nend\n"),
+    );
+    dispatch(&mut h.stoat, &Conflict);
+    h.settle();
+    h.stoat.conflict_hover = Some(ConflictHover {
+        chunk: 0,
+        side,
+        merge_row: None,
+    });
 }
 
 fn open_hosted_query(h: &mut stoat::test_harness::TestHarness) {

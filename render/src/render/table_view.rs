@@ -3453,8 +3453,9 @@ fn paint_detail_block_px(
 /// at the Small size in the header's type color, [`DETAIL_KIND_PX`] in, each
 /// fitted to the px before what follows it. The value's [`shape::preview`]
 /// reads at the Ui size from [`DETAIL_VALUE_PX`] in, a run per part in the
-/// style of its role, up to a column's pad inside the frame's inner right.
-/// Each color fades as the pane's colors do.
+/// style of its role. All three end at the latest a column's pad inside the
+/// frame's inner right, and one that starts past it draws nothing. Each color
+/// fades as the pane's colors do.
 ///
 /// The row [`add_offer`] picks, when `offer` holds, draws [`DETAIL_ADD`] at
 /// the Small size [`DETAIL_ADD_PX`] after the value, in `ui.table.detail`'s
@@ -3482,8 +3483,9 @@ fn draw_detail_px(
         0 => DETAIL_OWN_PX,
         _ => DETAIL_PART_PX,
     };
-    let label_span = at(label_at)..at(DETAIL_KIND_PX - DETAIL_SPACE_PX);
-    let kind_span = at(DETAIL_KIND_PX)..at(DETAIL_VALUE_PX - DETAIL_SPACE_PX);
+    let bound = (left + width).saturating_sub(m.px(TableBox::CELL_PAD_PX));
+    let label_span = at(label_at)..at(DETAIL_KIND_PX - DETAIL_SPACE_PX).min(bound);
+    let kind_span = at(DETAIL_KIND_PX)..at(DETAIL_VALUE_PX - DETAIL_SPACE_PX).min(bound);
     let texts = [
         (label_span, row.label.as_str(), styles.field, ui),
         (
@@ -3499,7 +3501,7 @@ fn draw_detail_px(
         return;
     };
     let mut col = m.px_cols(at(DETAIL_VALUE_PX));
-    let end = m.px_cols((left + width).saturating_sub(m.px(TableBox::CELL_PAD_PX)));
+    let end = m.px_cols(bound);
     let room = pixel_rows::chars_within(end.saturating_sub(col), ui);
     for run in shape::preview(value, room, |text| text.chars().count()) {
         let style = styles.preview(run.role);
@@ -4894,14 +4896,15 @@ fn fitted_comment(
 /// Where each of the four columns of a tree whose root holds `root` starts,
 /// after the gutter's width and then each of [`TREE_WIDTHS`].
 ///
-/// A tree of anything but a [`TreeRoot::List`] has no `schema` column, so
-/// that column starts at the body's right with no room, and the value takes
-/// the rest of the row.
+/// A column that the body has no room for starts at the body's right, where it
+/// shows nothing, so the one before it ends inside the body. A tree of anything
+/// but a [`TreeRoot::List`] has no `schema` column, so that column starts there
+/// as well, and the value takes the rest of the row.
 fn tree_starts(regions: TableRegions, root: TreeRoot) -> [u16; 4] {
     let mut x = regions.body.x.saturating_add(regions.gutter);
     let mut starts = [x; 4];
     for (start, width) in starts[1..].iter_mut().zip(TREE_WIDTHS) {
-        x = x.saturating_add(width);
+        x = x.saturating_add(width).min(regions.body.right());
         *start = x;
     }
     if root != TreeRoot::List {
