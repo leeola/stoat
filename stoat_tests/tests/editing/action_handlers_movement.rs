@@ -7421,10 +7421,10 @@ fn a_jump_to_a_top_of_file_deletion_shows_all_its_lines() {
     );
 }
 
-/// A hop into another file scrolls to its change before the first paint of that
-/// file's diff. In a wide window the paint puts replaced lines beside their
-/// replacements, which takes rows from above the change, and the change stays in
-/// view.
+/// A hop back into a file whose hunks are known scrolls to its change before the
+/// first paint of the new view. In a wide window the paint puts replaced lines
+/// beside their replacements, which takes rows from above the change, and the
+/// change stays in view.
 #[test]
 fn a_hop_under_replaced_lines_shows_its_change_in_a_wide_view() {
     let text = |prefix: &str| {
@@ -7439,15 +7439,22 @@ fn a_hop_under_replaced_lines_shows_its_change_in_a_wide_view() {
         &[("a.txt", &text("r"), &text("n")), ("b.txt", "x\n", "y\n")],
     );
     h.stoat.set_diff_warm_auto(true);
-    h.open_file(&PathBuf::from("/repo/b.txt"));
-    h.settle_diff_jobs();
+    for file in ["/repo/a.txt", "/repo/b.txt"] {
+        h.open_file(&PathBuf::from(file));
+        h.settle_diff_jobs();
+    }
     stoat::workspace::diff::enter_diff_view(&mut h.stoat);
     h.settle_diff_jobs();
     h.snapshot();
 
     h.type_keys("[ g");
-    h.settle_diff_jobs();
-    h.snapshot();
+    // The run loop paints after each background pass, and a second pass ahead
+    // of the paint would note the row that the first one scrolled to.
+    for _ in 0..4 {
+        h.run_until_parked();
+        h.stoat.drive_background();
+        h.stoat.render();
+    }
     assert_eq!(
         (
             focused_cursor_point(&mut h.stoat).row,

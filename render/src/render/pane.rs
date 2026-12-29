@@ -55,6 +55,7 @@ use stoat_state::{
     diff_map::{MarkKind, MarkState},
     display_map::FoldScope,
     editor_state::{EditorId, EditorState, StatusSceneCache},
+    editor_view,
     host::git::FileKind,
     jobs::{self, TraySpan},
     kit::chip::ChipKind,
@@ -379,6 +380,11 @@ pub(crate) fn render_pane(
                 editor.text_inset = rise.map_or(0, |rise| rise.inset);
                 if let Some(rise) = rise {
                     rise.raise(text_area, scene);
+                }
+                // A jump can have scrolled the view by rows that this paint
+                // lays out in another way.
+                if editor.diff_view {
+                    editor_view::seat_cursor(editor);
                 }
                 render_editor_with_overlay(
                     editor,

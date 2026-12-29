@@ -2241,11 +2241,33 @@ fn rows_over_the_cursor_of_another_file_leave_the_stack_in_place() {
 
     h.resize(80, 24);
     let buf = h.render_composited();
-    let shown = [1, 2, 3].map(|y| {
-        let row = cells(&buf, 0, 80, y);
-        row.rsplit('│').next().map(str::to_string)
-    });
-    assert_eq!(shown, ["r0", "r1", "r2"].map(|row| Some(row.to_string())));
+    assert_eq!(first_texts(&buf), ["r0", "r1", "r2"]);
+}
+
+/// A scroll can leave the cursor below the view. A later frame, here one of a
+/// wider window, still shows the rows that it went to.
+#[test]
+fn a_cursor_below_the_view_leaves_the_stack_in_place() {
+    let text: String = (0..40).map(|n| format!("n{n}\n")).collect();
+    let mut h = changes_view(80, 24, &[("a.txt", "", &text)]);
+    focus_at(&mut h, 0, Point::new(39, 0));
+    h.render_composited();
+    stack(&mut h).0.scroll = 0;
+    h.render_composited();
+
+    h.resize(90, 24);
+    h.stoat.drive_background();
+    let buf = h.render_composited();
+    assert_eq!(first_texts(&buf), ["n0", "n1", "n2"]);
+}
+
+/// The texts of the first three rows under the header in `buf`.
+fn first_texts(buf: &Buffer) -> [String; 3] {
+    [1, 2, 3].map(|y| {
+        let row = cells(buf, 0, buf.area.width, y);
+        let text = row.rsplit('│').next().expect("a text column");
+        text.trim().to_string()
+    })
 }
 
 /// The buffer-column number on each row of each excerpt in `buf`, in stack

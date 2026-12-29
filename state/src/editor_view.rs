@@ -747,11 +747,15 @@ fn cursor_hold(editor: &mut EditorState, screen_row: u32) -> ViewHold {
     }
 }
 
-/// Note where a diff view shows the cursor's line, after an input and after a
-/// paint.
+/// Note where a diff view shows the cursor's line, for the paint after its rows
+/// moved.
+///
+/// The rows move as a diff lands and as a paint changes between one column and
+/// two. The note is taken ahead of both, and after a paint for a view that has
+/// no input of its own.
 ///
 /// The earlier note stays while neither the cursor nor the scroll moved, since
-/// the diff can have moved its rows in between.
+/// the rows can have moved in between.
 ///
 /// See also:
 /// - [`keep_cursor_line`], which the next paint reads the note for.

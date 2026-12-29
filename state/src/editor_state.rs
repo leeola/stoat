@@ -272,9 +272,9 @@ pub struct EditorState {
     /// The cursor's line and the row of the text area that a diff view last had
     /// it on. `None` when the view did not show the line.
     ///
-    /// A paint of a diff view notes it, and so do an input there and the switch
-    /// to or from such a view. The paint after a diff moved its rows reads it,
-    /// per [`editor_view::keep_cursor_line`]. Transient, not persisted.
+    /// [`editor_view::seat_cursor`] notes it, and so does the switch to or from
+    /// a diff view. The paint after a diff moved its rows reads it, per
+    /// [`editor_view::keep_cursor_line`]. Transient, not persisted.
     pub diff_seat: Option<ViewHold>,
     /// Per-editor soft-wrap override, toggled by `ToggleWrap`. `Some` forces this
     /// editor's wrap mode regardless of the global `editor.wrap` setting; `None`

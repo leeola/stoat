@@ -17,7 +17,7 @@ use stoat::{
     },
     host::FsHost,
     multi_buffer::ShownRange,
-    pane::View,
+    pane::{Axis, View},
     render::editor::resolve_chrome,
     test_fixture::mouse_event,
     test_harness::{
@@ -2724,6 +2724,24 @@ fn a_diff_that_moves_its_rows_keeps_the_cursors_line_in_view() {
         let press = MouseEventKind::Down(MouseButton::Left);
         h.stoat.update(mouse_event(press, text.x, text.y + 10));
     };
+    let cut_ahead_of_a_scroll: Step = |h| {
+        edit_ahead(h, "2 0 x d");
+        dispatch(&mut h.stoat, &stoat_action::ScrollUp);
+    };
+    let insert_beside_the_focus: Step = |h| {
+        let (_, buffer_id) = h.stoat.focused_editor_ids().expect("focused editor");
+        let ws = h.stoat.active_workspace_mut();
+        let buffer = ws.buffers.get(buffer_id).expect("an open buffer");
+        let beside = ws.panes.split(Axis::Vertical);
+        ws.panes.pane_mut(beside).view = View::Label("beside".into());
+
+        for count in [2, 20] {
+            let lines = "n\n".repeat(count);
+            buffer.write().expect("poisoned").edit(0..0, &lines);
+            h.snapshot();
+        }
+        h.stoat.active_workspace_mut().panes.close(beside);
+    };
 
     let lines = |prefix: &str, count: u32| -> String {
         (1..=count).map(|n| format!("{prefix}{n}\n")).collect()
@@ -2796,9 +2814,23 @@ fn a_diff_that_moves_its_rows_keeps_the_cursors_line_in_view() {
         "twenty lines cut in the diff should show as removed",
     );
     assert_eq!(
-        [cut_ahead_of_a_page, cut_ahead_of_a_press].map(|step| views(0, 0, 10, 7, &[flip, step])),
-        [at(&[(7, 3), (33, 3)]), at(&[(7, 3), (22, 10)])],
-        "a page and a press should keep the row that they leave the line on",
+        [
+            cut_ahead_of_a_page,
+            cut_ahead_of_a_press,
+            cut_ahead_of_a_scroll,
+        ]
+        .map(|step| views(0, 0, 10, 7, &[flip, step])),
+        [
+            at(&[(7, 3), (33, 3)]),
+            at(&[(7, 3), (22, 10)]),
+            at(&[(7, 3), (26, 4)]),
+        ],
+        "an input should keep the row that it leaves the line on",
+    );
+    assert_eq!(
+        views(0, 0, 10, 7, &[flip, insert_beside_the_focus]),
+        at(&[(7, 3), (27, 5)]),
+        "a view without the focus should keep the row of its last paint",
     );
     assert_eq!(
         views(20, 0, 25, 14, &[flip, short, tall]),
