@@ -1,4 +1,4 @@
-use stoat::{action_handlers, app, test_harness::TestHarness};
+use stoat::{action_handlers, app, editor_view, register::Register, test_harness::TestHarness};
 use stoat_text::BufferId;
 
 fn focused_buffer(h: &mut TestHarness) -> BufferId {
@@ -63,6 +63,61 @@ fn a_walk_back_into_another_buffer_lands_the_entry_centered_at_the_paint() {
     h.snapshot();
     let (top, center) = top_and_center(&mut h);
     assert_eq!(top, center);
+}
+
+/// The cursor's row and its row in the view, after a jump back to row 150 of
+/// another file and `keys`, in a window of `height` rows.
+///
+/// A `replayed` macro runs the keys with no paint between them.
+fn press_behind_a_walk_back(keys: &str, height: u16, replayed: bool) -> (u32, u32) {
+    let mut h = TestHarness::with_size(40, height);
+    far_cursor_in_a(&mut h);
+    let b = h.write_file("b.rs", "b\n");
+    h.open_file(&b);
+
+    let keys = format!("ctrl-o {keys}");
+    if replayed {
+        h.stoat.registers.write(Register::Named('m'), vec![keys]);
+        h.type_keys("q m");
+    } else {
+        h.type_keys(&keys);
+    }
+    h.snapshot();
+
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let row = editor_view::cursor_display_row(editor);
+    (row, row - editor.scroll_row)
+}
+
+/// The pane has the rows that an editor counts on before its first paint, so
+/// each key lands where it lands with a paint in front of it.
+#[test]
+fn a_replayed_key_acts_on_the_view_of_the_jump_ahead_of_it() {
+    let landed = |replayed| {
+        ["ctrl-b", "ctrl-f", "g t", "g b", "g w a i"]
+            .map(|keys| press_behind_a_walk_back(keys, 21, replayed))
+    };
+    assert_eq!(
+        [landed(false), landed(true)],
+        [[(137, 16), (164, 3), (144, 3), (157, 16), (145, 4)]; 2],
+    );
+}
+
+/// The view lands at the paint in the rows that the pane has, eleven and forty
+/// of them.
+#[test]
+fn a_replayed_key_lands_in_the_rows_of_its_pane() {
+    let landed = |height| {
+        ["escape", "ctrl-b", "z t", "z z", "z b"]
+            .map(|keys| press_behind_a_walk_back(keys, height, true))
+    };
+    assert_eq!(
+        [landed(12), landed(41)],
+        [
+            [(150, 5), (137, 5), (150, 0), (150, 5), (150, 10)],
+            [(150, 19), (137, 16), (150, 0), (150, 19), (150, 39)],
+        ],
+    );
 }
 
 #[test]

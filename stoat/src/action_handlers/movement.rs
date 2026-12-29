@@ -5722,6 +5722,7 @@ fn arm_word_labels(stoat: &mut Stoat, extend_from: Option<(usize, usize)>) -> Up
     let Some(editor) = focused_editor_mut(stoat) else {
         return UpdateEffect::None;
     };
+    editor_view::land_ahead_of_paint(editor);
     let viewport = editor
         .viewport_rows
         .unwrap_or(editor_view::DEFAULT_VIEWPORT_ROWS)

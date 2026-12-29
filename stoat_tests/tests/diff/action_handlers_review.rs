@@ -8,6 +8,7 @@ use stoat::{
     action_handlers::review::pressed_row,
     badge::BadgeSource,
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, MarkKind, MarkState},
+    register::Register,
     test_harness::{TestHarness, large_text},
     workspace::{
         diff,
@@ -277,11 +278,11 @@ fn diff_place(h: &mut TestHarness) -> (bool, usize, u32) {
     (editor.diff_view, head, row)
 }
 
-/// A jump back to a place taken in the per-file diff turns the diff on again,
-/// with the cursor on the row of the view it left, after the diff went off on
-/// another file.
-#[test]
-fn a_jump_back_into_the_per_file_diff_reopens_it_on_its_row() {
+/// Leave the per-file diff of a file of 60 lines three rows under its change,
+/// and show another file with the diff off.
+///
+/// Answers with the place it left.
+fn leave_the_per_file_diff() -> (TestHarness, (bool, usize, u32)) {
     let mut h = TestHarness::with_size(80, 14);
     let base: String = (1..=60).map(|n| format!("{n}\n")).collect();
     let working = base.replace("\n41\n", "\nFORTY-ONE\n");
@@ -299,6 +300,15 @@ fn a_jump_back_into_the_per_file_diff_reopens_it_on_its_row() {
     stoat::jumplist::push_jump(&mut h.stoat);
     h.open_file(Path::new("/repo/clean.rs"));
     run(&mut h, &stoat_action::DiffFiles { rev: None });
+    (h, left)
+}
+
+/// A jump back to a place taken in the per-file diff turns the diff on again,
+/// with the cursor on the row of the view it left, after the diff went off on
+/// another file.
+#[test]
+fn a_jump_back_into_the_per_file_diff_reopens_it_on_its_row() {
+    let (mut h, left) = leave_the_per_file_diff();
     let off = diff_place(&mut h).0;
 
     h.type_keys("ctrl-o");
@@ -307,6 +317,19 @@ fn a_jump_back_into_the_per_file_diff_reopens_it_on_its_row() {
         (left, off, diff_place(&mut h)),
         ((true, 128, 9), false, (true, 128, 9)),
     );
+}
+
+/// A macro runs its keys with no paint between them, so a page behind the jump
+/// starts from the row that the jump holds.
+#[test]
+fn a_replayed_page_starts_from_the_row_that_a_jump_back_holds() {
+    let (mut h, _) = leave_the_per_file_diff();
+    let keys = "ctrl-o ctrl-b".to_owned();
+    h.stoat.registers.write(Register::Named('m'), vec![keys]);
+    h.type_keys("q m");
+    h.settle();
+
+    assert_eq!(diff_place(&mut h), (true, 85, 9));
 }
 
 /// The number of entries on the focused pane's jumplist.

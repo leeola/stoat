@@ -270,6 +270,10 @@ pub fn land(editor: &mut EditorState, landing: PendingLanding) -> bool {
             screen_row,
             scrolloff,
         } => land_jump_on_row(editor, screen_row, scrolloff),
+        PendingLanding::Middle => {
+            let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS);
+            land_jump_on_row(editor, viewport.saturating_sub(1) / 2, 0)
+        },
         PendingLanding::Block {
             start,
             end,
@@ -280,6 +284,31 @@ pub fn land(editor: &mut EditorState, landing: PendingLanding) -> bool {
             frame_jump_on_block(editor, block, scrolloff, false)
         },
     }
+}
+
+/// Give an editor that no paint has measured the view that its jump lands in,
+/// for a key that reads the view.
+///
+/// A replayed macro runs its keys with no paint between them, and the key after
+/// a jump into another file can page the view or pick a row of it. The scroll
+/// row says nothing of the jump then, so the landing or the held row places the
+/// view in [`DEFAULT_VIEWPORT_ROWS`].
+///
+/// Either one goes on waiting for the paint, since the pane can have other rows
+/// than these.
+///
+/// See also:
+/// - [`apply_held_screen_row`], which lands the view at the paint.
+pub fn land_ahead_of_paint(editor: &mut EditorState) {
+    let waiting = (editor.held_screen_row, editor.pending_landing);
+    if editor.viewport_rows.is_some() || waiting == (None, None) {
+        return;
+    }
+
+    editor.viewport_rows = Some(DEFAULT_VIEWPORT_ROWS);
+    apply_held_screen_row(editor);
+    editor.viewport_rows = None;
+    (editor.held_screen_row, editor.pending_landing) = waiting;
 }
 
 /// Land the view on the primary cursor after a jump, and report whether the

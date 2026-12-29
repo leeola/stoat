@@ -72,6 +72,9 @@ pub enum PendingLanding {
     /// Put the cursor's row on `screen_row` of the text area, as
     /// [`land_jump_on_row`](crate::editor_view::land_jump_on_row) does.
     Row { screen_row: u32, scrolloff: u32 },
+    /// Put the cursor's row on the middle row of the text area, also when the
+    /// view shows it on another row.
+    Middle,
     /// Frame the text from `start` to `end`, as
     /// [`frame_jump_on_block`](crate::editor_view::frame_jump_on_block) does.
     ///

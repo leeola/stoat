@@ -18,8 +18,8 @@ use crate::{
     app::{Stoat, UpdateEffect},
     cursor_motion,
     display_map::DisplayPoint,
-    editor_state::{EditorState, ScrollGlide},
-    editor_view::{DEFAULT_VIEWPORT_ROWS, max_scroll_row, scroll_editor},
+    editor_state::{EditorState, PendingLanding, ScrollGlide},
+    editor_view::{DEFAULT_VIEWPORT_ROWS, land_ahead_of_paint, max_scroll_row, scroll_editor},
     mouse,
     run::vterm::MAX_SCROLLBACK_ROWS,
     term_session::TermId,
@@ -72,6 +72,7 @@ pub fn page_motion(stoat: &mut Stoat, dir: PageDir, half: bool) -> UpdateEffect 
     let Some(editor) = focused_editor_mut(stoat) else {
         return UpdateEffect::None;
     };
+    land_ahead_of_paint(editor);
     let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS).max(1);
     let delta = if half { viewport / 2 } else { viewport };
 
@@ -245,6 +246,20 @@ pub fn align_view(editor: &mut EditorState, align: ViewAlign) -> UpdateEffect {
     let max_scroll = max_scroll_row(display_snapshot.line_count(), viewport);
     editor.scroll_row = desired_scroll.min(max_scroll);
     editor.scroll_frac = 0.0;
+
+    // Only the paint knows the rows to align in, and the landing of a jump that
+    // waits for it would undo the scroll above.
+    if editor.viewport_rows.is_none() {
+        let on_row = |screen_row| PendingLanding::Row {
+            screen_row,
+            scrolloff: 0,
+        };
+        editor.pending_landing = Some(match align {
+            ViewAlign::Top => on_row(0),
+            ViewAlign::Center => PendingLanding::Middle,
+            ViewAlign::Bottom => on_row(u32::MAX),
+        });
+    }
     UpdateEffect::Redraw
 }
 
@@ -255,6 +270,7 @@ pub fn goto_window(stoat: &mut Stoat, align: WindowAlign, extend: bool) -> Updat
     let Some(editor) = focused_editor_mut(stoat) else {
         return UpdateEffect::None;
     };
+    land_ahead_of_paint(editor);
     let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS).max(1);
     let scroll_row = editor.scroll_row;
 
