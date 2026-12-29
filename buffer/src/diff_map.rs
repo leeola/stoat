@@ -9,6 +9,7 @@ use crate::{
 use std::{
     cmp::Ordering,
     collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
     iter::Zip,
     ops::Range,
     str::Lines,
@@ -31,9 +32,10 @@ pub(crate) struct DeletedBlockKey {
     buffer_start: u32,
     buffer_end: u32,
     base_bytes: Range<usize>,
-    /// The first of the hunk's base lines. Another base text can hold another
-    /// line at the same bytes, and each block carries the number of its line.
-    base_start: u32,
+    /// A hash of the numbers and the text of the hunk's base lines. Another base
+    /// text can hold other lines at the same bytes, or the same ones under other
+    /// numbers.
+    base_lines: u64,
     /// The live rows that a base line can stand beside, none in the unified
     /// layout. Both layouts can wrap at the same width, and then this alone tells
     /// their blocks apart.
@@ -1554,6 +1556,9 @@ impl DiffMap {
     /// because they decide where its base line overflows, or, in the unified
     /// layout, which base lines a fold hides.
     ///
+    /// The base lines go in as a hash, so each call reads the text of every
+    /// removed line.
+    ///
     /// `live_rows` answers how many display rows a live buffer row takes.
     pub(crate) fn deleted_block_signature(
         &self,
@@ -1561,16 +1566,20 @@ impl DiffMap {
         wrap: Option<WrapGeometry>,
         live_rows: &dyn Fn(u32) -> u32,
     ) -> Vec<DeletedBlockKey> {
-        if self.base_text.is_none() {
+        let Some(base_text) = &self.base_text else {
             return Vec::new();
-        }
+        };
         self.deleted_block_hunks(pair_modified, wrap)
             .map(|hunk| DeletedBlockKey {
                 status: hunk.status,
                 buffer_start: hunk.buffer_start_line,
                 buffer_end: hunk.buffer_line_range.end,
                 base_bytes: hunk.base_byte_range.clone(),
-                base_start: line_of(&self.base_line_starts, hunk.base_byte_range.start),
+                base_lines: {
+                    let mut hasher = DefaultHasher::new();
+                    self.removed_base_text(hunk, base_text).hash(&mut hasher);
+                    hasher.finish()
+                },
                 paired: self.paired_rows(hunk, pair_modified),
                 wrap,
                 live_rows: match (wrap, pair_modified) {
@@ -1728,6 +1737,13 @@ impl DiffMap {
         hunk: &DiffHunk,
         base_text: &'a str,
     ) -> Zip<Range<u32>, Lines<'a>> {
+        let (lines, text) = self.removed_base_text(hunk, base_text);
+        lines.zip(text.lines())
+    }
+
+    /// The numbers of the base lines `hunk` removed, and the text they span with
+    /// their line endings.
+    fn removed_base_text<'a>(&self, hunk: &DiffHunk, base_text: &'a str) -> (Range<u32>, &'a str) {
         let lines = hunk_base_lines(hunk, &self.base_line_starts, base_text);
         let start_of = |line: u32| {
             self.base_line_starts
@@ -1736,7 +1752,7 @@ impl DiffMap {
                 .unwrap_or(base_text.len())
         };
         let text = &base_text[start_of(lines.start)..start_of(lines.end)];
-        lines.zip(text.lines())
+        (lines, text)
     }
 
     /// How many hunks the map holds.

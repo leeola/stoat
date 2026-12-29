@@ -547,6 +547,20 @@ fn a_diff_that_lands_on_a_later_text_shows_its_removed_lines_in_place() {
     );
 }
 
+/// A commit can put other lines at the bytes that the removed ones had, as many
+/// of them or not.
+#[test]
+fn a_new_base_shows_its_own_removed_lines_at_the_same_bytes() {
+    let (buffer, mut map) = diffed_view("aa\nbb\nend", "x\nend");
+    let diffed = buffer.read().expect("poisoned").snapshot.clone();
+    let mut shown = vec![stacked_text(&mut map)];
+    for base in ["cc\ndd\nend", "ccccc\nend"] {
+        land_diff(&buffer, base, &diffed);
+        shown.push(stacked_text(&mut map));
+    }
+    assert_eq!(shown, ["-aa -bb x end", "-cc -dd x end", "-ccccc x end"]);
+}
+
 /// A buffer whose text from row 3 on is `from_row_3`, then "five", with row 3
 /// paired as a Modified hunk against the base line "alpha beta gamma", and
 /// deleted blocks shown at wrap width 12.
