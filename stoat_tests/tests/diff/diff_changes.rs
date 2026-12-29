@@ -1,4 +1,6 @@
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::buffer::Buffer;
 use slotmap::SlotMap;
 use std::{
@@ -31,7 +33,8 @@ use stoat::{
     },
 };
 use stoat_action::{
-    CloseDiffChanges, DeleteSelection, DiffChanges, SaveBuffer, SplitRight, ToggleWrap, Undo,
+    CloseDiffChanges, DeleteSelection, DiffChanges, NewTab, NextTab, PrevTab, SaveBuffer,
+    SplitRight, ToggleWrap, Undo,
 };
 use stoat_config::{MinimapMode, WrapMode};
 use stoat_text::Point;
@@ -2814,6 +2817,95 @@ fn a_prompt_that_is_left_gives_the_stack_back() {
         "changed lines, a selection, folds, a view below its cursor and blank rows \
          on top should come back as a glide",
     );
+}
+
+/// The view stands behind the tab in focus while the prompt closes, and the reader
+/// goes on there before the tab of the view shows again.
+#[test]
+fn a_prompt_that_is_left_over_another_tab_gives_the_stack_back() {
+    let left = [("/", 0), ("s", 0), ("/", 30), ("s", 30)].map(|(prompt, scroll)| {
+        let [base, edited] = [false, true].map(|edit| -> String {
+            (1..=150)
+                .map(|n| {
+                    if edit {
+                        format!("{n} edit\n")
+                    } else {
+                        format!("{n}\n")
+                    }
+                })
+                .collect()
+        });
+        let mut h = TestHarness::with_size(100, 24);
+        h.stoat.set_diff_warm_auto(true);
+        h.stage_review_scenario("/repo", &[("a.txt", &base, &edited)]);
+        dispatch(&mut h.stoat, &NewTab);
+        stacked(&mut h);
+        stack_place(&mut h);
+        h.type_keys("g g 5 0 j 5 0 x");
+        stack_place(&mut h);
+        with_stack(&mut h, |state, _| state.scroll -= scroll);
+        let opened_over = stack_place(&mut h);
+
+        h.type_keys(prompt);
+        h.type_text("70");
+        let previewed = stack_place(&mut h);
+        dispatch(&mut h.stoat, &PrevTab);
+        h.type_keys("escape j");
+        dispatch(&mut h.stoat, &NextTab);
+        let returned = stack_place(&mut h);
+        (opened_over, previewed != opened_over, returned)
+    });
+    let in_view = (82, 0, 152, Some(18));
+    let out_of_view = (52, 0, 152, None);
+    assert_eq!(
+        left,
+        [in_view, in_view, out_of_view, out_of_view].map(|place| (place, true, place))
+    );
+}
+
+/// A press moves the focus to another excerpt under the prompt.
+#[test]
+fn a_prompt_that_is_left_over_another_excerpt_returns_to_its_own() {
+    let cursors = |h: &mut TestHarness| {
+        with_stack(h, |state, editors| {
+            let rows = state
+                .excerpts
+                .iter()
+                .map(|excerpt| cursor_point(&mut editors[excerpt.editor_id]).row)
+                .collect::<Vec<_>>();
+            (state.focused, rows)
+        })
+    };
+    let left = [("/", ""), ("/", "1"), ("s", ""), ("s", "1")].map(|(prompt, more)| {
+        let [base, edited] = ["", " edit"]
+            .map(|end| -> String { (1..=12).map(|n| format!("{n}{end}\n")).collect() });
+        let mut h = TestHarness::with_size(100, 40);
+        h.stoat.set_diff_warm_auto(true);
+        h.stage_review_scenario(
+            "/repo",
+            &[("a.txt", &base, &edited), ("b.txt", &base, &edited)],
+        );
+        stacked(&mut h);
+        stack_place(&mut h);
+        h.type_keys("g g 2 j 6 x");
+
+        h.type_keys(prompt);
+        h.type_text("1");
+        stack_place(&mut h);
+        for kind in [MouseEventKind::Down, MouseEventKind::Up] {
+            h.stoat.update(Event::Mouse(MouseEvent {
+                kind: kind(MouseButton::Left),
+                column: 60,
+                row: 19,
+                modifiers: KeyModifiers::NONE,
+            }));
+        }
+        let pressed = cursors(&mut h).0;
+        h.type_text(more);
+        h.type_keys("escape");
+        (pressed, cursors(&mut h))
+    });
+    assert_eq!(left, [(); 4].map(|()| (1, (0, vec![7, 4]))));
 }
 
 /// A new width moves the rows of the stack while a prompt is open.

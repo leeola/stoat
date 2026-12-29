@@ -1,5 +1,7 @@
 use crate::{
+    action_handlers::search,
     app::{Stoat, UpdateEffect},
+    fold_reveal::PeekedFolds,
     input_view::{InputView, SubmitTarget},
     jumplist,
     search_state::FilterSelectionsInputState,
@@ -18,9 +20,7 @@ fn open_with(stoat: &mut Stoat, remove: bool) -> UpdateEffect {
     if stoat.filter_selections_input.is_some() {
         return UpdateEffect::None;
     }
-    // Captured before InputView::create moves focus onto the prompt's own
-    // editor.
-    let origin_jump = jumplist::live_jump(stoat);
+    let origin = search::prompt_origin(stoat);
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
     let input = InputView::create(
@@ -33,7 +33,7 @@ fn open_with(stoat: &mut Stoat, remove: bool) -> UpdateEffect {
     stoat.filter_selections_input = Some(FilterSelectionsInputState {
         input,
         remove,
-        origin_jump,
+        origin,
     });
     UpdateEffect::Redraw
 }
@@ -43,9 +43,12 @@ fn open_with(stoat: &mut Stoat, remove: bool) -> UpdateEffect {
 /// leaves the selections unchanged and reports it. An invalid regex leaves
 /// them unchanged in silence. Returns `true` when the input modal was open.
 ///
-/// A pattern that compiles records the origin on the jumplist, so a jump back
-/// returns to the selections the prompt opened over, even after a filter that
-/// kept nothing.
+/// The selections are the ones that the prompt opened over, whatever a press
+/// under it made of them. With another view in focus by then they are the ones
+/// there.
+///
+/// A pattern that compiles records those on the jumplist, so a jump back returns
+/// to them, even after a filter that kept nothing.
 pub(crate) fn submit(stoat: &mut Stoat) -> bool {
     let Some(state) = stoat.filter_selections_input.take() else {
         return false;
@@ -54,6 +57,8 @@ pub(crate) fn submit(stoat: &mut Stoat) -> bool {
     let remove = state.remove;
     let ws = stoat.active_workspace_mut();
     state.input.dispose(ws);
+
+    let origin = search::start_from_origin(stoat, state.origin, &mut PeekedFolds::default());
     if query.is_empty() {
         return true;
     }
@@ -62,7 +67,7 @@ pub(crate) fn submit(stoat: &mut Stoat) -> bool {
         stoat.set_status(format!("invalid regex: {query}"));
         return true;
     };
-    if let Some(entry) = state.origin_jump {
+    if let Some(entry) = origin.and_then(|origin| origin.jump) {
         jumplist::push_entry(stoat, entry);
     }
     let Some(editor) = super::focused_editor_mut(stoat) else {
@@ -97,13 +102,15 @@ pub(crate) fn submit(stoat: &mut Stoat) -> bool {
     true
 }
 
-/// Cancel the input modal without filtering. Returns `true` when
-/// the input modal was open.
+/// Cancel the input modal without filtering, putting the view that it opened over
+/// back where the prompt found it. Returns `true` when the input modal was open.
 pub(crate) fn cancel(stoat: &mut Stoat) -> bool {
     let Some(state) = stoat.filter_selections_input.take() else {
         return false;
     };
     let ws = stoat.active_workspace_mut();
     state.input.dispose(ws);
+
+    search::restore_origin(stoat, state.origin, PeekedFolds::default());
     true
 }

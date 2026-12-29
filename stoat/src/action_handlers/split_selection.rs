@@ -9,7 +9,7 @@ use crate::{
     search_state::{self, CursorRegex, RegexSelectKind, ShownPreview, SplitSelectionInputState},
 };
 use std::{collections::VecDeque, mem, sync::Arc};
-use stoat_text::{Anchor, Bias, Rope, Selection, next_char_boundary};
+use stoat_text::{Anchor, Bias, Rope, next_char_boundary};
 
 /// The most previews a prompt keeps for a return to their pattern.
 ///
@@ -21,14 +21,7 @@ pub(super) fn open(stoat: &mut Stoat, kind: RegexSelectKind) -> UpdateEffect {
     if stoat.split_selection_input.is_some() {
         return UpdateEffect::None;
     }
-    // Captured before InputView::create moves focus onto the prompt's own
-    // editor.
-    let origin_jump = jumplist::live_jump(stoat);
-    let origin_view = search::origin_view(stoat);
-    let origin_selections = search::pane_editor(stoat).map_or_else(
-        || Arc::from([]),
-        |editor| editor.selections.shared_anchors(),
-    );
+    let origin = search::prompt_origin(stoat);
 
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
@@ -36,9 +29,7 @@ pub(super) fn open(stoat: &mut Stoat, kind: RegexSelectKind) -> UpdateEffect {
     stoat.split_selection_input = Some(SplitSelectionInputState {
         input,
         kind,
-        origin_selections,
-        origin_view,
-        origin_jump,
+        origin,
         previewed: None,
         shown: VecDeque::new(),
         peeked: PeekedFolds::default(),
@@ -71,90 +62,64 @@ pub fn sync_regex_preview(stoat: &mut Stoat) {
     if state.previewed.as_deref() == Some(pattern.as_str()) {
         return;
     }
-    let version =
-        search::pane_editor(stoat).map(|editor| editor.display_map.buffer_snapshot().version());
 
-    let state = stoat
+    let mut state = stoat
         .split_selection_input
-        .as_mut()
+        .take()
         .expect("prompt still open");
     state.previewed = Some(pattern.clone());
-    let kind = state.kind;
-    let origin = Arc::clone(&state.origin_selections);
-    let view = state.origin_view;
-    let mut peeked = mem::take(&mut state.peeked);
-    let shown = version.and_then(|version| {
-        state
-            .shown
-            .iter()
-            .find(|shown| shown.version == version && shown.pattern == pattern)
-            .map(|shown| shown.selections.clone())
-    });
+    state.origin = search::start_from_origin(stoat, state.origin.take(), &mut state.peeked);
 
-    let landed = match shown {
-        Some(shown) => show_again(stoat, origin, shown),
-        None => preview_from_origin(stoat, pattern, kind, origin, version),
-    };
-    if !landed {
-        search::restore_origin_view(stoat, view, peeked);
-        return;
+    match preview(stoat, &mut state, pattern) {
+        true => follow_landing(stoat, &mut state.peeked),
+        false => {
+            let peeked = mem::take(&mut state.peeked);
+            search::restore_origin_view(stoat, state.origin.as_ref(), peeked);
+        },
     }
-
-    follow_landing(stoat, &mut peeked);
-    stoat
-        .split_selection_input
-        .as_mut()
-        .expect("prompt still open")
-        .peeked = peeked;
+    stoat.split_selection_input = Some(state);
 }
 
-/// Install the set that a pattern showed before, or the origin when it selected
-/// nothing, and report whether a set landed.
-fn show_again(
-    stoat: &mut Stoat,
-    origin: Arc<[Selection<Anchor>]>,
-    shown: Option<Arc<[Selection<Anchor>]>>,
-) -> bool {
-    let Some(selections) = shown else {
-        restore_origin_if_moved(stoat, origin);
-        return false;
-    };
-    if let Some(editor) = search::pane_editor(stoat) {
-        editor.selections.restore(selections);
-    }
-    true
-}
-
-/// Run the prompt's transform for `pattern` from the origin, keep what it
-/// showed against the buffer `version`, and report whether a set landed.
-fn preview_from_origin(
-    stoat: &mut Stoat,
-    pattern: String,
-    kind: RegexSelectKind,
-    origin: Arc<[Selection<Anchor>]>,
-    version: Option<u64>,
-) -> bool {
-    let regex = (!pattern.is_empty())
-        .then(|| search_state::compile_cursor_regex(&pattern, search_state::smart_case(stoat)))
-        .flatten();
-    restore_origin_if_moved(stoat, origin);
-
-    let Some(regex) = regex else {
+/// Land the set that `pattern` gives from the origin, and report whether one
+/// landed.
+///
+/// A pattern that the prompt showed before over the same text installs the set it
+/// showed then. Any other one keeps what it shows for a return to it.
+fn preview(stoat: &mut Stoat, state: &mut SplitSelectionInputState, pattern: String) -> bool {
+    let smart_case = search_state::smart_case(stoat);
+    let Some(origin) = &state.origin else {
         return false;
     };
     let Some(editor) = search::pane_editor(stoat) else {
         return false;
     };
-    let landed = apply_kind(editor, kind, &regex);
-    let selections = landed.then(|| editor.selections.shared_anchors());
-    if let (Some(version), Some(state)) = (version, stoat.split_selection_input.as_mut()) {
-        state.shown.push_front(ShownPreview {
-            pattern,
-            version,
-            selections,
-        });
-        state.shown.truncate(SHOWN_PREVIEWS);
+    let version = editor.display_map.buffer_snapshot().version();
+
+    let shown = state.shown.iter().find(|shown| {
+        shown.editor == origin.editor && shown.version == version && shown.pattern == pattern
+    });
+    if let Some(shown) = shown {
+        if let Some(selections) = &shown.selections {
+            editor.selections.restore(Arc::clone(selections));
+        }
+        return shown.selections.is_some();
     }
+
+    let regex = (!pattern.is_empty())
+        .then(|| search_state::compile_cursor_regex(&pattern, smart_case))
+        .flatten();
+    let Some(regex) = regex else {
+        return false;
+    };
+
+    let landed = apply_kind(editor, state.kind, &regex);
+    state.shown.push_front(ShownPreview {
+        pattern,
+        editor: origin.editor,
+        version,
+        selections: landed.then(|| editor.selections.shared_anchors()),
+    });
+    state.shown.truncate(SHOWN_PREVIEWS);
     landed
 }
 
@@ -183,19 +148,19 @@ pub(crate) fn submit(stoat: &mut Stoat) -> bool {
     let ws = stoat.active_workspace_mut();
     state.input.dispose(ws);
 
-    restore_origin_if_moved(stoat, state.origin_selections);
+    let origin = search::start_from_origin(stoat, state.origin, &mut peeked);
 
     if query.is_empty() {
-        search::restore_origin_view(stoat, state.origin_view, peeked);
+        search::restore_origin_view(stoat, origin.as_ref(), peeked);
         return true;
     }
     let smart_case = search_state::smart_case(stoat);
     let Some(regex) = search_state::compile_cursor_regex(&query, smart_case) else {
-        search::restore_origin_view(stoat, state.origin_view, peeked);
+        search::restore_origin_view(stoat, origin.as_ref(), peeked);
         stoat.set_status(format!("invalid regex: {query}"));
         return true;
     };
-    if let Some(entry) = state.origin_jump {
+    if let Some(entry) = origin.as_ref().and_then(|origin| origin.jump.clone()) {
         jumplist::push_entry(stoat, entry);
     }
     let Some(editor) = search::pane_editor(stoat) else {
@@ -204,7 +169,7 @@ pub(crate) fn submit(stoat: &mut Stoat) -> bool {
     if apply_kind(editor, state.kind, &regex) {
         follow_landing(stoat, &mut peeked);
     } else {
-        search::restore_origin_view(stoat, state.origin_view, peeked);
+        search::restore_origin_view(stoat, origin.as_ref(), peeked);
         stoat.set_status("nothing selected");
     }
     true
@@ -218,22 +183,6 @@ fn follow_landing(stoat: &mut Stoat, peeked: &mut PeekedFolds) {
     let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
     if let Some(editor) = search::pane_editor(stoat) {
         editor_view::follow_jump(editor, scrolloff);
-    }
-}
-
-/// Put the pane editor's selections back to `origin` unless they are that set
-/// already.
-///
-/// A restore installs a new generation whatever the list held, and the pane
-/// repaints on any new generation. A key whose pattern is empty or does not
-/// compile after another such key finds the origin in place, so the pane
-/// replays instead.
-fn restore_origin_if_moved(stoat: &mut Stoat, origin: Arc<[Selection<Anchor>]>) {
-    let Some(editor) = search::pane_editor(stoat) else {
-        return;
-    };
-    if !Arc::ptr_eq(&editor.selections.shared_anchors(), &origin) {
-        editor.selections.restore(origin);
     }
 }
 
@@ -379,8 +328,8 @@ fn select_on_matches(editor: &mut EditorState, regex: &CursorRegex) -> bool {
     true
 }
 
-/// Cancel the input modal without splitting, putting the pane editor back where
-/// the prompt found it. Returns `true` when the input modal was open.
+/// Cancel the input modal without splitting, putting the view that it opened over
+/// back where the prompt found it. Returns `true` when the input modal was open.
 pub(crate) fn cancel(stoat: &mut Stoat) -> bool {
     let Some(state) = stoat.split_selection_input.take() else {
         return false;
@@ -388,11 +337,6 @@ pub(crate) fn cancel(stoat: &mut Stoat) -> bool {
     let ws = stoat.active_workspace_mut();
     state.input.dispose(ws);
 
-    search::restore_origin(
-        stoat,
-        state.origin_selections,
-        state.origin_view,
-        state.peeked,
-    );
+    search::restore_origin(stoat, state.origin, state.peeked);
     true
 }

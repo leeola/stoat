@@ -2005,3 +2005,87 @@ fn a_prompt_that_is_left_over_another_file_keeps_the_cursor_there_in_view() {
         "a shorter file, one with as many lines, and one in place of a changes view",
     );
 }
+
+/// The reader can press into another view while a prompt is open. What the prompt
+/// previewed belongs to the view that it opened over.
+#[test]
+fn a_prompt_that_goes_on_over_another_view_starts_from_its_cursor() {
+    let halves_after = |prompt: &str, query: &str, more: &str, end: &str| {
+        let mut h = halves(&short_lines());
+        h.type_keys("1 0 0 g g 1 0 x");
+        fit(&mut h);
+        let opened_over = places(&mut h)[1];
+
+        h.type_keys(prompt);
+        h.type_text(query);
+        fit(&mut h);
+        assert_ne!(
+            places(&mut h)[1],
+            opened_over,
+            "{query} should move the view"
+        );
+        for kind in [MouseEventKind::Down, MouseEventKind::Up] {
+            h.stoat.update(mouse(kind(MouseButton::Left)));
+        }
+        fit(&mut h);
+
+        h.type_text(more);
+        fit(&mut h);
+        h.type_keys(end);
+        fit(&mut h);
+        let left = places(&mut h);
+        (left[0], left[1] == opened_over)
+    };
+
+    let pressed = (Some(164), Some(10));
+    assert_eq!(
+        [
+            halves_after("/", "line 25", "", "escape"),
+            halves_after("/", "line 25", "5", "escape"),
+            halves_after("/", "line 25", "", "enter"),
+            halves_after("/", "line 25", "5", "enter"),
+            halves_after("/", "line 25", "5", "enter ctrl-o"),
+            halves_after("s", "line 10", "5", "backspace"),
+            halves_after("s", "line 10", "5", "escape"),
+        ],
+        [
+            pressed,
+            pressed,
+            (Some(214), Some(36)),
+            (Some(236), Some(19)),
+            pressed,
+            pressed,
+            pressed,
+        ]
+        .map(|half| (half, true)),
+        "the half that the reader pressed into, and whether the other one is back",
+    );
+}
+
+/// A press on a tab shows a view that can stand off its cursor.
+#[test]
+fn a_prompt_that_is_left_over_another_tab_leaves_the_view_there_alone() {
+    let left = |prompt: &str| {
+        let mut h = shown(&short_lines());
+        h.type_keys("4 0 z j");
+        fit(&mut h);
+        let stands = places(&mut h);
+
+        dispatch(&mut h.stoat, &NewTab);
+        h.open_file(&PathBuf::from("/test/long.txt"));
+        fit(&mut h);
+        h.type_keys("x");
+        h.type_keys(prompt);
+        h.type_text("line");
+        dispatch(&mut h.stoat, &PrevTab);
+        fit(&mut h);
+        h.type_keys("escape");
+        fit(&mut h);
+        (stands, places(&mut h))
+    };
+    let stands = vec![(Some(221), None)];
+    assert_eq!(
+        ["/", "s"].map(left),
+        [(); 2].map(|()| (stands.clone(), stands.clone()))
+    );
+}

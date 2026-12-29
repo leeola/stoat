@@ -19,7 +19,7 @@ use stoat::{
     test_harness::{TestHarness, editor, keys},
     workspace::diff,
 };
-use stoat_action::{ShowText, TableView};
+use stoat_action::{FocusLeft, ShowText, TableView};
 use stoat_config::LineNumbers;
 use stoat_text::{Bias, Point};
 
@@ -559,6 +559,37 @@ fn a_prompt_closed_over_another_file_folds_nothing_in_it() {
     h.type_keys("escape");
 
     assert_eq!(display_lines(&mut h), lines(TWO_RECORDS));
+}
+
+/// A preview opens folds in the pane that its prompt opened over, so they fold
+/// again there, whichever pane the prompt goes on or closes over.
+#[test]
+fn a_prompt_closed_over_another_pane_folds_again_what_it_opened() {
+    let left = [
+        ("/ 4 0 0", "escape"),
+        ("/ 4 0 0", "0"),
+        ("% s 4 0 0", "escape"),
+    ];
+    let left = left.map(|(keys, end)| {
+        let mut h = open_data("records.json", &numbers(500));
+        h.type_action("SplitRight()");
+        h.type_keys(keys);
+        let opened = tails(&mut h);
+
+        action_handlers::dispatch(&mut h.stoat, &FocusLeft);
+        h.type_keys(end);
+        if end != "escape" {
+            h.type_keys("escape");
+        }
+        let beside = tails(&mut h);
+        h.type_action("FocusRight()");
+        [opened, beside, tails(&mut h)]
+    });
+    let folded = vec![(500, 3)];
+    assert_eq!(
+        left,
+        [(); 3].map(|()| [vec![], folded.clone(), folded.clone()])
+    );
 }
 
 /// The ids of editors, buffers, and folds repeat across workspaces. So a key

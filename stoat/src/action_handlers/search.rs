@@ -12,14 +12,14 @@ use crate::{
     jumplist,
     multi_buffer::MultiBufferSnapshot,
     search_state::{
-        CursorRegex, Displaced, LastSearch, OriginView, SearchInputState, SearchText,
+        CursorRegex, Displaced, LastSearch, OriginView, PromptOrigin, SearchInputState, SearchText,
         compile_cursor_regex, smart_case,
     },
     workspace::Workspace,
 };
 use regex_cursor::Input;
 use std::{collections::HashSet, mem, ops::Range, sync::Arc};
-use stoat_text::{Anchor, Rope, Selection, char_is_word};
+use stoat_text::{Rope, char_is_word};
 
 pub(super) fn open_search_input(stoat: &mut Stoat) -> UpdateEffect {
     open_input(stoat, SearchDirection::Forward)
@@ -33,32 +33,16 @@ fn open_input(stoat: &mut Stoat, direction: SearchDirection) -> UpdateEffect {
     if stoat.search_input.is_some() {
         return UpdateEffect::None;
     }
-    let extend = stoat.in_select_mode();
-
-    // Captured before InputView::create, which moves focus onto the prompt's
-    // own editor. After it, both of these answer for that editor rather than
-    // the pane's.
-    let origin_jump = jumplist::live_jump(stoat);
-    let origin_view = origin_view(stoat);
-    let origin =
-        pane_editor(stoat).map(|editor| (editor.selections.shared_anchors(), editor.buffer_id));
+    let origin = prompt_origin(stoat);
 
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
     let input = InputView::create(ws, executor, SubmitTarget::Search, "", "insert");
-    let (origin_selections, origin_buffer) = match origin {
-        Some((selections, buffer)) => (selections, Some(buffer)),
-        None => (Arc::from([]), None),
-    };
     stoat.search_input = Some(SearchInputState {
         input,
         direction,
-        extend,
-        origin_selections,
-        origin_view,
-        origin_jump,
+        origin,
         previewed: None,
-        origin_buffer,
         displaced: None,
         peeked: PeekedFolds::default(),
     });
@@ -79,84 +63,133 @@ pub fn pane_editor(stoat: &mut Stoat) -> Option<&mut EditorState> {
     ws.editors.get_mut(editor_id)
 }
 
-/// Where the view in focus stands, for [`restore_origin_view`] to put it back.
+/// Where the view in focus stands, for a prompt that starts over it, or `None`
+/// with no editor in focus.
 ///
-/// `None` with no editor in focus, and for a changes view that has no place, per
-/// [`diff_changes::view_place`].
-pub(super) fn origin_view(stoat: &mut Stoat) -> Option<OriginView> {
+/// An open prompt has the focus, so a caller takes the state of the prompt out of
+/// `stoat` first.
+pub(super) fn prompt_origin(stoat: &mut Stoat) -> Option<PromptOrigin> {
+    let extend = stoat.in_select_mode();
+    let jump = jumplist::live_jump(stoat);
     let ws = stoat.active_workspace_mut();
-    if let Some(id) = ws.focused_diff_changes_id() {
-        let state = ws.diff_changes_views.get_mut(id)?;
-        let place = diff_changes::view_place(state, &mut ws.editors)?;
-        return Some(OriginView::Stack(id, place));
-    }
+    let (editor_id, buffer) = pane_editor_ids(ws)?;
+    let stack = ws.focused_diff_changes_id();
 
-    let (id, _) = pane_editor_ids(ws)?;
-    let editor = ws.editors.get_mut(id)?;
-    Some(OriginView::Editor(id, editor_view::view_place(editor)))
+    let view = match stack {
+        Some(id) => {
+            let state = ws.diff_changes_views.get_mut(id)?;
+            diff_changes::view_place(state, &mut ws.editors).map(OriginView::Stack)
+        },
+        None => {
+            let editor = ws.editors.get_mut(editor_id)?;
+            Some(OriginView::Editor(editor_view::view_place(editor)))
+        },
+    };
+    Some(PromptOrigin {
+        editor: editor_id,
+        buffer,
+        stack,
+        extend,
+        selections: ws.editors.get(editor_id)?.selections.shared_anchors(),
+        view,
+        jump,
+    })
 }
 
-/// Put the pane editor back where the open prompt found it.
+/// Give the view that a prompt opened over its selections back, and answer the
+/// origin that the next preview or the submit starts from.
+///
+/// With another view in focus the first one gets its place and its folds back as
+/// well, and the answer is where the one in focus stands.
+pub(super) fn start_from_origin(
+    stoat: &mut Stoat,
+    origin: Option<PromptOrigin>,
+    peeked: &mut PeekedFolds,
+) -> Option<PromptOrigin> {
+    let Some(origin) = origin else {
+        return prompt_origin(stoat);
+    };
+    restore_selections(stoat, &origin);
+    if pane_editor_ids(stoat.active_workspace()).is_some_and(|(id, _)| id == origin.editor) {
+        return Some(origin);
+    }
+
+    restore_view(stoat, &origin, mem::take(peeked));
+    prompt_origin(stoat)
+}
+
+/// Put the view that a prompt opened over back as the prompt found it, whichever
+/// view has the focus by then.
 ///
 /// Both halves come back together only when the reader abandons a prompt. A
 /// re-run from the origin restores the selections alone, so the view follows
 /// the new landing from where the reader looks.
-pub(super) fn restore_origin(
-    stoat: &mut Stoat,
-    selections: Arc<[Selection<Anchor>]>,
-    view: Option<OriginView>,
-    peeked: PeekedFolds,
-) {
-    restore_origin_selections(stoat, selections);
-    restore_origin_view(stoat, view, peeked);
+pub(super) fn restore_origin(stoat: &mut Stoat, origin: Option<PromptOrigin>, peeked: PeekedFolds) {
+    if let Some(origin) = &origin {
+        restore_selections(stoat, origin);
+    }
+    restore_origin_view(stoat, origin.as_ref(), peeked);
 }
 
-/// Put the pane editor's selections back where the open prompt found them.
+/// Put the view of `origin` back where the prompt found it, with the folds that a
+/// preview opened folded again.
 ///
-/// The view stays where it stands.
-pub(super) fn restore_origin_selections(stoat: &mut Stoat, selections: Arc<[Selection<Anchor>]>) {
-    if let Some(editor) = pane_editor(stoat) {
-        editor.selections.restore(selections);
+/// The key that gives the view back does not follow the cursor afterwards.
+pub(super) fn restore_origin_view(
+    stoat: &mut Stoat,
+    origin: Option<&PromptOrigin>,
+    peeked: PeekedFolds,
+) {
+    if let Some(origin) = origin {
+        restore_view(stoat, origin, peeked);
+    }
+    stoat.view_returned = true;
+}
+
+/// Put the selections of `origin` back in its editor, unless they stand there
+/// already, and the focus of its changes view back on its excerpt.
+///
+/// A restore installs a new generation whatever the list held, and the pane
+/// repaints on any new generation. A key whose pattern matches nothing after
+/// another such key finds the origin in place, so the pane replays instead.
+fn restore_selections(stoat: &mut Stoat, origin: &PromptOrigin) {
+    let ws = stoat.active_workspace_mut();
+    if let Some(stack) = origin.stack {
+        diff_changes::focus_buffer_in(ws, stack, origin.buffer);
+    }
+
+    if let Some(editor) = ws.editors.get_mut(origin.editor)
+        && !Arc::ptr_eq(&editor.selections.shared_anchors(), &origin.selections)
+    {
+        editor.selections.restore(Arc::clone(&origin.selections));
     }
 }
 
-/// Put the view in focus back where the open prompt found it, with the folds
-/// that a preview opened folded again.
+/// Put the view of `origin` back, with the folds of `peeked` folded again.
 ///
-/// The row of `view` counts the rows that show with them folded, so neither
+/// The row of the view counts the rows that show with them folded, so neither
 /// goes back without the other.
 ///
 /// The view goes back as a glide rather than a jump, which
 /// [`crate::app::Stoat::tick_scroll_anim`] eases and snaps past its
 /// three-viewport bound. The text that it showed comes back even when its rows
 /// moved under the prompt.
-///
-/// A view that the pane got since the prompt opened stays where it stands.
-pub(super) fn restore_origin_view(
-    stoat: &mut Stoat,
-    view: Option<OriginView>,
-    peeked: PeekedFolds,
-) {
+fn restore_view(stoat: &mut Stoat, origin: &PromptOrigin, peeked: PeekedFolds) {
     let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
     let ws = stoat.active_workspace_mut();
-    let Some((id, _)) = pane_editor_ids(ws) else {
-        return;
-    };
-    peeked.close(ws, id);
+    peeked.close(ws, origin.editor);
 
-    let focused_stack = ws.focused_diff_changes_id();
-    match view {
-        Some(OriginView::Editor(opened_over, place)) if opened_over == id => {
-            if let Some(editor) = ws.editors.get_mut(id) {
+    match (origin.view, origin.stack) {
+        (Some(OriginView::Editor(place)), _) => {
+            if let Some(editor) = ws.editors.get_mut(origin.editor) {
                 editor_view::return_view(editor, place, scrolloff);
             }
         },
-        Some(OriginView::Stack(opened_over, place)) if focused_stack == Some(opened_over) => {
-            diff_changes::return_view(stoat, place);
+        (Some(OriginView::Stack(place)), Some(stack)) => {
+            diff_changes::return_view(ws, stack, place);
         },
-        _ => return,
+        _ => {},
     }
-    stoat.view_returned = true;
 }
 
 /// Open the folds that hide a cursor of the pane editor, and fold again those of
@@ -213,52 +246,37 @@ pub fn sync_search_preview(stoat: &mut Stoat) {
         return;
     }
 
-    let state = stoat.search_input.as_mut().expect("prompt still open");
+    let mut state = stoat.search_input.take().expect("prompt still open");
     state.previewed = Some(query.clone());
-    let direction = state.direction;
-    let extend = state.extend;
-    let selections = Arc::clone(&state.origin_selections);
-    let view = state.origin_view;
-    let origin_buffer = state.origin_buffer;
-    let displaced = state.displaced.take();
-    let mut peeked = mem::take(&mut state.peeked);
-
-    return_to_origin(stoat, origin_buffer, displaced);
-    restore_origin_selections(stoat, selections);
+    give_back(stoat, state.displaced.take());
+    state.origin = start_from_origin(stoat, state.origin.take(), &mut state.peeked);
+    let extend = state.origin.as_ref().is_some_and(|origin| origin.extend);
 
     let regex = (!query.is_empty())
         .then(|| compile_cursor_regex(&query, smart_case(stoat)))
         .flatten();
     let (outcome, displaced) = match regex {
-        Some(regex) => jump_to_match(stoat, &regex, direction, extend),
+        Some(regex) => jump_to_match(stoat, &regex, state.direction, extend),
         None => (SearchOutcome::NoMatch, None),
     };
-    stoat
-        .search_input
-        .as_mut()
-        .expect("prompt still open")
-        .displaced = displaced;
+    state.displaced = displaced;
 
     let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
     let over_stack = stoat.active_workspace().focused_diff_changes_id().is_some();
     if !outcome.moved() {
-        restore_origin_view(stoat, view, peeked);
+        restore_origin_view(stoat, state.origin.as_ref(), mem::take(&mut state.peeked));
     } else if over_stack {
         // The key epilogue opens the fold over a changes view's cursor and
         // scrolls the stack to it, but it runs before this sync moves the cursor.
         diff_changes::reveal_cursor(stoat);
         diff_changes::follow_cursor(stoat, scrolloff);
     } else {
-        follow_folds(stoat, &mut peeked);
+        follow_folds(stoat, &mut state.peeked);
         if let Some(editor) = pane_editor(stoat) {
             editor_view::land_jump(editor, scrolloff);
         }
-        stoat
-            .search_input
-            .as_mut()
-            .expect("prompt still open")
-            .peeked = peeked;
     }
+    stoat.search_input = Some(state);
 }
 
 /// Submit the search query and keep where the preview landed.
@@ -282,16 +300,16 @@ pub(crate) fn search_submit(stoat: &mut Stoat) -> bool {
     };
     let query = state.input.text(stoat.active_workspace());
     let direction = state.direction;
-    let extend = state.extend;
     let mut peeked = state.peeked;
     let ws = stoat.active_workspace_mut();
     state.input.dispose(ws);
 
-    return_to_origin(stoat, state.origin_buffer, state.displaced);
-    restore_origin_selections(stoat, state.origin_selections);
+    give_back(stoat, state.displaced);
+    let origin = start_from_origin(stoat, state.origin, &mut peeked);
+    let extend = origin.as_ref().is_some_and(|origin| origin.extend);
 
     if query.is_empty() {
-        restore_origin_view(stoat, state.origin_view, peeked);
+        restore_origin_view(stoat, origin.as_ref(), peeked);
         return true;
     }
 
@@ -308,10 +326,10 @@ pub(crate) fn search_submit(stoat: &mut Stoat) -> bool {
     let moved = outcome.is_some_and(SearchOutcome::moved);
     match moved {
         true => follow_folds(stoat, &mut peeked),
-        false => restore_origin_view(stoat, state.origin_view, peeked),
+        false => restore_origin_view(stoat, origin.as_ref(), peeked),
     }
     if last.regex.is_some()
-        && let Some(entry) = state.origin_jump
+        && let Some(entry) = origin.and_then(|origin| origin.jump)
     {
         jumplist::push_entry(stoat, entry);
     }
@@ -363,8 +381,8 @@ fn recall(
     Some(UpdateEffect::Redraw)
 }
 
-/// Cancel the input modal, putting the pane editor back where the prompt found
-/// it. Disposes the embedded [`InputView`].
+/// Cancel the input modal, putting the view that it opened over back where the
+/// prompt found it. Disposes the embedded [`InputView`].
 pub(crate) fn search_cancel(stoat: &mut Stoat) -> bool {
     let Some(state) = stoat.search_input.take() else {
         return false;
@@ -372,34 +390,20 @@ pub(crate) fn search_cancel(stoat: &mut Stoat) -> bool {
     let ws = stoat.active_workspace_mut();
     state.input.dispose(ws);
 
-    return_to_origin(stoat, state.origin_buffer, state.displaced);
-    restore_origin(
-        stoat,
-        state.origin_selections,
-        state.origin_view,
-        state.peeked,
-    );
+    give_back(stoat, state.displaced);
+    restore_origin(stoat, state.origin, state.peeked);
     true
 }
 
-/// Give a changes view back the excerpt focus that the open prompt found, and
-/// give back the selections that a preview replaced in another excerpt.
+/// Give back the selections that a preview replaced in another excerpt.
 ///
-/// This runs before each restore of the origin selections, because those go to
-/// the focused excerpt's editor. Outside a changes view it has no effect, since
-/// no preview there replaces the selections of another editor.
-fn return_to_origin(
-    stoat: &mut Stoat,
-    origin_buffer: Option<BufferId>,
-    displaced: Option<Displaced>,
-) {
+/// Outside a changes view it has no effect, since no preview there replaces the
+/// selections of another editor.
+fn give_back(stoat: &mut Stoat, displaced: Option<Displaced>) {
     if let Some((editor_id, selections)) = displaced
         && let Some(editor) = stoat.active_workspace_mut().editors.get_mut(editor_id)
     {
         editor.selections.restore(selections);
-    }
-    if let Some(buffer) = origin_buffer {
-        diff_changes::focus_stack_buffer(stoat, buffer);
     }
 }
 

@@ -2029,18 +2029,18 @@ pub fn view_place(
     view_seat(state, editors).map(|seat| StackHold { pads, ..seat })
 }
 
-/// Put the focused changes view back to `place`, which [`view_place`] read, and
-/// hold it there until the reader next acts.
+/// Put changes view `id` back to `place`, which [`view_place`] read, and hold it
+/// there until the reader next acts.
 ///
 /// The rows that [`reveal_cursor`] opened around another cursor fold again
 /// first, because the scroll of `place` counts the rows that show without them.
 ///
 /// The stack goes back as a glide. The next paint swaps a stack whose rows moved
 /// since then back to its text.
-pub fn return_view(stoat: &mut Stoat, place: StackHold) {
-    reveal_cursor(stoat);
+pub fn return_view(ws: &mut Workspace, id: DiffChangesId, place: StackHold) {
+    reveal_cursor_in(ws, id);
 
-    let Some(state) = stoat.active_workspace_mut().focused_diff_changes_mut() else {
+    let Some(state) = ws.diff_changes_views.get_mut(id) else {
         return;
     };
     if let Some(rest) = place.rested {
@@ -2056,7 +2056,9 @@ pub fn return_view(stoat: &mut Stoat, place: StackHold) {
 /// reader again, and answer it while an excerpt rewraps on the pool.
 ///
 /// Rows can have moved since the last paint, so the stack goes back to the held
-/// text first, and the input acts on the rows that a paint shows.
+/// text first, and the input acts on the rows that a paint shows. A prompt that
+/// is left puts back another cursor than the last paint showed, so [`seat_cursor`]
+/// notes the row of the cursor's line again.
 ///
 /// Every row under an excerpt that rewraps is still to move, so the answer has
 /// to go to [`settle_hold`] after the input.
@@ -2068,6 +2070,7 @@ pub(crate) fn release_hold(
     state.view_hold?;
     layout_stack(state, editors);
     apply_stack_hold(state, editors, scrolloff);
+    seat_cursor(state, editors);
 
     let rewraps = state
         .excerpts
@@ -2301,9 +2304,12 @@ fn follow(stoat: &mut Stoat, scrolloff: u32, to_top: bool) -> bool {
 /// - [`follow_cursor`], which the key epilogue runs after this.
 pub fn reveal_cursor(stoat: &mut Stoat) -> bool {
     let ws = stoat.active_workspace_mut();
-    let Some(id) = ws.focused_diff_changes_id() else {
-        return false;
-    };
+    ws.focused_diff_changes_id()
+        .is_some_and(|id| reveal_cursor_in(ws, id))
+}
+
+/// [`reveal_cursor`] over changes view `id`, whether or not it has the focus.
+fn reveal_cursor_in(ws: &mut Workspace, id: DiffChangesId) -> bool {
     let cache = ws.diff_tree_cache();
     let Workspace {
         diff_changes_views,
@@ -4309,9 +4315,12 @@ pub(crate) fn close_diff_changes_for_open(
 /// editor. A file folded to its header opens, since the move lands on it.
 pub fn focus_stack_buffer(stoat: &mut Stoat, buffer_id: BufferId) -> bool {
     let ws = stoat.active_workspace_mut();
-    let Some(id) = ws.focused_diff_changes_id() else {
-        return false;
-    };
+    ws.focused_diff_changes_id()
+        .is_some_and(|id| focus_buffer_in(ws, id, buffer_id))
+}
+
+/// [`focus_stack_buffer`] over changes view `id`, whether or not it has the focus.
+pub fn focus_buffer_in(ws: &mut Workspace, id: DiffChangesId, buffer_id: BufferId) -> bool {
     let Workspace {
         diff_changes_views,
         editors,

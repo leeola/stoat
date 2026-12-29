@@ -1,8 +1,9 @@
-use crossterm::event::{Event, KeyCode};
+use crossterm::event::{Event, KeyCode, MouseButton, MouseEventKind};
 use stoat::{
     EventLoop,
     action_handlers::dispatch,
     app::UpdateEffect,
+    test_fixture::mouse_event,
     test_harness::{TestHarness, editor, keys},
 };
 use stoat_action as action;
@@ -193,6 +194,53 @@ fn escape_cancels_input() {
     assert_eq!(spans, vec![(0, 3, false), (4, 7, false)]);
     assert!(h.stoat.filter_selections_input.is_none());
     assert_eq!(h.stoat.focused_mode(), "normal");
+}
+
+/// A press under the prompt puts the cursor there. The filter still runs over the
+/// selections that the prompt opened over, and Escape gives them back.
+#[test]
+fn a_press_under_the_prompt_leaves_the_selections_to_filter() {
+    let left = ["enter", "escape"].map(|end| {
+        let mut h = TestHarness::default();
+        h.seed_focused_buffer("abc 123 def\nx\n");
+        select_two_ranges(&mut h, (0, 3), (4, 7));
+        h.type_keys("Alt-k");
+        h.type_text("\\d+");
+        press_line_end(&mut h, 1);
+        let pressed = editor::selection_spans(&mut h.stoat);
+        h.type_keys(end);
+        (pressed, editor::selection_spans(&mut h.stoat))
+    });
+    let spans = [vec![(4, 7, false)], vec![(0, 3, false), (4, 7, false)]];
+    assert_eq!(left, spans.map(|left| (vec![(13, 14, false)], left)));
+}
+
+/// A press into another pane gives the prompt the selection there to filter, and
+/// a jump back returns to that one.
+#[test]
+fn a_filter_over_another_pane_records_the_place_there() {
+    let mut h = TestHarness::with_size(120, 10);
+    h.seed_focused_buffer("abc 123 def\nx\n");
+    dispatch(&mut h.stoat, &action::SplitRight);
+    select_two_ranges(&mut h, (0, 3), (4, 7));
+    h.type_keys("Alt-k");
+    h.type_text("\\s");
+    press_line_end(&mut h, 1);
+    h.type_keys("enter");
+    let kept = editor::selection_spans(&mut h.stoat);
+
+    h.type_keys("k ctrl-o");
+    let back = editor::selection_spans(&mut h.stoat);
+    assert_eq!([kept, back], [(); 2].map(|()| vec![(13, 14, false)]));
+}
+
+/// Press past the end of the line on `row`, in the pane at the left edge.
+fn press_line_end(h: &mut TestHarness, row: u16) {
+    h.snapshot();
+    for kind in [MouseEventKind::Down, MouseEventKind::Up] {
+        h.stoat
+            .update(mouse_event(kind(MouseButton::Left), 30, row));
+    }
 }
 
 /// Alt-k reaches the keep filter and Alt-K the remove filter.

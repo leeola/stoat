@@ -1,5 +1,7 @@
+use crossterm::event::{MouseButton, MouseEventKind};
 use std::{path::PathBuf, sync::Arc};
 use stoat::{
+    EventLoop,
     buffer::BufferId,
     diff_changes,
     diff_changes::DiffChangesState,
@@ -7,7 +9,7 @@ use stoat::{
     editor_state::ScrollGlide,
     editor_view,
     search_state::{LastSearch, SearchDirection},
-    test_fixture::open_scratch_at,
+    test_fixture::{mouse_event, open_scratch_at},
     test_harness::TestHarness,
 };
 use stoat_action as action;
@@ -114,7 +116,11 @@ fn select_goto_question_opens_a_reverse_search_that_extends() {
     h.type_keys("?");
     let state = h.stoat.search_input.as_ref().expect("prompt opened");
     assert_eq!(state.direction, SearchDirection::Reverse);
-    assert!(state.extend, "opened from select mode, so the match joins");
+    assert_eq!(
+        state.origin.as_ref().map(|origin| origin.extend),
+        Some(true),
+        "opened from select mode, so the match joins"
+    );
 }
 
 /// A `?` chord opens a prompt and hands the menu's mode back, and the order
@@ -184,8 +190,9 @@ fn goto_question_opens_a_reverse_search() {
     h.type_keys("g ?");
     let state = h.stoat.search_input.as_ref().expect("prompt opened");
     assert_eq!(state.direction, SearchDirection::Reverse);
-    assert!(
-        !state.extend,
+    assert_eq!(
+        state.origin.as_ref().map(|origin| origin.extend),
+        Some(false),
         "opened from normal mode, so the match replaces"
     );
 }
@@ -1246,6 +1253,33 @@ fn enter_with_an_invalid_query_records_nothing() {
     preview(&mut h, "(");
     h.type_keys("enter");
     assert_eq!(h.jumplist_len(), before);
+}
+
+/// Each pane has a mode of its own. A match joins the selections where the pane
+/// that the prompt goes on over is in select mode.
+#[test]
+fn a_prompt_that_goes_on_over_another_pane_searches_in_its_mode() {
+    let found = [("v", "escape"), ("escape", "v")].map(|(there, opened_over)| {
+        let mut h = TestHarness::with_size(120, 10);
+        seed(&mut h, "one two\nthree\ntwo\n");
+        stoat::action_handlers::dispatch(&mut h.stoat, &action::SplitRight);
+        stoat::action_handlers::dispatch(&mut h.stoat, &action::FocusLeft);
+        h.type_keys(there);
+        stoat::action_handlers::dispatch(&mut h.stoat, &action::FocusRight);
+        h.type_keys(opened_over);
+        h.type_keys("/");
+        h.type_text("two");
+        h.snapshot();
+        for kind in [MouseEventKind::Down, MouseEventKind::Up] {
+            h.stoat.update(mouse_event(kind(MouseButton::Left), 10, 2));
+        }
+        h.type_keys("enter");
+        h.selection_spans()
+    });
+    assert_eq!(
+        found,
+        [vec![(4, 7, false), (17, 18, false)], vec![(4, 7, false)]]
+    );
 }
 
 /// An extend-mode preview holds origin-plus-one range however many
