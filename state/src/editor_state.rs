@@ -317,10 +317,19 @@ pub struct EditorState {
     ///
     /// [`hold_over_fit`](editor_view::hold_over_fit) takes it ahead of each
     /// paint of a pane. It outlives the paint only while a rewrap runs, because
-    /// the rows move once more when that lands.
+    /// the rows move once more when that lands. An input that comes ahead of the
+    /// landing takes it too, per
+    /// [`settle_fit_hold`](editor_view::settle_fit_hold).
     ///
     /// A restored editor starts with the place that the session saved for it.
     pub(crate) fit_hold: Option<ViewHold>,
+    /// The view as the first paint of a pane found it, `None` ahead of that
+    /// paint and for an editor that no pane paints.
+    ///
+    /// A long text gets its wrapping only after that paint, and the scroll row
+    /// of a session that saved no place counts the wrapped rows. So a view that
+    /// still stands there has no place to hold. Transient, not persisted.
+    pub(crate) first_rest: Option<ViewRest>,
     /// Whether the last paint showed the diff view.
     ///
     /// The first paint of a diff view settles whether its changed lines pair up,
@@ -778,6 +787,7 @@ impl EditorState {
             view_hold: None,
             diff_seat: None,
             fit_hold: None,
+            first_rest: None,
             painted_diff: false,
             wrap_override: None,
             diff_view: false,

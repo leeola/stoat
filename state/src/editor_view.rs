@@ -758,6 +758,10 @@ fn land_waiting(editor: &mut EditorState) {
 /// See also:
 /// - [`apply_held_screen_row`], which puts the text back after the fit.
 pub fn hold_over_fit(editor: &mut EditorState, scrolloff: u32) {
+    if editor.first_rest.is_none() {
+        editor.first_rest = Some(view_rest(editor));
+    }
+
     if editor.held_screen_row.is_some() || editor.pending_landing.is_some() {
         editor.fit_hold = None;
         return;
@@ -802,16 +806,27 @@ pub(crate) fn restore_seat(editor: &mut EditorState, seat: ViewHold) {
     });
 }
 
-/// [`view_seat`], or `None` for a view with no hold whose rows are still to
-/// move.
+/// [`view_seat`], or `None` for a view with no hold that waits for its first
+/// wrap.
 ///
 /// A long text shows unwrapped until its first wrap lands, while the scroll row
 /// of a view that a session restored with no place counts the wrapped rows.
 fn settled_seat(editor: &mut EditorState) -> Option<ViewHold> {
-    if editor.fit_hold.is_none() && rewraps(editor) {
+    if editor.fit_hold.is_none() && rewraps(editor) && waits_for_first_wrap(editor) {
         return None;
     }
     view_seat(editor)
+}
+
+/// Whether nothing moved the view of `editor`, nor the rows under it, since a
+/// pane first painted it.
+///
+/// An editor that no pane has painted waits too. The stack of a changes view
+/// places the rows of its excerpts, so those take no hold.
+fn waits_for_first_wrap(editor: &EditorState) -> bool {
+    editor.first_rest.is_none_or(|rest| {
+        rest.landed_rewraps == editor.display_map.landed_rewraps() && stands_at(editor, rest)
+    })
 }
 
 /// Whether every row of `editor` is still to move, with a rewrap to the width
@@ -857,6 +872,9 @@ pub(crate) fn release_holds(editor: &mut EditorState, scrolloff: u32) {
 /// Once a rewrap has landed, the view goes back to the text of the hold. The
 /// scroll row then counts rows that are gone, so it matters little who wrote it.
 ///
+/// A view with no hold takes one while a rewrap runs, because that can land
+/// ahead of the next paint. One that waits for its first wrap takes none.
+///
 /// The hold stays, because the next paint can fit the text to one more width.
 /// The one that [`share_seat`] or [`restore_seat`] gave an editor waits for the
 /// first paint.
@@ -865,6 +883,9 @@ pub(crate) fn settle_fit_hold(editor: &mut EditorState, scrolloff: u32) {
         return;
     }
     let Some(mut hold) = editor.fit_hold.take() else {
+        if editor.display_map.rewrap_pending() {
+            editor.fit_hold = settled_seat(editor);
+        }
         return;
     };
 
@@ -872,7 +893,7 @@ pub(crate) fn settle_fit_hold(editor: &mut EditorState, scrolloff: u32) {
     let seat = view_seat(editor);
     let landed = editor.display_map.landed_rewraps();
     if hold.rested.map(|rest| rest.landed_rewraps) != Some(landed) {
-        hold.rested = None;
+        hold.rested = Some(view_rest(editor));
         editor.fit_hold = apply_view_hold(editor, hold, scrolloff);
         return;
     }
@@ -885,10 +906,12 @@ pub(crate) fn settle_fit_hold(editor: &mut EditorState, scrolloff: u32) {
 
 /// Whether neither the scroll nor the cursor of `editor` moved since `hold` was
 /// last read.
-fn rests(editor: &mut EditorState, hold: &ViewHold) -> bool {
-    let Some(rest) = hold.rested else {
-        return false;
-    };
+fn rests(editor: &EditorState, hold: &ViewHold) -> bool {
+    hold.rested.is_some_and(|rest| stands_at(editor, rest))
+}
+
+/// Whether `editor` has the scroll and the cursor of `rest`.
+fn stands_at(editor: &EditorState, rest: ViewRest) -> bool {
     let cursor = cursor_anchor(editor);
     let buffer = editor.display_map.buffer_snapshot();
     rest.scroll_row == editor.scroll_row

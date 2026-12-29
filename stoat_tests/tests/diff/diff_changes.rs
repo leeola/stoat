@@ -2672,6 +2672,33 @@ fn a_mouse_move_over_too_few_rows_leaves_the_line_its_row() {
     assert_eq!((ahead, line_35(&mut h)), (Some(30), Some(34)));
 }
 
+/// The stack places the rows of its files, so an input leaves no hold on the
+/// view of one. The lower file has its cursor under a line that takes one row
+/// more in the new width, and the cursor of the stack is in the upper file.
+#[test]
+fn an_input_ahead_of_the_rewrap_leaves_the_rows_of_a_file_to_the_stack() {
+    let row = |input: Option<Event>| {
+        let mut h = wrapping_stack([20, 300], 230);
+        show_line_35(&mut h, 1, 12, 34);
+        move_cursor(&mut h, 0, 19);
+        paint_until_settled(&mut h);
+        h.hold_blocking();
+        resize(&mut h, 150, 41);
+        let _ = h.stoat.render();
+
+        if let Some(input) = input {
+            h.stoat.update(input);
+        }
+        finish_rewraps(&mut h);
+        line_35(&mut h)
+    };
+    assert_eq!(
+        [row(None), row(Some(mouse(MouseEventKind::Moved)))],
+        [Some(38); 2],
+        "four long lines over line 35 should take one row more each",
+    );
+}
+
 /// The paint that takes the rows of a rewrap moves the stack, so it caches no
 /// pane under the scroll it leaves. A move back to that scroll paints the rows
 /// there, as a fresh paint does.

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use stoat::{
     EventLoop,
     action_handlers::dispatch,
+    agent_ipc::AgentControl,
     app::focused_editor_mut,
     auto_reload::reload_clean_buffers,
     display_map::{DisplayPoint, InlayKind},
@@ -16,10 +17,12 @@ use stoat::{
     pane::View,
     register::Register,
     test_harness::TestHarness,
+    walkthrough,
 };
 use stoat_action::{Action, GotoFileStart, NewTab, PrevTab, SplitDown, SplitRight, ToggleWrap};
 use stoat_config::WrapMode;
 use stoat_text::{Bias, Point};
+use tokio::sync::oneshot;
 
 /// Open `text` in a pane of 40 rows and 150 columns, with the cursor on line
 /// 203 and row 22 of the view.
@@ -43,6 +46,18 @@ fn long_lines() -> String {
 
 fn short_lines() -> String {
     (1..=300).map(|n| format!("line {n}\n")).collect()
+}
+
+/// Paint [`long_lines`] at `scroll_row` for the first time. The pool holds the
+/// first wrap, so the lines show unwrapped.
+fn shown_unwrapped(scroll_row: u32) -> TestHarness {
+    let mut h = TestHarness::with_size(150, 41);
+    let path = h.write_file("long.txt", &long_lines());
+    h.hold_blocking();
+    h.stoat.open_file(&path);
+    focused(&mut h).scroll_row = scroll_row;
+    h.snapshot();
+    h
 }
 
 /// Save the session, and bring it back in a window of `columns` and `rows`, up
@@ -659,6 +674,88 @@ fn an_input_ahead_of_the_first_wrap_of_a_split_keeps_its_place() {
     );
 }
 
+/// A text of 100 lines or more shows with no wrapping until its first wrap
+/// lands, and an input can move the view over those rows.
+///
+/// Each pair holds the cursor's row ahead of the landing and behind it, for a
+/// landing ahead of the next paint and for one behind that paint.
+#[test]
+fn an_input_ahead_of_the_first_wrap_keeps_its_place() {
+    let rows = |keys: Vec<Event>| {
+        [false, true].map(|painted| {
+            let mut h = shown_unwrapped(0);
+            for key in &keys {
+                h.stoat.update(key.clone());
+            }
+            if painted {
+                h.snapshot();
+            }
+
+            let ahead = cursor_rows(&mut h)[0];
+            h.run_held_blocking();
+            h.run_until_parked();
+            fit(&mut h);
+            [ahead, cursor_rows(&mut h)[0]]
+        })
+    };
+    let typed = |keys: &str| rows(keys.chars().map(|c| key(c, KeyModifiers::NONE)).collect());
+
+    assert_eq!(
+        [
+            typed("ge"),
+            typed("200gg"),
+            typed("200j"),
+            rows(vec![key('d', KeyModifiers::CONTROL); 3]),
+            typed("15j"),
+            typed("j"),
+        ],
+        [38, 36, 36, 3, 15, 1].map(|row| [[Some(row); 2]; 2]),
+    );
+}
+
+/// A jump from outside is no input, so the next paint holds the place it goes
+/// to.
+#[test]
+fn a_jump_from_outside_ahead_of_the_first_wrap_keeps_its_line_on_the_row() {
+    let mut h = shown_unwrapped(0);
+    let uid = h.stoat.active_workspace().uid;
+    h.stoat.handle_agent_control(AgentControl::Goto {
+        uid,
+        path: PathBuf::from("/test/long.txt"),
+        spec: walkthrough::parse_range("200").expect("a range"),
+        reply: oneshot::channel().0,
+    });
+    h.snapshot();
+
+    let ahead = cursor_rows(&mut h);
+    h.run_held_blocking();
+    fit(&mut h);
+    assert_eq!(
+        (ahead, cursor_rows(&mut h)),
+        (vec![Some(19)], vec![Some(19)]),
+    );
+}
+
+/// The rows of an edit in 100 rows or more come from the pool too.
+#[test]
+fn a_paste_of_many_lines_keeps_the_cursor_on_its_screen_row() {
+    let mut h = shown(&long_lines());
+    h.stoat
+        .registers
+        .write(Register::Unnamed, vec![long_lines()]);
+    h.hold_blocking();
+    h.type_keys("P");
+    h.snapshot();
+
+    let ahead = cursor_rows(&mut h);
+    h.run_held_blocking();
+    fit(&mut h);
+    assert_eq!(
+        (ahead, cursor_rows(&mut h)),
+        (vec![Some(36)], vec![Some(36)]),
+    );
+}
+
 #[test]
 fn a_click_ahead_of_the_rewrap_keeps_its_line_on_the_row() {
     let mut h = shown(&long_lines());
@@ -680,20 +777,42 @@ fn a_click_ahead_of_the_rewrap_keeps_its_line_on_the_row() {
 
 /// A long text shows with no wrapping until its first wrap lands. The scroll
 /// row of a restored view counts the wrapped rows, so the line at the top until
-/// then is not the one to keep.
+/// then is not the one to keep. An input that moves nothing leaves it at that.
 #[test]
 fn a_restored_view_keeps_its_scroll_row_over_the_first_wrap() {
-    let mut h = TestHarness::with_size(150, 41);
-    let path = h.write_file("long.txt", &long_lines());
-    h.hold_blocking();
-    h.stoat.open_file(&path);
-    focused(&mut h).scroll_row = 189;
+    let scroll_rows = |input: Option<Event>| {
+        let mut h = shown_unwrapped(189);
+        if let Some(input) = input {
+            h.stoat.update(input);
+        }
+        h.snapshot();
+        h.run_held_blocking();
+        fit(&mut h);
+        h.editor_scroll_rows()
+    };
+    assert_eq!(
+        [
+            scroll_rows(None),
+            scroll_rows(Some(mouse(MouseEventKind::Moved))),
+        ],
+        [[189], [189]],
+    );
+}
 
-    h.snapshot();
-    h.snapshot();
+/// The first wrap can land for a width that the pane has left. It shows the
+/// restored line at the top, and the rewrap to the width of the pane moves the
+/// rows once more.
+#[test]
+fn a_width_ahead_of_the_first_wrap_keeps_the_first_line_of_a_restored_view() {
+    let mut h = shown_unwrapped(189);
+    h.resize(90, 41);
     h.run_held_blocking();
+    h.run_until_parked();
+    let _ = h.stoat.render();
+
+    let first = top_lines(&mut h);
     fit(&mut h);
-    assert_eq!(h.editor_scroll_rows(), [189]);
+    assert_eq!((first, top_lines(&mut h)), (vec![Some(94)], vec![Some(94)]));
 }
 
 /// The scroll row of a saved view counts the rows of the window that the
