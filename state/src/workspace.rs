@@ -1673,6 +1673,17 @@ impl Workspace {
             .chain(self.window_trees().into_values())
     }
 
+    /// Run `act` on the editor of each pane that an input can reach.
+    pub(crate) fn each_shown_editor(&mut self, mut act: impl FnMut(&mut EditorState)) {
+        for (_, pane) in self.panes.shown_panes() {
+            if let View::Editor(id) = pane.view
+                && let Some(editor) = self.editors.get_mut(id)
+            {
+                act(editor);
+            }
+        }
+    }
+
     /// The view of `tree` when it is one pane on a scratch buffer nobody used.
     ///
     /// That is the layout a window shows for a session that never used it.

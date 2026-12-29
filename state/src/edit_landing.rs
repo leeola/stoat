@@ -15,6 +15,7 @@
 
 use crate::{
     editor_state::EditorId,
+    editor_view,
     selection::{ResolvedRead, SpanLanding},
     workspace::Workspace,
 };
@@ -82,7 +83,9 @@ pub fn keep_selections(
             })
             .collect();
         spans.sort_unstable_by_key(|span| span.id);
-        editor.selections.replace_from_offsets(&spans, &snapshot);
+        editor_view::keep_note(editor, |editor| {
+            editor.selections.replace_from_offsets(&spans, &snapshot);
+        });
     }
 }
 

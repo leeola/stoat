@@ -18,10 +18,10 @@ use crate::{
 use ratatui::{layout::Rect, style::Color};
 use serde::{Deserialize, Serialize};
 use slotmap::new_key_type;
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, iter, path::PathBuf, sync::Arc};
 use stoat_config::WrapMode;
 use stoat_scheduler::Executor;
-use stoat_text::{Anchor, Bias, Selection};
+use stoat_text::{Anchor, Bias, Rope, Selection};
 use stoat_widgets::gutter::{GutterLine, GutterRow};
 use tokio::sync::Notify;
 
@@ -51,8 +51,9 @@ pub enum ScrollGlide {
 /// reader's next input.
 ///
 /// A paint that fits the text to another wrap width or to fewer rows pins one
-/// too, so the line that the reader is on stays on the screen. Such a hold ends
-/// with the first paint after which no rewrap runs.
+/// too, so the line that the reader is on stays on the screen. So does the paint
+/// after an edit from elsewhere. Such a hold ends with the first paint after
+/// which no rewrap runs.
 ///
 /// So does a paint that lands a jump while a rewrap runs. That hold makes the
 /// landing again over the rows that the rewrap brings.
@@ -126,6 +127,42 @@ pub(crate) struct ViewLanding {
     /// See [`EditorState::held_screen_row`].
     pub(crate) held_screen_row: Option<u32>,
     pub(crate) jump: Option<PendingLanding>,
+}
+
+/// The text that a view showed after its last paint or input, and where it
+/// stood.
+///
+/// No edit moves [`EditorState::scroll_row`], so lines that come or go above a
+/// view move the text under it. The paint after an edit from elsewhere looks the
+/// noted lines up in the edited text and puts them back on their rows.
+///
+/// See also:
+/// - [`editor_view::note_text`], which takes the note.
+/// - [`editor_view::hold_over_fit`], which goes by it.
+#[derive(Clone)]
+pub(crate) struct TextSeat {
+    pub(crate) text: Rope,
+    /// The buffer version of [`Self::text`].
+    pub(crate) version: u64,
+    /// What holds the view in place over that text.
+    ///
+    /// A move that [`editor_view::keep_note`] runs brings [`ViewHold::rested`]
+    /// up, so any other move is the reader's.
+    pub(crate) hold: ViewHold,
+    /// The text of [`Self::hold`] and the first line of the view, each as its
+    /// offset in [`Self::text`] and its row of the view.
+    pub(crate) lines: [(usize, u32); 2],
+    pub(crate) scrolloff: u32,
+    /// The note from before the last edit that took the held text off its row,
+    /// which the undo of that edit brings the view back to.
+    pub(crate) lost: Option<Arc<TextSeat>>,
+}
+
+impl TextSeat {
+    /// The notes that one undo step after another brings the view back to.
+    pub(crate) fn lost_notes(&self) -> impl Iterator<Item = &Arc<Self>> {
+        iter::successors(self.lost.as_ref(), |note| note.lost.as_ref())
+    }
 }
 
 /// The landing that the next paint gives a jump into an editor with no painted
@@ -350,6 +387,12 @@ pub struct EditorState {
     ///
     /// A restored editor starts with the place that the session saved for it.
     pub(crate) fit_hold: Option<ViewHold>,
+    /// The text that the view shows and where, for the paint after an edit from
+    /// elsewhere.
+    ///
+    /// `None` ahead of the first paint and for a diff view. Transient, not
+    /// persisted.
+    pub(crate) text_seat: Option<TextSeat>,
     /// The view as the first paint of a pane found it, `None` ahead of that
     /// paint and for an editor that no pane paints.
     ///
@@ -815,6 +858,7 @@ impl EditorState {
             view_hold: None,
             diff_seat: None,
             fit_hold: None,
+            text_seat: None,
             first_rest: None,
             painted_diff: false,
             wrap_override: None,

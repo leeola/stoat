@@ -1804,6 +1804,15 @@ pub struct Stoat {
     /// `search_submit` or
     /// `search_cancel`.
     pub search_input: Option<SearchInputState>,
+    /// The editor that takes an input and the version of its text ahead of that
+    /// input, up to the end of the input.
+    ///
+    /// Each key that a macro replays is an input of its own and takes this at its
+    /// end, so the key that replays the macro finds `None`.
+    ///
+    /// See also:
+    /// - [`Self::drop_view_holds`] and [`Self::settle_fit_holds`], which run around an input.
+    pub(crate) input_view: Option<(WorkspaceId, EditorId, u64)>,
     /// Buffer accumulating text typed during the current
     /// insert-mode session. `Some` while `mode == "insert"` (or
     /// equivalent), `None` outside.
@@ -3106,6 +3115,7 @@ impl Stoat {
             pending_surround_count: 1,
             pending_textobject_select: None,
             search_input: None,
+            input_view: None,
             current_insert_run: None,
             restore_cursor: false,
             group_held_for_insert: false,
@@ -6729,9 +6739,19 @@ impl Stoat {
 
     /// Release the holds on every view and changes view stack of the active
     /// workspace, since the reader acted and the view follows them again.
+    ///
+    /// The reader acts on the text that the last paint showed. So a view that an
+    /// edit from elsewhere changed since then puts that text back on its row first.
     pub fn drop_view_holds(&mut self) {
         let scrolloff = self.settings.scrolloff.unwrap_or(3);
+        let workspace = self.active_workspace;
         let ws = self.active_workspace_mut();
+        ws.each_shown_editor(|editor| editor_view::hold_over_edit(editor, scrolloff));
+        let input_view = ws.focused_editor().and_then(|(id, _)| {
+            let buffer = ws.editors.get(id)?.display_map.buffer_snapshot();
+            Some((workspace, id, buffer.version()))
+        });
+
         for (_, editor) in ws.editors.iter_mut() {
             editor_view::release_holds(editor, scrolloff);
         }
@@ -6743,18 +6763,32 @@ impl Stoat {
                 Some((id, hold))
             })
             .collect();
+        self.input_view = input_view;
     }
 
     /// Hold the place that an input gave each view and changes view stack of the
     /// active workspace whose rewrap still runs.
     ///
+    /// A view follows its cursor over an edit that the reader makes in it, so the
+    /// place that the edit gave it is the one that the next paint keeps.
+    ///
     /// Call it after the input that [`Self::drop_view_holds`] came before.
     pub fn settle_fit_holds(&mut self) {
         let scrolloff = self.settings.scrolloff.unwrap_or(3);
+        if let Some((workspace, id, version)) = self.input_view.take()
+            && let Some(ws) = self.workspaces.get_mut(workspace)
+            && let Some(editor) = ws.editors.get_mut(id)
+            && editor.display_map.buffer_snapshot().version() != version
+        {
+            editor.text_seat = None;
+        }
+
         let ws = self.active_workspace_mut();
+        ws.each_shown_editor(|editor| editor_view::hold_over_edit(editor, scrolloff));
         for (_, editor) in ws.editors.iter_mut() {
             editor_view::settle_fit_hold(editor, scrolloff);
         }
+        ws.each_shown_editor(|editor| editor_view::note_text(editor, scrolloff));
         for (id, hold) in std::mem::take(&mut ws.rewrap_holds) {
             if let Some(state) = ws.diff_changes_views.get_mut(id) {
                 diff_changes::settle_hold(state, &mut ws.editors, hold, scrolloff);

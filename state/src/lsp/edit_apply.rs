@@ -24,7 +24,8 @@
 
 use crate::{
     app::Stoat, buffer::BufferId, buffer_registry::ReadOnly, edit_landing,
-    file_content::OpenContent, host::FsHost, lsp::util::lsp_range_to_byte_range, paths,
+    editor_state::EditorState, editor_view, file_content::OpenContent, host::FsHost,
+    lsp::util::lsp_range_to_byte_range, paths,
 };
 use lsp_types::{
     DocumentChangeOperation, DocumentChanges, ResourceOp, TextEdit, Uri, WorkspaceEdit,
@@ -370,6 +371,10 @@ fn uri_to_path(uri: &Uri) -> Result<PathBuf, WorkspaceEditError> {
 /// lands as the regions where its text differs from the buffer's. So a
 /// selection on text the reply keeps stays on that text.
 ///
+/// The focused pane keeps the text under its cursor on its row, so a key that
+/// goes on from there finds the cursor where it was on the screen. Every other
+/// view of the buffer keeps its text at its next paint.
+///
 /// The whole set lands as one undo step. A server operation is one thing the
 /// reader asked for, and undoing part of it would leave a state neither they nor
 /// the server produced.
@@ -388,6 +393,10 @@ pub fn apply_text_edits_to_buffer(
     // not looking at, which is what a cross-file edit's other documents are.
     let selections = crate::app::focused_selection_snapshot(stoat, buffer_id);
     let held = edit_landing::held_selections(stoat.active_workspace(), buffer_id);
+    let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
+    if let Some(editor) = focused_view(stoat, buffer_id) {
+        editor_view::note_text(editor, scrolloff);
+    }
 
     let buffer = stoat
         .active_workspace()
@@ -451,6 +460,9 @@ pub fn apply_text_edits_to_buffer(
     {
         edit_landing::keep_selections(stoat.active_workspace_mut(), held, &applied);
     }
+    if let Some(editor) = focused_view(stoat, buffer_id) {
+        editor_view::hold_over_edit(editor, scrolloff);
+    }
 
     let selections = crate::app::focused_selection_snapshot(stoat, buffer_id);
     let mut guard = buffer.write().expect("buffer poisoned");
@@ -459,6 +471,13 @@ pub fn apply_text_edits_to_buffer(
         guard.begin_group(selections);
     }
     Ok(buffer_id)
+}
+
+/// The editor of the focused pane, when it shows `buffer`.
+fn focused_view(stoat: &mut Stoat, buffer: BufferId) -> Option<&mut EditorState> {
+    let ws = stoat.active_workspace_mut();
+    let (id, _) = ws.focused_editor().filter(|&(_, shown)| shown == buffer)?;
+    ws.editors.get_mut(id)
 }
 
 /// The edits that turn `text` into `reply`, a server's text for all of it,

@@ -421,6 +421,7 @@ pub(crate) fn render_pane(
                     blame,
                     true,
                 );
+                editor_view::note_text(editor, frame.scrolloff);
                 dim_text(text_area, fade, text_fade, frame, buf);
                 if let Some(cell) = editor.ghost_cursor_cell.filter(|_| scene.live()) {
                     review::emit_ghost_cursor(

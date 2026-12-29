@@ -4,13 +4,18 @@
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use lsp_types::{
+    CompletionItem as ServerItem, CompletionOptions, OneOf, Position, Range, ServerCapabilities,
+    TextEdit,
+};
 use std::{mem, path::PathBuf};
 use stoat::{
     EventLoop,
     action_handlers::dispatch,
     agent_ipc::AgentControl,
-    app::focused_editor_mut,
+    app::{Stoat, focused_editor_mut},
     auto_reload::reload_clean_buffers,
+    completion::{CompletionItem, CompletionPopup, CompletionSource, anchor_range_in_focused},
     display_map::{DisplayPoint, InlayKind},
     editor_state::{EditorId, EditorState},
     editor_view::cursor_display_row,
@@ -20,7 +25,8 @@ use stoat::{
     walkthrough,
 };
 use stoat_action::{
-    Action, GotoFileStart, GotoLineStart, NewTab, PrevTab, SplitDown, SplitRight, ToggleWrap,
+    Action, AddNewlineAbove, DeleteSelection, FocusLeft, FocusRight, Format, GotoFileStart,
+    GotoLineStart, HalfPageDown, NewTab, PrevTab, SplitDown, SplitRight, ToggleWrap,
 };
 use stoat_config::WrapMode;
 use stoat_text::{Bias, Point};
@@ -849,6 +855,10 @@ fn what_moves_the_view_behind_a_jump_ahead_of_the_first_wrap_stays() {
                 h.snapshot();
             }),
             rows(&|h| {
+                dispatch(&mut h.stoat, &AddNewlineAbove);
+                h.snapshot();
+            }),
+            rows(&|h| {
                 focused(h).held_screen_row = Some(5);
                 h.snapshot();
                 h.stoat.update(key('j', KeyModifiers::NONE));
@@ -863,11 +873,12 @@ fn what_moves_the_view_behind_a_jump_ahead_of_the_first_wrap_stays() {
             Some(24),
             Some(19),
             Some(19),
+            Some(19),
             Some(6),
         ]
         .map(|row| [[row; 2]; 2]),
         "keys, the wheel, another jump from outside, the preview of a search, a \
-         reload, and a line down from a held row",
+         reload, a line that no input opens above, and a line down from a held row",
     );
 }
 
@@ -1222,5 +1233,581 @@ fn a_view_that_scrolls_back_in_a_lower_window_shows_its_own_rows() {
     assert_eq!(
         content.lines().next().map(str::trim_end),
         Some("  22  \u{2502}line 181"),
+    );
+}
+
+/// Open `text` in two halves of 40 rows, each with the cursor on line 200, and
+/// the focus in the right one.
+fn halves(text: &str) -> TestHarness {
+    let mut h = shown(text);
+    h.type_keys("g g 2 0 0 g g");
+    dispatch(&mut h.stoat, &SplitRight);
+    fit(&mut h);
+    h
+}
+
+/// The number that the line at the top of a view says, and the row of the view
+/// on which its cursor stands.
+type Place = (Option<u32>, Option<u32>);
+
+fn places(h: &mut TestHarness) -> Vec<Place> {
+    let numbers = each_view(h, |editor| {
+        let top = DisplayPoint::new(editor.scroll_row, 0);
+        let snapshot = editor.display_map.snapshot();
+        let row = snapshot.display_to_buffer(top)?.row;
+        let line = snapshot.buffer_snapshot().rope().line_at_row(row);
+        line.split(' ').nth(1)?.parse().ok()
+    });
+    numbers.into_iter().zip(cursor_rows(h)).collect()
+}
+
+/// The place of the left one of [`halves`], after `keys` in the right one and
+/// after their undo.
+fn left_half_over(text: &str, keys: &str) -> [Place; 2] {
+    let mut h = halves(text);
+    [keys, "u"].map(|keys| {
+        h.type_keys(keys);
+        fit(&mut h);
+        places(&mut h)[0]
+    })
+}
+
+/// An edit moves no scroll row, so each line that comes or goes above a view
+/// would move the text under it.
+#[test]
+fn an_edit_elsewhere_leaves_the_text_of_a_view_on_its_rows() {
+    let (short, long) = (short_lines(), long_lines());
+    let [short_place, long_place] = [&short, &long].map(|text| places(&mut halves(text))[0]);
+    assert_eq!(
+        (short_place, long_place.1),
+        ((Some(164), Some(36)), Some(36))
+    );
+
+    assert_eq!(
+        [
+            left_half_over(&short, "g g 1 0 x d"),
+            left_half_over(&short, "g g o escape"),
+            left_half_over(&short, "2 1 0 g g 1 0 x d"),
+        ],
+        [[short_place; 2]; 3],
+        "ten lines less and one more above, and ten lines less below",
+    );
+    assert_eq!(
+        [
+            left_half_over(&long, "g g 1 0 x d"),
+            left_half_over(&long, "% y g g P"),
+        ],
+        [[long_place; 2]; 2],
+        "ten lines less and 300 lines more, which wrap on the pool",
+    );
+    assert_eq!(
+        [&short, &long].map(|text| left_half_over(text, "% ~").map(|(line, _)| line)),
+        [short_place, long_place].map(|(line, _)| [line; 2]),
+        "a new text in as many lines, which takes the cursor to its end",
+    );
+}
+
+#[test]
+fn an_edit_elsewhere_that_takes_the_text_of_a_view_shows_what_is_left() {
+    let text = short_lines();
+    let stays = (Some(164), Some(36));
+    assert_eq!(
+        [
+            left_half_over(&text, "x d"),
+            left_half_over(&text, "x d 1 7 0 g g 1 0 x d"),
+            left_half_over(&text, "1 9 0 g g 2 0 x d"),
+            left_half_over(&text, "1 6 0 g g 1 0 x d"),
+            left_half_over(&text, "1 6 0 g g 5 0 x d"),
+            left_half_over(&text, "1 5 0 g g 2 0 0 x d"),
+        ],
+        [
+            [stays, stays],
+            [(Some(154), Some(36)), stays],
+            [(Some(164), Some(26)), stays],
+            [(Some(154), Some(36)), stays],
+            [(Some(210), Some(0)), stays],
+            [(Some(114), Some(36)), stays],
+        ],
+        "the line of the cursor, that one and then ten above the next, 20 lines \
+         around it, the first line, the whole view, and all up to the end of the text",
+    );
+}
+
+#[test]
+fn a_view_away_from_its_cursor_keeps_its_first_line_over_an_edit_elsewhere() {
+    let mut h = halves(&short_lines());
+    each_view(&mut h, |editor| editor.scroll_row = 60);
+    fit(&mut h);
+    let steps = ["", "g g 1 0 x d", "u", "6 1 g g 5 x d", "u"].map(|keys| {
+        h.type_keys(keys);
+        fit(&mut h);
+        places(&mut h)[0]
+    });
+    assert_eq!(
+        steps.map(|(line, row)| (line, row.is_some())),
+        [61, 61, 61, 66, 61].map(|line| (Some(line), false)),
+        "ten lines less above the view, and the first five of the view",
+    );
+}
+
+/// The lines typed above a view at the top of a file push its text down as long
+/// as the file fits the pane. Only what no longer fits goes out at the top.
+#[test]
+fn a_view_at_the_top_scrolls_as_far_as_the_last_line_needs() {
+    let views = |lines: usize, keys: &str| {
+        let text: String = short_lines().split_inclusive('\n').take(lines).collect();
+        let mut h = TestHarness::with_size(150, 41);
+        let path = h.write_file("short.txt", &text);
+        h.open_file(&path);
+        h.type_keys("5 g g");
+        dispatch(&mut h.stoat, &SplitRight);
+        fit(&mut h);
+
+        [keys, "u"].map(|keys| {
+            h.type_keys(keys);
+            fit(&mut h);
+            cursor_rows(&mut h)[0]
+        })
+    };
+    assert_eq!(
+        [
+            views(20, "g g x y 3 P"),
+            views(38, "g g x y 3 P"),
+            views(300, "g g x y 3 P"),
+            views(300, "g g 3 x d"),
+        ],
+        [7, 5, 4, 1].map(|row| [Some(row), Some(4)]),
+        "three lines more over 20 lines, over 38 and over 300, and three less",
+    );
+}
+
+#[test]
+fn a_view_behind_a_tab_shows_its_text_again_over_an_edit_elsewhere() {
+    let view_after = |keys: &str, back: &dyn Fn(&mut TestHarness)| {
+        let mut h = shown(&short_lines());
+        dispatch(&mut h.stoat, &NewTab);
+        h.open_file(&PathBuf::from("/test/long.txt"));
+        h.type_keys(keys);
+        fit(&mut h);
+        back(&mut h);
+        fit(&mut h);
+        places(&mut h)
+    };
+    let shows = |h: &mut TestHarness| {
+        dispatch(&mut h.stoat, &PrevTab);
+    };
+    assert_eq!(
+        [
+            view_after("g g 1 0 x d", &shows),
+            view_after("1 5 0 g g 2 0 0 x d", &shows),
+            view_after("g g 1 0 x d", &|h| {
+                restart(h, 150, 41);
+                shows(h);
+            }),
+        ],
+        [
+            [(Some(181), Some(22))],
+            [(Some(112), Some(38))],
+            [(Some(181), Some(22))],
+        ],
+        "ten lines less, no line left, and a session that ends ahead of the paint",
+    );
+}
+
+/// Delete line 150 and all lines below.
+const CUT: &str = "1 5 0 g g 2 0 0 x d";
+
+/// Make the window half as high and then as high as it was.
+const LOW_AND_HIGH: &str = "low and high";
+
+/// Give the place of the left half after each of `steps` in the right one, once
+/// `left` is typed in the left one.
+fn left_after_steps(left: &str, steps: [&str; 3]) -> [Place; 3] {
+    let mut h = halves(&short_lines());
+    for keys in ["space a h", left, "space a l"] {
+        h.type_keys(keys);
+    }
+    fit(&mut h);
+
+    steps.map(|keys| {
+        if keys == LOW_AND_HIGH {
+            h.resize(150, 21);
+            h.resize(150, 41);
+        } else {
+            h.type_keys(keys);
+        }
+        fit(&mut h);
+        places(&mut h)[0]
+    })
+}
+
+/// The edits after the one that took the text of a view find the view where it
+/// is, and the undo of them all brings it back to where it was.
+#[test]
+fn an_undo_elsewhere_brings_a_view_back_as_it_was() {
+    let and_back = format!("{CUT} u");
+    let and_another = format!("{CUT} u g g x d");
+    assert_eq!(
+        [
+            left_after_steps("", [CUT, "space a h space a l", "u"]),
+            left_after_steps("1 4 0 g g v 2 0 0 g g", [CUT, "", "u"]),
+            left_after_steps("", [CUT, "o escape o escape o escape", "u u u u"]),
+            left_after_steps("", [&and_another, CUT, "u"]),
+            left_after_steps("", [CUT, "space a h 2 0 k space a l", "u"]),
+            left_after_steps("2 5 g g z z", ["g g 1 0 x d", "", "u"]),
+            left_after_steps("", [&and_back, LOW_AND_HIGH, "g g x d u"]),
+        ],
+        [
+            [(114, 36), (114, 36), (164, 36)],
+            [(114, 35), (114, 35), (164, 36)],
+            [(114, 36), (114, 36), (164, 36)],
+            [(164, 36), (115, 36), (164, 36)],
+            [(114, 36), (114, 16), (114, 16)],
+            [(11, 14), (11, 14), (6, 19)],
+            [(164, 36), (184, 16), (184, 16)],
+        ]
+        .map(|steps| steps.map(|(line, row)| (Some(line), Some(row)))),
+        "the focus passes through, a selection reaches into the removed lines, \
+         more lines come at the end, another undo and another edit come first, the \
+         reader goes on from there, lines above a view near the top go, and the \
+         window changes its height behind the undo",
+    );
+}
+
+/// Several edits can each take the text of a view. Each undo step brings the view
+/// back to where the edit found it, and so does one undo of more edits than the
+/// notes hold.
+#[test]
+fn each_undo_elsewhere_brings_a_view_back_by_one_edit() {
+    let many = format!("5 0 g g {}", "x d ".repeat(101));
+    assert_eq!(
+        [
+            left_after_steps("", ["x d x d x d", "u", "u"]),
+            left_after_steps("", [CUT, "% d u", "u"]),
+            left_after_steps("5 0 g g z z", [&many, "", "1 0 1 u"]),
+        ],
+        [
+            [(164, 36), (164, 36), (164, 36)],
+            [(114, 36), (114, 36), (164, 36)],
+            [(31, 19), (31, 19), (31, 19)],
+        ]
+        .map(|steps| steps.map(|(line, row)| (Some(line), Some(row)))),
+        "the lines of the cursor one by one, all that was left, and a hundred and \
+         one lines",
+    );
+}
+
+/// The empty row that ends a text belongs to the line above it. The view of a
+/// text without any line stays at the top, where its cursor stands.
+#[test]
+fn a_view_on_the_empty_last_row_follows_the_line_above_it() {
+    assert_eq!(
+        [
+            left_after_steps("g e j", ["g g x d", "2 0 0 g g 2 0 0 x d", "u"]),
+            left_after_steps("g e j", ["2 9 0 g g 2 0 x d", "g g x d", "u u"]),
+            left_after_steps("", ["% d P", "", "% d i l i n e space 7 enter escape"]),
+        ],
+        [
+            [(262, 39), (165, 36), (262, 39)],
+            [(262, 28), (262, 28), (262, 39)],
+            [(1, 0), (1, 0), (7, 0)],
+        ]
+        .map(|steps| steps.map(|(line, row)| (Some(line), Some(row)))),
+        "all lines of the view go behind the first one of the text, the last lines \
+         of the text go, and a paste and typed lines come into an empty text",
+    );
+}
+
+/// An edit can come while a rewrap runs, and a large one starts a rewrap.
+///
+/// Each pair holds the place of the left view ahead of the landing and behind it.
+#[test]
+fn an_edit_elsewhere_beside_a_rewrap_leaves_the_text_of_a_view_on_its_rows() {
+    let lands = |h: &mut TestHarness| {
+        h.run_held_blocking();
+        h.run_until_parked();
+    };
+    let resized = |columns: u16| {
+        let mut h = halves(&long_lines());
+        h.hold_blocking();
+        h.resize(columns, 41);
+        h.snapshot();
+        h
+    };
+    let jumped = || {
+        let mut h = shown_by_a_jump("200");
+        dispatch(&mut h.stoat, &SplitRight);
+        h.snapshot();
+        h
+    };
+    let left_over = |mut h: TestHarness, edit: &dyn Fn(&mut TestHarness)| {
+        edit(&mut h);
+        h.snapshot();
+        let ahead = places(&mut h)[0];
+        lands(&mut h);
+        fit(&mut h);
+        [ahead, places(&mut h)[0]]
+    };
+    let cut_behind_the_landing = |h: &mut TestHarness| {
+        h.type_keys("g g 1 0 x");
+        lands(h);
+        h.stoat.update(key('d', KeyModifiers::NONE));
+    };
+    assert_eq!(
+        [
+            left_over(resized(150), &|h| h.type_keys("% y g g P")),
+            left_over(resized(130), &|h| h.type_keys("g g 1 0 x d")),
+            left_over(resized(230), &|h| h.type_keys("x d")),
+            left_over(resized(230), &|h| {
+                h.type_keys("x");
+                dispatch(&mut h.stoat, &DeleteSelection);
+            }),
+            left_over(resized(130), &cut_behind_the_landing),
+            left_over(jumped(), &cut_behind_the_landing),
+        ],
+        [
+            [(191, 36), (191, 36)],
+            [(191, 36), (192, 36)],
+            [(191, 36), (191, 27)],
+            [(191, 36), (191, 27)],
+            [(192, 36), (192, 36)],
+            [(196, 19), (196, 19)],
+        ]
+        .map(|steps| steps.map(|(line, row)| (Some(line), Some(row)))),
+        "300 lines more in the same window, ten lines less in a narrower one, and \
+         the line of the cursor in a wider one, by a key and with no input, and \
+         ten lines less right behind the landing, also in a view that a jump placed",
+    );
+}
+
+/// The wheel leaves the cursor behind, and the end of its glide brings the
+/// cursor along with no input and no paint.
+#[test]
+fn a_view_at_the_end_of_a_wheel_glide_keeps_its_text_over_an_edit_elsewhere() {
+    let mut h = halves(&short_lines());
+    h.type_keys("g g 1 0 x");
+    for _ in 0..12 {
+        h.stoat.update(mouse(MouseEventKind::ScrollDown));
+    }
+    while h.stoat.tick_scroll_anim(0.1) {}
+
+    h.type_keys("d");
+    fit(&mut h);
+    assert_eq!(places(&mut h)[0], (Some(200), Some(3)));
+}
+
+/// The keys of a macro run with no paint between them.
+#[test]
+fn keys_ahead_of_the_paint_find_the_text_of_a_view_on_its_rows() {
+    let left_after = |keys: &str| {
+        let mut h = halves(&short_lines());
+        h.type_keys("space a h");
+        fit(&mut h);
+        h.stoat
+            .registers
+            .write(Register::Named('m'), vec![keys.to_owned()]);
+        h.type_keys("q m");
+        fit(&mut h);
+        places(&mut h)[0]
+    };
+    let cut = "space a l g g 1 0 x d space a h";
+    assert_eq!(
+        [
+            left_after(cut),
+            left_after(&format!("{cut} z j")),
+            left_after(&format!("{cut} 5 k")),
+            left_after(&format!("5 k {cut}")),
+            left_after(&format!("z j {cut} 5 k {cut}")),
+            left_after("space a l x d P space a h"),
+        ],
+        [
+            (164, 36),
+            (165, 35),
+            (164, 31),
+            (164, 31),
+            (165, 30),
+            (165, 35)
+        ]
+        .map(|(line, row)| (Some(line), Some(row))),
+        "an edit elsewhere, a scroll and a motion after it, a motion ahead of it, \
+         both twice, and the line of the cursor taken and put back above the next",
+    );
+}
+
+/// A click means the line that the reader saw under it, in a view without the
+/// focus too.
+#[test]
+fn a_click_ahead_of_the_paint_lands_on_the_line_that_the_view_showed() {
+    let clicked_after = |edit: &dyn Fn(&mut Stoat)| {
+        let mut h = halves(&short_lines());
+        h.type_keys("g g 1 0 x");
+        edit(&mut h.stoat);
+        h.stoat
+            .update(mouse(MouseEventKind::Down(MouseButton::Left)));
+        fit(&mut h);
+        places(&mut h)[0]
+    };
+    assert_eq!(
+        [
+            clicked_after(&|stoat| {
+                stoat.update(key('d', KeyModifiers::NONE));
+            }),
+            clicked_after(&|stoat| {
+                dispatch(stoat, &DeleteSelection);
+            }),
+        ],
+        [(Some(164), Some(10)); 2],
+        "ten lines less by a key, and with no input",
+    );
+}
+
+/// The view that takes an input follows its cursor over the text it edits.
+#[test]
+fn an_edit_of_the_focused_view_leaves_its_scroll_alone() {
+    let right_after = |keys: &str| {
+        let mut h = halves(&short_lines());
+        h.type_keys("z z");
+        h.type_keys(keys);
+        fit(&mut h);
+        places(&mut h)[1]
+    };
+    assert_eq!(
+        [
+            right_after(""),
+            right_after("i enter escape"),
+            right_after("[ space"),
+            right_after("x y P"),
+            right_after("1 0 k 5 x d"),
+        ],
+        [19, 20, 20, 19, 9].map(|row| (Some(181), Some(row))),
+    );
+}
+
+/// Serve the edits of a format and of a completion that comes without them.
+fn serve_edits(h: &TestHarness) {
+    h.fake_lsp().set_capabilities(ServerCapabilities {
+        document_formatting_provider: Some(OneOf::Left(true)),
+        completion_provider: Some(CompletionOptions {
+            resolve_provider: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+}
+
+fn edit_lines(from: u32, to: u32, text: &str) -> TextEdit {
+    TextEdit {
+        range: Range::new(Position::new(from, 0), Position::new(to, 0)),
+        new_text: text.into(),
+    }
+}
+
+/// Format the text with one line more at its top, five less further down, and
+/// line 200 indented.
+fn format_text(h: &mut TestHarness) {
+    let edits = vec![
+        edit_lines(0, 0, "use a;\n"),
+        edit_lines(150, 155, ""),
+        edit_lines(199, 200, "  line 200\n"),
+    ];
+    h.fake_lsp().set_formatting("/test/long.txt", edits);
+    dispatch(&mut h.stoat, &Format);
+}
+
+/// Type `wo` at the start of line 200, and accept `item` for it, which inserts
+/// `text`.
+fn accept_word(h: &mut TestHarness, text: &str, item: ServerItem) {
+    h.type_keys("i");
+    h.type_text("wo");
+
+    let typed = 1683..1685;
+    h.stoat.pending_completion = Some(CompletionPopup {
+        selected_idx: Some(0),
+        anchor_offset: typed.start,
+        prefix_range: typed.clone(),
+        ..CompletionPopup::showing(vec![CompletionItem {
+            label: "word".into(),
+            source: CompletionSource::Lsp,
+            kind: None,
+            detail: None,
+            documentation: None,
+            replace_range: anchor_range_in_focused(&h.stoat, typed),
+            insert_text: text.into(),
+            is_snippet: text.contains('$'),
+            lsp_item: Some(Box::new(item)),
+            server: None,
+        }])
+    });
+    h.type_keys("enter");
+}
+
+/// No view makes the edits of a language server, so the pane with the focus
+/// keeps its text on its rows too.
+#[test]
+fn an_edit_of_a_language_server_leaves_the_text_of_each_view_on_its_rows() {
+    let bare = ServerItem {
+        label: "word".into(),
+        ..Default::default()
+    };
+    let importing = ServerItem {
+        additional_text_edits: Some(vec![edit_lines(0, 0, "use a;\nuse b;\n")]),
+        ..bare.clone()
+    };
+
+    let places_after = |edits: &dyn Fn(&mut TestHarness)| {
+        let mut h = halves(&short_lines());
+        serve_edits(&h);
+        h.type_keys("z z");
+        edits(&mut h);
+        fit(&mut h);
+        (places(&mut h), focused(&mut h).display_map.line_count())
+    };
+    let places = vec![(Some(164), Some(36)), (Some(181), Some(19))];
+    assert_eq!(
+        [
+            places_after(&|h| accept_word(h, "word", importing.clone())),
+            places_after(&|h| accept_word(h, "word(${1:arg})", importing.clone())),
+            places_after(&|h| {
+                h.fake_lsp()
+                    .set_completion_resolve("word", importing.clone());
+                accept_word(h, "word", bare.clone());
+            }),
+            places_after(&format_text),
+        ],
+        [303, 303, 303, 297].map(|lines| (places.clone(), lines)),
+        "an import in the accepted item, one beside a placeholder, one that the \
+         server adds, and a format that indents the line of the cursor",
+    );
+}
+
+/// An action that no input runs leaves no note of where it takes a view. The
+/// edit after it keeps the scroll and does not bring the noted text back.
+#[test]
+fn a_view_that_an_action_moved_stays_there_over_an_edit_elsewhere() {
+    let left_after = |edit: &dyn Fn(&mut TestHarness)| {
+        let mut h = halves(&short_lines());
+        serve_edits(&h);
+        h.type_keys("g g 1 0 x");
+        dispatch(&mut h.stoat, &FocusLeft);
+        dispatch(&mut h.stoat, &HalfPageDown);
+        dispatch(&mut h.stoat, &FocusRight);
+        edit(&mut h);
+        fit(&mut h);
+        places(&mut h)[0]
+    };
+    assert_eq!(
+        [
+            left_after(&|_| ()),
+            left_after(&|h| {
+                dispatch(&mut h.stoat, &DeleteSelection);
+            }),
+            left_after(&|h| {
+                format_text(h);
+                h.run_until_parked();
+                h.stoat.drive_background();
+            }),
+        ],
+        [(184, 36), (194, 26), (188, 32)].map(|(line, row)| (Some(line), Some(row))),
+        "no edit, ten lines less, and a format that takes four lines away",
     );
 }

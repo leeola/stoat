@@ -9,15 +9,23 @@
 use crate::{
     cursor_motion,
     display_map::{DisplayPoint, DisplaySnapshot},
-    editor_state::{EditorState, PendingLanding, ScrollGlide, ViewHold, ViewLanding, ViewRest},
+    editor_state::{
+        EditorState, PendingLanding, ScrollGlide, TextSeat, ViewHold, ViewLanding, ViewRest,
+    },
 };
-use std::ops::Range;
-use stoat_text::{Anchor, Bias, SelectionGoal, cursor_offset};
+use std::{ops::Range, sync::Arc};
+use stoat_buffer::text_drift::TextDrift;
+use stoat_text::{Anchor, Bias, Point, Rope, SelectionGoal, cursor_offset};
 
 /// Fallback viewport height when the focused editor has not been
 /// rendered yet (e.g. a unit test that dispatches a page action
 /// without running a render pass).
 pub const DEFAULT_VIEWPORT_ROWS: u32 = 20;
+
+/// How many notes [`TextSeat::lost_notes`] gives at most.
+///
+/// Each keeps the text that it was taken of.
+const MAX_LOST_NOTES: usize = 100;
 
 /// Scrolls `editor` by `count` display rows, down when `down` and up
 /// otherwise, clamping `scroll_row` so the last document row stays in view.
@@ -769,7 +777,8 @@ fn land_view(editor: &mut EditorState, landing: ViewLanding) -> ViewHold {
 }
 
 /// Hold the text of `editor`'s view on its row over the next paint, which can
-/// fit it to another wrap width or to fewer rows.
+/// fit it to another wrap width or to fewer rows, or come after an edit from
+/// elsewhere.
 ///
 /// A pane calls this right before it paints its editor. An excerpt of a changes
 /// view must not. It paints with the rows that are on the screen, so one that
@@ -779,8 +788,11 @@ fn land_view(editor: &mut EditorState, landing: ViewLanding) -> ViewHold {
 /// or two, so the rows ahead of it do not count. That paint holds what
 /// [`EditorState::diff_seat`] has from before the switch.
 ///
+/// After an edit from elsewhere the paint goes by [`EditorState::text_seat`].
+///
 /// See also:
 /// - [`apply_held_screen_row`], which puts the text back after the fit.
+/// - [`note_text`], which has to follow the paint.
 pub fn hold_over_fit(editor: &mut EditorState, scrolloff: u32) {
     if editor.first_rest.is_none() {
         editor.first_rest = Some(view_rest(editor));
@@ -794,9 +806,205 @@ pub fn hold_over_fit(editor: &mut EditorState, scrolloff: u32) {
         editor.fit_hold = editor.diff_seat;
         return;
     }
+    if let Some(hold) = edit_hold(editor) {
+        editor.fit_hold = Some(hold);
+        return;
+    }
 
     settle_fit_hold(editor, scrolloff);
     editor.fit_hold = settled_seat(editor);
+}
+
+/// Note the text that `editor`'s view shows and where it stands, for the paint
+/// after an edit from elsewhere.
+///
+/// Call it after each paint of a pane, and after an input, which can move the
+/// view. A diff view takes no note, because it follows [`keep_cursor_line`] over
+/// an edit.
+pub fn note_text(editor: &mut EditorState, scrolloff: u32) {
+    let lost = lost_note(editor);
+
+    // The read asks for the place of the view, which this note answers first.
+    editor.text_seat = None;
+    if !editor.diff_view {
+        editor.text_seat = read_text(editor, lost, scrolloff);
+    }
+}
+
+fn read_text(
+    editor: &mut EditorState,
+    lost: Option<Arc<TextSeat>>,
+    scrolloff: u32,
+) -> Option<TextSeat> {
+    let hold = settled_seat(editor)?;
+    let first = first_line_seat(editor)?;
+    let buffer = editor.display_map.buffer_snapshot();
+    let line = |seat: ViewHold| {
+        let anchor = seat.anchor.unwrap_or_else(|| cursor_anchor(editor));
+        (buffer.resolve_anchor(&anchor), seat.screen_row)
+    };
+
+    Some(TextSeat {
+        text: buffer.rope().clone(),
+        version: buffer.version(),
+        lines: [line(hold), line(first)],
+        hold: ViewHold {
+            rested: Some(view_rest(editor)),
+            ..hold
+        },
+        scrolloff,
+        lost,
+    })
+}
+
+/// The [`TextSeat::lost`] of the next note, or `None` for a view that the reader
+/// moved.
+///
+/// An edit that takes the noted text off its row adds that note. An edit that
+/// leaves the text there adds none, because its undo leaves it there too.
+///
+/// Of [`MAX_LOST_NOTES`] only the oldest stays, because the undo of all the edits
+/// goes back to that one.
+fn lost_note(editor: &mut EditorState) -> Option<Arc<TextSeat>> {
+    let noted = editor.text_seat.clone();
+    let noted = noted.filter(|seat| rests(editor, &seat.hold))?;
+    let Some((mut seat, drift)) = edited_note(editor) else {
+        return noted.lost;
+    };
+
+    let snapshot = editor.display_map.snapshot();
+    let rope = snapshot.buffer_snapshot().rope();
+    let [(offset, screen_row), _] = seat.lines;
+    let row = later_point(&seat.text, &drift, rope, offset)
+        .map(|point| snapshot.buffer_to_display(point).row);
+    if row == Some(editor.scroll_row + screen_row) {
+        return seat.lost;
+    }
+
+    if seat.lost_notes().count() == MAX_LOST_NOTES {
+        seat.lost = seat.lost_notes().last().cloned();
+    }
+    Some(Arc::new(seat))
+}
+
+/// Put the text of `editor`'s view back on its row right after an edit from
+/// elsewhere, for a caller that reads the view ahead of the next paint.
+///
+/// [`note_text`] has to come before the edit. A rewrap that runs lands by the
+/// same hold, because the edit can have removed the text of an earlier one.
+pub(crate) fn hold_over_edit(editor: &mut EditorState, scrolloff: u32) {
+    if let Some(hold) = edit_hold(editor) {
+        editor.fit_hold = apply_view_hold(editor, hold, scrolloff)
+            .filter(|_| editor.display_map.rewrap_pending());
+    }
+}
+
+/// Run `act`, which moves the view or the selections of `editor` without an input
+/// of the reader.
+///
+/// [`EditorState::text_seat`] then counts as before, so the paint after an edit
+/// from elsewhere still goes by it.
+pub(crate) fn keep_note<T>(editor: &mut EditorState, act: impl FnOnce(&mut EditorState) -> T) -> T {
+    let noted = editor.text_seat.as_ref();
+    let rested = noted.is_some_and(|seat| rests(editor, &seat.hold));
+    let answer = act(editor);
+
+    let rest = view_rest(editor);
+    if rested && let Some(seat) = &mut editor.text_seat {
+        seat.hold.rested = Some(rest);
+    }
+    answer
+}
+
+/// The hold that puts the text of [`EditorState::text_seat`] back on its row in
+/// the edited text of `editor`, or `None` where [`edited_note`] finds no edit.
+///
+/// A line that the edits removed leaves its place to the first line of the view.
+/// With that one gone too, what stands under the removed lines goes to the top,
+/// and the scroll stops where a jump to the last line stops.
+///
+/// A view at the top of its text scrolls only as far as the last line needs, so
+/// a text that fits the view shows its first line also after a line opens there.
+fn edit_hold(editor: &mut EditorState) -> Option<ViewHold> {
+    let (seat, drift) = edited_note(editor)?;
+    let snapshot = editor.display_map.snapshot();
+    let buffer = snapshot.buffer_snapshot();
+    let rope = buffer.rope();
+
+    let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS).max(1);
+    let max_scroll = max_scroll_row(snapshot.line_count(), viewport);
+    let shown = seat.lines.iter().find_map(|&(offset, screen_row)| {
+        let point = later_point(&seat.text, &drift, rope, offset)?;
+        Some((point, screen_row))
+    });
+    let (point, screen_row, last_scroll) = match shown {
+        Some((point, screen_row)) if seat.hold.keeps_top => (point, screen_row, max_scroll),
+        Some((point, screen_row)) => (point, screen_row, u32::MAX),
+        None => {
+            let first = seat.text.offset_to_point(seat.lines[1].0).row;
+            let above = drift.later_row_at_or_above(first);
+            let under = Point::new(above.map_or(0, |row| row + 1), 0);
+            let margin = seat.scrolloff.min(viewport / 2);
+            (rope.clip_point(under, Bias::Left), 0, max_scroll + margin)
+        },
+    };
+
+    let row = snapshot.buffer_to_display(point).row;
+    Some(ViewHold {
+        anchor: Some(buffer.anchor_at(rope.point_to_offset(point), Bias::Right)),
+        screen_row: screen_row.max(row.saturating_sub(last_scroll)),
+        rested: Some(view_rest(editor)),
+        landing: None,
+        ..seat.hold
+    })
+}
+
+/// The note of `editor`'s text and how that text moved since. With the text of
+/// one of [`TextSeat::lost_notes`] back, that note is the one.
+///
+/// `None` when no edit came after the note, and for a view whose scroll or cursor
+/// the reader moved.
+fn edited_note(editor: &EditorState) -> Option<(TextSeat, TextDrift)> {
+    let buffer = editor.display_map.buffer_snapshot();
+    let noted = editor
+        .text_seat
+        .as_ref()
+        .filter(|seat| seat.version != buffer.version() && rests(editor, &seat.hold))?;
+    let is_back = |lost: &&TextSeat| {
+        lost.text.len() == buffer.rope().len() && buffer.edits_since(lost.version).is_empty()
+    };
+    let mut lost = noted.lost_notes().map(Arc::as_ref);
+    let seat = lost.find(is_back).unwrap_or(noted);
+
+    let edits = buffer.edits_since(seat.version);
+    let drift = TextDrift::between(edits, &seat.text, buffer.rope());
+    Some((seat.clone(), drift))
+}
+
+/// Where `offset` of the text `before` stands in the text `after` that `drift`
+/// leads to, or `None` when its line is gone.
+///
+/// The empty row that ends `before` stays under the line above it, and goes when
+/// that line goes. The only row of an empty text stays at the top. A cursor there
+/// stands ahead of the lines typed at the end, which leave the view alone.
+fn later_point(before: &Rope, drift: &TextDrift, after: &Rope, offset: usize) -> Option<Point> {
+    if before.is_empty() {
+        return Some(Point::zero());
+    }
+
+    let was = before.offset_to_point(offset);
+    if offset == before.len() && was.column == 0 {
+        let line_break = drift.later_offset(offset - 1);
+        let stays = after.chars_at(line_break).next() == Some('\n');
+        return stays.then(|| after.offset_to_point(line_break + 1));
+    }
+
+    let row = drift.later_row(was.row)?;
+    let point = after.offset_to_point(drift.later_offset(offset));
+    if point.row == row {
+        return Some(point);
+    }
+    Some(after.clip_point(Point::new(row, was.column), Bias::Left))
 }
 
 /// The place of `editor`'s view for a session to save, or `None` when no paint
@@ -968,17 +1176,24 @@ fn stands_at(editor: &EditorState, rest: ViewRest) -> bool {
 ///
 /// The hold over a fit goes ahead of all these. Its text can stand on another
 /// row until the rewrap lands, and the view of a split or of a restored session
-/// shows nothing until its first paint.
+/// shows nothing until its first paint. After an edit from elsewhere the place is
+/// the one that the next paint gives the view.
 pub(crate) fn view_seat(editor: &mut EditorState) -> Option<ViewHold> {
     if editor.fit_hold.is_some() {
         return editor.fit_hold;
     }
-    let noted = editor.diff_seat.filter(|seat| rests(editor, seat));
-    let seat = cursor_seat(editor).or(noted);
-    if seat.is_some() {
-        return seat;
-    }
 
+    let edited = edit_hold(editor);
+    let noted = editor.diff_seat.filter(|seat| rests(editor, seat));
+    edited
+        .or_else(|| cursor_seat(editor))
+        .or(noted)
+        .or_else(|| first_line_seat(editor))
+}
+
+/// The first row of `editor`'s view that shows buffer text, or `None` when no
+/// row does.
+fn first_line_seat(editor: &mut EditorState) -> Option<ViewHold> {
     let top = editor.scroll_row;
     let shown = top..top.saturating_add(editor.viewport_rows?);
     let snapshot = editor.display_map.snapshot();
@@ -1098,7 +1313,11 @@ pub fn keep_cursor_line(editor: &mut EditorState, scrolloff: u32) {
 /// The move keeps `scroll_frac` and is a swap, so it clears a glide and marks
 /// the pool for one, which the terminal takes with no ease. A view that rests
 /// on its row already stays as it is, with any glide to that row.
-fn apply_view_hold(
+fn apply_view_hold(editor: &mut EditorState, hold: ViewHold, scrolloff: u32) -> Option<ViewHold> {
+    keep_note(editor, |editor| scroll_to_hold(editor, hold, scrolloff))
+}
+
+fn scroll_to_hold(
     editor: &mut EditorState,
     mut hold: ViewHold,
     scrolloff: u32,
@@ -1275,6 +1494,9 @@ fn cursor_anchor(editor: &EditorState) -> Anchor {
 /// a count `j`/`k` moves them together, preserving each goal column and clipping
 /// block rows toward the direction of travel. Extends the selection in select
 /// mode. Returns whether any selection moved.
+///
+/// A coast runs without an input, so the text is noted here for an edit from
+/// elsewhere that comes ahead of the next paint.
 pub fn clamp_cursor_to_view(editor: &mut EditorState, scrolloff: u32) -> bool {
     let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS).max(1);
 
@@ -1329,6 +1551,7 @@ pub fn clamp_cursor_to_view(editor: &mut EditorState, scrolloff: u32) -> bool {
             SelectionGoal::Column(goal_col),
         ))
     });
+    note_text(editor, scrolloff);
     true
 }
 
