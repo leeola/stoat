@@ -806,11 +806,8 @@ pub fn hold_over_fit(editor: &mut EditorState, scrolloff: u32) {
         editor.fit_hold = editor.diff_seat;
         return;
     }
-    if let Some(hold) = edit_hold(editor) {
-        editor.fit_hold = Some(hold);
-        return;
-    }
 
+    hold_over_edit(editor, scrolloff);
     settle_fit_hold(editor, scrolloff);
     editor.fit_hold = settled_seat(editor);
 }
@@ -887,16 +884,26 @@ fn lost_note(editor: &mut EditorState) -> Option<Arc<TextSeat>> {
     Some(Arc::new(seat))
 }
 
-/// Put the text of `editor`'s view back on its row right after an edit from
-/// elsewhere, for a caller that reads the view ahead of the next paint.
+/// Put the text of `editor`'s view back on its row after an edit from elsewhere.
 ///
-/// [`note_text`] has to come before the edit. A rewrap that runs lands by the
-/// same hold, because the edit can have removed the text of an earlier one.
+/// [`hold_over_fit`] does this for the next paint. A caller that reads the view
+/// ahead of that paint calls it right after the edit, and [`note_text`] before.
+///
+/// A rewrap that runs lands by the same hold, because the edit can have removed
+/// the text of an earlier one. A jump that waits for the rewrap still lands again
+/// over the rows it brings.
 pub(crate) fn hold_over_edit(editor: &mut EditorState, scrolloff: u32) {
-    if let Some(hold) = edit_hold(editor) {
-        editor.fit_hold = apply_view_hold(editor, hold, scrolloff)
-            .filter(|_| editor.display_map.rewrap_pending());
-    }
+    let Some(hold) = edit_hold(editor) else {
+        return;
+    };
+    let landing = editor
+        .fit_hold
+        .and_then(|hold| standing_landing(editor, &hold));
+
+    let held = apply_view_hold(editor, hold, scrolloff);
+    editor.fit_hold = held
+        .map(|held| ViewHold { landing, ..held })
+        .filter(|_| editor.display_map.rewrap_pending());
 }
 
 /// Run `act`, which moves the view or the selections of `editor` without an input
@@ -921,7 +928,9 @@ pub(crate) fn keep_note<T>(editor: &mut EditorState, act: impl FnOnce(&mut Edito
 ///
 /// A line that the edits removed leaves its place to the first line of the view.
 /// With that one gone too, what stands under the removed lines goes to the top,
-/// and the scroll stops where a jump to the last line stops.
+/// and the scroll stops where a jump to the last line stops. The hold is then on
+/// the cursor where the view shows it, because a rewrap can add rows between the
+/// first line and the cursor.
 ///
 /// A view at the top of its text scrolls only as far as the last line needs, so
 /// a text that fits the view shows its first line also after a line opens there.
@@ -933,11 +942,11 @@ fn edit_hold(editor: &mut EditorState) -> Option<ViewHold> {
 
     let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS).max(1);
     let max_scroll = max_scroll_row(snapshot.line_count(), viewport);
-    let shown = seat.lines.iter().find_map(|&(offset, screen_row)| {
+    let [line, first] = seat.lines.map(|(offset, screen_row)| {
         let point = later_point(&seat.text, &drift, rope, offset)?;
         Some((point, screen_row))
     });
-    let (point, screen_row, last_scroll) = match shown {
+    let (point, screen_row, last_scroll) = match line.or(first) {
         Some((point, screen_row)) if seat.hold.keeps_top => (point, screen_row, max_scroll),
         Some((point, screen_row)) => (point, screen_row, u32::MAX),
         None => {
@@ -950,13 +959,28 @@ fn edit_hold(editor: &mut EditorState) -> Option<ViewHold> {
     };
 
     let row = snapshot.buffer_to_display(point).row;
-    Some(ViewHold {
+    let screen_row = screen_row.max(row.saturating_sub(last_scroll));
+    let hold = ViewHold {
         anchor: Some(buffer.anchor_at(rope.point_to_offset(point), Bias::Right)),
-        screen_row: screen_row.max(row.saturating_sub(last_scroll)),
+        screen_row,
         rested: Some(view_rest(editor)),
         landing: None,
         ..seat.hold
-    })
+    };
+    if line.is_some() {
+        return Some(hold);
+    }
+
+    let scroll = row.saturating_sub(screen_row);
+    let cursor = cursor_display_row(editor).checked_sub(scroll);
+    match cursor.filter(|row| *row < viewport) {
+        Some(screen_row) => Some(ViewHold {
+            anchor: None,
+            screen_row,
+            ..hold
+        }),
+        None => Some(hold),
+    }
 }
 
 /// The note of `editor`'s text and how that text moved since. With the text of

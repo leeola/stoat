@@ -838,9 +838,17 @@ fn what_moves_the_view_behind_a_jump_ahead_of_the_first_wrap_stays() {
     };
 
     assert_eq!(
-        [rows(&|_| ()), sent(&[mouse(MouseEventKind::Moved)])],
-        [[[Some(19), Some(20)]; 2]; 2],
-        "nothing and a mouse move should let the jump land again",
+        [
+            rows(&|_| ()),
+            sent(&[mouse(MouseEventKind::Moved)]),
+            rows(&|h| {
+                dispatch(&mut h.stoat, &AddNewlineAbove);
+                h.snapshot();
+            }),
+        ],
+        [[[Some(19), Some(20)]; 2]; 3],
+        "nothing, a mouse move and a line that no input opens above should let \
+         the jump land again",
     );
     assert_eq!(
         [
@@ -865,10 +873,6 @@ fn what_moves_the_view_behind_a_jump_ahead_of_the_first_wrap_stays() {
                 h.snapshot();
             }),
             rows(&|h| {
-                dispatch(&mut h.stoat, &AddNewlineAbove);
-                h.snapshot();
-            }),
-            rows(&|h| {
                 focused(h).held_screen_row = Some(5);
                 h.snapshot();
                 h.stoat.update(key('j', KeyModifiers::NONE));
@@ -883,12 +887,11 @@ fn what_moves_the_view_behind_a_jump_ahead_of_the_first_wrap_stays() {
             Some(24),
             Some(19),
             Some(19),
-            Some(19),
             Some(6),
         ]
         .map(|row| [[row; 2]; 2]),
         "keys, the wheel, another jump from outside, the preview of a search, a \
-         reload, a line that no input opens above, and a line down from a held row",
+         reload, and a line down from a held row",
     );
 }
 
@@ -1528,7 +1531,9 @@ fn a_view_on_the_empty_last_row_follows_the_line_above_it() {
     );
 }
 
-/// An edit can come while a rewrap runs, and a large one starts a rewrap.
+/// An edit can come while a rewrap runs, and a large one starts a rewrap. The
+/// rewrap keeps what it keeps with no edit, which is the row of the cursor, or
+/// the place where a jump lands.
 ///
 /// Each pair holds the place of the left view ahead of the landing and behind it.
 #[test]
@@ -1544,8 +1549,8 @@ fn an_edit_elsewhere_beside_a_rewrap_leaves_the_text_of_a_view_on_its_rows() {
         h.snapshot();
         h
     };
-    let jumped = || {
-        let mut h = shown_by_a_jump("200");
+    let jumped = |range: &str| {
+        let mut h = shown_by_a_jump(range);
         dispatch(&mut h.stoat, &SplitRight);
         h.snapshot();
         h
@@ -1567,26 +1572,38 @@ fn an_edit_elsewhere_beside_a_rewrap_leaves_the_text_of_a_view_on_its_rows() {
         [
             left_over(resized(150), &|h| h.type_keys("% y g g P")),
             left_over(resized(130), &|h| h.type_keys("g g 1 0 x d")),
-            left_over(resized(230), &|h| h.type_keys("x d")),
+            left_over(resized(130), &|h| h.type_keys("x d")),
             left_over(resized(230), &|h| {
                 h.type_keys("x");
                 dispatch(&mut h.stoat, &DeleteSelection);
             }),
             left_over(resized(130), &cut_behind_the_landing),
-            left_over(jumped(), &cut_behind_the_landing),
+            left_over(jumped("200"), &cut_behind_the_landing),
         ],
         [
             [(191, 36), (191, 36)],
             [(191, 36), (192, 36)],
-            [(191, 36), (191, 27)],
-            [(191, 36), (191, 27)],
+            [(191, 36), (192, 36)],
+            [(191, 36), (188, 36)],
             [(192, 36), (192, 36)],
-            [(196, 19), (196, 19)],
+            [(195, 21), (195, 21)],
         ]
         .map(|steps| steps.map(|(line, row)| (Some(line), Some(row)))),
-        "300 lines more in the same window, ten lines less in a narrower one, and \
-         the line of the cursor in a wider one, by a key and with no input, and \
+        "300 lines more in the same window, ten lines less in a narrower one, the \
+         line of the cursor in that one, and in a wider one with no input, and \
          ten lines less right behind the landing, also in a view that a jump placed",
+    );
+    assert_eq!(
+        ["escape", "g g 1 0 x d", "x d"]
+            .map(|keys| left_over(jumped("200-215"), &|h| h.type_keys(keys))),
+        [
+            [(188, 27), (211, 19)],
+            [(188, 27), (211, 19)],
+            [(188, 12), (195, 19)],
+        ]
+        .map(|steps| steps.map(|(line, row)| (Some(line), Some(row)))),
+        "a jump to a range that waits for its landing, with no edit, with ten \
+         lines less above the range, and with all of its lines gone",
     );
 }
 
@@ -1819,6 +1836,19 @@ fn a_view_that_an_action_moved_stays_there_over_an_edit_elsewhere() {
         ],
         [(184, 36), (194, 26), (188, 32)].map(|(line, row)| (Some(line), Some(row))),
         "no edit, ten lines less, and a format that takes four lines away",
+    );
+
+    let mut h = halves(&short_lines());
+    h.type_keys("g g 1 0 x");
+    h.stoat.update(key('d', KeyModifiers::NONE));
+    dispatch(&mut h.stoat, &FocusLeft);
+    dispatch(&mut h.stoat, &HalfPageDown);
+    dispatch(&mut h.stoat, &SplitDown);
+    fit(&mut h);
+    assert_eq!(
+        places(&mut h),
+        [(205, 15), (204, 16), (11, 0)].map(|(line, row)| (Some(line), Some(row))),
+        "a split should copy the place that the action gave the view",
     );
 }
 
