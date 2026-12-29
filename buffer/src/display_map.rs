@@ -42,7 +42,7 @@ use std::{
     any::TypeId,
     cmp::Ordering,
     collections::{BTreeMap, HashMap},
-    mem,
+    iter, mem,
     ops::Range,
     sync::{Arc, LazyLock},
 };
@@ -170,11 +170,15 @@ fn on_one_row(text: &str) -> Option<Arc<str>> {
 ///
 /// Typing inside a line rewrites one row in place, and the line keeps its row
 /// count unless the typed text wraps it onto another row. A sync whose
-/// buffer-row edits are all one-row identities, and whose wrap edits each keep
-/// their length, therefore moved no row count. Wrap edits with no buffer-row
-/// edit come from an inlay or fold change or a settled background rewrap.
-/// Those patches do not tell one line's rows from the next, so they count as
-/// moved.
+/// buffer-row edits are all one-row identities, each with a wrap edit of its own
+/// that keeps its length, therefore moved no row count. The layers between can
+/// join the edits of two lines, and then one line can gain the row that the
+/// other loses.
+///
+/// A fold that changes in the same sync can trade a row with an edit too, so the
+/// caller has to check for one. Wrap edits with no buffer-row edit come from an
+/// inlay or fold change or a settled background rewrap. Those patches do not
+/// tell one line's rows from the next, so they count as moved.
 fn wrap_rows_moved(wrap_edits: &Patch<u32>, buffer_row_edits: &Patch<u32>) -> bool {
     if buffer_row_edits.is_empty() {
         return !wrap_edits.is_empty();
@@ -183,6 +187,7 @@ fn wrap_rows_moved(wrap_edits: &Patch<u32>, buffer_row_edits: &Patch<u32>) -> bo
         .edits()
         .iter()
         .any(|edit| edit.old != edit.new || edit.old.len() != 1)
+        || wrap_edits.edits().len() < buffer_row_edits.edits().len()
         || wrap_edits
             .edits()
             .iter()
@@ -372,6 +377,16 @@ pub struct DisplayMap {
     /// The wrap geometry the standing blocks broke their base lines under, so a
     /// width change re-splices them even when the diff version is unchanged.
     last_wrap_geometry: Option<WrapGeometry>,
+    /// The drift that the standing blocks were checked under.
+    ///
+    /// An edit inside one line can change which live row a row of the diff leads
+    /// to, and no row of the view moves with that.
+    last_drift: TextDrift,
+    /// The version of the folds that the standing blocks were checked under.
+    ///
+    /// A fold that comes with an edit can hide a row and wrap the line it starts
+    /// on onto another, which leaves the view with as many rows as before.
+    last_fold_version: usize,
     cached_snapshot: Option<DisplaySnapshot>,
     /// Set when any highlight collection is mutated. Checked inside
     /// [`DisplayMap::snapshot`] so a single rebuild
@@ -441,6 +456,8 @@ impl DisplayMap {
             last_pair_modified_hunks: false,
             last_show_deleted_blocks: false,
             last_wrap_geometry: None,
+            last_drift: TextDrift::default(),
+            last_fold_version: 0,
             cached_snapshot: None,
             highlights_dirty: false,
             settings_generation: 0,
@@ -1238,6 +1255,7 @@ impl DisplayMap {
             Some(dm) if show_deleted_blocks => dm.drift(&buffer_snapshot),
             _ => TextDrift::default(),
         };
+        let fold_version = wrap_snapshot.tab_snapshot().fold_snapshot().version();
         self.block_map.carry_block_placements(&buffer_row_edits);
 
         // A rewrap changes how many rows a paired live line takes, and with it
@@ -1246,6 +1264,8 @@ impl DisplayMap {
             || show_deleted_blocks != self.last_show_deleted_blocks
             || self.pair_modified_hunks != self.last_pair_modified_hunks
             || wrap != self.last_wrap_geometry
+            || !drift.agrees_with(&self.last_drift, iter::empty())
+            || fold_version != self.last_fold_version
             || wrap_rows_moved(&wrap_edits, &buffer_row_edits)
         {
             let buffer_rows = buffer_snapshot.line_count();
@@ -1281,8 +1301,10 @@ impl DisplayMap {
             self.last_show_deleted_blocks = show_deleted_blocks;
             self.last_pair_modified_hunks = self.pair_modified_hunks;
             self.last_wrap_geometry = wrap;
+            self.last_fold_version = fold_version;
         }
         self.block_map.place_diff_blocks(&drift);
+        self.last_drift = drift;
         self.place_hidden_runs(&buffer_snapshot);
         let block_snapshot = self.block_map.sync(wrap_snapshot, &wrap_edits);
 

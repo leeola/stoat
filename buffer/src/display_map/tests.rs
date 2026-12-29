@@ -713,6 +713,55 @@ fn rewriting_a_paired_line_and_its_neighbor_moves_its_overflow() {
     );
 }
 
+/// Lines typed since the diff pair in order with the ones they replaced. So a
+/// line typed anew can leave its base line to one opened above it, and no row of
+/// the view moves with that.
+#[test]
+fn retyping_a_paired_line_below_an_opened_one_moves_its_overflow() {
+    let (shared, mut map) = paired_view("alpha beta xy");
+    let start = "one\ntwo\nthree\n".len();
+    let opened = start + "new\n".len();
+    let rows = [
+        (start..start, "new\n"),
+        (opened..opened + "alpha beta xy".len(), "delta zeta xy"),
+    ]
+    .map(|(range, typed)| {
+        shared.write().expect("poisoned").edit(range, typed);
+        block_rows(&mut map).join(",")
+    });
+    assert_eq!(
+        rows,
+        [
+            "buf0,buf1,buf2,buf3,buf4,buf4,buf5,buf6",
+            "buf0,buf1,buf2,buf3,    gamma,buf4,buf4,buf5,buf6",
+        ],
+    );
+}
+
+/// The tab layer takes the row above a line with a tab in it together with that
+/// line, so edits around one reach the wrap rows as a single edit. What one line
+/// gains there can be what the other loses.
+#[test]
+fn edits_on_both_sides_of_a_tab_line_move_the_overflow() {
+    let (shared, mut map) = paired_view("alpha beta x\n\tmid\naaaa bbbb cccc");
+    let before = block_rows(&mut map).join(",");
+
+    let end = "one\ntwo\nthree\nalpha beta x".len();
+    let tail = end + "\n\tmid\naaaa bbbb".len();
+    {
+        let mut buffer = shared.write().expect("poisoned");
+        buffer.edit(tail..tail + " cccc".len(), "");
+        buffer.edit(end..end, "y");
+    }
+    assert_eq!(
+        [before, block_rows(&mut map).join(",")],
+        [
+            "buf0,buf1,buf2,buf3,    gamma,buf4,buf5,buf5,buf6,buf7",
+            "buf0,buf1,buf2,buf3,buf3,buf4,buf5,buf6,buf7",
+        ],
+    );
+}
+
 /// An inlay hint that wraps a paired live line onto a second row moves no
 /// buffer row, and the blocks still check again.
 #[test]
@@ -741,6 +790,25 @@ fn an_inlay_wrapping_a_paired_line_moves_its_overflow() {
         ["buf0", "buf1", "buf2", "buf3", "buf3", "buf4", "buf5"],
         "the hint wraps the live line onto a second row, which holds the base line's second \
          segment",
+    );
+}
+
+/// A fold hides a row and wraps the line it starts on onto another one, so the
+/// rows of the view add up as before.
+#[test]
+fn a_fold_over_a_paired_line_beside_an_edit_takes_its_overflow_along() {
+    let (shared, mut map) = paired_view("alpha beta");
+    let before = block_rows(&mut map).join(",");
+
+    let end = "one\ntwo\nthree".len();
+    shared.write().expect("poisoned").edit(end..end, " more");
+    map.fold(vec![Point::new(2, 10)..Point::new(3, 10)]);
+    assert_eq!(
+        [before, block_rows(&mut map).join(",")],
+        [
+            "buf0,buf1,buf2,buf3,    gamma,buf4,buf5",
+            "buf0,buf1,buf2,buf2,buf4,buf5",
+        ],
     );
 }
 
