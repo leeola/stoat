@@ -1,4 +1,4 @@
-use crossterm::event::Event;
+use crossterm::event::{Event, MouseButton, MouseEventKind};
 use std::{ops::Range, path::PathBuf, sync::Arc};
 use stoat::{
     EventLoop,
@@ -19,11 +19,13 @@ use stoat::{
     multi_buffer::ShownRange,
     pane::View,
     render::editor::resolve_chrome,
+    test_fixture::mouse_event,
     test_harness::{
         TestHarness, editor,
         editor::{focused_cursor_point, focused_head_row, place_cursor},
         stoat,
     },
+    workspace::diff::DIFF_SETTLE,
 };
 use stoat_action::{Action, AddSelectionBelow, HalfPageDown, PageDown, PageUp, SplitRight};
 use stoat_config::LineNumbers;
@@ -2562,6 +2564,256 @@ fn a_label_over_the_first_range_shows_in_a_view_at_the_top() {
             ["  2  │one", "       label"],
         ],
     );
+}
+
+/// A painted diff view, twelve rows high, of the lines `l1` to `l40`, whose
+/// base has the lines `r1` to `r<removed>` ahead of them.
+fn removed_at_the_top(removed: u32) -> TestHarness {
+    let text: String = (1..=40).map(|n| format!("l{n}\n")).collect();
+    let gone: String = (1..=removed).map(|n| format!("r{n}\n")).collect();
+    let mut h = TestHarness::with_size(40, 13);
+    h.stage_review_scenario("/repo", &[("s.txt", &format!("{gone}{text}"), &text)]);
+    h.open_file(&PathBuf::from("/repo/s.txt"));
+    h.stoat.toggle_diff_view();
+    h.settle();
+    h.snapshot();
+    h
+}
+
+/// No cursor goes to the rows of lines removed at the top of a file, so a move
+/// to the first line brings them into view itself. It shows as many as fit with
+/// the cursor clear of the bottom edge. `g g` does so from the first line too.
+///
+/// A step to the first line inside the view's margins moves no row.
+#[test]
+fn a_move_to_the_first_line_shows_the_lines_removed_above_it() {
+    let view = |removed: u32, scroll: u32, cursor: u32, keys: &str| {
+        let mut h = removed_at_the_top(removed);
+        let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+        movement::set_cursor_row(editor, cursor);
+        editor.scroll_row = scroll;
+        h.type_keys(keys);
+
+        let (cursor, screen_row) = (
+            focused_cursor_point(&mut h.stoat).row,
+            cursor_screen_row(&mut h),
+        );
+        let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let first = editor
+            .display_map
+            .snapshot()
+            .display_line(editor.scroll_row);
+        (first, cursor, screen_row)
+    };
+    let at = |text: &str, screen_row| (text.to_string(), 0, Some(screen_row));
+
+    assert_eq!(
+        ["g g", "1 G", "v g g"].map(|keys| view(3, 20, 25, keys)),
+        [at("r1", 3), at("r1", 3), at("r1", 3)],
+    );
+    assert_eq!(
+        [
+            view(20, 30, 20, "g g"),
+            view(20, 18, 1, "k"),
+            view(20, 17, 0, "g g"),
+            view(20, 0, 0, "g g"),
+            view(20, 14, 1, "k"),
+        ],
+        [
+            at("r13", 8),
+            at("r13", 8),
+            at("r13", 8),
+            at("r13", 8),
+            at("r15", 6),
+        ],
+    );
+}
+
+/// A press on the row of a line removed at the top of a file puts the cursor at
+/// the start of the first line, the nearest text to it.
+#[test]
+fn a_press_on_a_line_removed_at_the_top_goes_to_the_first_line() {
+    let mut h = removed_at_the_top(3);
+    let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let text = editor.text_rect.expect("a painted text rect");
+    let pressed = [0, 2, 3, 4].map(|row| {
+        h.stoat.update(mouse_event(
+            MouseEventKind::Down(MouseButton::Left),
+            text.x + 1,
+            text.y + row,
+        ));
+        focused_cursor_point(&mut h.stoat)
+    });
+    assert_eq!(
+        pressed,
+        [(0, 0), (0, 0), (0, 1), (1, 1)].map(|(row, column)| Point::new(row, column))
+    );
+}
+
+/// A row of a line removed at the top of a file has no text above it to take a
+/// cursor. A motion that ends on one goes to the first line, on the column it
+/// carries, as it does in a file with no such rows.
+#[test]
+fn a_scroll_onto_the_lines_removed_at_the_top_keeps_the_column() {
+    let after = |row: u32, scroll: u32, motion: fn(&mut Stoat)| {
+        let mut h = removed_at_the_top(20);
+        let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+        place_cursor(editor, row, 1);
+        editor.scroll_row = scroll;
+        motion(&mut h.stoat);
+        focused_cursor_point(&mut h.stoat)
+    };
+    let half_page_up = |stoat: &mut Stoat| {
+        page_motion(stoat, PageDir::Up, true);
+    };
+    let wheel = |stoat: &mut Stoat| {
+        clamp_cursor_to_view(focused_editor_mut(stoat).expect("focused editor"), 3);
+    };
+
+    assert_eq!(
+        [
+            after(0, 12, half_page_up),
+            after(3, 15, half_page_up),
+            after(3, 0, wheel),
+        ],
+        [Point::new(0, 1); 3],
+    );
+}
+
+/// A diff brings rows above the cursor's line and takes them away as its view
+/// opens and closes, and as an edit changes it. So does a window that gets room
+/// for two columns, which show a replaced line beside its replacement. The
+/// scroll stays, and a line that leaves the view that way comes back on the row
+/// it had.
+///
+/// No text stands above the first line of a file. A view at the top of the file
+/// lets that line down, so the lines removed above it show. A view too short
+/// for all of them puts the line in its middle.
+///
+/// A view that loses the line's row to a shorter window shows it on its last
+/// row.
+#[test]
+fn a_diff_that_moves_its_rows_keeps_the_cursors_line_in_view() {
+    type Step = fn(&mut TestHarness);
+    let flip: Step = |h| {
+        h.type_keys("Escape");
+        let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+        editor.set_diff_view(!editor.diff_view);
+    };
+    let [narrow, wide]: [Step; 2] = [
+        |h| {
+            h.type_keys("Escape");
+            h.resize(60, 13);
+        },
+        |h| {
+            h.type_keys("Escape");
+            h.resize(130, 13);
+        },
+    ];
+    let [short, tall]: [Step; 2] = [|h| h.resize(60, 8), |h| h.resize(60, 13)];
+
+    let cut: Step = |h| h.type_keys("2 0 x d");
+    let cut_ahead_of_a_page: Step = |h| {
+        edit_ahead(h, "2 0 x d");
+        h.type_keys("ctrl-d");
+    };
+    let cut_ahead_of_a_press: Step = |h| {
+        edit_ahead(h, "2 0 x d 5 k");
+        let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let text = editor.text_rect.expect("a painted text rect");
+        let press = MouseEventKind::Down(MouseButton::Left);
+        h.stoat.update(mouse_event(press, text.x, text.y + 10));
+    };
+
+    let lines = |prefix: &str, count: u32| -> String {
+        (1..=count).map(|n| format!("{prefix}{n}\n")).collect()
+    };
+    let views = |removed: u32, added: u32, row: u32, scroll: u32, steps: &[Step]| {
+        let [base, text] = [("r", removed), ("n", added)]
+            .map(|(prefix, count)| lines(prefix, count) + &lines("l", 60) + prefix);
+        let mut h = TestHarness::with_size(60, 13);
+        h.stoat.set_diff_warm_auto(true);
+        h.stage_review_scenario("/repo", &[("s.txt", &base, &text)]);
+        h.open_file(&PathBuf::from("/repo/s.txt"));
+        h.settle_diff_jobs();
+
+        let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+        movement::set_cursor_row(editor, row);
+        editor.scroll_row = scroll;
+        h.snapshot();
+        let view = |step: &Step| {
+            step(&mut h);
+            h.settle_diff_jobs();
+            let screen_row = cursor_screen_row(&mut h);
+            (h.editor_scroll_rows()[0], screen_row)
+        };
+        steps.iter().map(view).collect::<Vec<_>>()
+    };
+    let at = |views: &[(u32, u16)]| -> Vec<_> {
+        let view = |&(scroll, screen_row)| (scroll, Some(screen_row));
+        views.iter().map(view).collect()
+    };
+
+    assert_eq!(
+        [
+            views(3, 0, 0, 0, &[flip, flip]),
+            views(20, 0, 0, 0, &[flip, flip]),
+            views(3, 0, 5, 0, &[flip, flip]),
+            views(3, 0, 11, 0, &[flip, flip]),
+            views(20, 0, 5, 0, &[flip, flip]),
+        ],
+        [
+            at(&[(0, 3), (0, 0)]),
+            at(&[(14, 6), (0, 0)]),
+            at(&[(0, 8), (0, 5)]),
+            at(&[(3, 11), (3, 8)]),
+            at(&[(20, 5), (0, 5)]),
+        ],
+        "removed lines should show as the diff opens and hide as it closes",
+    );
+    assert_eq!(
+        [
+            views(20, 20, 0, 0, &[flip, wide, narrow]),
+            views(20, 20, 25, 22, &[flip, wide, narrow]),
+        ],
+        [
+            at(&[(14, 6), (0, 0), (14, 6)]),
+            at(&[(42, 3), (22, 3), (42, 3)]),
+        ],
+        "replaced lines should move beside their replacements in a wide window",
+    );
+    assert_eq!(
+        [
+            views(0, 0, 0, 0, &[flip, cut]),
+            views(8, 0, 0, 0, &[flip, cut]),
+            views(0, 0, 10, 7, &[flip, cut]),
+        ],
+        [
+            at(&[(0, 0), (14, 6)]),
+            at(&[(0, 8), (20, 8)]),
+            at(&[(7, 3), (27, 3)]),
+        ],
+        "twenty lines cut in the diff should show as removed",
+    );
+    assert_eq!(
+        [cut_ahead_of_a_page, cut_ahead_of_a_press].map(|step| views(0, 0, 10, 7, &[flip, step])),
+        [at(&[(7, 3), (33, 3)]), at(&[(7, 3), (22, 10)])],
+        "a page and a press should keep the row that they leave the line on",
+    );
+    assert_eq!(
+        views(20, 0, 25, 14, &[flip, short, tall]),
+        at(&[(34, 11), (39, 6), (34, 11)]),
+        "the line should stand on the last of seven rows",
+    );
+}
+
+/// Type `keys` that edit the focused file, and leave the hunks of the edit to
+/// land in the frame of the next input.
+fn edit_ahead(h: &mut TestHarness, keys: &str) {
+    h.type_keys(keys);
+    h.advance_clock(DIFF_SETTLE * 2);
+    h.stoat.drive_background();
+    h.run_until_parked();
 }
 
 /// Ranges that go on under the last one that shows move no row in view, so the view stays

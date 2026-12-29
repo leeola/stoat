@@ -2224,6 +2224,30 @@ fn focus_at(h: &mut TestHarness, index: usize, point: Point) {
     diff_changes::place_cursor(&mut editors[state.excerpts[index].editor_id], point);
 }
 
+/// Only the focused file's cursor moves the stack. Another file shows its rows
+/// from the first one, also where a diff brings rows above the line that the
+/// cursor of that file is on.
+#[test]
+fn rows_over_the_cursor_of_another_file_leave_the_stack_in_place() {
+    let [base, text] = ["r", "n"].map(|prefix| {
+        let line = |n| format!("{prefix}{n}\n");
+        (0..40).map(line).collect::<String>()
+    });
+    let mut h = changes_view(120, 24, &[("a.txt", &base, &text), ("b.txt", &base, &text)]);
+    focus_at(&mut h, 1, Point::new(0, 0));
+    h.render_composited();
+    stack(&mut h).0.scroll = 0;
+    h.render_composited();
+
+    h.resize(80, 24);
+    let buf = h.render_composited();
+    let shown = [1, 2, 3].map(|y| {
+        let row = cells(&buf, 0, 80, y);
+        row.rsplit('│').next().map(str::to_string)
+    });
+    assert_eq!(shown, ["r0", "r1", "r2"].map(|row| Some(row.to_string())));
+}
+
 /// The buffer-column number on each row of each excerpt in `buf`, in stack
 /// order, for a stack that starts at the window's top.
 fn excerpt_numbers(h: &mut TestHarness, buf: &Buffer) -> Vec<Vec<String>> {

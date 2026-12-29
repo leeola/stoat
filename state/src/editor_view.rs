@@ -176,7 +176,17 @@ pub(crate) fn step_scroll_ease(
 /// capped to half the viewport so it cannot exceed the space available, and the
 /// bottom branch clamps to `max_scroll` so the last document row pins to the
 /// bottom rather than scrolling blank space into view.
+///
+/// A cursor that comes to the first row of text brings the rows above it into
+/// view, as many as fit over the bottom margin. The lines that a diff shows as
+/// removed at the top of a file stand there, and no cursor goes to them.
 pub fn ensure_cursor_in_view(editor: &mut EditorState, scrolloff: u32) -> bool {
+    scroll_to_cursor(editor, scrolloff, false)
+}
+
+/// Run [`ensure_cursor_in_view`]. With `to_top` a cursor on the first row of
+/// text brings the rows above it from inside the margins too.
+fn scroll_to_cursor(editor: &mut EditorState, scrolloff: u32, to_top: bool) -> bool {
     let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS).max(1);
 
     let snapshot = editor.display_map.snapshot();
@@ -193,12 +203,14 @@ pub fn ensure_cursor_in_view(editor: &mut EditorState, scrolloff: u32) -> bool {
     let max_scroll = max_scroll_row(snapshot.line_count(), viewport);
 
     let before = editor.scroll_row;
-    if cursor_row < editor.scroll_row + top {
+    let above = cursor_row < before + top;
+    let lowest = (cursor_row + bottom + 1).saturating_sub(viewport);
+    if lowest > before {
+        editor.scroll_row = lowest.min(max_scroll);
+    } else if (above || to_top) && snapshot.buffer_rows_above(cursor_row) == 0 {
+        editor.scroll_row = lowest;
+    } else if above {
         editor.scroll_row = cursor_row.saturating_sub(top);
-    } else if cursor_row + bottom >= editor.scroll_row + viewport {
-        editor.scroll_row = (cursor_row + bottom + 1)
-            .saturating_sub(viewport)
-            .min(max_scroll);
     }
     if editor.scroll_row != before {
         // Following the cursor is a row-aligned move, so it lands on the grid
@@ -230,6 +242,22 @@ pub fn ensure_cursor_in_view(editor: &mut EditorState, scrolloff: u32) -> bool {
 /// moved. Its next paint puts the cursor on the held screen row, or else lands
 /// it as [`PendingLanding::Center`] has it, in the rows that the paint measures.
 pub fn follow_jump(editor: &mut EditorState, scrolloff: u32) -> bool {
+    follow(editor, scrolloff, false)
+}
+
+/// Glide the view to the top of the file after a motion to its first line, and
+/// report whether the view moved.
+///
+/// The lines that a diff shows as removed above the first line can be out of a
+/// view that shows the cursor clear of its margins, and [`follow_jump`] leaves
+/// such a view alone. The motion asked for the top of the file, so this shows
+/// as many of them as fit with the cursor clear of the bottom margin.
+pub fn follow_to_top(editor: &mut EditorState, scrolloff: u32) -> bool {
+    follow(editor, scrolloff, true)
+}
+
+/// Run [`follow_jump`], or [`follow_to_top`] with `to_top` set.
+fn follow(editor: &mut EditorState, scrolloff: u32, to_top: bool) -> bool {
     if editor.pending_landing.is_some() {
         return false;
     }
@@ -243,7 +271,7 @@ pub fn follow_jump(editor: &mut EditorState, scrolloff: u32) -> bool {
 
     let prev = editor.scroll_row;
     let rest = prev as f32 + editor.scroll_frac;
-    let scrolled = ensure_cursor_in_view(editor, scrolloff);
+    let scrolled = scroll_to_cursor(editor, scrolloff, to_top);
 
     if scrolled && prev.abs_diff(editor.scroll_row) > 1 {
         editor.scroll_offset = rest;
@@ -698,16 +726,81 @@ pub fn apply_held_screen_row(editor: &mut EditorState) {
 /// See also:
 /// - [`apply_held_screen_row`], which puts the line back after rows above it came or went.
 pub(crate) fn hold_cursor(editor: &mut EditorState) {
-    editor.view_hold = Some(ViewHold {
+    let screen_row = cursor_display_row(editor).saturating_sub(editor.scroll_row);
+    editor.view_hold = Some(cursor_hold(editor, screen_row));
+}
+
+/// The cursor's line and the row of the text area it stands on, or `None` when
+/// the view does not show the line.
+pub(crate) fn cursor_seat(editor: &mut EditorState) -> Option<ViewHold> {
+    let viewport = editor.viewport_rows?;
+    let screen_row = cursor_display_row(editor).checked_sub(editor.scroll_row)?;
+    (screen_row < viewport).then(|| cursor_hold(editor, screen_row))
+}
+
+fn cursor_hold(editor: &mut EditorState, screen_row: u32) -> ViewHold {
+    ViewHold {
         anchor: cursor_anchor(editor),
-        screen_row: cursor_display_row(editor).saturating_sub(editor.scroll_row),
+        screen_row,
+        keeps_top: editor.scroll_row == 0,
         rested: Some(editor.scroll_row),
-    });
+    }
+}
+
+/// Note where a diff view shows the cursor's line, after an input and after a
+/// paint.
+///
+/// The earlier note stays while neither the cursor nor the scroll moved, since
+/// the diff can have moved its rows in between.
+///
+/// See also:
+/// - [`keep_cursor_line`], which the next paint reads the note for.
+pub fn seat_cursor(editor: &mut EditorState) {
+    let rests = match &editor.diff_seat {
+        Some(seat) if seat.rested == Some(editor.scroll_row) => {
+            let anchor = seat.anchor;
+            let cursor = cursor_anchor(editor);
+            let buffer = editor.display_map.buffer_snapshot();
+            buffer.resolve_anchor(&anchor) == buffer.resolve_anchor(&cursor)
+        },
+        _ => false,
+    };
+    if !rests {
+        editor.diff_seat = cursor_seat(editor);
+    }
+}
+
+/// Bring the cursor's line back into a view that the rows of a diff pushed it
+/// out of, on the row that [`EditorState::diff_seat`] has for it.
+///
+/// A diff brings rows above the line, and takes them away, as it opens, lands,
+/// changes between one column and two, and closes. The scroll stays through all
+/// of them, so a line that enough rows came or went above leaves the view. A
+/// line that stays in the view keeps the scroll, so a small change moves the
+/// rows under it alone.
+///
+/// The line then holds its row until the reader next acts, as after a reload.
+pub fn keep_cursor_line(editor: &mut EditorState) {
+    let Some(seat) = editor.diff_seat.take() else {
+        return;
+    };
+    if cursor_seat(editor).is_some() {
+        return;
+    }
+
+    if let Some(hold) = apply_view_hold(editor, seat) {
+        editor.view_hold = Some(hold);
+    }
 }
 
 /// Scroll `editor` so the text `hold` keeps sits on its screen row, and
 /// answer the hold to keep, or `None` once another writer moved the scroll
 /// away from where the last paint left it.
+///
+/// A diff that lands can show removed lines above the first line of the file. A
+/// view at the top of the file that holds that line lets it down by as many
+/// rows, so those lines show. A view too short for all of them puts the line in
+/// its middle.
 ///
 /// The move keeps `scroll_frac` and is a swap, so it clears a glide and marks
 /// the pool for one, which the terminal takes with no ease. A view that rests
@@ -717,6 +810,7 @@ fn apply_view_hold(editor: &mut EditorState, mut hold: ViewHold) -> Option<ViewH
         return None;
     }
 
+    let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS).max(1);
     let snapshot = editor.display_map.snapshot();
     let row = {
         let buffer_snapshot = snapshot.buffer_snapshot();
@@ -725,8 +819,14 @@ fn apply_view_hold(editor: &mut EditorState, mut hold: ViewHold) -> Option<ViewH
             .buffer_to_display(buffer_snapshot.rope().offset_to_point(offset))
             .row
     };
+    if hold.keeps_top && snapshot.buffer_rows_above(row) == 0 {
+        hold.screen_row = hold.screen_row.max(match row < viewport {
+            true => row,
+            false => viewport / 2,
+        });
+    }
     let target = row
-        .saturating_sub(hold.screen_row)
+        .saturating_sub(hold.screen_row.min(viewport - 1))
         .min(snapshot.line_count().saturating_sub(1));
     if hold.rested == Some(target) {
         return Some(hold);

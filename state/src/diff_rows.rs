@@ -31,9 +31,10 @@ pub enum DiffRowKind {
     /// line showed, so its rows start past zero.
     ///
     /// `after_row` is the buffer row a `Below` block sits below, and `None` for
-    /// any other placement, which no base-line block takes. When a fold hides
-    /// that row, the block paints after the fold's placeholder, so the walk
-    /// counts the hidden rows up to it before the block's own base lines.
+    /// any other placement. A base line above row 0 is such a block, since no
+    /// row comes before it. When a fold hides `after_row`, the block paints
+    /// after the fold's placeholder, so the walk counts the hidden rows up to
+    /// it before the block's own base lines.
     Block {
         segment: u32,
         after_row: Option<u32>,
@@ -224,10 +225,10 @@ fn build_diff_row_states(
 /// pure removal.
 ///
 /// Each removed base line is a block of its own. The blocks of one removal sit
-/// together below one live row, so only the first row of the run ticks. The
-/// tick marks a gap that the right column leaves blank. It stays off when the
-/// live row above or below the gap carries a bar, because that bar already
-/// marks the spot.
+/// together below one live row, or above row 0, so only the first row of the
+/// run ticks. The tick marks a gap that the right column leaves blank. It stays
+/// off when the live row above or below the gap carries a bar, because that bar
+/// already marks the spot.
 fn takes_removal_tick(snapshot: &DisplaySnapshot, display_row: u32, block: &Block) -> bool {
     if block.0.diff_status != Some(DiffHunkStatus::Deleted) {
         return false;
@@ -237,10 +238,12 @@ fn takes_removal_tick(snapshot: &DisplaySnapshot, display_row: u32, block: &Bloc
             snapshot.classify_row(display_row - 1),
             BlockRowKind::BufferRow { .. }
         );
-    let above = block.0.placement.start();
-    opens_run
-        && snapshot.line_diff_status(above) == DiffStatus::Unchanged
-        && snapshot.line_diff_status(above + 1) == DiffStatus::Unchanged
+    let row = block.0.placement.start();
+    let mut beside = match block.0.placement {
+        BlockPlacement::Above(_) => row..row + 1,
+        _ => row..row + 2,
+    };
+    opens_run && beside.all(|row| snapshot.line_diff_status(row) == DiffStatus::Unchanged)
 }
 
 /// Whether the modified row `buffer_row` has a base row beside it.

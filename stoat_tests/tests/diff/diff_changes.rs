@@ -2057,6 +2057,22 @@ fn a_reload_holds_the_stack_with_the_cursor_off_screen() {
     }
 }
 
+/// A scroll that leaves the cursor and a reload can come in one frame. The view
+/// goes on holding the text that the scroll showed.
+#[test]
+fn a_reload_in_the_frame_of_a_scroll_off_the_cursor_holds_the_stack() {
+    let mut h = seated_stack(true, 5);
+    with_stack(&mut h, |state, _| state.scroll += 10);
+    let (before, (scroll, _)) = (stack_screen_text(&mut h), stack_view(&mut h));
+
+    grow_first_file(&mut h);
+
+    assert_eq!(
+        (stack_screen_text(&mut h), stack_view(&mut h)),
+        (before, (scroll + 20, true)),
+    );
+}
+
 /// The cursor on screen keeps its screen row though three lines arrive in
 /// its own file between the view's top and the cursor.
 #[test]

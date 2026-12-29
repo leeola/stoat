@@ -26,11 +26,19 @@ use stoat_text::{Bias, Rope, Selection, SelectionGoal};
 /// a fold placeholder or a diff block row, has no position on it to answer
 /// with, and clipping left there walks back the way the motion came. The second
 /// clip covers that case and only that case.
+///
+/// Above the first row of text both directions leave for that row. The answer
+/// there is the glyph under the goal, so a motion to the top of the file keeps
+/// its column whether or not rows stand above the first line.
 pub fn clip_to_goal(display: &DisplaySnapshot, row: u32, goal: u32, travel: Bias) -> DisplayPoint {
     let point = DisplayPoint::new(row, goal);
     let clipped = display.clip_point(point, Bias::Left);
     if clipped.row == row {
         return clipped;
+    }
+    // A clip to the left goes down only where no text stands above the row.
+    if clipped.row > row {
+        return display.clip_point(DisplayPoint::new(clipped.row, goal), Bias::Left);
     }
     display.clip_point(point, travel)
 }

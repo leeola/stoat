@@ -4148,10 +4148,9 @@ mod tests {
 
         // Each fixture is (base HEAD, buffer). Together they span a mid-file
         // modification with deletion, a deletion at the top, consecutive changes,
-        // and a deletion at the tail, so the display carries added, deleted, and
-        // modified hunks with deleted-base block rows spliced in. The last one's
-        // unchanged, modified, added, and removed lines outrun the 20-column
-        // wrap width.
+        // a deletion at the tail, and a modification at the top, so the display
+        // carries added, deleted, and modified hunks with deleted-base block rows
+        // spliced in. Lines of the last three outrun the 20-column wrap width.
         let fixtures = [
             ("a\nb\nc\nd\ne\nf\ng\nh\n", "a\nB\nc\nd\nINS\ng\nh\n"),
             ("x\ny\nz\nw\n", "z\nw\n"),
@@ -4164,6 +4163,10 @@ mod tests {
             (
                 "keep\nthe old line is much longer than the new one\ntail\n",
                 "keep\nthe new line\ntail\n",
+            ),
+            (
+                "a first line long enough to wrap\nq\nr\ns\n",
+                "TOP\na live line long enough to wrap\ns\n",
             ),
         ];
         // Both layouts, since pairing changes which rows carry a base line and
@@ -4234,11 +4237,13 @@ mod tests {
         }
 
         // A fold inside a modified hunk hides rows whose index-paired base lines
-        // hide with them. The hunks are hand-built, one with a base shorter than
-        // its live side and one with a longer base.
+        // hide with them. The hunks are hand-built, with a base shorter than its
+        // live side and with a longer one, below the first line and on it.
         for (live, removed, fold) in [
             (4..16, 10, Point::new(5, 1)..Point::new(13, 2)),
             (4..14, 12, Point::new(5, 1)..Point::new(11, 2)),
+            (0..12, 6, Point::new(1, 1)..Point::new(9, 2)),
+            (0..10, 12, Point::new(0, 1)..Point::new(7, 1)),
         ] {
             for pair in [false, true] {
                 let mut editor = folded_hunk_editor(live.clone(), removed, fold.clone());
@@ -6126,31 +6131,141 @@ mod tests {
     /// that bar already marks the spot.
     #[test]
     fn a_removal_beside_a_barred_row_gets_no_tick() {
-        let hunk = |status, end: u32, base_byte_range| DiffHunk {
-            status,
-            buffer_start_line: 1,
-            buffer_line_range: 1..end,
-            base_byte_range,
-            anchor_range: None,
-            token_detail: None,
-            unstaged_lines: Vec::new(),
-            marked_rows: Vec::new(),
-            relocated_rows: Vec::new(),
-        };
-        let dm = DiffMap::from_hunks(
-            [
-                hunk(DiffHunkStatus::Deleted, 1, 2..4),
-                hunk(DiffHunkStatus::Added, 2, 4..4),
-            ],
-            Some(Arc::new("a\nx\nc\n".to_string())),
-        );
-        let cells = status_cells(&mut diff_editor_with_map("a\nB\nc\n", dm));
+        for (row, base, text) in [(1, "a\nx\nc\n", "a\nB\nc\n"), (0, "x\nc\n", "B\nc\n")] {
+            let hunk = |status, rows: u32, base_byte_range| DiffHunk {
+                status,
+                buffer_start_line: row,
+                buffer_line_range: row..row + rows,
+                base_byte_range,
+                anchor_range: None,
+                token_detail: None,
+                unstaged_lines: Vec::new(),
+                marked_rows: Vec::new(),
+                relocated_rows: Vec::new(),
+            };
+            let removed = row as usize * 2;
+            let dm = DiffMap::from_hunks(
+                [
+                    hunk(DiffHunkStatus::Deleted, 0, removed..removed + 2),
+                    hunk(DiffHunkStatus::Added, 1, removed + 2..removed + 2),
+                ],
+                Some(Arc::new(base.to_string())),
+            );
+            let cells = status_cells(&mut diff_editor_with_map(text, dm));
 
+            assert_eq!(
+                symbols(&cells[row as usize][2..]),
+                [" ", " "],
+                "the removed x sits above the added B, so it takes no tick: {cells:?}",
+            );
+        }
+    }
+
+    /// The lines removed at the top of a file show above its first line, each
+    /// with its own number, mark, and text, and every live line stands beside
+    /// its own base line.
+    ///
+    /// A replaced first line shows the lines it replaced above it in one column
+    /// and beside it in two. The first line alone decides over a removal's tick
+    /// there, since no live row stands above the gap.
+    #[test]
+    fn lines_removed_at_the_top_show_above_the_first_line() {
+        let rows = |base: &str, text: &str| {
+            [60, 120].map(|width| column_rows(&mut diff_editor(base, text), width))
+        };
         assert_eq!(
-            symbols(&cells[1][2..]),
-            [" ", " "],
-            "the removed x sits above the added B, so it takes no tick: {cells:?}",
+            [
+                rows("a\nb\nc\nd", "c\nd"),
+                rows("a\nb\nc\nd", "X\nc\nd"),
+                rows("a\nc\nd", "c\nD"),
+                rows("a\nb\n", ""),
+            ],
+            [
+                [
+                    vec!["1 - a", "2 - b", "1 c", "2 d"],
+                    vec!["1 - a | ^", "2 - b |", "3 c | 1 c", "4 d | 2 d"],
+                ],
+                [
+                    vec!["1 - a", "2 - b", "1 + X", "2 c", "3 d"],
+                    vec!["1 - a | 1 + X", "2 - b |", "3 c | 2 c", "4 d | 3 d"],
+                ],
+                [
+                    vec!["1 - a", "1 c", "3 - d", "2 + D"],
+                    vec!["1 - a | ^", "2 c | 1 c", "3 - d | 2 + D"],
+                ],
+                [
+                    vec!["1 - a", "2 - b", "1"],
+                    vec!["1 - a | ^", "2 - b |", "3 | 1"],
+                ],
+            ],
         );
+    }
+
+    /// A fold that starts on the first line leaves the lines removed above it
+    /// in sight, and the line under the fold keeps its base line.
+    #[test]
+    fn a_fold_from_the_first_line_keeps_the_lines_removed_above_it() {
+        let rows = [60, 120].map(|width| {
+            let mut editor = diff_editor("a\nb\n1\n2\n3\n4\n5", "1\n2\n3\n4\n5");
+            editor
+                .display_map
+                .fold(vec![Point::new(0, 1)..Point::new(3, 1)]);
+            column_rows(&mut editor, width)
+        });
+        assert_eq!(
+            rows,
+            [
+                vec!["1 - a", "2 - b", "1 1...", "5 5"],
+                vec!["1 - a | ^", "2 - b |", "3 1 | 1 1...", "7 5 | 5 5"],
+            ],
+        );
+    }
+
+    /// Each display row of `editor` as a diff view `width` cells wide paints it,
+    /// its columns parted by a bar. A column reads as its number, its mark, and
+    /// its text.
+    ///
+    /// The mark is `-` for a removed line's bar, `+` for an added line's, and
+    /// `^` for the tick beside a removal.
+    fn column_rows(editor: &mut EditorState, width: u16) -> Vec<String> {
+        let area = Rect::new(0, 0, width, 8);
+        let buf = paint_cells(editor, area);
+        let cols = two_digit_columns(area);
+        let column = |y: u16, num_x: u16, status_x: u16, text: std::ops::Range<u16>| {
+            let status = (
+                buf[(status_x, y)].symbol().to_string(),
+                buf[(status_x, y)].fg,
+            );
+            let mark = [
+                ("-", glyph("▎", s::DIFF_DELETED)),
+                ("+", glyph("▎", s::DIFF_ADDED)),
+                ("^", glyph("▔", s::DIFF_DELETED)),
+            ]
+            .into_iter()
+            .find_map(|(mark, cell)| (cell == status).then_some(mark))
+            .unwrap_or_default();
+
+            let number = line_text(&buf, y, num_x..num_x + 2);
+            let text = line_text(&buf, y, text);
+            [number.trim(), mark, text.trim()]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        (0..editor.display_map.snapshot().line_count() as u16)
+            .map(|y| {
+                let right = column(y, cols.right_num_x, cols.status_right_x, right_text(&cols));
+                match cols.sep_x {
+                    None => right,
+                    Some(_) => {
+                        let left = column(y, cols.left_num_x, cols.status_left_x, left_text(&cols));
+                        format!("{left} | {right}").trim().to_string()
+                    },
+                }
+            })
+            .collect()
     }
 
     /// A base line the buffer then changed again is a removed row with a staged

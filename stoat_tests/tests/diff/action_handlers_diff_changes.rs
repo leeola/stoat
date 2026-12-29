@@ -28,7 +28,7 @@ use stoat::{
     pane::{Axis, DockPanel, DockSide, DockVisibility, FocusTarget, View},
     run::pty::PtyNotification,
     term_session::TermId,
-    test_fixture::mouse_event,
+    test_fixture::{diff_changes::numbered, mouse_event},
     test_harness::{TestHarness, editor, keys},
     view_lifecycle,
     window::MAIN_WINDOW_NAME,
@@ -2494,6 +2494,42 @@ fn ctrl_t_flips_between_the_changes_view_and_the_diff_on_one_line() {
     );
 }
 
+/// The lines a file lost at its top show above its first line in both views. A
+/// changes view opened or flipped to from the top of a file shows that file
+/// from its header on, wherever it stands in the stack, and a flip to the
+/// per-file diff shows its rows from the first one. The first line then stands
+/// in the lower half of the view, as low as those lines need it. So does the
+/// line of a cursor that a wheel left above the view.
+#[test]
+fn a_flip_at_the_top_keeps_the_lines_removed_there_in_sight() {
+    let flips: [&dyn Action; 3] = [
+        &stoat_action::DiffChanges,
+        &stoat_action::DiffFiles { rev: None },
+        &stoat_action::DiffChanges,
+    ];
+    let shown = [("a.txt", 0), ("b.txt", 0), ("b.txt", 20)].map(|(name, scroll_row)| {
+        let mut h = removed_at_the_top(24, 15);
+        h.type_keys("q");
+        h.open_file(&Path::new("/repo").join(name));
+        focused_editor_mut(&mut h.stoat)
+            .expect("an editor")
+            .scroll_row = scroll_row;
+        flips.map(|flip| {
+            dispatch(&mut h.stoat, flip);
+            h.settle();
+            let cursor = screen_row(&mut h);
+            (h.stoat.current_view(), first_row_on_screen(&mut h), cursor)
+        })
+    });
+
+    let from_the_top = [
+        (Some("diff_changes"), 0, Some(16)),
+        (Some("diff"), 0, Some(15)),
+        (Some("diff_changes"), 0, Some(16)),
+    ];
+    assert_eq!(shown, [from_the_top; 3]);
+}
+
 #[test]
 fn a_flip_to_the_diff_keeps_the_cursor_on_screen_before_and_after_its_hunks_land() {
     assert_flip_shows_the_cursor(&mut long_files(24));
@@ -3198,6 +3234,241 @@ fn pages_step_through_the_stack_and_edges_reach_the_ends() {
             at("b.txt", 9),
             at("a.txt", 5)
         ],
+    );
+}
+
+/// A painted changes view in a window of `height` rows over two files that each
+/// lost `removed` lines at the top and had the last of forty more changed.
+fn removed_at_the_top(height: u16, removed: u32) -> TestHarness {
+    let text = numbered(40);
+    let gone: String = (1..=removed).map(|n| format!("r{n}\n")).collect();
+    let (base, working) = (gone + &text, text.replace("\n40\n", "\nFORTY\n"));
+
+    let mut h = TestHarness::with_size(80, height);
+    h.stoat.settings.editor_minimap = Some(MinimapMode::Off);
+    h.stage_review_scenario(
+        "/repo",
+        &[("a.txt", &base, &working), ("b.txt", &base, &working)],
+    );
+    h.open_file(Path::new("/repo/a.txt"));
+    h.cover_with_diff_changes(false);
+    h.settle();
+    h.render_composited();
+    h
+}
+
+fn changes_view(h: &mut TestHarness) -> &mut DiffChangesState {
+    h.stoat
+        .active_workspace_mut()
+        .focused_diff_changes_mut()
+        .expect("a changes view")
+}
+
+/// The screen row of the focused file's first row, which is its header in a
+/// changes view. It is negative above the view.
+fn first_row_on_screen(h: &mut TestHarness) -> i64 {
+    match h.stoat.active_workspace().focused_diff_changes() {
+        Some(state) => {
+            let header = state.focused_excerpt().expect("a focused excerpt").top;
+            header as i64 - state.scroll as i64
+        },
+        None => {
+            let editor = focused_editor_mut(&mut h.stoat).expect("an editor");
+            -i64::from(editor.scroll_row)
+        },
+    }
+}
+
+/// No cursor goes to the rows of the lines that the first file lost at its top.
+/// So a move to the first line of the stack brings them into view, as many as
+/// fit with the cursor clear of the bottom edge, and the header with them where
+/// all of them fit. `g g` and a jump to the first change do so from the first
+/// line too.
+///
+/// A flip can leave blank rows over the first header, and the move brings none
+/// of them into view.
+#[test]
+fn a_move_to_the_stacks_first_line_shows_the_lines_removed_above_it() {
+    let scroll = |removed: u32, scrolled: usize, row: u32, step: fn(&mut TestHarness)| {
+        let mut h = removed_at_the_top(14, removed);
+        put_cursor(&mut h, row);
+        changes_view(&mut h).scroll = scrolled;
+        step(&mut h);
+        let place = place(&mut h);
+        let (scroll, row, _) = stack_view(&mut h);
+        (place, scroll, row)
+    };
+    let first = |scroll, row| (at("a.txt", 0), scroll, row);
+    let to_top = |h: &mut TestHarness| h.type_keys("g g");
+    let to_first_change = |h: &mut TestHarness| {
+        dispatch(&mut h.stoat, &stoat_action::DiffChangesFirst);
+    };
+
+    assert_eq!(
+        [
+            scroll(3, 6, 39, to_top),
+            scroll(3, 3, 0, to_top),
+            scroll(3, 3, 0, to_first_change),
+        ],
+        [first(0, 4), first(0, 4), first(0, 4)],
+    );
+    assert_eq!(
+        [
+            scroll(20, 20, 39, to_top),
+            scroll(20, 18, 1, |h| h.type_keys("k")),
+            scroll(20, 17, 0, to_top),
+            scroll(20, 0, 0, to_top),
+        ],
+        [12; 4].map(|scroll| first(scroll, 21)),
+        "the cursor should stand three rows over the last of thirteen",
+    );
+
+    let under_blank_rows = scroll(3, 0, 1, |h| {
+        let state = changes_view(h);
+        (state.lead_rows, state.scroll) = (6, 2);
+        h.type_keys("g g");
+    });
+    assert_eq!(under_blank_rows, first(2, 10));
+}
+
+/// `g g` goes to the first line of the cursor's file. It shows a file further
+/// down the stack from its header on, also from the first line, and leaves a
+/// view that has the header in it alone. A step to that line keeps the margin
+/// that a step anywhere in the stack keeps.
+#[test]
+fn a_move_to_the_top_of_a_later_file_shows_it_from_its_header() {
+    let header = |screen_row: isize, row: u32, keys: &str| {
+        let mut h = removed_at_the_top(14, 5);
+        let ws = h.stoat.active_workspace();
+        let later = ws.buffers.id_for_path(Path::new("/repo/b.txt"));
+        diff_changes::focus_stack_buffer(&mut h.stoat, later.expect("an open buffer"));
+        put_cursor(&mut h, row);
+
+        let state = changes_view(&mut h);
+        let header = state.focused_excerpt().expect("a focused excerpt").top;
+        state.scroll = header.strict_sub_signed(screen_row);
+        h.type_keys(keys);
+        (place(&mut h), first_row_on_screen(&mut h))
+    };
+    assert_eq!(
+        [
+            header(-5, 39, "g g"),
+            header(-2, 0, "g g"),
+            header(2, 0, "g g"),
+            header(-6, 1, "k"),
+        ],
+        [0, 0, 2, -2].map(|screen_row| (at("b.txt", 0), screen_row)),
+    );
+}
+
+/// A diff brings rows above the cursor's line and takes them away as an edit
+/// changes it, and as the window gets room for two columns, which show a
+/// replaced line beside its replacement. The scroll stays, and a line that
+/// leaves the view that way comes back on the row it had. The pinned header
+/// covers its row, so a line under it is out of the view too.
+///
+/// The first line of a file goes down as far as the rows from its header to it
+/// need, or to the middle of a view that is too short for them. A shorter window
+/// shows the line on its last row.
+#[test]
+fn a_stack_that_moves_its_rows_keeps_the_cursors_line_in_view() {
+    type Step = fn(&mut TestHarness);
+    let cut: Step = |h| h.type_keys("3 8 x d");
+    let jump: Step = |h| put_cursor(h, 60);
+    let [narrow, wide]: [Step; 2] = [
+        |h| {
+            h.type_keys("Escape");
+            h.resize(80, 30);
+        },
+        |h| {
+            h.type_keys("Escape");
+            h.resize(130, 30);
+        },
+    ];
+    let [short, tall]: [Step; 2] = [|h| h.resize(80, 12), |h| h.resize(80, 30)];
+
+    let views = |replaced: usize, (row, scroll): (u32, usize), steps: [Step; 2]| {
+        let [base, text] = ["r", "n"].map(|prefix| {
+            let line = |n| format!("{prefix}{n}\n");
+            (0..replaced).map(line).collect::<String>() + &numbered(40) + prefix + "\n"
+        });
+        let mut h = TestHarness::with_size(80, 30);
+        h.stoat.settings.editor_minimap = Some(MinimapMode::Off);
+        h.stoat.set_diff_warm_auto(true);
+        h.stage_review_scenario("/repo", &[("a.txt", &base, &text), ("b.txt", &base, &text)]);
+        h.cover_with_diff_changes(false);
+        h.settle();
+        h.type_keys("Escape");
+        put_cursor(&mut h, row);
+        changes_view(&mut h).scroll = scroll;
+        h.render_composited();
+
+        steps.map(|step| {
+            step(&mut h);
+            h.settle_diff_jobs();
+            h.render_composited();
+            let screen_row = cursor_screen_row(&mut h);
+            (changes_view(&mut h).scroll, screen_row)
+        })
+    };
+    let at = |views: [(usize, u16); 2]| views.map(|(scroll, row)| (scroll, Some(row)));
+
+    assert_eq!(
+        [
+            views(20, (0, 0), [wide, narrow]),
+            views(40, (0, 27), [wide, narrow]),
+            views(20, (60, 27), [wide, narrow]),
+            views(20, (60, 28), [wide, narrow]),
+        ],
+        [
+            at([(0, 1), (0, 21)]),
+            at([(0, 1), (27, 14)]),
+            at([(27, 1), (27, 22)]),
+            at([(7, 21), (28, 21)]),
+        ],
+        "a wide view should take twenty or forty rows from above the line",
+    );
+    assert_eq!(
+        views(40, (4, 0), [wide, cut]),
+        at([(0, 5), (39, 4)]),
+        "thirty-eight lines cut should show as removed above the line",
+    );
+    assert_eq!(
+        views(20, (60, 28), [short, tall]),
+        at([(39, 10), (28, 21)]),
+        "the line should stand on the last of eleven rows",
+    );
+    assert_eq!(
+        views(20, (0, 0), [jump, wide]),
+        at([(21, 28), (21, 7)]),
+        "a cursor that moved out of the view should take the least scroll",
+    );
+}
+
+/// A press on a Fold Button or a File Header opens rows under it and leaves the
+/// rows above it in place, also where the opened rows push the cursor's line out
+/// of the view.
+#[test]
+fn a_press_that_opens_rows_over_the_cursor_keeps_the_scroll() {
+    let press = |mut h: TestHarness, row: u32, column: u16| {
+        put_cursor(&mut h, row);
+        h.render_composited();
+        let before = (changes_view(&mut h).scroll, cursor_screen_row(&mut h));
+        press_stack(&mut h, MouseButton::Left, usize::from(column), column);
+        h.render_composited();
+        let after = (changes_view(&mut h).scroll, cursor_screen_row(&mut h));
+        [before, after]
+    };
+    let mut folded = removed_at_the_top(24, 15);
+    toggle_file_at(&mut folded, 0);
+
+    assert_eq!(
+        [press(two_hunk_file(), 43, 1), press(folded, 0, 0)],
+        [
+            [(0, Some(16)), (0, Some(26))],
+            [(0, Some(17)), (0, Some(43))]
+        ],
+        "views of twenty-three rows",
     );
 }
 

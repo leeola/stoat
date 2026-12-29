@@ -16,6 +16,7 @@ use std::{
     pin::pin,
     sync::{Arc, RwLock},
 };
+use stoat_language::structural_diff;
 use stoat_scheduler::{Executor, TestScheduler};
 use stoat_text::Point;
 
@@ -339,6 +340,40 @@ fn a_refresh_finding_a_new_hunk_keeps_the_other_blocks() {
     assert_eq!(
         after[0], first[0],
         "the hunk that did not move keeps the block it had",
+    );
+}
+
+/// A line removed ahead of the first one shows above each row that line wraps
+/// onto, and it stays the top row while text goes in front of that line.
+#[test]
+fn a_line_removed_at_the_top_shows_above_the_first_row() {
+    let base = "gone\nalpha beta\ntwo";
+    let text = "alpha beta\ntwo";
+    let mut buffer = TextBuffer::with_text(BufferId::new(0), text);
+    buffer.diff_map = Some(DiffMap::from_structural_changes(
+        structural_diff::diff(base, text),
+        Arc::new(base.to_string()),
+        text,
+    ));
+    let shared = Arc::new(RwLock::new(buffer));
+    let mut map = DisplayMap::new(
+        MultiBuffer::singleton(shared.clone()),
+        test_executor(),
+        crate::test_notify(),
+    );
+    map.set_show_deleted_blocks(true);
+    map.set_wrap_width(Some(8));
+    let loaded = block_rows(&mut map);
+
+    shared.write().expect("poisoned").edit(0..0, "new\n");
+    assert_eq!(
+        (loaded, block_rows(&mut map)),
+        (
+            ["gone", "buf0", "buf0", "buf1"].map(String::from).to_vec(),
+            ["gone", "buf0", "buf1", "buf1", "buf2"]
+                .map(String::from)
+                .to_vec(),
+        ),
     );
 }
 

@@ -55,6 +55,13 @@ pub enum ScrollGlide {
 pub struct ViewHold {
     pub(crate) anchor: Anchor,
     pub(crate) screen_row: u32,
+    /// Whether the view shows the top of the file, so that a hold on the first
+    /// line lets it down as far as the rows above it need.
+    ///
+    /// The lines that a diff shows as removed above that line come in when the
+    /// diff lands. No cursor goes to them, so a view that keeps the line on its
+    /// row hides them.
+    pub(crate) keeps_top: bool,
     /// The `scroll_row` the last paint left, `None` before the first one.
     pub rested: Option<u32>,
 }
@@ -262,6 +269,13 @@ pub struct EditorState {
     /// The text a reload keeps on a row of the text area until the reader
     /// next acts. Transient, not persisted.
     pub view_hold: Option<ViewHold>,
+    /// The cursor's line and the row of the text area that a diff view last had
+    /// it on. `None` when the view did not show the line.
+    ///
+    /// A paint of a diff view notes it, and so do an input there and the switch
+    /// to or from such a view. The paint after a diff moved its rows reads it,
+    /// per [`editor_view::keep_cursor_line`]. Transient, not persisted.
+    pub diff_seat: Option<ViewHold>,
     /// Per-editor soft-wrap override, toggled by `ToggleWrap`. `Some` forces this
     /// editor's wrap mode regardless of the global `editor.wrap` setting; `None`
     /// follows the setting. Transient, not persisted.
@@ -689,6 +703,7 @@ impl EditorState {
             held_screen_row: None,
             pending_landing: None,
             view_hold: None,
+            diff_seat: None,
             wrap_override: None,
             diff_view: false,
             conflict_view: None,
@@ -769,6 +784,9 @@ impl EditorState {
     /// Enabling it shows the whole buffer again first, since the diff view
     /// lays its rows out against whole-file rows.
     pub fn set_diff_view(&mut self, on: bool) {
+        if on != self.diff_view {
+            self.diff_seat = editor_view::cursor_seat(self);
+        }
         if on {
             self.clear_shown_ranges();
         }

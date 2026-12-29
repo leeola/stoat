@@ -1118,6 +1118,7 @@ fn hold_views(stoat: &mut Stoat, seats: Vec<(EditorId, Option<Anchor>, u32)>) {
         editor.view_hold = Some(ViewHold {
             anchor,
             screen_row,
+            keeps_top: editor.scroll_row == 0,
             rested: None,
         });
     }

@@ -7398,6 +7398,66 @@ fn the_diff_view_lands_a_top_of_file_deletion_on_row_zero() {
     assert_eq!(row_after(&mut h, 1, &stoat_action::GotoPrevChange), 0);
 }
 
+/// A jump to a removal shows all of its lines where they fit the view. The
+/// lines removed at the top of a file stand above the row the jump lands on.
+#[test]
+fn a_jump_to_a_top_of_file_deletion_shows_all_its_lines() {
+    let lines = |prefix: &str, count: u32| -> String {
+        (1..=count).map(|n| format!("{prefix}{n}\n")).collect()
+    };
+    let text = lines("l", 60);
+    let mut h = diff_view_over(&format!("{}{text}", lines("r", 14)), &text);
+    h.snapshot();
+
+    let views = ["g e", "[ g"].map(|keys| {
+        h.type_keys(keys);
+        let row = focused_cursor_point(&mut h.stoat).row;
+        (h.editor_scroll_rows()[0], row)
+    });
+    assert_eq!(
+        views,
+        [(56, 59), (0, 0)],
+        "the fourteen removed rows and the first line should show in nineteen rows",
+    );
+}
+
+/// A hop into another file scrolls to its change before the first paint of that
+/// file's diff. In a wide window the paint puts replaced lines beside their
+/// replacements, which takes rows from above the change, and the change stays in
+/// view.
+#[test]
+fn a_hop_under_replaced_lines_shows_its_change_in_a_wide_view() {
+    let text = |prefix: &str| {
+        let lines = |prefix: &str, count: u32| -> String {
+            (1..=count).map(|n| format!("{prefix}{n}\n")).collect()
+        };
+        lines(prefix, 20) + &lines("l", 60) + prefix + "\n" + &lines("m", 40)
+    };
+    let mut h = TestHarness::with_size(130, 20);
+    h.stage_review_scenario(
+        "/repo",
+        &[("a.txt", &text("r"), &text("n")), ("b.txt", "x\n", "y\n")],
+    );
+    h.stoat.set_diff_warm_auto(true);
+    h.open_file(&PathBuf::from("/repo/b.txt"));
+    h.settle_diff_jobs();
+    stoat::workspace::diff::enter_diff_view(&mut h.stoat);
+    h.settle_diff_jobs();
+    h.snapshot();
+
+    h.type_keys("[ g");
+    h.settle_diff_jobs();
+    h.snapshot();
+    assert_eq!(
+        (
+            focused_cursor_point(&mut h.stoat).row,
+            h.editor_scroll_rows()[0]
+        ),
+        (80, 71),
+        "the lower change should show on the middle row of nineteen",
+    );
+}
+
 /// The backward step leaves the hunk the cursor is inside rather than
 /// re-selecting it.
 ///

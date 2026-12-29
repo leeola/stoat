@@ -232,6 +232,7 @@ pub(crate) fn render_diff_changes(
         state.view_hold = Some(StackHold::on_cursor(usize::from(row).min(last)));
     }
     diff_changes::apply_stack_hold(state, editors);
+    diff_changes::keep_cursor_line(state, editors);
     diff_changes::trim_pads(state, editors);
     let cursor = diff_changes::focused_cursor(state, editors);
     if let Some(row) = diff_changes::cursor_stack_row(state, editors) {
@@ -243,6 +244,7 @@ pub(crate) fn render_diff_changes(
     state.scroll = state
         .scroll
         .min(state.rows.saturating_sub(state.viewport_rows));
+    diff_changes::seat_cursor(state, editors);
 
     let first_row = state.scroll;
     // The stack row under a pinned header paints nothing. If it painted, its
@@ -421,9 +423,11 @@ pub fn paint_stack_rows(
         }
         editor.scroll_row = scroll.saturating_sub(top + header) as u32;
         // The stack places the excerpt's rows, so neither a landing nor a hold
-        // that a reload left on its editor moves them.
+        // that a reload left on its editor moves them, nor a row that the
+        // cursor's line had in it.
         editor.pending_landing = None;
         editor.view_hold = None;
+        editor.diff_seat = None;
         let height = (rows - editor.scroll_row as usize).min(rows_on_screen - first);
         let excerpt_area = Rect {
             x: area.x,

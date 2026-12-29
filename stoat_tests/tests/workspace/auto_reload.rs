@@ -35,8 +35,8 @@ use stoat::{
     workspace::WorkspaceId,
 };
 use stoat_action::{
-    Action, CloseConflict, Conflict, ConflictPickOurs, LiveReload, MoveDown, NewTab, OpenFile,
-    PrevTab, Undo,
+    Action, CloseConflict, Conflict, ConflictPickOurs, DiffChanges, LiveReload, MoveDown, NewTab,
+    OpenFile, PrevTab, Undo,
 };
 use stoat_language::structural_diff;
 
@@ -1360,6 +1360,147 @@ fn a_followed_line_keeps_its_row_when_its_hunks_land() {
     assert_eq!(
         rows,
         [13, 14, 12, 14].map(|row| [(Some(row), false), (Some(row), true)]),
+    );
+}
+
+/// The lines that a write removes at the top of a file come in above the line
+/// that the reload holds, once the hunks land. No text stands above that line,
+/// so a view that shows the file from its top shows them and lets the line go
+/// down. A view too short for all of them puts the line in its middle.
+///
+/// The line keeps its row where the view has room for them above it, and where
+/// the view hides lines ahead of the write.
+#[test]
+fn a_write_that_removes_the_first_lines_shows_them_in_a_view_at_the_top() {
+    let shown = |name: &str, changes_view: bool, gone: Range<usize>, hidden: isize| {
+        let file = Path::new("/repo").join(name);
+        let text = |gone: usize| numbered(gone..60) + "x\n";
+        let [old, new] = ["a\n", "b\n"].map(|line| line.repeat(60));
+
+        let mut h = TestHarness::with_size(80, 30);
+        h.stoat.set_diff_warm_auto(true);
+        h.stage_review_scenario(
+            "/repo",
+            &[
+                ("a.txt", &old, &new),
+                (name, &numbered(0..60), &text(gone.start)),
+                ("z.txt", &old, &new),
+            ],
+        );
+        h.open_file(&file);
+        if changes_view {
+            dispatch(&mut h.stoat, &DiffChanges);
+        } else {
+            h.stoat.toggle_diff_view();
+        }
+        h.settle();
+        h.type_keys("g g");
+        if let Some(state) = h.stoat.active_workspace_mut().focused_diff_changes_mut() {
+            let header = state.focused_excerpt().expect("a focused excerpt").top;
+            state.scroll = header.strict_add_signed(hidden);
+        } else {
+            let editor = focused_editor_mut(&mut h.stoat).expect("editor");
+            editor.scroll_row = hidden as u32;
+        }
+        h.stoat.render();
+
+        h.fake_fs().insert_file(&file, text(gone.end));
+        reload_focused(&mut h.stoat, false);
+        h.stoat.render();
+        h.settle_diff_jobs();
+        [0, gone.end - 1, gone.end].map(|line| frame_row(&mut h, &format!("l{line}")))
+    };
+
+    assert_eq!(
+        [
+            shown("0.txt", false, 0..2, 0),
+            shown("0.txt", true, 0..2, 0),
+            shown("b.txt", true, 0..2, 0),
+            shown("b.txt", true, 0..2, -3),
+        ],
+        [[0, 1, 2], [1, 2, 3], [1, 2, 3], [2, 3, 4]].map(|rows| rows.map(Some)),
+        "the diff view, the first and a later file of the changes view, then one three rows down",
+    );
+    assert_eq!(
+        [
+            shown("0.txt", false, 0..40, 0),
+            shown("0.txt", true, 0..40, 0),
+            shown("0.txt", false, 2..4, 1),
+            shown("0.txt", true, 2..4, 2),
+            shown("0.txt", false, 0..1, 1),
+        ],
+        [
+            [None, Some(13), Some(14)],
+            [None, Some(13), Some(14)],
+            [None, Some(0), Some(1)],
+            [None, None, Some(1)],
+            [None, None, Some(0)],
+        ],
+        "more lines than the view holds, then a view that hides some of them already",
+    );
+}
+
+/// A followed write at the first line of a file puts the cursor there and holds
+/// the line as a reload does. So the lines that the write removed show above it
+/// in a view at the top, and a view that hides some keeps the line on its row.
+#[test]
+fn a_followed_write_at_the_first_line_shows_the_lines_removed_above_it() {
+    let shown = |gone: usize, scroll: u32, written: &str, lines: [&str; 3]| {
+        let file = Path::new("/repo/a.txt");
+        let text = |gone: usize| numbered(gone..60) + "x\n";
+        let mut h = TestHarness::with_size(80, 30);
+        h.stoat.set_diff_warm_auto(true);
+        h.stage_review_scenario("/repo", &[("a.txt", &numbered(0..60), &text(gone))]);
+        h.open_file(file);
+        h.stoat.toggle_diff_view();
+        h.settle();
+        h.type_keys("g g");
+        focused_editor_mut(&mut h.stoat).expect("editor").scroll_row = scroll;
+        h.stoat.render();
+
+        h.stoat.follow_changes = true;
+        h.fake_fs()
+            .insert_file(file, written.to_string() + &text(gone + 2));
+        assert!(follow_change_now(&mut h.stoat, file));
+        h.run_until_parked();
+        pump_auto_reload_install(&mut h.stoat);
+        h.stoat.render();
+        h.settle_diff_jobs();
+        lines.map(|line| frame_row(&mut h, line))
+    };
+
+    assert_eq!(
+        [
+            shown(0, 0, "", ["l0", "l1", "l2"]),
+            shown(20, 17, "new\n", ["l0", "l21", "new"]),
+        ],
+        [[Some(0), Some(1), Some(2)], [None, Some(2), Some(3)]],
+    );
+}
+
+/// A changes view holds the cursor's line on its row from the open to the
+/// reader's next key. The first line of a file goes down past the lines removed
+/// above it, and that lower row is the one that a write in between keeps.
+#[test]
+fn a_write_under_an_open_that_let_the_first_line_down_keeps_its_row() {
+    let text = numbered(10..60);
+    let mut h = TestHarness::with_size(80, 30);
+    h.stoat.set_diff_warm_auto(true);
+    h.stage_review_scenario("/repo", &[("a.txt", &numbered(0..60), &text)]);
+    h.open_file(Path::new("/repo/a.txt"));
+    dispatch(&mut h.stoat, &DiffChanges);
+    h.settle();
+    let opened = frame_row(&mut h, "l10");
+
+    h.fake_fs()
+        .insert_file("/repo/a.txt", format!("new\n{text}"));
+    reload_focused(&mut h.stoat, false);
+    h.stoat.render();
+    h.settle_diff_jobs();
+    assert_eq!(
+        [opened, frame_row(&mut h, "l10")],
+        [Some(11); 2],
+        "the line should stand under the header and ten removed lines",
     );
 }
 

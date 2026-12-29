@@ -1621,9 +1621,11 @@ impl DiffMap {
                     let lines = self.removed_base_lines(hunk, base_text);
                     return unified_modified_blocks(hunk, lines, wrap, live_rows);
                 }
-                let placement_line = match hunk.status {
-                    DiffHunkStatus::Modified if paired > 0 => hunk.buffer_line_range.end - 1,
-                    _ => hunk.buffer_start_line.saturating_sub(1),
+                let placement = match hunk.status {
+                    DiffHunkStatus::Modified if paired > 0 => {
+                        placement_before(hunk.buffer_line_range.end)
+                    },
+                    _ => placement_before(hunk.buffer_start_line),
                 };
                 let mut lines = self.removed_base_lines(hunk, base_text);
                 let mut blocks = Vec::new();
@@ -1645,12 +1647,7 @@ impl DiffMap {
                     }
                 }
                 blocks.extend(lines.map(|line| {
-                    base_line_block(
-                        BlockPlacement::Below(placement_line),
-                        line_segments(line, wrap),
-                        0,
-                        hunk.status,
-                    )
+                    base_line_block(placement, line_segments(line, wrap), 0, hunk.status)
                 }));
                 blocks
             })
@@ -1887,7 +1884,7 @@ fn unified_modified_blocks(
             run = None;
             continue;
         }
-        let placement = *run.get_or_insert(BlockPlacement::Below(row.saturating_sub(1)));
+        let placement = *run.get_or_insert(placement_before(row));
         blocks.push(base_line_block(
             placement,
             line_segments(line, wrap),
@@ -1896,11 +1893,23 @@ fn unified_modified_blocks(
         ));
     }
 
-    let excess = run.unwrap_or(BlockPlacement::Below(rows.end.saturating_sub(1)));
+    let excess = run.unwrap_or(placement_before(rows.end));
     blocks.extend(
         lines.map(|line| base_line_block(excess, line_segments(line, wrap), 0, hunk.status)),
     );
     blocks
+}
+
+/// Where a block goes to show between live row `row` and the row above it.
+///
+/// It hangs below the row above, so where a fold hides that row the block map
+/// moves it past the fold's placeholder. Row 0 has no row above it, and a block
+/// before it stands above it.
+fn placement_before(row: u32) -> BlockPlacement {
+    match row.checked_sub(1) {
+        Some(above) => BlockPlacement::Below(above),
+        None => BlockPlacement::Above(row),
+    }
 }
 
 /// A block of `rows` from one base line, the first of them its segment
@@ -5062,6 +5071,38 @@ mod tests {
             ],
             "rows 2 and 3 take a and b, rows 6 and 7 take e and f with the excess g; \
              then rows 2 to 5 take a to d, and g hangs below the hidden last row",
+        );
+    }
+
+    /// Row 0 has no live row above it for a block to hang below. The base lines
+    /// that go in front of a hunk there stand above row 0, and the excess of a
+    /// paired hunk follows its last live row as it does further down.
+    #[test]
+    fn base_lines_in_front_of_the_first_row_block_above_it() {
+        let placements = |hunk: DiffHunk| {
+            let dm = DiffMap::from_hunks([hunk], Some(Arc::new("a\nb\nc\n".to_string())));
+            [false, true].map(|pair| {
+                dm.deleted_blocks(pair, None, &|_| 1)
+                    .into_iter()
+                    .flatten()
+                    .map(|block| block.placement)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let removal = DiffHunk {
+            buffer_start_line: 0,
+            buffer_line_range: 0..0,
+            ..deleted_hunk(0, 0..3)
+        };
+
+        let (above, below) = (BlockPlacement::Above(0), BlockPlacement::Below(0));
+        assert_eq!(
+            [placements(removal), placements(modified_hunk(0..1, 0..5))],
+            [
+                [vec![above, above], vec![above, above]],
+                [vec![above, above, above], vec![below, below]],
+            ],
+            "a removal of two lines and a replacement of three by one, unified then paired",
         );
     }
 

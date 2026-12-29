@@ -476,7 +476,11 @@ pub(super) fn diff_changes_half_page(stoat: &mut Stoat, dir: PageDir) -> UpdateE
 
 /// Put the focused changes view's cursor on the first excerpt's first row, or
 /// on the last excerpt's last row when `last` is set.
+///
+/// The move to the first row shows the rows above it, also when the cursor is
+/// there already.
 pub(super) fn diff_changes_edge(stoat: &mut Stoat, last: bool) -> UpdateEffect {
+    let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
     let ws = stoat.active_workspace_mut();
     let Some(id) = ws.focused_diff_changes_id() else {
         return UpdateEffect::None;
@@ -507,6 +511,9 @@ pub(super) fn diff_changes_edge(stoat: &mut Stoat, last: bool) -> UpdateEffect {
     };
     diff_changes::place_cursor(editor, Point::new(row, 0));
     state.focused = index;
+    if !last {
+        diff_changes::follow_to_top(stoat, scrolloff);
+    }
     UpdateEffect::Redraw
 }
 

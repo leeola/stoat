@@ -901,7 +901,9 @@ pub(super) fn goto_first_nonwhitespace(editor: &mut EditorState, extend: bool) -
 /// Land on the file's first character, or on the line a count names.
 ///
 /// A count turns this into the same numbered-line jump `G` makes, which is
-/// what a user who typed one asked for. Without one it is the top of the file.
+/// what a user who typed one asked for. Without one it is the top of the file,
+/// and the view shows the lines that a diff puts above the first one, also when
+/// the cursor is there already.
 pub(super) fn goto_file_start(stoat: &mut Stoat, extend: bool) -> UpdateEffect {
     let count = stoat.take_pending_count();
     super::jump::push_jump(stoat);
@@ -917,6 +919,13 @@ pub(super) fn goto_file_start(stoat: &mut Stoat, extend: bool) -> UpdateEffect {
     move_cursors(&mut editor.selections, buffer_snapshot, extend, |_| {
         Some((0, SelectionGoal::None))
     });
+
+    let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
+    if stoat.active_workspace().focused_diff_changes_id().is_some() {
+        crate::diff_changes::follow_to_top(stoat, scrolloff);
+    } else if let Some(editor) = focused_editor_mut(stoat) {
+        editor_view::follow_to_top(editor, scrolloff);
+    }
     UpdateEffect::Redraw
 }
 
@@ -4012,11 +4021,12 @@ fn landed_display_span(
 /// The span runs from the row above the removed block through the seam row.
 /// The diff view's spliced block sits between those two buffer rows, so the
 /// mapped span covers the removed lines without this reading the block
-/// structure.
+/// structure. A block at the top of the file has no row above it, and the span
+/// runs from the first display row.
 pub(super) fn stop_display_span(snapshot: &DisplaySnapshot, rows: &Range<u32>) -> Range<u32> {
     let display_row = |row: u32| snapshot.buffer_to_display(Point::new(row, 0)).row;
     match rows.is_empty() {
-        true => display_row(rows.start.saturating_sub(1))..display_row(rows.start) + 1,
+        true => rows.start.checked_sub(1).map_or(0, display_row)..display_row(rows.start) + 1,
         false => display_row(rows.start)..display_row(rows.end),
     }
 }

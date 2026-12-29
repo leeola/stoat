@@ -2261,6 +2261,13 @@ impl EventLoop for Stoat {
 
     fn drive_background(&mut self) {
         let focused = self.focused_editor_ids();
+        // A diff that lands here can move the cursor's line, so the row that the
+        // last input left the line on is noted first.
+        if let Some(editor) = focused_editor_mut(self)
+            && editor.diff_view
+        {
+            editor_view::seat_cursor(editor);
+        }
 
         crate::project_env::ensure_loaded(self);
         crate::project_env::install_pending(self);
