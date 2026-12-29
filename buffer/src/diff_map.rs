@@ -1257,8 +1257,13 @@ impl DiffMap {
     /// Every decoration consumer keys off the version, and the minimap's edge
     /// sweep re-derives the whole file from it. The map still takes the text of
     /// `fresh`, from which [`Self::drift`] measures the edits to come.
+    ///
+    /// A diff can run without the base highlights, which cost a parse of the
+    /// base text. A map that lacks them takes `fresh` for them alone, and a map
+    /// that has them keeps them when `fresh` brings nothing else.
     pub fn renew(&mut self, fresh: Self, buffer: &MultiBufferSnapshot) -> bool {
-        if self.renders_same_as(&fresh) && self.drifts_as(&fresh, buffer) {
+        let brings_highlights = self.base_highlights.is_none() && fresh.base_highlights.is_some();
+        if !brings_highlights && self.renders_same_as(&fresh) && self.drifts_as(&fresh, buffer) {
             self.text = fresh.text;
             return false;
         }
@@ -1290,12 +1295,14 @@ impl DiffMap {
 
     /// Whether `other` would decorate the buffer exactly as this map does.
     ///
-    /// Compares the hunks, the base text, the staged marks, and the mark kind,
-    /// which is everything rendering reads. The base change spans, the staged
-    /// map, the staged rows, and the staged tally are all derived from those,
-    /// and the base highlights from the base text and the style table. The
-    /// marks and the mark kind are set after construction rather than derived,
-    /// so they are compared on their own.
+    /// Compares the hunks, the base text, the staged marks, and the mark kind.
+    /// The base change spans, the staged map, the staged rows, and the staged
+    /// tally are all derived from those. The marks and the mark kind are set
+    /// after construction rather than derived, so they are compared on their
+    /// own.
+    ///
+    /// The base highlights are left out. They follow from the base text and the
+    /// style table, and [`Self::renew`] answers for a map that lacks them.
     ///
     /// Deliberately not the version. A version is minted per construction, and
     /// preserving it across a recompute that changed nothing is the whole point
@@ -3921,6 +3928,49 @@ mod tests {
             ],
             [false, false, true, true],
             "a moved span and a line that came should be news",
+        );
+    }
+
+    /// A diff without highlights for the base text can land before one that has
+    /// them, and after it. The last case has another base text, which the
+    /// installed highlights do not fit.
+    #[test]
+    fn a_renewed_map_takes_the_base_highlights_it_lacks_and_keeps_those_it_has() {
+        use crate::{
+            buffer::{BufferId, TextBuffer},
+            multi_buffer::MultiBuffer,
+        };
+        use std::sync::RwLock;
+
+        let buffer = Arc::new(RwLock::new(TextBuffer::with_text(BufferId::new(0), "a\n")));
+        let snapshot = MultiBuffer::singleton(buffer).snapshot();
+        let map = |base: &str, highlighted: bool| {
+            let mut dm = DiffMap::from_hunks([], Some(Arc::new(base.to_string())));
+            if highlighted {
+                dm.set_base_highlights(Arc::new(vec![Vec::new()]));
+            }
+            dm
+        };
+        let renewed = |mut installed: DiffMap, fresh: DiffMap| {
+            let news = installed.renew(fresh, &snapshot);
+            (news, installed.base_highlights.is_some())
+        };
+
+        assert_eq!(
+            [
+                renewed(map("a\n", false), map("a\n", false)),
+                renewed(map("a\n", false), map("a\n", true)),
+                renewed(map("a\n", true), map("a\n", false)),
+                renewed(map("a\n", true), map("a\n", true)),
+                renewed(map("a\n", true), map("b\n", false)),
+            ],
+            [
+                (false, false),
+                (true, true),
+                (false, true),
+                (false, true),
+                (true, false)
+            ],
         );
     }
 

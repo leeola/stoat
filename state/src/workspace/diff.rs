@@ -730,11 +730,10 @@ impl DiffState {
 
         let grammar = language_registry.for_path(&path);
         let has_grammar = grammar.is_some();
-        // A hunks-only job takes no language, memo, tree, or anchors. Its
-        // hunks lack anchors on purpose, which is what tells
-        // `DiffMap::renders_same_as` that the drive's colored map decorates
-        // differently. It still takes `has_grammar`, so its line-pass spans in
-        // a file with a grammar read as code.
+        // A hunks-only job takes no language, memo, tree, or anchors. Its map
+        // lacks the base highlights, which is what tells `DiffMap::renew` to
+        // take the drive's map in its place. It still takes `has_grammar`, so
+        // its line-pass spans in a file with a grammar read as code.
         let (language, buffer_tree) = match whole {
             true => (
                 grammar,

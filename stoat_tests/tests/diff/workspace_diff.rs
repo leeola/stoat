@@ -890,6 +890,24 @@ fn a_wanted_map_lands_hunks_without_colors_and_the_drive_adds_them_with_no_settl
     );
 }
 
+/// In a file with no change left the colors are all that the drive's map has
+/// over the want's.
+#[test]
+fn a_wanted_map_without_hunks_gets_its_colors_from_the_drive() {
+    let (mut h, buffer_id) = wanted_harness();
+    h.edit_focused(12..24, "");
+    action_handlers::review::ensure_diff_map(&mut h.stoat, buffer_id, None);
+    h.run_until_parked();
+    h.stoat.drive_background();
+    let wanted = wanted_map(&h, buffer_id);
+
+    h.settle_diff_jobs();
+    assert_eq!(
+        [wanted, wanted_map(&h, buffer_id)],
+        [(0, false, true, false), (0, true, false, true)],
+    );
+}
+
 /// The hunks-only map of a want has no anchors. It still knows the text it ran
 /// against, so a diff view finds each row while the reader types ahead of the
 /// colors.
