@@ -14,7 +14,8 @@ use std::{
     cmp::Ordering,
     hash::{DefaultHasher, Hash, Hasher},
 };
-use stoat_text::{Point, patch::Patch};
+use stoat_buffer::text_drift::TextDrift;
+use stoat_text::Point;
 
 /// What one display row is, without borrowing the snapshot it came from.
 ///
@@ -40,6 +41,13 @@ pub enum DiffRowKind {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DiffRowState {
     pub kind: DiffRowKind,
+    /// The row that a lookup in the diff map takes for this row.
+    ///
+    /// The diff numbers rows by the text it ran against, and the live text can
+    /// be a few edits ahead. `None` for a block row, and for a row that those
+    /// edits opened, which reads as unchanged with no base line until the next
+    /// diff lands.
+    pub diff_row: Option<u32>,
     pub status: DiffStatus,
     /// The status bars a live row paints, `None` for a row no hunk covers.
     pub mark: Option<GutterMark>,
@@ -48,7 +56,7 @@ pub struct DiffRowState {
     /// A block row shows the removed line it was spliced for, and an unchanged
     /// row mirrors its own line. Where the layout pairs, a modified row shows
     /// the line it replaced, as far as its hunk's base text reaches. An added
-    /// row and a moved one show none.
+    /// row, a moved one, and a row that the diff does not know show none.
     pub base_line: Option<u32>,
     /// Whether this row is a soft-wrap continuation of the buffer row above.
     ///
@@ -153,7 +161,8 @@ fn build_diff_row_states(
     let mut hunk_scratch: Vec<&DiffHunk> = Vec::new();
     let drift = snapshot
         .diff_map()
-        .and_then(|dm| dm.span_drift(snapshot.buffer_snapshot()));
+        .map(|dm| dm.drift(snapshot.buffer_snapshot()))
+        .unwrap_or_default();
     rows.map(|display_row| {
         let buffer_row = match snapshot.classify_row(display_row) {
             BlockRowKind::BufferRow { buffer_row } => buffer_row,
@@ -161,12 +170,13 @@ fn build_diff_row_states(
                 let segment = block.0.first_segment + line_index;
                 return DiffRowState {
                     kind: DiffRowKind::Block { segment },
+                    diff_row: None,
                     status: DiffStatus::Unchanged,
                     mark: None,
                     base_line: block.0.base_line,
                     continuation: segment > 0,
                     refined: false,
-                    removal_tick: takes_removal_tick(snapshot, display_row, block),
+                    removal_tick: takes_removal_tick(snapshot, display_row, block, &drift),
                     change_spans: Vec::new(),
                 };
             },
@@ -176,11 +186,14 @@ fn build_diff_row_states(
             snapshot,
             display_row,
             buffer_row,
-            drift.as_ref(),
+            &drift,
             &mut hunk_scratch,
             &mut change_spans,
         );
-        let status = snapshot.line_diff_status(buffer_row);
+        let diff_row = drift.earlier_row(buffer_row);
+        let status = diff_row
+            .map(|row| snapshot.line_diff_status(row))
+            .unwrap_or_default();
         let refined = status == DiffStatus::Modified
             && hunk_scratch
                 .iter()
@@ -188,26 +201,29 @@ fn build_diff_row_states(
         // Every row a hunk covers bars its status. The row below a removal and a
         // row only a staged mark holds stay bare, since the left column marks
         // those beside their base lines.
-        let covered = hunk_scratch
-            .iter()
-            .any(|hunk| hunk.buffer_line_range.contains(&buffer_row));
+        let mark = diff_row
+            .filter(|row| {
+                hunk_scratch
+                    .iter()
+                    .any(|hunk| hunk.buffer_line_range.contains(row))
+            })
+            .and_then(|row| snapshot.diff_map()?.gutter_mark_for_line(row));
         // One column has no place beside a modified row, so its hunk's base
         // lines stand in blocks.
         let base_line = match snapshot.diff_map() {
             Some(_) if status == DiffStatus::Modified && !snapshot.pairs_modified_hunks() => None,
-            Some(diff_map) => diff_map.base_line_beside(buffer_row),
+            Some(diff_map) => diff_row.and_then(|row| diff_map.base_line_beside(row)),
             None => Some(buffer_row),
         };
         DiffRowState {
             kind: DiffRowKind::BufferRow { buffer_row },
+            diff_row,
             status,
+            mark,
             base_line,
             continuation: snapshot.is_wrap_continuation(display_row),
             refined,
             removal_tick: false,
-            mark: covered
-                .then(|| snapshot.diff_map()?.gutter_mark_for_line(buffer_row))
-                .flatten(),
             change_spans,
         }
     })
@@ -222,7 +238,12 @@ fn build_diff_row_states(
 /// run ticks. The tick marks a gap that the right column leaves blank. It stays
 /// off when the live row above or below the gap carries a bar, because that bar
 /// already marks the spot.
-fn takes_removal_tick(snapshot: &DisplaySnapshot, display_row: u32, block: &Block) -> bool {
+fn takes_removal_tick(
+    snapshot: &DisplaySnapshot,
+    display_row: u32,
+    block: &Block,
+    drift: &TextDrift,
+) -> bool {
     if block.0.diff_status != Some(DiffHunkStatus::Deleted) {
         return false;
     }
@@ -232,11 +253,14 @@ fn takes_removal_tick(snapshot: &DisplaySnapshot, display_row: u32, block: &Bloc
             BlockRowKind::BufferRow { .. }
         );
     let row = block.0.placement.start();
-    let mut beside = match block.0.placement {
+    let beside = match block.0.placement {
         BlockPlacement::Above(_) => row..row + 1,
         _ => row..row + 2,
     };
-    opens_run && beside.all(|row| snapshot.line_diff_status(row) == DiffStatus::Unchanged)
+    opens_run
+        && beside
+            .filter_map(|row| drift.earlier_row(row))
+            .all(|row| snapshot.line_diff_status(row) == DiffStatus::Unchanged)
 }
 
 /// Write into `out` the display-column ranges to wash on `display_row`, one of
@@ -244,11 +268,12 @@ fn takes_removal_tick(snapshot: &DisplaySnapshot, display_row: u32, block: &Bloc
 /// tagged with its [`ChangeKind`], taken from the buffer spans of any hunk
 /// covering the row.
 ///
-/// The token detail's byte ranges are offsets into the text the diff ran
-/// against. `drift` carries each one to the live text first, so a span stays on
-/// its text while the reader types before the next diff lands. Each is then
-/// clamped to the row and mapped through [`DisplaySnapshot::buffer_to_display`],
-/// so tab expansion in the painted chunks stays aligned.
+/// The hunks' rows and the token detail's byte ranges are those of the text the
+/// diff ran against. `drift` finds the row there and carries each span to the
+/// live text, so a span stays on its text while the reader types before the
+/// next diff lands. Each is then clamped to the row and mapped through
+/// [`DisplaySnapshot::buffer_to_display`], so tab expansion in the painted
+/// chunks stays aligned.
 ///
 /// A soft-wrapped line spreads a span over several display rows, so each row
 /// takes only its own part of it. A part that continues from the row above
@@ -262,17 +287,18 @@ fn write_buffer_row_change_spans<'a>(
     snapshot: &'a DisplaySnapshot,
     display_row: u32,
     buffer_row: u32,
-    drift: Option<&Patch<usize>>,
+    drift: &TextDrift,
     hunks: &mut Vec<&'a DiffHunk>,
     out: &mut Vec<(std::ops::Range<usize>, ChangeKind, ProseChange)>,
 ) {
     out.clear();
     hunks.clear();
 
-    let Some(diff_map) = snapshot.diff_map() else {
+    let (Some(diff_map), Some(diff_row)) = (snapshot.diff_map(), drift.earlier_row(buffer_row))
+    else {
         return;
     };
-    diff_map.hunks_in_range_into(buffer_row..buffer_row + 1, hunks);
+    diff_map.hunks_in_range_into(diff_row..diff_row + 1, hunks);
     if hunks.is_empty() {
         return;
     }
@@ -289,15 +315,8 @@ fn write_buffer_row_change_spans<'a>(
             continue;
         };
         for span in &detail.buffer_spans {
-            let (span_start, span_end) = match drift {
-                Some(patch) => (
-                    patch.old_to_new(span.byte_range.start),
-                    patch.old_to_new(span.byte_range.end),
-                ),
-                None => (span.byte_range.start, span.byte_range.end),
-            };
-            let start = span_start.max(line_start);
-            let end = span_end.min(line_end);
+            let start = drift.later_offset(span.byte_range.start).max(line_start);
+            let end = drift.later_offset(span.byte_range.end).min(line_end);
             if start >= end {
                 continue;
             }
@@ -325,7 +344,7 @@ fn write_buffer_row_change_spans<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{diff_row_key, diff_row_states, write_buffer_row_change_spans};
+    use super::{DiffRowKind, diff_row_key, diff_row_states, write_buffer_row_change_spans};
     use crate::{
         buffer::{BufferId, TextBuffer},
         diff_map::{
@@ -333,9 +352,10 @@ mod tests {
             TokenDetail,
         },
         editor_state::EditorState,
-        test_fixture::diff_rows::{diff_editor, diff_editor_with_map},
+        test_fixture::diff_rows::{diff_editor, diff_editor_and_buffer, diff_editor_with_map},
     };
     use std::sync::{Arc, RwLock};
+    use stoat_buffer::text_drift::TextDrift;
     use stoat_scheduler::{Executor, TestScheduler};
 
     /// A repaint that changed nothing reuses the derived rows, and a change to
@@ -412,6 +432,81 @@ mod tests {
         assert_eq!(lines, [Some(0), Some(1), Some(2)]);
     }
 
+    /// The rows of a diff hold for the text it ran against. Each mark and each
+    /// base line goes with its row while lines open and go above it, and a line
+    /// that the diff never saw has neither. The rows are those of the two-column
+    /// layout, which shows the line that a modified row replaced beside it.
+    #[test]
+    fn a_row_keeps_its_mark_and_base_line_while_the_diff_is_older_than_the_text() {
+        let base = "one\ntwo\nthree\nfour\nfive\nsix\n";
+        let text = "one\ntwo\nthree x\nfour\nnew\nfive\n";
+        let edited = |range: std::ops::Range<usize>, with: &str| {
+            let (mut editor, buffer) = diff_editor_and_buffer(base, text);
+            editor.display_map.set_pair_modified_hunks(true);
+            editor.display_map.snapshot();
+            buffer.write().expect("poisoned").edit(range, with);
+            drawn(&mut editor)
+        };
+
+        assert_eq!(
+            [edited(4..4, ""), edited(4..4, "open\n"), edited(4..8, "")]
+                .map(|rows| rows.join("\n")),
+            [
+                "1 one\n2 two\n3 ~ three[ x]\n4 four\n. + new\n5 five\n6 -^ six\n7",
+                "1 one\n. open\n2 two\n3 ~ three[ x]\n4 four\n. + new\n5 five\n6 -^ six\n7",
+                "1 one\n3 ~ three[ x]\n4 four\n. + new\n5 five\n6 -^ six\n7",
+            ],
+        );
+    }
+
+    /// Each display row of `editor` as the number of its base line, its mark, and
+    /// its text with every change span in brackets.
+    ///
+    /// The mark is `~` on a modified row, `+` on an added one, and `-` on a
+    /// removed line, with `^` behind it where the right column ticks.
+    fn drawn(editor: &mut EditorState) -> Vec<String> {
+        let snapshot = editor.display_map.snapshot();
+        let mut cache = None;
+        diff_row_states(&snapshot, 0..snapshot.line_count(), &mut cache)
+            .iter()
+            .map(|state| {
+                let number = state
+                    .base_line
+                    .map_or(".".to_string(), |line| (line + 1).to_string());
+                let (mark, text) = match state.kind {
+                    DiffRowKind::Block { .. } => {
+                        let removed = snapshot.diff_map().expect("the buffer holds a diff");
+                        let line = state.base_line.expect("a block shows a base line");
+                        let mark = if state.removal_tick { "-^" } else { "-" };
+                        (
+                            mark,
+                            removed.base_line_text(line).unwrap_or_default().to_string(),
+                        )
+                    },
+                    DiffRowKind::BufferRow { buffer_row } => {
+                        let mark = match state.mark.map(|mark| mark.status) {
+                            None => "",
+                            Some(DiffHunkStatus::Added) => "+",
+                            Some(DiffHunkStatus::Modified) => "~",
+                            Some(status) => panic!("no {status:?} hunk"),
+                        };
+                        let mut text = snapshot.buffer_snapshot().line_at_row(buffer_row);
+                        for (span, ..) in state.change_spans.iter().rev() {
+                            text.insert(span.end, ']');
+                            text.insert(span.start, '[');
+                        }
+                        (mark, text)
+                    },
+                };
+                [number.as_str(), mark, &text]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect()
+    }
+
     #[test]
     fn a_row_without_spans_clears_what_the_row_before_it_left() {
         let detail = Arc::new(TokenDetail {
@@ -444,14 +539,15 @@ mod tests {
         let mut hunks = Vec::new();
         let mut spans = Vec::new();
 
-        write_buffer_row_change_spans(&snapshot, 1, 1, None, &mut hunks, &mut spans);
+        let still = TextDrift::default();
+        write_buffer_row_change_spans(&snapshot, 1, 1, &still, &mut hunks, &mut spans);
         assert_eq!(
             spans,
             vec![(0..2, ChangeKind::Replaced, ProseChange::None)],
             "the modified row reports the span covering its changed bytes",
         );
 
-        write_buffer_row_change_spans(&snapshot, 2, 2, None, &mut hunks, &mut spans);
+        write_buffer_row_change_spans(&snapshot, 2, 2, &still, &mut hunks, &mut spans);
         assert_eq!(
             spans,
             Vec::new(),
@@ -503,9 +599,10 @@ mod tests {
             let snapshot = editor.display_map.snapshot();
             let drift = snapshot
                 .diff_map()
-                .and_then(|dm| dm.span_drift(snapshot.buffer_snapshot()));
+                .expect("the buffer holds a diff")
+                .drift(snapshot.buffer_snapshot());
             let (mut hunks, mut spans) = (Vec::new(), Vec::new());
-            write_buffer_row_change_spans(&snapshot, 1, 1, drift.as_ref(), &mut hunks, &mut spans);
+            write_buffer_row_change_spans(&snapshot, 1, 1, &drift, &mut hunks, &mut spans);
             spans
         };
         let span = |columns| vec![(columns, ChangeKind::Replaced, ProseChange::None)];

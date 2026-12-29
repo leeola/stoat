@@ -4,6 +4,7 @@ use crate::{
         BlockPlacement, BlockProperties, BlockStyle, WrapGeometry, highlights::HighlightStyle,
     },
     multi_buffer::MultiBufferSnapshot,
+    text_drift::TextDrift,
 };
 use std::{
     cmp::Ordering,
@@ -18,7 +19,6 @@ use std::{
 };
 use stoat_text::{
     Anchor, Bias, ContextLessSummary, Dimension, Item, Point, Rope, SeekTarget, SumTree,
-    patch::Patch,
 };
 
 static DIFF_MAP_VERSION_COUNTER: AtomicUsize = AtomicUsize::new(1);
@@ -794,13 +794,12 @@ pub struct DiffMap {
     /// What the hunks' staged state means in this map.
     mark_kind: MarkKind,
     version: usize,
-    /// The version of the buffer text that the diff ran against, as
-    /// [`Self::anchor_hunks`] records it.
+    /// The text that the diff ran against, as [`Self::set_text`] records it.
     ///
-    /// A reader that holds a later text carries the token spans across the
-    /// edits between the two, as [`Self::span_drift`] answers them. `None` for
-    /// a map that was never anchored, whose spans read as stored.
-    text_version: Option<u64>,
+    /// A reader that holds a later text finds the token spans and the rows
+    /// there through [`Self::drift`]. `None` for a map that was never given its
+    /// text, whose spans and rows read as stored.
+    text: Option<DiffedText>,
     /// What [`Self::live_hunks`] last resolved, so the four callers that ask
     /// per frame pay for one walk between them.
     ///
@@ -808,6 +807,13 @@ pub struct DiffMap {
     /// takes one and every page paint reads through it. A mutex rather than a
     /// cell for that same reason, a snapshot crossing to a blocking worker.
     resolved_rows: Arc<Mutex<Option<LiveRowsCache>>>,
+}
+
+/// The buffer text that a diff ran against.
+#[derive(Clone, Debug)]
+struct DiffedText {
+    version: u64,
+    rope: Rope,
 }
 
 /// The rows [`DiffMap::live_hunks`] resolved for one buffer version.
@@ -918,7 +924,7 @@ impl DiffMap {
             staged_tally,
             mark_kind: MarkKind::default(),
             version: Self::next_version(),
-            text_version: None,
+            text: None,
             resolved_rows: Arc::new(Mutex::new(None)),
         }
     }
@@ -954,7 +960,7 @@ impl DiffMap {
         map.base_highlights = self.base_highlights.clone();
         map.set_staged_marks(self.staged_marks.as_ref().clone());
         map.mark_kind = self.mark_kind;
-        map.text_version = self.text_version;
+        map.text = self.text.clone();
         map
     }
 
@@ -1026,7 +1032,7 @@ impl DiffMap {
     /// redraws the boundary. The alternative loses the hunk's mark on that line
     /// entirely, so the drift is the better trade.
     pub fn anchor_hunks(&mut self, snapshot: &TextBufferSnapshot) {
-        self.text_version = Some(snapshot.version);
+        self.set_text(snapshot);
         if self.hunks.is_empty() {
             return;
         }
@@ -1073,6 +1079,18 @@ impl DiffMap {
             })
             .collect();
         self.hunks = SumTree::from_iter(anchored, ());
+    }
+
+    /// Record the text that the diff ran against, from which [`Self::drift`]
+    /// measures a later one.
+    ///
+    /// See also:
+    /// - [`Self::anchor_hunks`], which records it too.
+    pub fn set_text(&mut self, snapshot: &TextBufferSnapshot) {
+        self.text = Some(DiffedText {
+            version: snapshot.version,
+            rope: snapshot.visible_text.clone(),
+        });
     }
 
     /// Syntax highlight spans for base `line`, or `None` when the base text was
@@ -1199,23 +1217,69 @@ impl DiffMap {
         held.answer(|i| live[i].0, self.mark_kind)
     }
 
-    /// The edits that carry an offset of the text the diff ran against to
-    /// `buffer`, or `None` when the two texts are equal or the map was never
-    /// anchored.
+    /// How the text that the diff ran against moved on the way to `buffer`.
+    ///
+    /// No drift when the two texts are equal, when the map was never given its
+    /// text, and when `buffer` shows chosen ranges. Those join into a text of
+    /// their own, in which no offset and no row of the diff stands.
     ///
     /// Costs one walk of the buffer's changed fragments, so a caller asks once
     /// per paint and not once per row.
-    pub fn span_drift(&self, buffer: &MultiBufferSnapshot) -> Option<Patch<usize>> {
-        let since = self.text_version?;
-        if since == buffer.version() {
-            return None;
+    pub fn drift(&self, buffer: &MultiBufferSnapshot) -> TextDrift {
+        let Some(text) = &self.text else {
+            return TextDrift::default();
+        };
+        if text.version == buffer.version() || buffer.shows_ranges() {
+            return TextDrift::default();
         }
-        let patch = buffer.edits_since(since);
-        (!patch.is_empty()).then_some(patch)
+
+        let edits = buffer.edits_since(text.version);
+        if edits.is_empty() {
+            return TextDrift::default();
+        }
+        TextDrift::between(edits, &text.rope, buffer.rope())
     }
 
     pub fn version(&self) -> usize {
         self.version
+    }
+
+    /// Put `fresh`, a later diff of the same buffer, in place of this map if it
+    /// decorates `buffer` differently, and answer whether it does.
+    ///
+    /// A diff that does not is no news, and this map stays with its version.
+    /// Every decoration consumer keys off the version, and the minimap's edge
+    /// sweep re-derives the whole file from it. The map still takes the text of
+    /// `fresh`, from which [`Self::drift`] measures the edits to come.
+    pub fn renew(&mut self, fresh: Self, buffer: &MultiBufferSnapshot) -> bool {
+        if self.renders_same_as(&fresh) && self.drifts_as(&fresh, buffer) {
+            self.text = fresh.text;
+            return false;
+        }
+        *self = fresh;
+        true
+    }
+
+    /// Whether each row and each change span of this map stands at the same
+    /// place of `buffer` as those of `other`, which holds equal hunks.
+    ///
+    /// Equal hunks can come from two texts. An added hunk that lost one line and
+    /// got another covers the same rows, and the older of the two maps has no
+    /// row for the line that came.
+    fn drifts_as(&self, other: &Self, buffer: &MultiBufferSnapshot) -> bool {
+        let version = |map: &Self| map.text.as_ref().map(|text| text.version);
+        if version(self) == version(other) {
+            return true;
+        }
+
+        let span_ends = self
+            .hunks
+            .iter()
+            .filter_map(|hunk| hunk.token_detail.as_ref())
+            .flat_map(|detail| &detail.buffer_spans)
+            .flat_map(|span| [span.byte_range.start, span.byte_range.end]);
+        self.drift(buffer)
+            .agrees_with(&other.drift(buffer), span_ends)
     }
 
     /// Whether `other` would decorate the buffer exactly as this map does.
@@ -3699,13 +3763,14 @@ mod tests {
         );
     }
 
-    /// A map carries its spans only across the edits made after the text it
-    /// was anchored to, so it answers no drift before that text moves.
+    /// A map carries its spans and rows only across the edits made after the
+    /// text it was given, so it answers no drift before that text moves.
     #[test]
-    fn span_drift_is_none_until_the_text_moves() {
+    fn a_map_answers_no_drift_until_the_text_moves() {
         use crate::{
             buffer::{BufferId, TextBuffer},
             multi_buffer::MultiBuffer,
+            text_drift::TextDrift,
         };
         use std::sync::RwLock;
 
@@ -3714,23 +3779,125 @@ mod tests {
             "l0\nl1\n",
         )));
         let multi = MultiBuffer::singleton(shared.clone());
-        let never_anchored = DiffMap::from_hunks([added_hunk(1..2)], None);
-        let mut anchored = DiffMap::from_hunks([added_hunk(1..2)], None);
-        anchored.anchor_hunks(&shared.read().expect("poisoned").snapshot);
-        let at_the_anchor = anchored.span_drift(&multi.snapshot()).is_none();
+        let textless = DiffMap::from_hunks([added_hunk(1..2)], None);
+        let mut dm = DiffMap::from_hunks([added_hunk(1..2)], None);
+        dm.set_text(&shared.read().expect("poisoned").snapshot);
+        let at_its_text = dm.drift(&multi.snapshot());
 
         shared.write().expect("poisoned").edit(0..0, "new\n");
         let snapshot = multi.snapshot();
+        let drift = dm.drift(&snapshot);
+        assert_eq!(
+            [textless.drift(&snapshot), at_its_text],
+            [TextDrift::default(), TextDrift::default()],
+            "a map should not drift without a text or at its own",
+        );
         assert_eq!(
             (
-                never_anchored.span_drift(&snapshot).is_none(),
-                at_the_anchor,
-                anchored
-                    .span_drift(&snapshot)
-                    .map(|patch| patch.old_to_new(3)),
+                drift.later_offset(3),
+                [0, 1, 2].map(|row| drift.earlier_row(row))
             ),
-            (true, true, Some(7)),
-            "no drift with no anchor or at the anchored text, then the edit carries 3 to 7",
+            (7, [None, Some(0), Some(1)]),
+            "the edit should carry offset 3 to 7 and each row down by one",
+        );
+    }
+
+    /// A buffer that shows chosen ranges numbers its rows by the joined text,
+    /// where a row of the diff cannot be told from another.
+    #[test]
+    fn a_map_answers_no_drift_to_shown_ranges() {
+        use crate::{
+            buffer::{BufferId, TextBuffer},
+            multi_buffer::{MultiBuffer, ShownRange},
+            text_drift::TextDrift,
+        };
+        use std::sync::RwLock;
+
+        let shared = Arc::new(RwLock::new(TextBuffer::with_text(
+            BufferId::new(0),
+            "l0\nl1\nl2\n",
+        )));
+        let mut multi = MultiBuffer::singleton(shared.clone());
+        let mut dm = DiffMap::from_hunks([added_hunk(1..2)], None);
+        dm.anchor_hunks(&shared.read().expect("poisoned").snapshot);
+
+        shared.write().expect("poisoned").edit(0..0, "new\n");
+        let shown = ShownRange {
+            range: 7..10,
+            label_above: None,
+        };
+        multi.set_shown_ranges(vec![shown], None);
+        assert_eq!(
+            dm.drift(&multi.layer_snapshot(None)),
+            TextDrift::default(),
+            "shown ranges should have no drift",
+        );
+    }
+
+    /// A recompute that reads the same is no news, so the readers of the map keep
+    /// what they derived. Its text still takes over, because the edits after it
+    /// are measured from there.
+    #[test]
+    fn a_renewed_map_keeps_its_version_unless_the_buffer_reads_otherwise() {
+        use crate::{
+            buffer::{BufferId, TextBuffer},
+            multi_buffer::MultiBuffer,
+            text_drift::TextDrift,
+        };
+        use std::sync::RwLock;
+
+        // Each case edits an added hunk of three lines with one change span,
+        // then renews its map over the edited text.
+        let renew = |span: std::ops::Range<usize>, edits: &[(std::ops::Range<usize>, &str)]| {
+            let shared = Arc::new(RwLock::new(TextBuffer::with_text(
+                BufferId::new(0),
+                "aa\nbb\ncc\ndd\nee\n",
+            )));
+            let multi = MultiBuffer::singleton(shared.clone());
+            let anchored = || {
+                let detail = TokenDetail {
+                    buffer_spans: vec![ChangeSpan {
+                        byte_range: span.clone(),
+                        kind: ChangeKind::Novel,
+                        move_metadata: None,
+                        prose: ProseChange::None,
+                    }],
+                    base_spans: Vec::new(),
+                    tree: false,
+                };
+                let hunk = DiffHunk {
+                    token_detail: Some(Arc::new(detail)),
+                    ..added_hunk(1..4)
+                };
+                let mut dm = DiffMap::from_hunks([hunk], None);
+                dm.anchor_hunks(&shared.read().expect("poisoned").snapshot);
+                dm
+            };
+            let mut installed = anchored();
+            let version = installed.version();
+
+            for (range, text) in edits {
+                shared.write().expect("poisoned").edit(range.clone(), text);
+            }
+            let snapshot = multi.snapshot();
+            let news = installed.renew(anchored(), &snapshot);
+            assert_eq!(
+                (installed.version() != version, installed.drift(&snapshot)),
+                (news, TextDrift::default()),
+                "the version should move with news, and the text should take over",
+            );
+            news
+        };
+
+        assert_eq!(
+            [
+                renew(4..8, &[]),
+                renew(4..8, &[(4..5, "x")]),
+                renew(4..8, &[(3..5, "xy")]),
+                renew(0..0, &[(9..9, "x\n"), (3..6, "")]),
+            ],
+            [false, false, true, true],
+            "a moved span and a line that came should be news",
         );
     }
 
@@ -6940,6 +7107,30 @@ mod tests {
         assert!(
             dm.with_moved_changes(&[], buffer).renders_same_as(&dm),
             "a pairing that found no move leaves the map as it renders",
+        );
+    }
+
+    /// The moves of a map can come after its diff ran, and a later text is
+    /// still measured from the one that the diff read.
+    #[test]
+    fn a_map_with_moves_drifts_from_the_text_of_its_diff() {
+        use crate::{
+            buffer::{BufferId, TextBuffer},
+            multi_buffer::MultiBuffer,
+        };
+        use std::sync::RwLock;
+
+        let (base, text) = ("keep();\n", "keep();\nmoved(2);\n");
+        let shared = Arc::new(RwLock::new(TextBuffer::with_text(BufferId::new(0), text)));
+        let mut plain = DiffMap::from_hunks(merged(base, text, &[]), Some(Arc::new(base.into())));
+        plain.set_text(&shared.read().expect("poisoned").snapshot);
+        let dm = plain.with_moved_changes(&[moved_change(Side::Rhs, 8..17, "b.rs")], text);
+
+        shared.write().expect("poisoned").edit(0..0, "new\n");
+        let drift = dm.drift(&MultiBuffer::singleton(shared).snapshot());
+        assert_eq!(
+            [0, 1, 2].map(|row| drift.earlier_row(row)),
+            [None, Some(0), Some(1)],
         );
     }
 

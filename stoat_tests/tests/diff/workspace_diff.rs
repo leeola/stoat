@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 use stoat::{
-    EventLoop, action_handlers,
+    EventLoop, MultiBuffer, action_handlers,
     action_handlers::movement,
     app,
     buffer::BufferId,
@@ -890,6 +890,31 @@ fn a_wanted_map_lands_hunks_without_colors_and_the_drive_adds_them_with_no_settl
     );
 }
 
+/// The hunks-only map of a want has no anchors. It still knows the text it ran
+/// against, so a diff view finds each row while the reader types ahead of the
+/// colors.
+#[test]
+fn a_wanted_map_finds_its_rows_in_a_later_text() {
+    let (mut h, buffer_id) = wanted_harness();
+    h.settle_diff_map(buffer_id);
+    h.edit_focused(0..0, "// new\n");
+
+    let ws = h.stoat.active_workspace();
+    let snapshot = MultiBuffer::singleton(ws.buffers.get(buffer_id).expect("buffer")).snapshot();
+    let drift = snapshot
+        .diff_map
+        .as_ref()
+        .expect("diff map installed")
+        .drift(&snapshot);
+    assert_eq!(
+        (
+            ws.hunks_installed(buffer_id),
+            [0, 1, 2].map(|row| drift.earlier_row(row))
+        ),
+        (false, [None, Some(0), Some(1)]),
+    );
+}
+
 /// A want's hunks-only map runs no tree pass, so the line pass's spans
 /// stand until the drive's map lands. In a file with a grammar they still
 /// read as code.
@@ -1250,6 +1275,42 @@ fn rediffing_untouched_content_keeps_the_installed_map() {
         map_version(&h),
         first,
         "and an added line is a different diff",
+    );
+}
+
+/// A rediff can find the very hunks that it found in the text before, as when
+/// an added hunk loses its first line and gets another at its end. The line
+/// that came is marked once the diff has read it.
+#[test]
+fn a_rediff_with_equal_hunks_marks_a_line_that_came_since_the_last() {
+    let mut h = TestHarness::with_size(60, 12);
+    let (base, text) = ("one\nend\n", "one\nfirst\nlast\nend\n");
+    h.stage_review_scenario("/repo", &[("a.txt", base, text)]);
+    h.stoat.set_diff_warm_auto(true);
+    h.open_file(Path::new("/repo/a.txt"));
+    app::focused_editor_mut(&mut h.stoat)
+        .expect("editor")
+        .set_diff_view(true);
+    h.settle_diff_jobs();
+
+    let marked = |h: &mut TestHarness| -> Vec<String> {
+        h.snapshot()
+            .content
+            .lines()
+            .filter_map(|line| line.strip_prefix('│')?.split('│').nth(1))
+            .map(str::to_string)
+            .collect()
+    };
+    let found = marked(&mut h);
+    h.edit_focused(15..15, "later\n");
+    h.edit_focused(4..10, "");
+    let stale = marked(&mut h);
+    h.settle_diff_jobs();
+    let landed = marked(&mut h);
+
+    assert_eq!(
+        [found, stale, landed],
+        [vec!["first", "last"], vec!["last"], vec!["last", "later"]],
     );
 }
 

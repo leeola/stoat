@@ -1108,8 +1108,9 @@ pub(crate) fn paint_diff_rows(
                 if !decorations_only
                     && status == DiffStatus::Moved
                     && last_row
+                    && let Some(diff_row) = row_state.diff_row
                     && let Some((path, line)) =
-                        move_chip_source(snapshot, buffer_row, &mut hunk_scratch)
+                        move_chip_source(snapshot, diff_row, &mut hunk_scratch)
                 {
                     render_move_chip(
                         buf,
@@ -3317,18 +3318,18 @@ pub(crate) fn paint_highlighted_row(
 
 /// The origin of a moved buffer row, for the diff view's move chip.
 ///
-/// Scans the hunks covering `buffer_row` for the first move span and returns its
+/// Scans the hunks covering `diff_row` for the first move span and returns its
 /// first counterpart source as `(file name, 0-based line)`. The file name is
 /// `None` for an intra-file move (no counterpart buffer), so the chip omits the
 /// path. Returns `None` when the row is not part of a move.
 fn move_chip_source<'a>(
     snapshot: &'a DisplaySnapshot,
-    buffer_row: u32,
+    diff_row: u32,
     hunks: &mut Vec<&'a DiffHunk>,
 ) -> Option<(Option<String>, u32)> {
     hunks.clear();
     let diff_map = snapshot.diff_map()?;
-    diff_map.hunks_in_range_into(buffer_row..buffer_row + 1, hunks);
+    diff_map.hunks_in_range_into(diff_row..diff_row + 1, hunks);
     for hunk in hunks.iter() {
         let Some(detail) = &hunk.token_detail else {
             continue;
@@ -3717,7 +3718,9 @@ mod tests {
         display_map::{BlockRowKind, FoldEnd, FoldPlaceholder, InlayKind, ScopeMark},
         test_fixture::{
             diff_changes::map_of,
-            diff_rows::{diff_editor, diff_editor_and_buffer, diff_editor_with_map},
+            diff_rows::{
+                diff_editor, diff_editor_and_buffer, diff_editor_with_map, mapped_editor_and_buffer,
+            },
         },
         theme::{FULL_CELL_SCALE, Theme},
     };
@@ -4333,8 +4336,7 @@ mod tests {
     }
 
     /// A block whose row a fold hid paints after the fold's placeholder, and
-    /// it shows its own base lines, because the walk counts the hidden rows up
-    /// to the block's row first. The fold hides the hunk's first row too, so
+    /// it shows its own base line. The fold hides the hunk's first row too, so
     /// that row's index-paired `b7` hides with it and the block holds `b8`.
     #[test]
     fn a_block_below_a_hidden_row_paints_its_own_base_lines() {
@@ -6151,6 +6153,25 @@ mod tests {
         );
     }
 
+    /// Each base line stays beside its own line while the diff is older than the
+    /// text. A line that the diff never saw has no base line beside it.
+    #[test]
+    fn a_base_line_stays_beside_its_line_when_a_line_opens_or_goes_above_it() {
+        let edited = |range: std::ops::Range<usize>, with: &str| {
+            let (mut editor, buffer) = diff_editor_and_buffer("1\n2\n3\n4\n", "1\n2\nx\n4\n");
+            editor.display_map.snapshot();
+            buffer.write().expect("poisoned").edit(range, with);
+            column_rows(&mut editor, 120).join("\n")
+        };
+        assert_eq!(
+            [edited(2..2, "new\n"), edited(2..4, "")],
+            [
+                "1 1 | 1 1\n| 2 new\n2 2 | 3 2\n3 - 3 | 4 + x\n4 4 | 5 4\n5 | 6",
+                "1 1 | 1 1\n3 - 3 | 2 + x\n4 4 | 3 4\n5 | 4",
+            ],
+        );
+    }
+
     /// Each display row of `editor` from its scroll row, as a diff view `width`
     /// cells wide paints it, its columns parted by a bar. A column reads as its
     /// number, its mark, and its text.
@@ -7679,6 +7700,11 @@ mod tests {
     /// A diff editor whose buffer line 1, `line`, moved there from the 0-based
     /// line `origin` of `path`, or of its own file with no path.
     fn moved_editor(line: &str, path: Option<&str>, origin: u32) -> EditorState {
+        diff_editor_with_map(&format!("aa\n{line}\ncc\n"), moved_map(line, path, origin))
+    }
+
+    /// The diff of a [`moved_editor`], whose row 1 is the moved `line`.
+    fn moved_map(line: &str, path: Option<&str>, origin: u32) -> DiffMap {
         let source = structural_diff::MoveSource {
             buffer: path.map(|path| structural_diff::BufferRef {
                 path: path.into(),
@@ -7700,7 +7726,7 @@ mod tests {
             base_spans: Vec::new(),
             tree: false,
         });
-        let dm = DiffMap::from_hunks(
+        DiffMap::from_hunks(
             [DiffHunk {
                 status: DiffHunkStatus::Moved,
                 unstaged_lines: std::iter::once(1..2).collect(),
@@ -7713,8 +7739,23 @@ mod tests {
                 token_detail: Some(detail),
             }],
             None,
-        );
-        diff_editor_with_map(&format!("aa\n{line}\ncc\n"), dm)
+        )
+    }
+
+    /// The diff numbers the moved row by the text it ran against, so the chip
+    /// is looked up by that number while a line opened above moves the row.
+    #[test]
+    fn a_move_chip_stays_on_its_line_when_a_line_opens_above_it() {
+        let (mut editor, buffer) =
+            mapped_editor_and_buffer("aa\nbb\ncc\n", moved_map("bb", None, 4));
+        editor.display_map.snapshot();
+        buffer.write().expect("poisoned").edit(0..0, "new\n");
+
+        let buf = paint_cells(&mut editor, Rect::new(0, 0, 60, 5));
+        let chipped: Vec<u16> = (0..5)
+            .filter(|&y| buffer_text(&buf, y).contains("<- 5"))
+            .collect();
+        assert_eq!(chipped, [2], "the chip should stay on the row of bb");
     }
 
     /// The chip stands two columns past the cells of the row's text, and its

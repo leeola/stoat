@@ -312,16 +312,28 @@ pub mod diff_rows {
         diff_editor_and_buffer(base, text).0
     }
 
-    /// A [`diff_editor`] with the buffer it shows, whose hunks are anchored as
-    /// a landed diff's are. An edit of the buffer leaves the diff stale.
+    /// A [`diff_editor`] with the buffer it shows. An edit of the buffer leaves
+    /// the diff stale.
     pub fn diff_editor_and_buffer(base: &str, text: &str) -> (EditorState, SharedBuffer) {
-        let executor = Executor::new(Arc::new(TestScheduler::new()));
-        let mut tb = TextBuffer::with_text(BufferId::new(0), text);
-        let mut dm = DiffMap::from_structural_changes(
+        let dm = DiffMap::from_structural_changes(
             structural_diff::diff(base, text),
             Arc::new(base.to_string()),
             text,
         );
+        mapped_editor_and_buffer(text, dm)
+    }
+
+    /// A diff-view editor over `text` with a hand-built diff map, for hunk shapes
+    /// the structural differ will not synthesize from plain text (e.g. moves).
+    pub fn diff_editor_with_map(text: &str, dm: DiffMap) -> EditorState {
+        mapped_editor_and_buffer(text, dm).0
+    }
+
+    /// A [`diff_editor_with_map`] with the buffer it shows, whose hunks are
+    /// anchored as a landed diff's are.
+    pub fn mapped_editor_and_buffer(text: &str, mut dm: DiffMap) -> (EditorState, SharedBuffer) {
+        let executor = Executor::new(Arc::new(TestScheduler::new()));
+        let mut tb = TextBuffer::with_text(BufferId::new(0), text);
         dm.anchor_hunks(&tb.snapshot);
         tb.diff_map = Some(dm);
         let buffer = Arc::new(RwLock::new(tb));
@@ -334,18 +346,6 @@ pub mod diff_rows {
         );
         editor.set_diff_view(true);
         (editor, buffer)
-    }
-
-    /// A diff-view editor over `text` with a hand-built diff map, for hunk shapes
-    /// the structural differ will not synthesize from plain text (e.g. moves).
-    pub fn diff_editor_with_map(text: &str, dm: DiffMap) -> EditorState {
-        let executor = Executor::new(Arc::new(TestScheduler::new()));
-        let mut tb = TextBuffer::with_text(BufferId::new(0), text);
-        tb.diff_map = Some(dm);
-        let shared = Arc::new(RwLock::new(tb));
-        let mut editor = EditorState::new(BufferId::new(0), shared, executor, crate::test_notify());
-        editor.set_diff_view(true);
-        editor
     }
 }
 

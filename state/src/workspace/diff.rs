@@ -1230,28 +1230,26 @@ impl DiffState {
         }
     }
 
-    /// Install `diff_map` on `id`'s buffer, unless it renders the same as the
-    /// map already there.
+    /// Install `diff_map` on `id`'s buffer.
     fn install(&mut self, buffers: &BufferRegistry, id: BufferId, diff_map: Option<DiffMap>) {
         let Some(shared) = buffers.get(id) else {
             return;
         };
+        let snapshot = MultiBuffer::singleton(shared.clone()).snapshot();
         let mut guard = shared.write().expect("buffer poisoned");
-        // A recompute landing on the same hunks is not news. Every decoration
-        // consumer keys off the map's version, and the minimap's edge sweep
-        // re-derives the whole file from it, so installing an identical map
-        // costs that for nothing. A write under .git re-diffs every visible
-        // buffer against content that did not move, which is where this earns
-        // its keep.
-        let same = match (&guard.diff_map, &diff_map) {
-            (Some(installed), Some(fresh)) => installed.renders_same_as(fresh),
-            (None, None) => true,
-            _ => false,
+
+        // A recompute that lands on the same hunks is not news. A write under
+        // .git re-diffs every visible buffer against content that did not move,
+        // which is where the check earns its keep.
+        let news = match (&mut guard.diff_map, diff_map) {
+            (Some(installed), Some(fresh)) => installed.renew(fresh, &snapshot),
+            (None, None) => false,
+            (installed, diff_map) => {
+                *installed = diff_map;
+                true
+            },
         };
-        if !same {
-            guard.diff_map = diff_map;
-            self.maps_epoch += 1;
-        }
+        self.maps_epoch += u64::from(news);
     }
 
     /// Pair the residues of every file that shares one, and install the map of
@@ -1790,8 +1788,9 @@ fn run_diff_job(
     });
     let (diff_map, residue) = match computed {
         Some(ComputedDiff { mut map, residue }) => {
-            if anchor {
-                map.anchor_hunks(buffer_snapshot);
+            match anchor {
+                true => map.anchor_hunks(buffer_snapshot),
+                false => map.set_text(buffer_snapshot),
             }
             (Some(map), residue)
         },

@@ -13,6 +13,7 @@ pub mod buffer;
 pub mod diff_map;
 pub mod display_map;
 pub mod multi_buffer;
+pub mod text_drift;
 
 /// A redraw handle for tests, where nothing listens for the wake.
 ///
