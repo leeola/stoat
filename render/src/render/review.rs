@@ -1,7 +1,10 @@
 use super::{
     editor::{self, GutterInk},
-    paint::{brighten_style, dim_rgb, paint_style_runs, render_side_num, style_rgb},
-    text::{write_cell, write_str_clipped},
+    paint::{
+        brighten_style, dim_rgb, join_mark, paint_style_runs, render_side_num, style_rgb,
+        write_cells, write_glyph,
+    },
+    text::write_str_clipped,
 };
 use crate::render::TypeScale;
 use ratatui::{
@@ -24,7 +27,8 @@ use stoat_state::{
     diff_rows::{self, DiffRowCache, DiffRowKind},
     display_map::{
         BaseLineLayout, CachedHighlightEndpoints, DisplayPoint, DisplaySnapshot, FoldScope,
-        GutterNumbering, RowHighlightCursor, WrapPoint, highlights::HighlightStyle, tab_map,
+        GutterNumbering, RowHighlightCursor, WrapPoint, display_width, highlights::HighlightStyle,
+        tab_map,
     },
     editor_state::EditorState,
     theme::{FULL_CELL_SCALE, TypeRole, scope as s},
@@ -1147,13 +1151,11 @@ pub(crate) fn paint_diff_rows(
                     && let Some((path, line)) =
                         move_chip_source(snapshot, buffer_row, &mut hunk_scratch)
                 {
-                    line_buf.clear();
-                    snapshot.write_display_line(&mut line_buf, display_row);
                     render_move_chip(
                         buf,
                         right_text_x,
                         y,
-                        line_buf.chars().count(),
+                        snapshot.line_len(display_row) as usize,
                         right_content_w,
                         path.as_deref(),
                         line,
@@ -3331,8 +3333,10 @@ fn row_start_column(snapshot: &DisplaySnapshot, display_row: u32) -> usize {
 /// Paint one display row's syntax-highlighted chunks into a column starting at
 /// `start_x`, clamped to `max_cols` and the buffer's right edge.
 ///
-/// A control char draws as its picture in the one cell the display map gives
-/// it, as the editor draws it.
+/// Each glyph takes the cells the display map gives it, as in the editor. A
+/// wide glyph takes two, and one too wide for the cells left ends the row. A
+/// combining mark joins the cell of the glyph before it, and a control char
+/// draws as its picture in one cell.
 ///
 /// `change_spans` mark the changed chars of a modified or moved row, as
 /// display-column ranges tagged by [`ChangeKind`]. On a theme that can blend
@@ -3417,8 +3421,12 @@ pub(crate) fn paint_highlighted_row(
             None => softened,
         }
     };
+    let max_cols = max_cols.min(buf.area.right().saturating_sub(start_x).into());
     let mut col = 0usize;
     let mut span_cursor = 0;
+    // A chunk can end between a glyph and its mark, so the glyph's cell is kept
+    // past the chunk.
+    let mut base_cell = None;
     for chunk in snapshot.row_chunks(display_row, row_cursor) {
         let token = match (chunk.is_wrap_mark, chunk.is_inlay) {
             (true, _) => Some(wrap_style),
@@ -3442,13 +3450,20 @@ pub(crate) fn paint_highlighted_row(
         );
 
         for ch in chunk.text.chars() {
-            if ch == '\n' || col >= max_cols {
+            if ch == '\n' {
                 return;
             }
-            let x = start_x + col as u16;
-            if x >= buf.area.x + buf.area.width {
+            let width = display_width(ch) as usize;
+            if width == 0 {
+                if let Some(base) = base_cell {
+                    join_mark(buf, base, y, ch);
+                }
+                continue;
+            }
+            if col + width > max_cols {
                 return;
             }
+
             while change_spans
                 .get(span_cursor)
                 .is_some_and(|(r, ..)| r.end <= col)
@@ -3476,8 +3491,11 @@ pub(crate) fn paint_highlighted_row(
                 },
                 _ => gap_style,
             };
-            write_cell(buf, x, y, ch, cell_style);
-            col += 1;
+
+            let x = start_x + col as u16;
+            write_glyph(buf, x, y, ch, width as u16, cell_style);
+            base_cell = Some(x);
+            col += width;
         }
     }
 }
@@ -3857,14 +3875,8 @@ fn render_move_chip(
         Some(path) => format!("<- {}:{}", path, line + 1),
         None => format!("<- {}", line + 1),
     };
-    let available = max_cols - chip_start_col;
-    for (i, ch) in chip.chars().take(available).enumerate() {
-        let x = start_x + (chip_start_col + i) as u16;
-        if x >= buf.area.x + buf.area.width {
-            break;
-        }
-        write_cell(buf, x, y, ch, style);
-    }
+    let end_x = (start_x + max_cols as u16).min(buf.area.right());
+    write_cells(&chip, start_x + chip_start_col as u16..end_x, y, style, buf);
 }
 
 #[cfg(test)]
@@ -7292,6 +7304,91 @@ mod tests {
         );
     }
 
+    /// The symbols of row `y` from the cell `x` on, up to the last glyph, and
+    /// those of the cells that carry the change mark.
+    fn text_and_mark(buf: &Buffer, x: u16, y: u16) -> [String; 2] {
+        let cells = || (x..x + 20).map(|x| &buf[(x, y)]);
+        let text: String = cells().map(|cell| cell.symbol()).collect();
+        let marked = cells().filter(|cell| cell.modifier.contains(Modifier::UNDERLINED));
+        [
+            text.trim_end().to_string(),
+            marked.map(|cell| cell.symbol()).collect(),
+        ]
+    }
+
+    /// A wide glyph takes two cells and a combining mark none on either side,
+    /// so the change mark past them stands on the changed word.
+    #[test]
+    fn a_change_past_a_wide_glyph_carries_its_mark_on_both_sides() {
+        let text = |word: &str| format!("e\u{301}x keep\n\u{65e5}e\u{301} {word}");
+        for width in [60, 120] {
+            let area = Rect::new(0, 0, width, 4);
+            let cols = two_digit_columns(area);
+            let mut editor = diff_editor(&text("old"), &text("n\u{65e5}w"));
+            let buf = paint_cells(&mut editor, area);
+
+            let live_row = 1 + u16::from(cols.sep_x.is_none());
+            assert_eq!(
+                [
+                    (cols.right_text_x, 0),
+                    (cols.left_text_x, 1),
+                    (cols.right_text_x, live_row)
+                ]
+                .map(|(x, y)| text_and_mark(&buf, x, y)),
+                [
+                    ["e\u{301}x keep", ""],
+                    ["\u{65e5} e\u{301} old", "old"],
+                    ["\u{65e5} e\u{301} n\u{65e5} w", "n\u{65e5} w"]
+                ],
+                "at {width} columns",
+            );
+        }
+    }
+
+    /// A line takes the same cells on either side, and the same of them carry
+    /// the change mark.
+    ///
+    /// The last line is longer than a chunk of the rope, which ends between a
+    /// glyph and its mark there.
+    #[test]
+    fn a_line_takes_the_same_cells_on_either_side() {
+        let area = Rect::new(0, 0, 120, 2);
+        let cols = two_digit_columns(area);
+        let cells = |base: String, live: String, xs: std::ops::Range<u16>| {
+            let buf = paint_cells(&mut diff_editor(&base, &live), area);
+            xs.take(50)
+                .map(|x| (buf[(x, 0)].symbol().to_string(), buf[(x, 0)].modifier))
+                .collect::<Vec<_>>()
+        };
+        for text in [
+            "\ta\u{65e5}\te\u{301}\tx",
+            "\u{1f469}\u{200d}\u{1f4bb}x",
+            "\u{301}x\u{7}\u{65e5}\u{301}",
+            &"e\u{301}".repeat(46),
+        ] {
+            let [old, new] = ["old", "new"].map(|word| format!("{text} {word}"));
+            assert_eq!(
+                cells(old.clone(), new.clone(), right_text(&cols)),
+                cells(new, old, left_text(&cols)),
+                "{text:?}",
+            );
+        }
+    }
+
+    /// A glyph too wide for the last cell ends the row and leaves that cell
+    /// blank. A mark takes no cell, so it still joins the glyph in the last one.
+    #[test]
+    fn a_live_row_ends_at_a_glyph_that_does_not_fit() {
+        let area = Rect::new(0, 0, 120, 2);
+        let cells = right_text(&two_digit_columns(area));
+        let head = "x".repeat(cells.len() - 1);
+        let last_cell = |tail: &str| {
+            let buf = paint_cells(&mut diff_editor("", &format!("{head}{tail}")), area);
+            buf[(cells.end - 1, 0)].symbol().to_string()
+        };
+        assert_eq!(["\u{65e5}z", "e\u{301}z"].map(last_cell), [" ", "e\u{301}"]);
+    }
+
     /// A hint and a fold's placeholder are text the base line lacks, so a row
     /// that shows one keeps its live line in one column. The placeholder is as
     /// wide as the text it hides.
@@ -7533,12 +7630,21 @@ mod tests {
         );
     }
 
-    /// A diff editor whose buffer line 1 ("bb") is a move whose counterpart is
-    /// `source`, for exercising the move-origin chip.
-    fn moved_editor(source: structural_diff::MoveSource) -> EditorState {
+    /// A diff editor whose buffer line 1, `line`, moved there from the 0-based
+    /// line `origin` of `path`, or of its own file with no path.
+    fn moved_editor(line: &str, path: Option<&str>, origin: u32) -> EditorState {
+        let source = structural_diff::MoveSource {
+            buffer: path.map(|path| structural_diff::BufferRef {
+                path: path.into(),
+                fingerprint: [0u8; 32],
+            }),
+            side: structural_diff::Side::Lhs,
+            byte_range: 0..0,
+            line_range: origin..origin + 1,
+        };
         let detail = Arc::new(TokenDetail {
             buffer_spans: vec![ChangeSpan {
-                byte_range: 3..5,
+                byte_range: 3..3 + line.len(),
                 kind: ChangeKind::Moved,
                 move_metadata: Some(Arc::new(structural_diff::MoveMetadata {
                     sources: vec![source],
@@ -7562,22 +7668,24 @@ mod tests {
             }],
             None,
         );
-        diff_editor_with_map("aa\nbb\ncc\n", dm)
+        diff_editor_with_map(&format!("aa\n{line}\ncc\n"), dm)
+    }
+
+    /// The chip stands two columns past the cells of the row's text, and its
+    /// file name takes the cells of its own glyphs.
+    #[test]
+    fn a_move_chip_stands_two_cells_past_wide_text() {
+        let mut editor = moved_editor("\u{65e5}\u{672c}e\u{301}", Some("\u{672c}.rs"), 3);
+        let area = Rect::new(0, 0, 60, 5);
+        let buf = paint_cells(&mut editor, area);
+
+        let [text, _] = text_and_mark(&buf, two_digit_columns(area).right_text_x, 1);
+        assert_eq!(text, "\u{65e5} \u{672c} e\u{301}  <- \u{672c} .rs:4");
     }
 
     #[test]
     fn diff_view_moved_row_shows_a_cross_file_origin_chip() {
-        use structural_diff::{BufferRef, MoveSource, Side};
-
-        let mut editor = moved_editor(MoveSource {
-            buffer: Some(BufferRef {
-                path: std::path::PathBuf::from("src/b.rs"),
-                fingerprint: [0u8; 32],
-            }),
-            side: Side::Lhs,
-            byte_range: 0..0,
-            line_range: 3..4,
-        });
+        let mut editor = moved_editor("bb", Some("src/b.rs"), 3);
         let area = Rect::new(0, 0, 60, 5);
         let mut buf = Buffer::empty(area);
         render_diff_view(
@@ -7605,14 +7713,7 @@ mod tests {
 
     #[test]
     fn diff_view_moved_row_shows_an_intra_file_origin_chip() {
-        use structural_diff::{MoveSource, Side};
-
-        let mut editor = moved_editor(MoveSource {
-            buffer: None,
-            side: Side::Lhs,
-            byte_range: 0..0,
-            line_range: 4..5,
-        });
+        let mut editor = moved_editor("bb", None, 4);
         let area = Rect::new(0, 0, 60, 5);
         let mut buf = Buffer::empty(area);
         render_diff_view(
@@ -7642,14 +7743,7 @@ mod tests {
     /// `bb` sits on rows 2 and 3.
     #[test]
     fn a_wrapped_moved_line_carries_its_chip_on_its_last_row() {
-        use structural_diff::{MoveSource, Side};
-
-        let mut editor = moved_editor(MoveSource {
-            buffer: None,
-            side: Side::Lhs,
-            byte_range: 0..0,
-            line_range: 4..5,
-        });
+        let mut editor = moved_editor("bb", None, 4);
         editor.display_map.set_wrap_width(Some(1));
         let area = Rect::new(0, 0, 60, 8);
         let mut buf = Buffer::empty(area);
@@ -8152,7 +8246,7 @@ mod tests {
 
     #[test]
     fn move_chip_truncates_when_room_runs_out() {
-        let area = Rect::new(0, 0, 20, 1);
+        let area = Rect::new(0, 0, 24, 1);
         let mut buf = Buffer::empty(area);
         render_move_chip(
             &mut buf,
@@ -8167,7 +8261,7 @@ mod tests {
         let text = buffer_text(&buf, 0);
         // text_cols=5 + 2-col gap = chip starts at col 7; max_cols=20 leaves 13 cols.
         // "<- long_name.rs:100" is 19 chars; truncated to 13: "<- long_name.".
-        assert_eq!(&text[7..20], "<- long_name.", "chip truncates to fit");
+        assert_eq!(&text[7..], "<- long_name.    ", "chip truncates to fit");
     }
 
     #[test]

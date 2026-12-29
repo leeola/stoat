@@ -202,10 +202,7 @@ fn paint_run(buf: &mut Buffer, mut x: u16, y: u16, text: &str, end_x: u16, style
         let width = display_width(ch) as u16;
         if width == 0 {
             if let Some(base) = base_cell {
-                let cell = &mut buf[(base, y)];
-                let mut symbol = String::from(cell.symbol());
-                symbol.push(ch);
-                cell.set_symbol(&symbol);
+                join_mark(buf, base, y, ch);
             }
             continue;
         }
@@ -213,14 +210,37 @@ fn paint_run(buf: &mut Buffer, mut x: u16, y: u16, text: &str, end_x: u16, style
             break;
         }
 
-        text::write_cell(buf, x, y, ch, style);
-        if width == 2 {
-            buf[(x + 1, y)].set_char(' ').set_style(style);
-        }
+        write_glyph(buf, x, y, ch, width, style);
         base_cell = Some(x);
         x += width;
     }
     x
+}
+
+/// Write `ch` in `style` over the `width` cells it takes from `x` on.
+///
+/// The first cell holds the char and the rest hold a blank, so nothing drawn
+/// there before shows beside a wide glyph. A cell off the buffer is left out,
+/// as [`text::write_cell`] leaves it out.
+pub(crate) fn write_glyph(buf: &mut Buffer, x: u16, y: u16, ch: char, width: u16, style: Style) {
+    text::write_cell(buf, x, y, ch, style);
+    for blank in x + 1..x + width {
+        text::write_cell(buf, blank, y, ' ', style);
+    }
+}
+
+/// Draw the zero-width `mark` on the glyph whose first cell is `base`, or
+/// nowhere when that cell is off the buffer.
+///
+/// A cell holds a whole cluster, so the mark joins the glyph's symbol and takes
+/// no cell of its own.
+pub(crate) fn join_mark(buf: &mut Buffer, base: u16, y: u16, mark: char) {
+    let Some(cell) = buf.cell_mut((base, y)) else {
+        return;
+    };
+    let mut symbol = String::from(cell.symbol());
+    symbol.push(mark);
+    cell.set_symbol(&symbol);
 }
 
 /// `text` as it fits `room` cells, ending in U+2026 when it takes more.
@@ -262,9 +282,8 @@ pub(crate) fn write_cells(
     for ch in text.chars() {
         let width = u16::try_from(text::char_width(ch)).unwrap_or(u16::MAX);
         if width == 0 {
-            if let Some(cell) = last.and_then(|at| buf.cell_mut((at, y))) {
-                let joined = format!("{}{ch}", cell.symbol());
-                cell.set_symbol(&joined);
+            if let Some(base) = last {
+                join_mark(buf, base, y, ch);
             }
             continue;
         }
@@ -272,10 +291,7 @@ pub(crate) fn write_cells(
         let Some(next) = x.checked_add(width).filter(|&next| next <= xs.end) else {
             return;
         };
-        text::write_cell(buf, x, y, ch, style);
-        for blank in x + 1..next {
-            text::write_cell(buf, blank, y, ' ', style);
-        }
+        write_glyph(buf, x, y, ch, width, style);
         last = Some(x);
         x = next;
     }
@@ -477,6 +493,11 @@ mod tests {
     #[test]
     fn a_mark_joins_the_cell_of_the_char_before_it() {
         assert_eq!(written("e\u{301}x", 3, 3), ["e\u{301}", "x", "."]);
+    }
+
+    #[test]
+    fn text_past_the_buffer_is_left_out() {
+        assert_eq!(written("xye\u{301}\u{6771}", 9, 2), ["x", "y"]);
     }
 
     #[test]

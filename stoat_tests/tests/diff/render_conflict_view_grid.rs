@@ -71,6 +71,21 @@ fn the_rows_start_below_the_header() {
     );
 }
 
+/// A wide glyph takes two cells and a combining mark none, in the merged column
+/// as in the sides beside it.
+#[test]
+fn a_wide_glyph_takes_the_same_cells_in_each_column() {
+    let [base, ours, theirs] =
+        ["base", "OURS", "THEIRS"].map(|edit| format!("\u{65e5}e\u{301} keep\n{edit}\n"));
+    let shot = grid_shot([&base, &ours, &theirs], &[]);
+    let texts = [shot.cols.ours, shot.cols.merged, shot.cols.theirs].map(|column| {
+        let symbols = (column.text_x..column.right()).map(|x| shot.buf[(x, 2)].symbol());
+        symbols.collect::<String>().trim_end().to_string()
+    });
+
+    assert_eq!(texts, ["\u{65e5} e\u{301} keep"; 3]);
+}
+
 #[test]
 fn an_unresolved_chunk_tints_each_column_and_ghosts_its_markers() {
     let shot = grid_shot(ONE_CHUNK, &[]);

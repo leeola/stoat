@@ -269,6 +269,27 @@ fn side_columns_carry_the_ours_and_theirs_content() {
     );
 }
 
+/// A wide glyph takes two cells and a combining mark none, in the center as in
+/// the sides. The center is a cell narrower than a side, so the second line's
+/// wide glyph fits the sides alone.
+#[test]
+fn the_center_draws_a_wide_glyph_as_the_sides_do() {
+    let long = "x".repeat(40);
+    let [base, ours, theirs] = ["base", "OURS", "THEIRS"]
+        .map(|edit| format!("\u{65e5}e\u{301} keep\n{long}\u{65e5}\n{edit}\n"));
+    let mut h = conflict_harness(150, &base, &ours, &theirs);
+
+    let short = "1 \u{65e5} e\u{301} keep".to_string();
+    let (side, center) = (format!("2 {long}\u{65e5}"), format!("2 {long}"));
+    assert_eq!(
+        split_columns(&h.snapshot().content)[..2],
+        [
+            (short.clone(), short.clone(), short),
+            (side.clone(), center, side)
+        ],
+    );
+}
+
 #[test]
 fn side_columns_stay_aligned_while_scrolled() {
     let stage = |edit: &str| -> String {

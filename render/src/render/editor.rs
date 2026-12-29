@@ -3,7 +3,7 @@ use crate::render::{
     blame::{self, BlamePaint, resolve_blame_colors},
     conflict_view::render_conflict_view,
     line_marks,
-    paint::{dim_rgb, floor_style, style_rgb},
+    paint::{dim_rgb, floor_style, join_mark, style_rgb, write_glyph},
     pixel_rows::{self, RowMetrics},
     review::{
         self, BufferNumbering, DIFF_TWO_COLUMN_MIN, DiffColumns, DiffDials, DiffLayout,
@@ -1378,33 +1378,23 @@ pub(crate) fn paint_chunk_rows(
                 }
                 continue;
             }
-            let w = display_width(ch);
-            // A mark occupies no cell of its own, being drawn on the
-            // character before it. A cell carries a whole cluster, so it
-            // joins the one its base went into rather than being dropped,
-            // which would leave the screen saying something the buffer does
-            // not.
+            let w = display_width(ch) as u16;
+            // A mark joins the cell its base went into rather than being
+            // dropped, which would leave the screen saying something the
+            // buffer does not.
             if w == 0 {
                 if let Some(base) = base_cell {
-                    let cell = &mut buf[(base, y)];
-                    let mut symbol = String::from(cell.symbol());
-                    symbol.push(ch);
-                    cell.set_symbol(&symbol);
+                    join_mark(buf, base, y, ch);
                 }
                 continue;
             }
-            if x + w as u16 <= right {
-                text::write_cell(buf, x, y, ch, style);
-                // A double-width glyph occupies two cells. Clear the second
-                // so stale content under it does not show through.
-                if w == 2 {
-                    buf[(x + 1, y)].set_char(' ').set_style(style);
-                }
+            if x + w <= right {
+                write_glyph(buf, x, y, ch, w, style);
                 base_cell = Some(x);
             } else {
                 base_cell = None;
             }
-            x += w as u16;
+            x += w;
         }
     }
 }
