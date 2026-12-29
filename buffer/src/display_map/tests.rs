@@ -2577,6 +2577,23 @@ fn a_small_files_width_change_rewraps_synchronously() {
     );
 }
 
+/// The first rewrap lands at a width that is gone and starts the next one, so
+/// the pending state alone hides that the rows moved.
+#[test]
+fn each_rewrap_that_lands_counts() {
+    let (scheduler, mut display_map) = wrappable_display_map(150);
+    display_map.set_wrap_width(Some(60));
+    display_map.snapshot();
+    display_map.set_wrap_width(Some(20));
+
+    let landings = [(); 3].map(|()| {
+        display_map.snapshot();
+        scheduler.run_until_parked();
+        (display_map.landed_rewraps(), display_map.rewrap_pending())
+    });
+    assert_eq!(landings, [(0, true), (1, true), (2, false)]);
+}
+
 /// A drag emits many widths in a row. Each intermediate one may be
 /// abandoned, but the last must be what the display settles on.
 #[test]

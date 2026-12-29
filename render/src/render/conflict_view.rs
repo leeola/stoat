@@ -152,6 +152,7 @@ impl ConflictColumns {
 ///
 /// `delegates_cursor` hands the cursor to the terminal rather than painting it,
 /// which only a live scene does.
+#[allow(clippy::too_many_arguments)]
 pub fn render_conflict_view(
     editor: &mut EditorState,
     inner: Rect,
@@ -160,6 +161,7 @@ pub fn render_conflict_view(
     buf: &mut Buffer,
     scene: Option<&mut ApcScene>,
     delegates_cursor: bool,
+    scrolloff: u32,
 ) {
     let snapshot = editor.display_map.snapshot();
     let delegates_cursor = delegates_cursor && scene.is_some();
@@ -186,7 +188,7 @@ pub fn render_conflict_view(
         },
     };
     editor.viewport_rows = Some(u32::from(body.height));
-    editor_view::apply_held_screen_row(editor);
+    editor_view::apply_held_screen_row(editor, scrolloff);
     editor.text_rect = Some(Rect {
         x: text.start,
         y: body.y,

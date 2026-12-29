@@ -956,6 +956,132 @@ fn a_key_after_a_reload_releases_the_view() {
     assert_eq!((held_after_reload, held(&mut h)), (true, false));
 }
 
+/// A cursor that lands in its rewritten function keeps its screen row, though
+/// the function above it grew.
+#[test]
+fn a_reload_that_lands_the_cursor_keeps_its_screen_row() {
+    let text = |lines, name| {
+        let above = "    1;\n".repeat(lines);
+        format!("fn a() {{\n{above}}}\n\nfn b() {{\n    let {name} = 1;\n    {name}\n}}\n")
+    };
+    let mut h = TestHarness::default();
+    let root = Path::new("/reload-seat-landing");
+    open_plain(&mut h, root, "a.rs", text(50, "x").as_bytes());
+    let _ = h.stoat.render();
+    place_view(&mut h, 40, 55);
+
+    h.fake_fs().insert_file(root.join("a.rs"), text(80, "y"));
+    reload_focused(&mut h.stoat, false);
+    let _ = h.stoat.render();
+    assert_eq!((focused_cursor_row(&mut h), view_state(&mut h).0), (85, 70));
+}
+
+/// The view keeps its rows also where the file ends above its last one.
+#[test]
+fn a_reload_that_cuts_the_last_lines_leaves_blank_rows() {
+    let (mut h, path, _) = seated_file("/reload-seat-cut");
+    h.fake_fs().insert_file(&path, numbered(0..110));
+    reload_focused(&mut h.stoat, false);
+    let _ = h.stoat.render();
+    assert_eq!(view_state(&mut h).0, 100);
+}
+
+/// The cursor stands on row 148 of the reloaded text, and a view of 11 rows
+/// leaves three of them under it.
+#[test]
+fn a_reload_holds_the_cursor_in_a_window_that_gets_lower() {
+    let (mut h, path, _) = seated_file("/reload-seat-lower");
+    place_view(&mut h, 100, 118);
+    h.fake_fs()
+        .insert_file(&path, with_lines_at(10, 30).as_bytes());
+    reload_focused(&mut h.stoat, false);
+    let _ = h.stoat.render();
+    let before = view_state(&mut h).0;
+
+    h.resize(80, 12);
+    assert_eq!((before, view_state(&mut h).0), (130, 141));
+}
+
+/// 200 lines of two rows each in a painted editor whose cursor is on row 5 of
+/// the view, with one more line ahead of them on the disk.
+fn wrapped_view(root: &str) -> TestHarness {
+    let long: String = (0..200)
+        .map(|n| format!("l{n}{}\n", " word".repeat(20)))
+        .collect();
+    let mut h = TestHarness::default();
+    let root = Path::new(root);
+    open_plain(&mut h, root, "a.txt", long.as_bytes());
+    h.snapshot();
+    h.settle();
+    h.snapshot();
+
+    place_view(&mut h, 205, 105);
+    h.fake_fs()
+        .insert_file(root.join("a.txt"), format!("new\n{long}"));
+    h
+}
+
+/// The row of the focused view that its cursor is on.
+fn cursor_screen_row(h: &mut TestHarness) -> u32 {
+    let editor = focused_editor_mut(&mut h.stoat).expect("editor");
+    editor_view::cursor_display_row(editor) - editor.scroll_row
+}
+
+/// A reload can come before the paint that shows the rows of a finished rewrap.
+#[test]
+fn a_reload_right_behind_a_rewrap_keeps_the_cursor_on_its_screen_row() {
+    let mut h = wrapped_view("/reload-seat-landed");
+    h.hold_blocking();
+    h.resize(60, 24);
+    h.run_held_blocking();
+    h.run_until_parked();
+
+    reload_focused(&mut h.stoat, false);
+    h.settle();
+    h.snapshot();
+    assert_eq!((held(&mut h), cursor_screen_row(&mut h)), (true, 5));
+}
+
+/// An input can come before the paint that puts a reloaded view back.
+#[test]
+fn an_input_ahead_of_the_paint_of_a_reload_finds_the_view_in_place() {
+    let mut h = wrapped_view("/reload-seat-unpainted");
+    reload_focused(&mut h.stoat, false);
+    h.type_keys("j");
+    let held_after = held(&mut h);
+    h.snapshot();
+    assert_eq!((held_after, cursor_screen_row(&mut h)), (false, 6));
+}
+
+/// The reader's input releases the view while the rows of a new width are on
+/// their way too, or in place with no paint of them. The view then keeps the
+/// place the input left it in.
+#[test]
+fn an_input_around_a_rewrap_releases_a_reloaded_view_in_place() {
+    let views = [false, true].map(|landed| {
+        let mut h = wrapped_view("/reload-seat-rewrap");
+        reload_focused(&mut h.stoat, false);
+        h.snapshot();
+        h.hold_blocking();
+        h.resize(60, 24);
+
+        if landed {
+            h.run_held_blocking();
+            h.run_until_parked();
+            cursor_screen_row(&mut h);
+        }
+        let held_ahead = held(&mut h);
+        h.type_keys("j");
+        let held_after = held(&mut h);
+
+        h.run_held_blocking();
+        h.settle();
+        h.snapshot();
+        (held_ahead, held_after, cursor_screen_row(&mut h))
+    });
+    assert_eq!(views, [(true, false, 6); 2]);
+}
+
 /// A tail follower and a followed reload move the view on purpose, so
 /// neither takes a seat, and each cursor goes where its mode sends it.
 #[test]

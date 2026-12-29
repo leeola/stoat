@@ -275,6 +275,9 @@ pub struct WrapMap {
     /// though no buffer, fold, or inlay version did, which is exactly the case
     /// a version below this layer cannot report.
     version: u64,
+    /// Counts the background rewraps that landed, which [`Self::version`] does
+    /// not tell from an edit.
+    landed_rewraps: u64,
 }
 
 #[derive(Clone)]
@@ -320,6 +323,7 @@ impl WrapMap {
             executor,
             redraw,
             version: 0,
+            landed_rewraps: 0,
         };
         (map, snapshot_arc)
     }
@@ -332,6 +336,11 @@ impl WrapMap {
     /// since the settled wrapping arrives with no version change to notice.
     pub fn background_pending(&self) -> bool {
         self.background_task.is_some() || self.snapshot.interpolated
+    }
+
+    /// How many background rewraps landed.
+    pub fn landed_rewraps(&self) -> u64 {
+        self.landed_rewraps
     }
 
     pub fn sync(
@@ -595,6 +604,7 @@ impl WrapMap {
                     .compose(inverted.edits().iter().cloned())
                     .compose(edits.edits().iter().cloned());
                 self.snapshot = snapshot;
+                self.landed_rewraps += 1;
                 self.background_task = None;
                 let taken = self.background_edits_taken.min(self.pending_edits.len());
                 self.pending_edits.drain(..taken);

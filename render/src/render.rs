@@ -1916,6 +1916,12 @@ pub fn frame(
         scene.end_lane();
         stoat.pane_paints += 1;
 
+        // The key is read ahead of the paint. A paint in another size can move
+        // the scroll, and then its cells are not the ones the key stands for.
+        let key = key.filter(|key| match pane.view {
+            View::Editor(id) => ws.editors[id].scroll_row == key.scroll_row,
+            _ => true,
+        });
         if let Some(key) = key {
             let content = pane.area;
             let generation = terminal.map_or(0, |agent| agent.term.generation());

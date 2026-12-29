@@ -41,19 +41,28 @@ pub enum ScrollGlide {
     Wheel,
 }
 
-/// The text position a reload pins to a row of an editor's text area, so the
-/// rows that the old and the new file share keep their screen rows.
+/// The text position pinned to a row of an editor's text area while the
+/// display rows change under it.
 ///
-/// A followed reload moves the cursor to the changed line. In a diff view the
-/// hold keeps that line on its row instead.
+/// A reload pins one, so the rows that the old and the new file share keep
+/// their screen rows. A followed reload moves the cursor to the changed line.
+/// In a diff view the hold keeps that line on its row instead. A diff whose rows
+/// push the cursor's line out of the view pins that line. These holds end at the
+/// reader's next input.
+///
+/// A paint that fits the text to another wrap width or to fewer rows pins one
+/// too, so the line that the reader is on stays on the screen. Such a hold ends
+/// with the first paint after which no rewrap runs.
 ///
 /// Each paint resolves [`Self::anchor`] to a display row and scrolls so that
 /// row sits on [`Self::screen_row`]. The reload edit, a rewrap, and a diff map
 /// that lands later each move the anchor's display row, and the paint after
-/// each one scrolls to match. The hold ends at the reader's next input, and
-/// when another writer moved the scroll from where the last paint left it.
+/// each one scrolls to match. The hold ends when another writer moved the
+/// scroll from where the last paint left it.
+#[derive(Clone, Copy)]
 pub struct ViewHold {
-    pub(crate) anchor: Anchor,
+    /// The text to keep, or `None` for the primary cursor.
+    pub(crate) anchor: Option<Anchor>,
     pub(crate) screen_row: u32,
     /// Whether the view shows the top of the file, so that a hold on the first
     /// line lets it down as far as the rows above it need.
@@ -62,8 +71,28 @@ pub struct ViewHold {
     /// diff lands. No cursor goes to them, so a view that keeps the line on its
     /// row hides them.
     pub(crate) keeps_top: bool,
-    /// The `scroll_row` the last paint left, `None` before the first one.
-    pub rested: Option<u32>,
+    /// The width that the rows were wrapped at when [`Self::screen_row`] was
+    /// read.
+    pub(crate) wrap_width: Option<u32>,
+    /// The rows that the view had when [`Self::screen_row`] was read.
+    ///
+    /// The screen row can lie past the end of a lower view, which then shows
+    /// the text above its bottom margin.
+    pub(crate) rows: u32,
+    /// The view as the last paint left it, `None` before the first one.
+    pub rested: Option<ViewRest>,
+}
+
+/// What a view stood on when its hold was last read, which tells whether the
+/// reader moved it since.
+#[derive(Clone, Copy)]
+pub struct ViewRest {
+    pub(crate) scroll_row: u32,
+    /// The caret of the primary cursor.
+    pub(crate) cursor: Anchor,
+    /// How many rewraps had landed. [`Self::scroll_row`] counts other rows after
+    /// the next one.
+    pub(crate) landed_rewraps: u64,
 }
 
 /// The landing that the next paint gives a jump into an editor with no painted
@@ -269,13 +298,27 @@ pub struct EditorState {
     /// The text a reload keeps on a row of the text area until the reader
     /// next acts. Transient, not persisted.
     pub view_hold: Option<ViewHold>,
-    /// The cursor's line and the row of the text area that a diff view last had
-    /// it on. `None` when the view did not show the line.
+    /// The text that a diff view last showed, and the row of the text area it
+    /// stood on. This is the cursor, or the first line of a view that does not
+    /// show its cursor.
     ///
-    /// [`editor_view::seat_cursor`] notes it, and so does the switch to or from
+    /// [`editor_view::note_seat`] notes it, and so does the switch to or from
     /// a diff view. The paint after a diff moved its rows reads it, per
-    /// [`editor_view::keep_cursor_line`]. Transient, not persisted.
+    /// [`editor_view::hold_over_fit`] and [`editor_view::keep_cursor_line`].
+    /// Transient, not persisted.
     pub diff_seat: Option<ViewHold>,
+    /// The text that the view keeps on its row over the fit of a paint.
+    ///
+    /// [`hold_over_fit`](editor_view::hold_over_fit) takes it ahead of each
+    /// paint of a pane. It outlives the paint only while a rewrap runs, because
+    /// the rows move once more when that lands. Transient, not persisted.
+    pub(crate) fit_hold: Option<ViewHold>,
+    /// Whether the last paint showed the diff view.
+    ///
+    /// The first paint of a diff view settles whether its changed lines pair up,
+    /// so the rows ahead of it are not the ones that the reader gets to see.
+    /// Transient, not persisted.
+    pub(crate) painted_diff: bool,
     /// Per-editor soft-wrap override, toggled by `ToggleWrap`. `Some` forces this
     /// editor's wrap mode regardless of the global `editor.wrap` setting; `None`
     /// follows the setting. Transient, not persisted.
@@ -704,6 +747,8 @@ impl EditorState {
             pending_landing: None,
             view_hold: None,
             diff_seat: None,
+            fit_hold: None,
+            painted_diff: false,
             wrap_override: None,
             diff_view: false,
             conflict_view: None,
@@ -785,7 +830,7 @@ impl EditorState {
     /// lays its rows out against whole-file rows.
     pub fn set_diff_view(&mut self, on: bool) {
         if on != self.diff_view {
-            self.diff_seat = editor_view::cursor_seat(self);
+            editor_view::note_seat(self);
         }
         if on {
             self.clear_shown_ranges();

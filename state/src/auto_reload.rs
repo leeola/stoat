@@ -23,7 +23,6 @@ use crate::{
     buffer_registry::{AutoReloadMode, OpenOrigin},
     debounce::{self, FS_WATCH_DEBOUNCE},
     diff_changes::{self, DiffChangesId, Landing},
-    display_map::DisplayPoint,
     editor_state::{EditorId, EditorState, ViewHold},
     editor_view::{self, ensure_cursor_in_view},
     file_content::read_text_via_host,
@@ -1054,23 +1053,15 @@ fn item_landings(
         .collect()
 }
 
-/// Where each view of buffer `id` sits before a reload edits it, as the
-/// editor, the text to hold or `None` for the primary cursor, and the row of
-/// the text area to hold it on.
+/// Where each view of buffer `id` sits before a reload edits it, as
+/// [`editor_view::view_seat`] reads it.
 ///
-/// A view with its cursor on screen holds the cursor, which then never leaves
-/// the view and draws no follow. Any other view holds the first of its rows
-/// that shows buffer text. An editor in `skip`, and one no paint has sized,
-/// takes no seat.
+/// An editor in `skip`, and one no paint has sized, takes no seat.
 ///
 /// An excerpt editor of a changes view takes no seat either. Each paint of the
 /// stack sets the scroll of that editor, and [`diff_changes::seat_stacks`]
 /// holds the stack.
-fn seat_views(
-    stoat: &mut Stoat,
-    id: BufferId,
-    skip: &[EditorId],
-) -> Vec<(EditorId, Option<Anchor>, u32)> {
+fn seat_views(stoat: &mut Stoat, id: BufferId, skip: &[EditorId]) -> Vec<(EditorId, ViewHold)> {
     let ws = stoat.active_workspace_mut();
     let stacked = |editor_id: EditorId| {
         ws.diff_changes_views
@@ -1083,22 +1074,8 @@ fn seat_views(
             editor.buffer_id == id && !skip.contains(editor_id) && !stacked(*editor_id)
         })
         .filter_map(|(editor_id, editor)| {
-            let viewport = editor.viewport_rows?;
-            let top = editor.scroll_row;
-            let rows = top..top.saturating_add(viewport);
-            let cursor_row = editor_view::cursor_display_row(editor);
-            if rows.contains(&cursor_row) {
-                return Some((editor_id, None, cursor_row - top));
-            }
-
-            let snapshot = editor.display_map.snapshot();
-            let buffer_snapshot = snapshot.buffer_snapshot();
-            rows.clone().find_map(|row| {
-                let point = snapshot.display_to_buffer(DisplayPoint::new(row, 0))?;
-                let offset = buffer_snapshot.rope().point_to_offset(point);
-                let anchor = buffer_snapshot.anchor_at(offset, Bias::Right);
-                Some((editor_id, Some(anchor), row - top))
-            })
+            let seat = editor_view::view_seat(editor)?;
+            Some((editor_id, seat))
         })
         .collect()
 }
@@ -1108,18 +1085,20 @@ fn seat_views(
 /// A seat that holds the cursor reads the cursor's caret here, after the
 /// reload's landings moved it, so a landed cursor keeps the screen row the
 /// cursor held before.
-fn hold_views(stoat: &mut Stoat, seats: Vec<(EditorId, Option<Anchor>, u32)>) {
+fn hold_views(stoat: &mut Stoat, seats: Vec<(EditorId, ViewHold)>) {
     let ws = stoat.active_workspace_mut();
-    for (editor_id, anchor, screen_row) in seats {
+    for (editor_id, seat) in seats {
         let Some(editor) = ws.editors.get_mut(editor_id) else {
             continue;
         };
-        let anchor = anchor.unwrap_or_else(|| editor_view::cursor_anchor(editor));
+        let anchor = seat
+            .anchor
+            .unwrap_or_else(|| editor_view::cursor_anchor(editor));
         editor.view_hold = Some(ViewHold {
-            anchor,
-            screen_row,
+            anchor: Some(anchor),
             keeps_top: editor.scroll_row == 0,
             rested: None,
+            ..seat
         });
     }
 }

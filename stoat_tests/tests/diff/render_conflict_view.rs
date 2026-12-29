@@ -85,6 +85,7 @@ fn the_merge_grid_hatches_each_side_with_no_line() {
         &mut buf,
         Some(&mut scene),
         true,
+        3,
     );
 
     let absent = Color::Rgb(1, 2, 3);
@@ -152,6 +153,7 @@ fn a_cursor_past_the_center_column_paints_nothing() {
         &mut buf,
         Some(&mut ApcScene::new()),
         true,
+        3,
     );
     let delegated = editor.cursor_screen_cell;
     stoat::render::conflict_view::render_conflict_view(
@@ -162,6 +164,7 @@ fn a_cursor_past_the_center_column_paints_nothing() {
         &mut buf,
         None,
         false,
+        3,
     );
     let painted_past = (cols.sep2_x..inner.right())
         .flat_map(|x| (inner.top()..inner.bottom()).map(move |y| (x, y)))
@@ -383,4 +386,17 @@ fn a_file_shown_in_a_taller_window_lands_in_the_rows_of_a_low_one() {
 
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ConflictPrevFile);
     assert_eq!(shown_conflict(&mut h), Some((5, "121 OURS A".into())));
+}
+
+#[test]
+fn a_lower_window_keeps_the_margin_under_the_cursor() {
+    let mut h = two_long_files(40);
+    h.type_keys("1 0 j");
+    let rows = [41, 13].map(|rows| {
+        h.resize(150, rows);
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("the conflict view");
+        let row = stoat::editor_view::cursor_display_row(editor) - editor.scroll_row;
+        (row, editor.viewport_rows)
+    });
+    assert_eq!(rows, [(29, Some(40)), (8, Some(12))]);
 }

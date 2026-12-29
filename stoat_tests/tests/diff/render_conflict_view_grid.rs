@@ -669,6 +669,7 @@ fn paint_over(h: &mut TestHarness, area: Rect, theme: Arc<Theme>) -> GridShot {
         &mut buf,
         Some(&mut scene),
         true,
+        3,
     );
 
     GridShot {

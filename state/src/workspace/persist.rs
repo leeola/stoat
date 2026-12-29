@@ -1892,7 +1892,7 @@ mod tests {
             let editor = editor_over(&mut fresh, id);
             let waits = editor.pending_landing.is_some();
             editor.viewport_rows = Some(9);
-            editor_view::apply_held_screen_row(editor);
+            editor_view::apply_held_screen_row(editor, 3);
             (waits, editor.scroll_row)
         };
 

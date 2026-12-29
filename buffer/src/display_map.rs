@@ -761,6 +761,16 @@ impl DisplayMap {
         self.wrap_map.background_pending()
     }
 
+    /// How many rewraps landed from the pool, each of which moved the rows.
+    ///
+    /// A width that changes while a rewrap runs starts the next one as the first
+    /// lands. [`Self::rewrap_pending`] stays true over that landing, so a caller
+    /// that keeps a row number compares this count to learn that the row holds
+    /// other text.
+    pub fn landed_rewraps(&self) -> u64 {
+        self.wrap_map.landed_rewraps()
+    }
+
     /// Show only `ranges` of the buffer, joined in list order.
     ///
     /// Each range shows every row it touches, and one sharing a row with a

@@ -30,3 +30,4 @@ mod render_table;
 mod render_term_pane;
 mod render_walkthrough;
 mod toggle;
+mod view_fit;

@@ -6690,12 +6690,25 @@ impl Stoat {
     /// Release every view and changes view stack of the active workspace that
     /// a reload holds, since the reader acted and the view follows them again.
     pub fn drop_view_holds(&mut self) {
+        let scrolloff = self.settings.scrolloff.unwrap_or(3);
         let ws = self.active_workspace_mut();
         for (_, editor) in ws.editors.iter_mut() {
-            editor.view_hold = None;
+            editor_view::release_holds(editor, scrolloff);
         }
         for (_, state) in ws.diff_changes_views.iter_mut() {
             state.view_hold = None;
+        }
+    }
+
+    /// Hold the place that an input gave each view of the active workspace
+    /// whose rewrap still runs.
+    ///
+    /// Call it after the input that [`Self::drop_view_holds`] came before.
+    pub fn settle_fit_holds(&mut self) {
+        let scrolloff = self.settings.scrolloff.unwrap_or(3);
+        let ws = self.active_workspace_mut();
+        for (_, editor) in ws.editors.iter_mut() {
+            editor_view::settle_fit_hold(editor, scrolloff);
         }
     }
 

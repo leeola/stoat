@@ -8,7 +8,8 @@
 
 use crate::{
     cursor_motion,
-    editor_state::{EditorState, PendingLanding, ScrollGlide, ViewHold},
+    display_map::{DisplayPoint, DisplaySnapshot},
+    editor_state::{EditorState, PendingLanding, ScrollGlide, ViewHold, ViewRest},
 };
 use std::ops::Range;
 use stoat_text::{Anchor, Bias, SelectionGoal, cursor_offset};
@@ -329,9 +330,8 @@ pub fn land_ahead_of_paint(editor: &mut EditorState) {
     }
 
     editor.viewport_rows = Some(DEFAULT_VIEWPORT_ROWS);
-    apply_held_screen_row(editor);
+    land_waiting(editor);
     editor.viewport_rows = None;
-    (editor.held_screen_row, editor.pending_landing) = waiting;
 }
 
 /// Land the view on the primary cursor after a jump, and report whether the
@@ -681,15 +681,48 @@ pub(crate) fn centered_scroll(
 /// on every paint until the reader next acts. It keeps the wheel fraction. A
 /// held row drops it, since that is a deliberate move. A pending landing moves
 /// it to the cursor's line, on the row where the landing puts that line.
-pub fn apply_held_screen_row(editor: &mut EditorState) {
+///
+/// With no such hold, the one that [`hold_over_fit`] took ahead of the paint
+/// puts its text back on its row. It stays while a rewrap runs. A paint that
+/// opens a diff view and starts no rewrap leaves the line of the cursor to
+/// [`keep_cursor_line`].
+///
+/// A view that got lower keeps `scrolloff` rows under the text of either hold.
+pub fn apply_held_screen_row(editor: &mut EditorState, scrolloff: u32) {
+    let opens_diff = editor.diff_view && !editor.painted_diff;
+    editor.painted_diff = editor.diff_view;
+
+    let fit_hold = editor
+        .fit_hold
+        .take()
+        .filter(|hold| !opens_diff || hold.anchor.is_some() || rewraps(editor));
     if editor.held_screen_row.is_some() {
         editor.view_hold = None;
     }
-    if editor.pending_landing.is_none()
-        && let Some(hold) = editor.view_hold.take()
-    {
-        editor.view_hold = apply_view_hold(editor, hold);
+    if editor.pending_landing.is_none() {
+        if let Some(hold) = editor.view_hold.take() {
+            editor.view_hold = apply_view_hold(editor, hold, scrolloff);
+        }
+        if editor.view_hold.is_none()
+            && let Some(hold) = fit_hold
+        {
+            editor.fit_hold = apply_view_hold(editor, hold, scrolloff)
+                .filter(|_| editor.display_map.rewrap_pending());
+        }
     }
+    land_waiting(editor);
+    if editor.pending_landing.is_some() && editor.view_hold.is_some() {
+        hold_cursor(editor);
+    }
+    if !editor.display_map.rewrap_pending() {
+        editor.held_screen_row = None;
+        editor.pending_landing = None;
+    }
+}
+
+/// Scroll `editor` to its held screen row or its pending landing, and leave
+/// both waiting.
+fn land_waiting(editor: &mut EditorState) {
     if let Some(screen_row) = editor.held_screen_row {
         let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS).max(1);
         let cursor_row = cursor_display_row(editor);
@@ -709,13 +742,158 @@ pub fn apply_held_screen_row(editor: &mut EditorState) {
         editor.scroll_offset = editor.scroll_row as f32;
         editor.scroll_glide = ScrollGlide::None;
     }
-    if editor.pending_landing.is_some() && editor.view_hold.is_some() {
-        hold_cursor(editor);
+}
+
+/// Hold the text of `editor`'s view on its row over the next paint, which can
+/// fit it to another wrap width or to fewer rows.
+///
+/// A pane calls this right before it paints its editor. An excerpt of a changes
+/// view must not. It paints with the rows that are on the screen, so one that
+/// is half scrolled out would look like a pane that got lower.
+///
+/// Only the paint that opens a diff view settles whether the view has one column
+/// or two, so the rows ahead of it do not count. That paint holds what
+/// [`EditorState::diff_seat`] has from before the switch.
+///
+/// See also:
+/// - [`apply_held_screen_row`], which puts the text back after the fit.
+pub fn hold_over_fit(editor: &mut EditorState, scrolloff: u32) {
+    if editor.held_screen_row.is_some() || editor.pending_landing.is_some() {
+        editor.fit_hold = None;
+        return;
     }
-    if !editor.display_map.rewrap_pending() {
-        editor.held_screen_row = None;
-        editor.pending_landing = None;
+    if editor.diff_view && !editor.painted_diff {
+        editor.fit_hold = editor.diff_seat;
+        return;
     }
+
+    settle_fit_hold(editor, scrolloff);
+    if editor.fit_hold.is_some() {
+        return;
+    }
+
+    // A long text shows unwrapped until its first wrap lands, while the scroll
+    // row of a restored view counts the wrapped rows.
+    if !rewraps(editor) {
+        editor.fit_hold = view_seat(editor);
+    }
+}
+
+/// Whether every row of `editor` is still to move, with a rewrap to the width
+/// that the text was last given on the pool.
+fn rewraps(editor: &mut EditorState) -> bool {
+    // The first snapshot at a new width starts the rewrap.
+    editor.display_map.snapshot();
+    editor.display_map.rewrap_pending()
+}
+
+/// Give `to`, which no paint has sized, the place that the view of `from` has
+/// over the same buffer.
+///
+/// `to` has to stand on the scroll row of `from`. The first paint of `to` then
+/// puts the text on its row there, as [`hold_over_fit`] does for the pane of
+/// `from`. A scroll ahead of that paint releases the place.
+pub fn share_seat(from: &mut EditorState, to: &mut EditorState) {
+    to.fit_hold = view_seat(from);
+}
+
+/// Release the holds of `editor` ahead of an input, since the view follows the
+/// reader again.
+///
+/// Around a rewrap the place of the view stays held up to the next paint,
+/// because every row is still to move, or moved since the hold was last read.
+/// [`settle_fit_hold`] has to follow the input.
+pub(crate) fn release_holds(editor: &mut EditorState, scrolloff: u32) {
+    let landed = editor.display_map.landed_rewraps();
+    let hold = editor.view_hold.take().filter(|hold| {
+        editor.display_map.rewrap_pending()
+            || hold.rested.map(|rest| rest.landed_rewraps) != Some(landed)
+    });
+    editor.fit_hold = hold.or(editor.fit_hold);
+    settle_fit_hold(editor, scrolloff);
+}
+
+/// Bring the hold over a fit up to what moved the view since the last paint.
+///
+/// A view whose scroll or cursor moved gives the hold its place. Any other view
+/// keeps the hold, because the rows ahead of a rewrap can be too few to show the
+/// text on its row.
+///
+/// Once a rewrap has landed, the view goes back to the text of the hold. The
+/// scroll row then counts rows that are gone, so it matters little who wrote it.
+///
+/// The hold stays, because the next paint can fit the text to one more width.
+/// The one that [`share_seat`] gave an editor waits for the first paint.
+pub(crate) fn settle_fit_hold(editor: &mut EditorState, scrolloff: u32) {
+    if editor.viewport_rows.is_none() {
+        return;
+    }
+    let Some(mut hold) = editor.fit_hold.take() else {
+        return;
+    };
+
+    // The seat comes first, because reading it can land a rewrap.
+    let seat = view_seat(editor);
+    let landed = editor.display_map.landed_rewraps();
+    if hold.rested.map(|rest| rest.landed_rewraps) != Some(landed) {
+        hold.rested = None;
+        editor.fit_hold = apply_view_hold(editor, hold, scrolloff);
+        return;
+    }
+
+    editor.fit_hold = match rests(editor, &hold) {
+        true => Some(hold),
+        false => seat,
+    };
+}
+
+/// Whether neither the scroll nor the cursor of `editor` moved since `hold` was
+/// last read.
+fn rests(editor: &mut EditorState, hold: &ViewHold) -> bool {
+    let Some(rest) = hold.rested else {
+        return false;
+    };
+    let cursor = cursor_anchor(editor);
+    let buffer = editor.display_map.buffer_snapshot();
+    rest.scroll_row == editor.scroll_row
+        && buffer.resolve_anchor(&rest.cursor) == buffer.resolve_anchor(&cursor)
+}
+
+/// Where the view of `editor` sits, as the hold that keeps it there, or `None`
+/// before a paint has sized the view.
+///
+/// A view with its cursor on screen holds the cursor, which then never leaves
+/// the view and draws no follow. Any other view holds the first of its rows
+/// that shows buffer text. The rows of a diff can have pushed either one away
+/// since the last paint, and [`EditorState::diff_seat`] has it from before that.
+///
+/// The hold over a fit goes ahead of all these. Its text can stand on another
+/// row until the rewrap lands, and the view of a split shows nothing until its
+/// first paint.
+pub(crate) fn view_seat(editor: &mut EditorState) -> Option<ViewHold> {
+    if editor.fit_hold.is_some() {
+        return editor.fit_hold;
+    }
+    let noted = editor.diff_seat.filter(|seat| rests(editor, seat));
+    let seat = cursor_seat(editor).or(noted);
+    if seat.is_some() {
+        return seat;
+    }
+
+    let top = editor.scroll_row;
+    let shown = top..top.saturating_add(editor.viewport_rows?);
+    let snapshot = editor.display_map.snapshot();
+    let buffer_snapshot = snapshot.buffer_snapshot();
+    let (anchor, row) = shown.clone().find_map(|row| {
+        let point = snapshot.display_to_buffer(DisplayPoint::new(row, 0))?;
+        // A row that starts inside a wrapped inlay maps to the text the inlay
+        // stands at, which can sit on another row.
+        let row = snapshot.buffer_to_display(point).row;
+        let offset = buffer_snapshot.rope().point_to_offset(point);
+        let anchor = buffer_snapshot.anchor_at(offset, Bias::Right);
+        shown.contains(&row).then_some((anchor, row))
+    })?;
+    Some(hold_at(editor, Some(anchor), row - top))
 }
 
 /// Hold the cursor's line on the row of the text area where it sits, until the
@@ -727,28 +905,40 @@ pub fn apply_held_screen_row(editor: &mut EditorState) {
 /// - [`apply_held_screen_row`], which puts the line back after rows above it came or went.
 pub(crate) fn hold_cursor(editor: &mut EditorState) {
     let screen_row = cursor_display_row(editor).saturating_sub(editor.scroll_row);
-    editor.view_hold = Some(cursor_hold(editor, screen_row));
+    let anchor = cursor_anchor(editor);
+    editor.view_hold = Some(hold_at(editor, Some(anchor), screen_row));
 }
 
-/// The cursor's line and the row of the text area it stands on, or `None` when
-/// the view does not show the line.
-pub(crate) fn cursor_seat(editor: &mut EditorState) -> Option<ViewHold> {
+/// The cursor and the row of the text area it stands on, or `None` when the
+/// view does not show it.
+fn cursor_seat(editor: &mut EditorState) -> Option<ViewHold> {
     let viewport = editor.viewport_rows?;
     let screen_row = cursor_display_row(editor).checked_sub(editor.scroll_row)?;
-    (screen_row < viewport).then(|| cursor_hold(editor, screen_row))
+    (screen_row < viewport).then(|| hold_at(editor, None, screen_row))
 }
 
-fn cursor_hold(editor: &mut EditorState, screen_row: u32) -> ViewHold {
+/// The hold that keeps the text at `anchor`, or the cursor for `None`, on
+/// `screen_row` of the view that `editor` has.
+fn hold_at(editor: &mut EditorState, anchor: Option<Anchor>, screen_row: u32) -> ViewHold {
     ViewHold {
-        anchor: cursor_anchor(editor),
+        anchor,
         screen_row,
         keeps_top: editor.scroll_row == 0,
-        rested: Some(editor.scroll_row),
+        wrap_width: editor.display_map.snapshot().wrap_width(),
+        rows: editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS),
+        rested: Some(view_rest(editor)),
     }
 }
 
-/// Note where a diff view shows the cursor's line, for the paint after its rows
-/// moved.
+fn view_rest(editor: &mut EditorState) -> ViewRest {
+    ViewRest {
+        scroll_row: editor.scroll_row,
+        cursor: cursor_anchor(editor),
+        landed_rewraps: editor.display_map.landed_rewraps(),
+    }
+}
+
+/// Note where a diff view stands, for the paint after its rows moved.
 ///
 /// The rows move as a diff lands and as a paint changes between one column and
 /// two. The note is taken ahead of both, and after a paint for a view that has
@@ -758,19 +948,10 @@ fn cursor_hold(editor: &mut EditorState, screen_row: u32) -> ViewHold {
 /// the rows can have moved in between.
 ///
 /// See also:
-/// - [`keep_cursor_line`], which the next paint reads the note for.
-pub fn seat_cursor(editor: &mut EditorState) {
-    let rests = match &editor.diff_seat {
-        Some(seat) if seat.rested == Some(editor.scroll_row) => {
-            let anchor = seat.anchor;
-            let cursor = cursor_anchor(editor);
-            let buffer = editor.display_map.buffer_snapshot();
-            buffer.resolve_anchor(&anchor) == buffer.resolve_anchor(&cursor)
-        },
-        _ => false,
-    };
-    if !rests {
-        editor.diff_seat = cursor_seat(editor);
+/// - [`hold_over_fit`] and [`keep_cursor_line`], which the next paint reads the note for.
+pub fn note_seat(editor: &mut EditorState) {
+    if !editor.diff_seat.is_some_and(|seat| rests(editor, &seat)) {
+        editor.diff_seat = view_seat(editor);
     }
 }
 
@@ -781,18 +962,20 @@ pub fn seat_cursor(editor: &mut EditorState) {
 /// changes between one column and two, and closes. The scroll stays through all
 /// of them, so a line that enough rows came or went above leaves the view. A
 /// line that stays in the view keeps the scroll, so a small change moves the
-/// rows under it alone.
+/// rows under it alone. A view that the reader scrolled away from the line holds
+/// its first line instead, per [`hold_over_fit`].
 ///
 /// The line then holds its row until the reader next acts, as after a reload.
-pub fn keep_cursor_line(editor: &mut EditorState) {
-    let Some(seat) = editor.diff_seat.take() else {
+pub fn keep_cursor_line(editor: &mut EditorState, scrolloff: u32) {
+    let noted = editor.diff_seat.take();
+    let Some(seat) = noted.filter(|seat| seat.anchor.is_none()) else {
         return;
     };
     if cursor_seat(editor).is_some() {
         return;
     }
 
-    if let Some(hold) = apply_view_hold(editor, seat) {
+    if let Some(hold) = apply_view_hold(editor, seat, scrolloff) {
         editor.view_hold = Some(hold);
     }
 }
@@ -801,47 +984,102 @@ pub fn keep_cursor_line(editor: &mut EditorState) {
 /// answer the hold to keep, or `None` once another writer moved the scroll
 /// away from where the last paint left it.
 ///
+/// The move keeps `scroll_frac` and is a swap, so it clears a glide and marks
+/// the pool for one, which the terminal takes with no ease. A view that rests
+/// on its row already stays as it is, with any glide to that row.
+fn apply_view_hold(
+    editor: &mut EditorState,
+    mut hold: ViewHold,
+    scrolloff: u32,
+) -> Option<ViewHold> {
+    let rested = hold.rested.map(|rest| rest.scroll_row);
+    if rested.is_some_and(|row| row != editor.scroll_row) {
+        return None;
+    }
+
+    let target = hold_target(editor, &mut hold, scrolloff);
+    if rested != Some(target) {
+        editor.scroll_row = target;
+        editor.scroll_offset = editor.scroll_row as f32 + editor.scroll_frac;
+        editor.scroll_glide = ScrollGlide::None;
+        editor.pool_swap = true;
+    }
+
+    hold.rested = Some(view_rest(editor));
+    Some(hold)
+}
+
+/// The scroll that shows the text of `hold` where it keeps it, in the size and
+/// over the rows that `editor` has.
+///
 /// A diff that lands can show removed lines above the first line of the file. A
 /// view at the top of the file that holds that line lets it down by as many
 /// rows, so those lines show. A view too short for all of them puts the line in
 /// its middle.
-///
-/// The move keeps `scroll_frac` and is a swap, so it clears a glide and marks
-/// the pool for one, which the terminal takes with no ease. A view that rests
-/// on its row already stays as it is, with any glide to that row.
-fn apply_view_hold(editor: &mut EditorState, mut hold: ViewHold) -> Option<ViewHold> {
-    if hold.rested.is_some_and(|row| row != editor.scroll_row) {
-        return None;
-    }
-
+fn hold_target(editor: &mut EditorState, hold: &mut ViewHold, scrolloff: u32) -> u32 {
     let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS).max(1);
+    let anchor = hold.anchor.unwrap_or_else(|| cursor_anchor(editor));
+
     let snapshot = editor.display_map.snapshot();
     let row = {
         let buffer_snapshot = snapshot.buffer_snapshot();
-        let offset = buffer_snapshot.resolve_anchor(&hold.anchor);
-        snapshot
-            .buffer_to_display(buffer_snapshot.rope().offset_to_point(offset))
-            .row
+        let offset = buffer_snapshot.resolve_anchor(&anchor);
+        let point = buffer_snapshot.rope().offset_to_point(offset);
+        snapshot.buffer_to_display(point).row
     };
-    if hold.keeps_top && snapshot.buffer_rows_above(row) == 0 {
-        hold.screen_row = hold.screen_row.max(match row < viewport {
-            true => row,
-            false => viewport / 2,
-        });
-    }
-    let target = row
-        .saturating_sub(hold.screen_row.min(viewport - 1))
-        .min(snapshot.line_count().saturating_sub(1));
-    if hold.rested == Some(target) {
-        return Some(hold);
-    }
-    editor.scroll_row = target;
-    editor.scroll_offset = editor.scroll_row as f32 + editor.scroll_frac;
-    editor.scroll_glide = ScrollGlide::None;
-    editor.pool_swap = true;
 
-    hold.rested = Some(editor.scroll_row);
-    Some(hold)
+    let lowest = match row < viewport {
+        true => row,
+        false => viewport / 2,
+    };
+    if hold.keeps_top && hold.screen_row < lowest && snapshot.buffer_rows_above(row) == 0 {
+        hold.screen_row = lowest;
+        hold.rows = viewport;
+    }
+
+    held_scroll(hold, row, viewport, scrolloff, editor.diff_view, &snapshot)
+}
+
+/// The scroll that shows display row `row` where `hold` keeps it, in a view of
+/// `viewport` rows.
+///
+/// At the wrap width that the hold was read at, and in no fewer rows, the row
+/// takes its screen row, even with blank rows under the last line. In any other
+/// size the scroll stops where a jump to the last line stops.
+///
+/// In a diff view it always stops there, because [`clamp_scroll_to_display`]
+/// goes over every scroll of one. A hold that it moved would count as moved by
+/// the reader.
+///
+/// In fewer rows it goes on until `row` has the `scrolloff` margin under it, as
+/// [`ensure_cursor_in_view`] brings the cursor up. A row that stood inside the
+/// margin, where a click can put the cursor, only has to stay in the view.
+fn held_scroll(
+    hold: &ViewHold,
+    row: u32,
+    viewport: u32,
+    scrolloff: u32,
+    diff_view: bool,
+    snapshot: &DisplaySnapshot,
+) -> u32 {
+    let scroll = row.saturating_sub(hold.screen_row.min(viewport - 1));
+    let line_count = snapshot.line_count();
+
+    let lower = viewport < hold.rows;
+    if !lower && !diff_view && snapshot.wrap_width() == hold.wrap_width {
+        return scroll.min(line_count.saturating_sub(1));
+    }
+
+    let max_scroll = max_scroll_row(line_count, viewport);
+    let margin = scrolloff.min(viewport / 2);
+    let under = match hold.screen_row + margin < hold.rows {
+        true => margin,
+        false => 0,
+    };
+    match lower && row + under >= scroll + viewport {
+        true => (row + under + 1).saturating_sub(viewport).min(max_scroll),
+        false => scroll.min(max_scroll + margin),
+    }
 }
 
 /// Pull `editor`'s view back when it starts past the row that leaves the last

@@ -260,10 +260,10 @@ pub fn render_editor_with_overlay(
         let digits = review::diff_gutter_digits_for(editor);
         let rich = review::diff_rich_gutter_scale(scene.is_some(), theme, fallback_style);
         fit_diff_view(editor, inner, wrap, wrap_column, digits, rich);
-        editor_view::apply_held_screen_row(editor);
-        editor_view::keep_cursor_line(editor);
+        editor_view::apply_held_screen_row(editor, scrolloff);
+        editor_view::keep_cursor_line(editor, scrolloff);
         editor_view::clamp_scroll_to_display(editor, scrolloff);
-        editor_view::seat_cursor(editor);
+        editor_view::note_seat(editor);
         // A changes view excerpt counts the steps across its stack. Any other
         // diff view counts from the cursor line on the same condition the plain
         // gutter below counts from it.
@@ -310,6 +310,7 @@ pub fn render_editor_with_overlay(
             buf,
             scene,
             delegates_cursor,
+            scrolloff,
         );
         return;
     }
@@ -354,8 +355,8 @@ pub fn render_editor_with_overlay(
         u32::from(text_width),
         wrap_column,
     ));
-    editor_view::apply_held_screen_row(editor);
-    editor_view::keep_cursor_line(editor);
+    editor_view::apply_held_screen_row(editor, scrolloff);
+    editor_view::keep_cursor_line(editor, scrolloff);
 
     let snapshot = editor.display_map.snapshot();
     let visible_rows = inner.height as u32;

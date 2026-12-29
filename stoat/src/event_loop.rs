@@ -1184,6 +1184,7 @@ impl EventLoop for Stoat {
         self.log_focus_change(focus_before);
 
         if user_input {
+            self.settle_fit_holds();
             debounce::arm_workspace_autosave(self);
         }
 
@@ -2261,12 +2262,12 @@ impl EventLoop for Stoat {
 
     fn drive_background(&mut self) {
         let focused = self.focused_editor_ids();
-        // A diff that lands here can move the cursor's line, so the row that the
-        // last input left the line on is noted first.
+        // A diff that lands here can move every row, so the place that the last
+        // input left the view in is noted first.
         if let Some(editor) = focused_editor_mut(self)
             && editor.diff_view
         {
-            editor_view::seat_cursor(editor);
+            editor_view::note_seat(editor);
         }
 
         crate::project_env::ensure_loaded(self);

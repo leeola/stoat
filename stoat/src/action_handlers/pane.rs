@@ -4,7 +4,7 @@ use crate::{
     buffer::BufferId,
     buffer_lifecycle,
     editor_state::EditorId,
-    jumplist,
+    editor_view, jumplist,
     pane::{
         Axis, Direction, DockSide, DockVisibility, FloatSize, FocusTarget, Pane, PaneId, PaneTree,
         View,
@@ -763,11 +763,12 @@ pub fn split_pane(stoat: &mut Stoat, axis: Axis) -> UpdateEffect {
             && let Some(buffer) = ws.buffers.get(buffer_id)
         {
             let mut editor = ws.seeded_editor(buffer_id, buffer, executor);
-            if let Some(src) = ws.editors.get(source_editor_id) {
+            if let Some(src) = ws.editors.get_mut(source_editor_id) {
                 editor.selections = src.selections.clone();
                 editor.scroll_row = src.scroll_row;
                 editor.scroll_offset = src.scroll_offset;
                 editor.pending_landing = src.pending_landing;
+                editor_view::share_seat(src, &mut editor);
             }
             let new_editor_id = ws.editors.insert(editor);
             ws.panes.pane_mut(new_pane_id).view = View::Editor(new_editor_id);

@@ -384,8 +384,9 @@ pub(crate) fn render_pane(
                 // A jump can have scrolled the view by rows that this paint
                 // lays out in another way.
                 if editor.diff_view {
-                    editor_view::seat_cursor(editor);
+                    editor_view::note_seat(editor);
                 }
+                editor_view::hold_over_fit(editor, frame.scrolloff);
                 render_editor_with_overlay(
                     editor,
                     text_area,
