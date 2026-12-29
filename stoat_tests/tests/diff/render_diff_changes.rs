@@ -19,6 +19,7 @@ use stoat::{
     diff_changes::{DiffChangesState, ExcerptStats},
     editor_state::{EditorId, EditorState},
     host::{FakeRepoBuilder, GitHost, git::FileKind},
+    lsp::hover::HoverPopup,
     minimap::SINGLE_MINIMAP_STRIP_ID,
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
     render::{
@@ -44,7 +45,10 @@ use stoat::{
 use stoat_config::{LineNumbers, MinimapMode, WrapMode};
 use stoat_text::Point;
 use stoat_widgets::{ApcScene, text_run};
-use stoatty_protocol::command::{Command, decode_stream};
+use stoatty_protocol::{
+    PROTOCOL_VERSION,
+    command::{Command, decode_stream},
+};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// The inactive border color of the shipped theme, which the header
@@ -2333,6 +2337,43 @@ fn a_cursor_below_the_view_leaves_the_stack_in_place() {
     h.stoat.drive_background();
     let buf = h.render_composited();
     assert_eq!(first_texts(&buf), ["n0", "n1", "n2"]);
+}
+
+/// A popup goes by the cursor of the focused file. It hides while the view shows
+/// other files, also in a window with fewer rows than its last place, and it
+/// shows in that place again with the file.
+#[test]
+fn a_popup_hides_while_its_file_is_out_of_the_view() {
+    let names: Vec<String> = (0..20).map(|n| format!("f{n:02}.txt")).collect();
+    let files: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), "a\n", "b\n"))
+        .collect();
+
+    for protocol in [0, PROTOCOL_VERSION] {
+        let mut h = changes_view(100, 30, &files);
+        h.stoat.stoatty = protocol > 0;
+        h.stoat.stoatty_protocol = protocol;
+        focus_at(&mut h, 5, Point::new(0, 0));
+
+        let (editor, _) = h.stoat.focused_editor_ids().expect("a file has the focus");
+        let line = vec![("hovered".to_string(), Style::default())];
+        h.stoat.pending_hover = Some(HoverPopup::new(vec![line], 0, editor));
+
+        let areas = [(0, 30), (40, 30), (40, 12), (0, 30)].map(|(scroll, height)| {
+            h.resize(100, height);
+            stack(&mut h).0.scroll = scroll;
+            h.render_composited();
+            h.stoat.pending_hover.as_ref().expect("an open hover").area
+        });
+        let hidden = Rect::default();
+        assert_ne!(areas[0], hidden, "the box should show beside its cursor");
+        assert_eq!(
+            areas,
+            [areas[0], hidden, hidden, areas[0]],
+            "protocol {protocol}"
+        );
+    }
 }
 
 /// The texts of the first three rows under the header in `buf`.

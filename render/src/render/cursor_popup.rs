@@ -19,6 +19,7 @@ use crate::render::{
 use ratatui::{buffer::Buffer, layout::Rect, style::Style};
 use stoat_state::{
     app::Stoat,
+    diff_changes,
     editor_state::EditorId,
     pane::{FocusTarget, View},
     theme::{Theme, scope},
@@ -31,7 +32,9 @@ use stoat_widgets::ApcScene;
 /// The rect is an editor pane's text rows, so a popup covers none of the
 /// chrome the pane keeps at its head or its foot. A pane that raises its text
 /// toward its head raises only those rows, and a popup inside them rises with
-/// them. A changes view's popups take its whole area.
+/// them. A changes view's popups take its whole area. They go by the cursor of
+/// its focused file, so none appears while the view shows another part of the
+/// stack.
 ///
 /// Every cursor popup starts here, walking focus to a pane, the pane to an
 /// editor, and a buffer offset to a cell. Any step can fail, and each failure
@@ -44,7 +47,7 @@ pub fn focused_editor_popup_ctx(
     stoat: &mut Stoat,
     anchor_offset: usize,
 ) -> Option<(Rect, (u16, u16))> {
-    let ws = stoat.active_workspace_mut();
+    let ws = stoat.active_workspace();
     let FocusTarget::SplitPane = ws.focus else {
         return None;
     };
@@ -52,14 +55,19 @@ pub fn focused_editor_popup_ctx(
     let pane = ws.panes.pane(pane_id);
     let area = pane.area;
     // A changes view's popup anchors on its focused excerpt's cursor, which
-    // that excerpt's paint placed on screen.
+    // that excerpt's paint placed on screen. An excerpt outside the view paints
+    // nothing and keeps the place of an earlier paint, so the stack first says
+    // whether the view shows the cursor's row.
     let (editor_id, own_text) = match pane.view {
         View::Editor(editor_id) => (editor_id, true),
-        View::DiffChanges(_) => (ws.focused_editor()?.0, false),
+        View::DiffChanges(_) => {
+            diff_changes::stack_screen_row(stoat)?;
+            (stoat.active_workspace().focused_editor()?.0, false)
+        },
         _ => return None,
     };
 
-    let editor = ws.editors.get_mut(editor_id)?;
+    let editor = stoat.active_workspace_mut().editors.get_mut(editor_id)?;
     let content_area = match own_text {
         true => pane::text_rows(area, editor),
         false => area,
