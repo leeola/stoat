@@ -21,23 +21,15 @@ use stoat_text::{Point, patch::Patch};
 /// [`BlockRowKind`] holds a reference to the block a row belongs to, which ties
 /// it to one snapshot and keeps it out of a cache that spans frames. Neither the
 /// diff body nor the conflict body reads that block, so only the discriminant,
-/// the block row's offset, the row the block follows, and the buffer row survive
-/// here.
+/// the block row's offset, and the buffer row survive here.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DiffRowKind {
     /// A row of a spliced block. A deleted base line is a block of its own, so
     /// `segment` is which of its wrapped rows this is, zero for the first. A
     /// paired base line's overflow block carries on past the segments its live
     /// line showed, so its rows start past zero.
-    ///
-    /// `after_row` is the buffer row a `Below` block sits below, and `None` for
-    /// any other placement. A base line above row 0 is such a block, since no
-    /// row comes before it. When a fold hides `after_row`, the block paints
-    /// after the fold's placeholder, so the walk counts the hidden rows up to
-    /// it before the block's own base lines.
     Block {
         segment: u32,
-        after_row: Option<u32>,
     },
     BufferRow {
         buffer_row: u32,
@@ -51,13 +43,13 @@ pub struct DiffRowState {
     pub status: DiffStatus,
     /// The status bars a live row paints, `None` for a row no hunk covers.
     pub mark: Option<GutterMark>,
-    /// Whether a base row sits beside this one in the left column.
+    /// The base line that the row shows, or `None` for a row that shows none.
     ///
-    /// A modified hunk pairs base row i with live row i as far as its base text
-    /// reaches, so its first rows carry one and its last do not. False for
-    /// every other status: an unchanged row mirrors its own base line by a
-    /// different route, and an added one has no base row at all.
-    pub paired: bool,
+    /// A block row shows the removed line it was spliced for, and an unchanged
+    /// row mirrors its own line. Where the layout pairs, a modified row shows
+    /// the line it replaced, as far as its hunk's base text reaches. An added
+    /// row and a moved one show none.
+    pub base_line: Option<u32>,
     /// Whether this row is a soft-wrap continuation of the buffer row above.
     ///
     /// A continuation carries the row's text and its line's status bars, with
@@ -167,15 +159,11 @@ fn build_diff_row_states(
             BlockRowKind::BufferRow { buffer_row } => buffer_row,
             BlockRowKind::Block { block, line_index } => {
                 let segment = block.0.first_segment + line_index;
-                let after_row = match block.0.placement {
-                    BlockPlacement::Below(row) => Some(row),
-                    _ => None,
-                };
                 return DiffRowState {
-                    kind: DiffRowKind::Block { segment, after_row },
+                    kind: DiffRowKind::Block { segment },
                     status: DiffStatus::Unchanged,
                     mark: None,
-                    paired: false,
+                    base_line: block.0.base_line,
                     continuation: segment > 0,
                     refined: false,
                     removal_tick: takes_removal_tick(snapshot, display_row, block),
@@ -193,7 +181,6 @@ fn build_diff_row_states(
             &mut change_spans,
         );
         let status = snapshot.line_diff_status(buffer_row);
-        // Read before `paired_with_base`, which refills the scratch.
         let refined = status == DiffStatus::Modified
             && hunk_scratch
                 .iter()
@@ -204,14 +191,20 @@ fn build_diff_row_states(
         let covered = hunk_scratch
             .iter()
             .any(|hunk| hunk.buffer_line_range.contains(&buffer_row));
+        // One column has no place beside a modified row, so its hunk's base
+        // lines stand in blocks.
+        let base_line = match snapshot.diff_map() {
+            Some(_) if status == DiffStatus::Modified && !snapshot.pairs_modified_hunks() => None,
+            Some(diff_map) => diff_map.base_line_beside(buffer_row),
+            None => Some(buffer_row),
+        };
         DiffRowState {
             kind: DiffRowKind::BufferRow { buffer_row },
             status,
+            base_line,
             continuation: snapshot.is_wrap_continuation(display_row),
             refined,
             removal_tick: false,
-            paired: status == DiffStatus::Modified
-                && paired_with_base(snapshot, buffer_row, &mut hunk_scratch),
             mark: covered
                 .then(|| snapshot.diff_map()?.gutter_mark_for_line(buffer_row))
                 .flatten(),
@@ -244,31 +237,6 @@ fn takes_removal_tick(snapshot: &DisplaySnapshot, display_row: u32, block: &Bloc
         _ => row..row + 2,
     };
     opens_run && beside.all(|row| snapshot.line_diff_status(row) == DiffStatus::Unchanged)
-}
-
-/// Whether the modified row `buffer_row` has a base row beside it.
-///
-/// A modified hunk's base rows pair with its live rows one for one from the
-/// hunk's start, so a row is paired while its offset into the hunk is inside the
-/// base text the hunk removed. Past that the live side outruns the base and the
-/// left column is blank; the base rows past the live side block after the hunk
-/// instead.
-fn paired_with_base<'a>(
-    snapshot: &'a DisplaySnapshot,
-    buffer_row: u32,
-    hunk_scratch: &mut Vec<&'a DiffHunk>,
-) -> bool {
-    if !snapshot.pairs_modified_hunks() {
-        return false;
-    }
-    let Some(dm) = snapshot.diff_map() else {
-        return false;
-    };
-    dm.hunks_in_range_into(buffer_row..buffer_row + 1, hunk_scratch);
-    hunk_scratch.iter().any(|hunk| {
-        hunk.status == DiffHunkStatus::Modified
-            && buffer_row.saturating_sub(hunk.buffer_start_line) < dm.base_line_count(hunk)
-    })
 }
 
 /// Write into `out` the display-column ranges to wash on `display_row`, one of
@@ -422,6 +390,26 @@ mod tests {
         ] {
             assert_ne!(moved, base, "an input moved without changing the key");
         }
+    }
+
+    /// Both sides of a view read the live text until its first diff lands.
+    #[test]
+    fn without_a_diff_each_row_shows_its_own_line() {
+        let buffer = TextBuffer::with_text(BufferId::new(0), "a\nb\n");
+        let mut editor = EditorState::new(
+            BufferId::new(0),
+            Arc::new(RwLock::new(buffer)),
+            Executor::new(Arc::new(TestScheduler::new())),
+            crate::test_notify(),
+        );
+        editor.set_diff_view(true);
+
+        let snapshot = editor.display_map.snapshot();
+        let lines: Vec<Option<u32>> = diff_row_states(&snapshot, 0..3, &mut None)
+            .iter()
+            .map(|state| state.base_line)
+            .collect();
+        assert_eq!(lines, [Some(0), Some(1), Some(2)]);
     }
 
     #[test]

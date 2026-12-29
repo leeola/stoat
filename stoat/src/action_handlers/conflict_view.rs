@@ -1143,6 +1143,7 @@ fn padding_block(placement: BlockPlacement, height: u32) -> BlockProperties {
         diff_status: None,
         priority: 0,
         first_segment: 0,
+        base_line: None,
     }
 }
 

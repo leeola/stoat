@@ -2312,10 +2312,6 @@ impl DisplaySnapshot {
             .map(|point| self.to_real(point))
     }
 
-    pub fn blocks_above(&self, display_row: u32) -> u32 {
-        self.block_snapshot.blocks_above(display_row)
-    }
-
     /// The geometry this snapshot's rows wrap by, or `None` while wrapping is
     /// off.
     pub fn wrap_geometry(&self) -> Option<WrapGeometry> {

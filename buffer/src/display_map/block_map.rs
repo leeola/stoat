@@ -169,8 +169,11 @@ pub struct BlockProperties {
     ///
     /// Nonzero for a block that carries on a line shown above it, such as the
     /// rows of a diff view's base line that its paired live line has no rows
-    /// left for. Such a block opens no line, so a count of lines skips it.
+    /// left for.
     pub first_segment: u32,
+    /// The base line that the block's rows show, `None` for a block that is no
+    /// removed line of a diff.
+    pub base_line: Option<u32>,
 }
 
 impl std::fmt::Debug for BlockProperties {
@@ -195,6 +198,7 @@ impl BlockProperties {
             diff_status: None,
             priority: 0,
             first_segment: 0,
+            base_line: None,
         }
     }
 
@@ -212,6 +216,7 @@ impl BlockProperties {
             diff_status: None,
             priority: 0,
             first_segment: 0,
+            base_line: None,
         }
     }
 }
@@ -227,6 +232,8 @@ pub struct CustomBlock {
     pub priority: usize,
     /// See [`BlockProperties::first_segment`].
     pub first_segment: u32,
+    /// See [`BlockProperties::base_line`].
+    pub base_line: Option<u32>,
     /// Memoized default-context render, filled on first line access.
     ///
     /// The per-row line accessors render with the constant
@@ -324,16 +331,12 @@ impl Block {
 pub struct TransformSummary {
     pub input_rows: u32,
     pub output_rows: u32,
-    /// Blocks the transforms hold that open a line of their own, one per such
-    /// block transform. See [`BlockProperties::first_segment`].
-    pub blocks: u32,
 }
 
 impl ContextLessSummary for TransformSummary {
     fn add_summary(&mut self, other: &Self) {
         self.input_rows += other.input_rows;
         self.output_rows += other.output_rows;
-        self.blocks += other.blocks;
     }
 }
 
@@ -371,18 +374,6 @@ impl<'a> Dimension<'a, TransformSummary> for OutputRow {
     }
     fn add_summary(&mut self, summary: &'a TransformSummary, _cx: ()) {
         self.0 += summary.output_rows;
-    }
-}
-
-#[derive(Copy, Clone, Default, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct BlockCount(u32);
-
-impl<'a> Dimension<'a, TransformSummary> for BlockCount {
-    fn zero(_cx: ()) -> Self {
-        BlockCount(0)
-    }
-    fn add_summary(&mut self, summary: &'a TransformSummary, _cx: ()) {
-        self.0 += summary.blocks;
     }
 }
 
@@ -638,6 +629,7 @@ impl BlockMap {
                 style: props.style,
                 priority: props.priority,
                 first_segment: props.first_segment,
+                base_line: props.base_line,
                 rendered: OnceLock::new(),
             });
             self.touched_placements.push(block.placement);
@@ -770,6 +762,7 @@ impl BlockMap {
                 style: block.style,
                 priority: block.priority,
                 first_segment: block.first_segment,
+                base_line: block.base_line,
                 // The closures behind this memo are pure over what they captured
                 // at construction, so moving the block does not stale it.
                 rendered: block.rendered.clone(),
@@ -1098,29 +1091,6 @@ impl BlockSnapshot {
             Some(transform) if transform.block.is_some() => input_start.0,
             _ => input_start.0 + rows_into_transform,
         }
-    }
-
-    /// Blocks that open a line of their own and whose first row sits above
-    /// display row `display_row`.
-    ///
-    /// A block `display_row` falls inside counts when the row is not the
-    /// block's first. A block that carries on a line shown above it never
-    /// counts, see [`BlockProperties::first_segment`]. One seek, since the
-    /// transforms count their blocks.
-    pub fn blocks_above(&self, display_row: u32) -> u32 {
-        let target = OutputRow(display_row + 1);
-        let mut cursor = self
-            .transforms
-            .cursor::<Dimensions<OutputRow, BlockCount>>(());
-        cursor.seek(&target, Bias::Left);
-
-        let Dimensions(output_start, blocks, _) = cursor.start();
-        let inside_below_first = cursor.item().is_some_and(|t| {
-            t.block
-                .as_ref()
-                .is_some_and(|block| block.0.first_segment == 0)
-        }) && display_row > output_start.0;
-        blocks.0 + u32::from(inside_below_first)
     }
 
     /// Wrap row that block row `block_row` shows.
@@ -1862,7 +1832,6 @@ fn sync_incremental(
                     summary: TransformSummary {
                         input_rows,
                         output_rows: block.height(),
-                        blocks: u32::from(block.0.first_segment == 0),
                     },
                     block: Some(block.clone()),
                 },
@@ -1886,7 +1855,6 @@ fn sync_incremental(
                 summary: TransformSummary {
                     input_rows: wrap_line_count,
                     output_rows: wrap_line_count,
-                    blocks: 0,
                 },
                 block: None,
             },
@@ -1924,7 +1892,6 @@ fn build_transforms(
                     summary: TransformSummary {
                         input_rows: wrap_line_count,
                         output_rows: wrap_line_count,
-                        blocks: 0,
                     },
                     block: None,
                 },
@@ -1971,7 +1938,6 @@ fn build_transforms(
                 summary: TransformSummary {
                     input_rows,
                     output_rows: block.height(),
-                    blocks: u32::from(block.0.first_segment == 0),
                 },
                 block: Some(block.clone()),
             },
@@ -2055,7 +2021,6 @@ fn push_isomorphic(transforms: &mut SumTree<Transform>, rows: u32) {
                 summary: TransformSummary {
                     input_rows: rows,
                     output_rows: rows,
-                    blocks: 0,
                 },
                 block: None,
             },
@@ -2391,6 +2356,7 @@ mod tests {
             style: props.style,
             priority: props.priority,
             first_segment: props.first_segment,
+            base_line: props.base_line,
             rendered: OnceLock::new(),
         }));
 
@@ -2613,6 +2579,7 @@ mod tests {
             style: BlockStyle::Fixed,
             priority: 0,
             first_segment: 0,
+            base_line: None,
             rendered: OnceLock::new(),
         }));
 

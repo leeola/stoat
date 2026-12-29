@@ -8,6 +8,7 @@ use crate::{
 use std::{
     cmp::Ordering,
     collections::BTreeMap,
+    iter::Zip,
     ops::Range,
     str::Lines,
     sync::{
@@ -30,6 +31,9 @@ pub(crate) struct DeletedBlockKey {
     buffer_start: u32,
     buffer_end: u32,
     base_bytes: Range<usize>,
+    /// The first of the hunk's base lines. Another base text can hold another
+    /// line at the same bytes, and each block carries the number of its line.
+    base_start: u32,
     /// The geometry the hunk's base lines broke under.
     wrap: Option<WrapGeometry>,
     /// Rows each index-paired live line takes. In the two-column layout a
@@ -755,6 +759,10 @@ pub struct DiffMap {
     /// Shared behind `Arc` because a snapshot takes a clone of the map and the
     /// table is as long as the base file.
     base_line_starts: Arc<Vec<usize>>,
+    /// Where the base text goes on after each hunk, as [`compute_base_resumes`]
+    /// finds it. Resolved once at construction, so a paint finds a row's base
+    /// line with no walk of the hunks above it.
+    base_resumes: Arc<Vec<BaseResume>>,
     base_highlights: Option<Arc<BaseHighlights>>,
     /// Base-side change spans keyed by base line, resolved once at construction
     /// from `hunks` and `base_text` since both are immutable after it. Shared
@@ -891,11 +899,17 @@ impl DiffMap {
                 .map(|text| line_starts(text))
                 .unwrap_or_default(),
         );
+        let base_resumes = Arc::new(compute_base_resumes(
+            &hunks,
+            base_text.as_ref(),
+            &base_line_starts,
+        ));
 
         Self {
             hunks,
             base_text,
             base_line_starts,
+            base_resumes,
             base_highlights: None,
             base_changes,
             base_staged,
@@ -1381,67 +1395,45 @@ impl DiffMap {
         })
     }
 
-    /// Buffer rows before `buffer_row` that have no base line beside them.
+    /// The base line beside buffer `row` where the two texts stand side by
+    /// side, or `None` for a row that has none.
     ///
-    /// A row is base-present when the left column paints something on it: an
-    /// unchanged row mirrors its base line, and a modified row is paired with
-    /// one for as far as the hunk's base text reaches. Past that the hunk's
-    /// live rows outrun its base rows and the left column is blank. An added
-    /// hunk has no base rows at all, and a moved-to hunk paints none beside
-    /// its rows, since its base lines belong to the seam it left.
+    /// An unchanged row stands beside its own line. A row of a `Modified` hunk
+    /// stands beside the line it index-pairs with, as far as the hunk's base
+    /// text reaches. An added row and a moved one have no line there, and
+    /// neither has a row past the last base line, such as the empty last row of
+    /// a text whose base ends with no line break.
     ///
-    /// Lets the diff view map a viewport top to its base line. A hunk walk
-    /// rather than a tree dimension, since the count depends on each hunk's
-    /// base line count, which is not in the summary, and a file's hunks are
-    /// few.
-    pub fn rows_without_base_before(&self, buffer_row: u32, pair_modified: bool) -> u32 {
-        self.hunks
-            .iter()
-            .take_while(|hunk| hunk.buffer_start_line < buffer_row)
-            .map(|hunk| {
-                let rows = hunk
-                    .buffer_line_range
-                    .end
-                    .min(buffer_row)
-                    .saturating_sub(hunk.buffer_start_line);
-                match hunk.status {
-                    DiffHunkStatus::Added | DiffHunkStatus::Moved => rows,
-                    DiffHunkStatus::Modified if pair_modified => {
-                        rows.saturating_sub(self.base_line_count(hunk))
-                    },
-                    DiffHunkStatus::Modified => rows,
-                    DiffHunkStatus::Deleted => 0,
-                }
-            })
-            .sum()
-    }
+    /// A map with no base text answers for its unchanged rows alone, by the
+    /// rows the hunks above them add.
+    pub fn base_line_beside(&self, row: u32) -> Option<u32> {
+        let target = HunkKeyRef(Some(&row));
+        let mut cursor = self.hunks.cursor::<HunkKeyRef<'_>>(());
+        cursor.seek(&target, Bias::Right);
+        cursor.prev();
+        let holder = cursor
+            .item()
+            .filter(|hunk| hunk.buffer_line_range.contains(&row));
 
-    /// Base lines that the moved-away seams at buffer rows in `rows` removed.
-    ///
-    /// The left column paints no row for a seam, so a count of the base lines
-    /// above a row adds these to the lines its rows show.
-    pub fn seam_base_lines_in(&self, rows: Range<u32>) -> u32 {
-        self.moved_away_seams()
-            .filter(|(row, _)| rows.contains(row))
-            .map(|(_, lines)| lines)
-            .sum()
-    }
-
-    /// Every moved-away seam as the buffer row it sits before and the base
-    /// lines it removed, in row order.
-    ///
-    /// A move leaves a seam where its lines left. The seam is a `Moved` hunk
-    /// with no live rows, and its base range still holds the lines. The
-    /// moved-to hunk carries the rows and the origin chip, so the seam's lines
-    /// take no row on the left, and the left column's line count jumps past
-    /// them.
-    pub fn moved_away_seams(&self) -> impl Iterator<Item = (u32, u32)> {
-        self.hunks
-            .iter()
-            .filter(|hunk| {
-                hunk.status == DiffHunkStatus::Moved && hunk.buffer_line_range.is_empty()
-            })
-            .map(|hunk| (hunk.buffer_start_line, self.base_line_count(hunk)))
+        match holder {
+            None => {
+                let passed = self
+                    .base_resumes
+                    .partition_point(|resume| resume.row <= row);
+                let line = match passed.checked_sub(1).map(|last| self.base_resumes[last]) {
+                    Some(resume) => resume.base_line + (row - resume.row),
+                    None => row,
+                };
+                (self.base_text.is_none() || line < self.base_lines()).then_some(line)
+            },
+            Some(hunk) if hunk.status == DiffHunkStatus::Modified => {
+                let base_text = self.base_text.as_ref()?;
+                let lines = hunk_base_lines(hunk, &self.base_line_starts, base_text);
+                let line = lines.start + (row - hunk.buffer_start_line);
+                lines.contains(&line).then_some(line)
+            },
+            Some(_) => None,
+        }
     }
 
     /// One base line's text, with its trailing newline excluded.
@@ -1510,6 +1502,7 @@ impl DiffMap {
                 buffer_start: hunk.buffer_start_line,
                 buffer_end: hunk.buffer_line_range.end,
                 base_bytes: hunk.base_byte_range.clone(),
+                base_start: line_of(&self.base_line_starts, hunk.base_byte_range.start),
                 wrap,
                 live_rows: match (wrap, pair_modified) {
                     (None, true) => Vec::new(),
@@ -1629,7 +1622,7 @@ impl DiffMap {
                 };
                 let mut lines = self.removed_base_lines(hunk, base_text);
                 let mut blocks = Vec::new();
-                for (row, line) in
+                for (row, (base_line, line)) in
                     (hunk.buffer_start_line..).zip(lines.by_ref().take(paired as usize))
                 {
                     if wrap.is_none() {
@@ -1640,25 +1633,32 @@ impl DiffMap {
                     if segments.len() > shown {
                         blocks.push(base_line_block(
                             BlockPlacement::Below(row),
+                            base_line,
                             segments[shown..].to_vec(),
                             shown as u32,
                             hunk.status,
                         ));
                     }
                 }
-                blocks.extend(lines.map(|line| {
-                    base_line_block(placement, line_segments(line, wrap), 0, hunk.status)
+                blocks.extend(lines.map(|(base_line, line)| {
+                    let segments = line_segments(line, wrap);
+                    base_line_block(placement, base_line, segments, 0, hunk.status)
                 }));
                 blocks
             })
             .collect()
     }
 
-    /// The text of each base line `hunk` removed, without its line ending.
+    /// Each base line `hunk` removed, as its number and its text without its
+    /// line ending.
     ///
     /// The lines are the ones [`hunk_base_lines`] names, so a removed blank
     /// line yields an empty string rather than nothing.
-    fn removed_base_lines<'a>(&self, hunk: &DiffHunk, base_text: &'a str) -> Lines<'a> {
+    fn removed_base_lines<'a>(
+        &self,
+        hunk: &DiffHunk,
+        base_text: &'a str,
+    ) -> Zip<Range<u32>, Lines<'a>> {
         let lines = hunk_base_lines(hunk, &self.base_line_starts, base_text);
         let start_of = |line: u32| {
             self.base_line_starts
@@ -1666,7 +1666,8 @@ impl DiffMap {
                 .copied()
                 .unwrap_or(base_text.len())
         };
-        base_text[start_of(lines.start)..start_of(lines.end)].lines()
+        let text = &base_text[start_of(lines.start)..start_of(lines.end)];
+        lines.zip(text.lines())
     }
 
     /// How many hunks the map holds.
@@ -1815,12 +1816,7 @@ impl DiffMap {
     pub fn set_base_text(&mut self, text: Arc<String>) {
         self.base_line_starts = Arc::new(line_starts(&text));
         self.base_text = Some(text);
-        self.base_changes = Arc::new(compute_base_change_spans(
-            &self.hunks,
-            self.base_text.as_ref(),
-        ));
-        self.base_staged = Arc::new(compute_base_staged(&self.hunks, self.base_text.as_ref()));
-        self.version = Self::next_version();
+        self.derive_base_tables();
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -1832,11 +1828,21 @@ impl DiffMap {
         }
 
         self.hunks.push(hunk, ());
-        self.base_changes = Arc::new(compute_base_change_spans(
+        self.derive_base_tables();
+    }
+
+    /// Resolve again every table that [`Self::from_hunks`] derives from the
+    /// hunks and the base text.
+    #[cfg(any(test, feature = "test-support"))]
+    fn derive_base_tables(&mut self) {
+        let base_text = self.base_text.as_ref();
+        self.base_resumes = Arc::new(compute_base_resumes(
             &self.hunks,
-            self.base_text.as_ref(),
+            base_text,
+            &self.base_line_starts,
         ));
-        self.base_staged = Arc::new(compute_base_staged(&self.hunks, self.base_text.as_ref()));
+        self.base_changes = Arc::new(compute_base_change_spans(&self.hunks, base_text));
+        self.base_staged = Arc::new(compute_base_staged(&self.hunks, base_text));
         self.version = Self::next_version();
     }
 }
@@ -1872,14 +1878,14 @@ fn line_segments(line: &str, wrap: Option<WrapGeometry>) -> Vec<String> {
 /// [`DiffMap::deleted_blocks`].
 fn unified_modified_blocks(
     hunk: &DiffHunk,
-    mut lines: Lines<'_>,
+    mut lines: Zip<Range<u32>, Lines<'_>>,
     wrap: Option<WrapGeometry>,
     live_rows: &dyn Fn(u32) -> u32,
 ) -> Vec<BlockProperties> {
     let rows = hunk.buffer_line_range.clone();
     let mut blocks = Vec::new();
     let mut run = None;
-    for (row, line) in rows.clone().zip(lines.by_ref()) {
+    for (row, (base_line, line)) in rows.clone().zip(lines.by_ref()) {
         if live_rows(row) == u32::MAX {
             run = None;
             continue;
@@ -1887,6 +1893,7 @@ fn unified_modified_blocks(
         let placement = *run.get_or_insert(placement_before(row));
         blocks.push(base_line_block(
             placement,
+            base_line,
             line_segments(line, wrap),
             0,
             hunk.status,
@@ -1894,9 +1901,9 @@ fn unified_modified_blocks(
     }
 
     let excess = run.unwrap_or(placement_before(rows.end));
-    blocks.extend(
-        lines.map(|line| base_line_block(excess, line_segments(line, wrap), 0, hunk.status)),
-    );
+    blocks.extend(lines.map(|(base_line, line)| {
+        base_line_block(excess, base_line, line_segments(line, wrap), 0, hunk.status)
+    }));
     blocks
 }
 
@@ -1912,10 +1919,11 @@ fn placement_before(row: u32) -> BlockPlacement {
     }
 }
 
-/// A block of `rows` from one base line, the first of them its segment
+/// A block of `rows` from base line `base_line`, the first of them its segment
 /// `first_segment`.
 fn base_line_block(
     placement: BlockPlacement,
+    base_line: u32,
     rows: Vec<String>,
     first_segment: u32,
     status: DiffHunkStatus,
@@ -1923,6 +1931,7 @@ fn base_line_block(
     let mut props = BlockProperties::from_text(placement, rows, BlockStyle::Fixed);
     props.diff_status = Some(status);
     props.first_segment = first_segment;
+    props.base_line = Some(base_line);
     props
 }
 
@@ -3313,6 +3322,47 @@ pub fn hunk_base_lines(hunk: &DiffHunk, starts: &[usize], base_text: &str) -> Ra
     }
     let last = line_of(starts, range.end.min(base_text.len().saturating_sub(1)));
     start..last + 1
+}
+
+/// Where the base text goes on after a hunk.
+#[derive(Clone, Copy, Debug)]
+struct BaseResume {
+    /// The first buffer row past the hunk.
+    row: u32,
+    /// The base line of that row, when no other hunk covers it.
+    base_line: u32,
+}
+
+/// The [`BaseResume`] of each of `hunks`, against the [`line_starts`] of
+/// `base_text`.
+///
+/// Every row a hunk covers moves the lines after it down, and every base line
+/// it removed moves them up. A move leaves a seam where its lines left, a
+/// `Moved` hunk with no live rows, and the seam alone counts those lines. The
+/// hunk they arrived in holds rows and removes nothing.
+fn compute_base_resumes(
+    hunks: &SumTree<DiffHunk>,
+    base_text: Option<&Arc<String>>,
+    starts: &[usize],
+) -> Vec<BaseResume> {
+    let mut delta: i64 = 0;
+    hunks
+        .iter()
+        .map(|hunk| {
+            let rows = &hunk.buffer_line_range;
+            let removed = match base_text {
+                Some(text) if hunk.status != DiffHunkStatus::Moved || rows.is_empty() => {
+                    hunk_base_lines(hunk, starts, text).len()
+                },
+                _ => 0,
+            };
+            delta += removed as i64 - rows.len() as i64;
+            BaseResume {
+                row: rows.end,
+                base_line: shift(rows.end, delta),
+            }
+        })
+        .collect()
 }
 
 /// Distribute every hunk's base change spans across the base lines they cover,
@@ -5106,34 +5156,46 @@ mod tests {
         );
     }
 
-    /// The count the diff view maps a viewport top through. A row is
-    /// base-present while its hunk's base rows reach it, so the rows of an
-    /// added hunk and of a moved-to hunk all count, and a modified hunk's only
-    /// past its paired prefix.
+    /// A row has a base line beside it while its hunk's base rows reach it. So
+    /// the rows of an added hunk and of a moved-to hunk have none, and a
+    /// modified hunk's only up to its paired prefix. The rows below count on
+    /// from there. A map with no base text pairs no row at all.
     #[test]
-    fn rows_without_base_counts_added_moved_and_unpaired_modified_rows() {
-        let base = "a\n";
+    fn an_added_a_moved_and_an_unpaired_modified_row_have_no_base_line() {
         let moved_to = DiffHunk {
             status: DiffHunkStatus::Moved,
             ..added_hunk(3..5)
         };
-        let dm = DiffMap::from_hunks(
-            [added_hunk(1..3), moved_to, modified_hunk(5..8, 0..2)],
-            Some(Arc::new(base.to_string())),
-        );
+        let hunks = [added_hunk(1..3), moved_to, modified_hunk(5..8, 2..3)];
+        let beside = |base: Option<&str>| -> Vec<Option<u32>> {
+            let dm = DiffMap::from_hunks(hunks.clone(), base.map(|base| Arc::new(base.into())));
+            (0..11).map(|row| dm.base_line_beside(row)).collect()
+        };
 
+        let none = [None; 4];
         assert_eq!(
-            [3, 6, 7, 9].map(|row| dm.rows_without_base_before(row, true)),
-            [2, 4, 5, 6],
-            "the added hunk's two rows, then the moved-to hunk's two, then the \
-             modified hunk's rows past its one paired row"
+            [beside(Some("a\nb\nc\n")), beside(None)],
+            [
+                [
+                    &[Some(0)][..],
+                    &none,
+                    &[Some(1), None, None, Some(2), Some(3), None],
+                ]
+                .concat(),
+                [
+                    &[Some(0)][..],
+                    &none,
+                    &[None, None, None, Some(1), Some(2), Some(3)],
+                ]
+                .concat(),
+            ],
         );
     }
 
-    /// A seam counts the base lines it removed once its own row is in the
-    /// range, since those lines come before that row.
+    /// The line that a move took away stands before the row its seam sits at,
+    /// so that row's own base line is the one after it.
     #[test]
-    fn seam_base_lines_in_counts_moved_away_lines() {
+    fn a_row_below_a_moved_away_seam_skips_the_lines_that_left() {
         let seam = DiffHunk {
             status: DiffHunkStatus::Moved,
             base_byte_range: 2..3,
@@ -5142,10 +5204,51 @@ mod tests {
         let dm = DiffMap::from_hunks([seam], Some(Arc::new("a\nb\nc\nd\n".to_string())));
 
         assert_eq!(
-            (dm.seam_base_lines_in(0..1), dm.seam_base_lines_in(0..2)),
-            (0, 1),
-            "the seam at row 1 adds its one line once row 1 is in the range"
+            [0, 1, 2].map(|row| dm.base_line_beside(row)),
+            [Some(0), Some(2), Some(3)],
         );
+    }
+
+    /// Each block carries the number of its base line, in both layouts and in
+    /// the overflow of a wrapped line. A base text that holds another line at
+    /// the same bytes gives the hunk another signature.
+    #[test]
+    fn a_block_carries_the_number_of_its_base_line() {
+        let map = |base: &str, hunk: DiffHunk| {
+            DiffMap::from_hunks([hunk], Some(Arc::new(base.to_string())))
+        };
+        let lines = |dm: &DiffMap, pair: bool, wrap: Option<WrapGeometry>| -> Vec<Option<u32>> {
+            dm.deleted_blocks(pair, wrap, &|_| 1)
+                .concat()
+                .iter()
+                .map(|block| block.base_line)
+                .collect()
+        };
+
+        let wrap = WrapGeometry {
+            width: 6,
+            tab_size: 4,
+            max_expansion_column: u32::MAX,
+        };
+        let replaced = map("a\nb\nc\nd\n", modified_hunk(1..2, 2..7));
+        let wide = map("a\nwide line\nc\n", modified_hunk(1..2, 2..13));
+        assert_eq!(
+            [
+                lines(&replaced, false, None),
+                lines(&replaced, true, None),
+                lines(&wide, true, Some(wrap)),
+            ],
+            [
+                vec![Some(1), Some(2), Some(3)],
+                vec![Some(2), Some(3)],
+                vec![Some(1), Some(2)],
+            ],
+        );
+
+        let signatures = ["ab\nx\n", "a\n\nx\n"].map(|base| {
+            map(base, deleted_hunk(0, 3..4)).deleted_block_signature(true, None, &|_| 1)
+        });
+        assert_ne!(signatures[0], signatures[1]);
     }
 
     /// The count covers each line in the ranges the line differ makes, which
@@ -6094,7 +6197,7 @@ mod tests {
     }
 
     /// A replaced run that ends in a blank line pairs that line with a live row
-    /// too, so one fewer live row has no base line beside it.
+    /// too, so only the live row past it has no base line beside it.
     #[test]
     fn a_replaced_run_that_ends_in_a_blank_line_pairs_it() {
         let (base, buffer) = ("a\nb\n\nc\n", "a\nX\nY\nZ\nc\n");
@@ -6109,8 +6212,11 @@ mod tests {
             .collect();
 
         assert_eq!(
-            (hunks, dm.rows_without_base_before(5, true)),
-            (vec![(DiffHunkStatus::Modified, 2)], 1),
+            (hunks, [0, 1, 2, 3, 4].map(|row| dm.base_line_beside(row))),
+            (
+                vec![(DiffHunkStatus::Modified, 2)],
+                [Some(0), Some(1), Some(2), None, Some(3)],
+            ),
         );
     }
 

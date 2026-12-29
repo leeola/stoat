@@ -298,7 +298,7 @@ pub fn action(name: &str) -> ResolvedAction {
 /// of `stoat_tests` share.
 pub mod diff_rows {
     use crate::{
-        buffer::{BufferId, TextBuffer},
+        buffer::{BufferId, SharedBuffer, TextBuffer},
         diff_map::DiffMap,
         editor_state::EditorState,
     };
@@ -309,17 +309,31 @@ pub mod diff_rows {
     /// A diff-view editor over `text`, diffed against `base`, with the view and
     /// its deleted-block splicing enabled.
     pub fn diff_editor(base: &str, text: &str) -> EditorState {
+        diff_editor_and_buffer(base, text).0
+    }
+
+    /// A [`diff_editor`] with the buffer it shows, whose hunks are anchored as
+    /// a landed diff's are. An edit of the buffer leaves the diff stale.
+    pub fn diff_editor_and_buffer(base: &str, text: &str) -> (EditorState, SharedBuffer) {
         let executor = Executor::new(Arc::new(TestScheduler::new()));
         let mut tb = TextBuffer::with_text(BufferId::new(0), text);
-        tb.diff_map = Some(DiffMap::from_structural_changes(
+        let mut dm = DiffMap::from_structural_changes(
             structural_diff::diff(base, text),
             Arc::new(base.to_string()),
             text,
-        ));
-        let shared = Arc::new(RwLock::new(tb));
-        let mut editor = EditorState::new(BufferId::new(0), shared, executor, crate::test_notify());
+        );
+        dm.anchor_hunks(&tb.snapshot);
+        tb.diff_map = Some(dm);
+        let buffer = Arc::new(RwLock::new(tb));
+
+        let mut editor = EditorState::new(
+            BufferId::new(0),
+            buffer.clone(),
+            executor,
+            crate::test_notify(),
+        );
         editor.set_diff_view(true);
-        editor
+        (editor, buffer)
     }
 
     /// A diff-view editor over `text` with a hand-built diff map, for hunk shapes

@@ -27,8 +27,7 @@ use stoat_state::{
     diff_rows::{self, DiffRowCache, DiffRowKind},
     display_map::{
         BaseLineLayout, CachedHighlightEndpoints, DisplayPoint, DisplaySnapshot, FoldScope,
-        GutterNumbering, RowHighlightCursor, WrapPoint, display_width, highlights::HighlightStyle,
-        tab_map,
+        GutterNumbering, RowHighlightCursor, display_width, highlights::HighlightStyle, tab_map,
     },
     editor_state::EditorState,
     theme::{FULL_CELL_SCALE, TypeRole, scope as s},
@@ -379,10 +378,8 @@ pub fn render_diff_view(
 /// cursor's row shows no base line.
 ///
 /// A base line shares the cursor's screen row in the two-column layout, so the
-/// cell takes that row and the cursor's column in the text. A row shows one
-/// when it is unchanged or pairs with a base row of its hunk. An added row, a
-/// fold row, the unified layout, and a column past the base text's width show
-/// none.
+/// cell takes that row and the cursor's column in the text. A fold row, the
+/// unified layout, and a column past the base text's width show none.
 fn ghost_cursor_cell(
     editor: &mut EditorState,
     snapshot: &DisplaySnapshot,
@@ -411,9 +408,8 @@ fn ghost_cursor_cell(
         return None;
     };
     let fold = !state.continuation && snapshot.fold_snapshot().under_fold_row(buffer_row);
-    let based = state.status == DiffStatus::Unchanged || state.paired;
     let column = x - text.x;
-    (based && !fold && usize::from(column) < cols.left_content_w)
+    (state.base_line.is_some() && !fold && usize::from(column) < cols.left_content_w)
         .then_some((cols.left_text_x + column, y))
 }
 
@@ -903,19 +899,9 @@ pub(crate) fn paint_diff_rows(
         .map(|dm| dm.base_change_spans())
         .unwrap_or_default();
 
-    let mut base_line = base_line_at(snapshot, scroll_row);
-    let mut next_buffer_row = lines_above(snapshot, scroll_row);
     // The rows a step lands on through the loop's row. A spliced base row maps
     // to no buffer position, so only a buffer row adds one.
     let mut landed = snapshot.buffer_rows_above(scroll_row);
-    // A moved-away seam's base lines take no row, so the walk adds them when it
-    // reaches the buffer row the seam sits before. `base_line_at` already
-    // counted the seams above the first visible buffer row.
-    let seams: Vec<(u32, u32)> = snapshot
-        .diff_map()
-        .map(|dm| dm.moved_away_seams().collect())
-        .unwrap_or_default();
-    let mut seam_cursor = 0;
     // One replay for the loop. The rows below ascend, and each opens its own
     // stream because the paint puts a gutter, a number and a status glyph
     // between them, so without this each row re-walks the endpoints above it.
@@ -962,49 +948,38 @@ pub(crate) fn paint_diff_rows(
 
         let row_state = &row_states[(display_row - scroll_row) as usize];
         match row_state.kind {
-            DiffRowKind::Block { segment, after_row } => {
-                // A fold that hid the block's row puts the block after the
-                // placeholder, so the lines it hid up to that row count first.
-                if let Some(row) = after_row
-                    && row >= next_buffer_row
-                {
-                    base_line += hidden_base_lines(snapshot, next_buffer_row..row + 1)
-                        + seam_lines_through(&seams, &mut seam_cursor, next_buffer_row, row);
-                    next_buffer_row = row + 1;
-                }
+            DiffRowKind::Block { segment } => {
                 // A block holds one base line, a row per wrapped segment of it.
-                // The line's first row already stepped past it, so a
-                // continuation reads the line before the counter.
-                let continuation = row_state.continuation;
-                let line_base = base_line.saturating_sub(u32::from(continuation));
-                let text = snapshot
-                    .diff_map()
-                    .and_then(|dm| dm.base_line_text(line_base))
-                    .unwrap_or("");
-                paint_base_side(
-                    snapshot,
-                    &mut rich,
-                    buf,
-                    &mut num_text,
-                    inner,
-                    (
-                        left_x,
-                        left_num_x,
-                        status_left_x,
-                        left_text_x,
-                        left_content_w,
-                    ),
-                    digits,
-                    y,
-                    line_base,
-                    BaseRow::segment(snapshot, text, line_base, segment, &mut base_layout),
-                    &base_changes,
-                    blend_bg,
-                    (del_style, dim_style, fallback_style, moved_style),
-                    theme,
-                    dials,
-                    decorations_only,
-                );
+                if let Some(line_base) = row_state.base_line {
+                    let text = snapshot
+                        .diff_map()
+                        .and_then(|dm| dm.base_line_text(line_base))
+                        .unwrap_or("");
+                    paint_base_side(
+                        snapshot,
+                        &mut rich,
+                        buf,
+                        &mut num_text,
+                        inner,
+                        (
+                            left_x,
+                            left_num_x,
+                            status_left_x,
+                            left_text_x,
+                            left_content_w,
+                        ),
+                        digits,
+                        y,
+                        line_base,
+                        BaseRow::segment(snapshot, text, line_base, segment, &mut base_layout),
+                        &base_changes,
+                        blend_bg,
+                        (del_style, dim_style, fallback_style, moved_style),
+                        theme,
+                        dials,
+                        decorations_only,
+                    );
+                }
                 if let Some(bg) = absent_bg {
                     for x in right_x..inner.x + inner.width {
                         buf[(x, y)].set_bg(bg);
@@ -1024,18 +999,10 @@ pub(crate) fn paint_diff_rows(
                 if row_state.removal_tick && sep_x.is_some() {
                     draw_removal_tick(&mut rich, buf, inner, (right_x, status_right_x), y, theme);
                 }
-                if !continuation {
-                    base_line += 1;
-                }
             },
             DiffRowKind::BufferRow { buffer_row } => {
                 landed += 1;
                 if !row_state.continuation && snapshot.fold_snapshot().under_fold_row(buffer_row) {
-                    // A fold row stands for its own line too, so that line's
-                    // base line counts with the lines the fold hides below it.
-                    base_line += hidden_base_lines(snapshot, next_buffer_row..buffer_row + 1)
-                        + seam_lines_through(&seams, &mut seam_cursor, next_buffer_row, buffer_row);
-                    next_buffer_row = buffer_row + 1;
                     paint_fold_row(
                         snapshot,
                         display_row,
@@ -1052,19 +1019,12 @@ pub(crate) fn paint_diff_rows(
                     fold_offsets.push(y - inner.y);
                     continue;
                 }
-                // A continuation belongs to the line its first row numbered and
-                // counted, so it paints text alone. `base_line_at` counts a
-                // continuation top row's seams, so the walk skips them here.
+                // A continuation belongs to the line its first row numbered, so
+                // it paints text alone.
                 let continuation = row_state.continuation;
                 let last_row = display_row + 1 >= total_rows
                     || !snapshot.is_wrap_continuation(display_row + 1);
                 if !continuation {
-                    // A fold hides unchanged lines or the unmarked rows of a
-                    // refined hunk, so a row below a fold counts the base lines
-                    // of the rows it hid.
-                    base_line += hidden_base_lines(snapshot, next_buffer_row..buffer_row)
-                        + seam_lines_through(&seams, &mut seam_cursor, next_buffer_row, buffer_row);
-                    next_buffer_row = buffer_row + 1;
                     let steps = match numbering {
                         BufferNumbering::Absolute => None,
                         BufferNumbering::FromLine(line) => {
@@ -1186,14 +1146,13 @@ pub(crate) fn paint_diff_rows(
                 // An unchanged row mirrors its own line, which is the same text
                 // on both sides. A paired modified row shows the base line it
                 // replaced, painted as a removed row rather than a mirror. A
-                // row past its hunk's base rows has nothing on the left.
-                if status == DiffStatus::Unchanged {
-                    // The line's first row already stepped past its base line,
-                    // so a continuation mirrors the one before.
-                    let line_base = base_line.saturating_sub(u32::from(continuation));
-                    let base_text = snapshot
-                        .diff_map()
-                        .and_then(|dm| dm.base_line_text(line_base));
+                // row with no base line has nothing on the left. One column has
+                // no left to leave blank, so every unchanged row looks the same
+                // there.
+                let line_base = row_state.base_line;
+                if status == DiffStatus::Unchanged && (line_base.is_some() || sep_x.is_none()) {
+                    let base_text =
+                        line_base.and_then(|line| snapshot.diff_map()?.base_line_text(line));
                     // The base line's own bytes, which its token spans index.
                     // The display line carries the live row's inlay hints and
                     // expanded tabs, which belong to the right column alone.
@@ -1212,7 +1171,7 @@ pub(crate) fn paint_diff_rows(
                     // In the unified layout the live row's number holds the one
                     // number column. The cursor walks by that number, so the
                     // base line's number paints only in its own column.
-                    if !continuation && sep_x.is_some() {
+                    if let Some(line) = line_base.filter(|_| !continuation && sep_x.is_some()) {
                         draw_diff_num(
                             &mut rich,
                             buf,
@@ -1220,16 +1179,15 @@ pub(crate) fn paint_diff_rows(
                             inner,
                             (left_x, left_num_x),
                             y,
-                            line_base + 1,
+                            line + 1,
                             dim_style,
                             digits,
                         );
                     }
                     // A staged deletion's tick marks the gap above the line,
                     // so it stays on the line's first row.
-                    if let Some(GutterMark { status, state }) = snapshot
-                        .diff_map()
-                        .and_then(|dm| dm.staged_mark_at_base_line(line_base))
+                    if let Some(GutterMark { status, state }) = line_base
+                        .and_then(|line| snapshot.diff_map()?.staged_mark_at_base_line(line))
                         && (!continuation || status != DiffHunkStatus::Deleted)
                     {
                         draw_diff_status(
@@ -1284,7 +1242,8 @@ pub(crate) fn paint_diff_rows(
                             },
                             false => 0,
                         };
-                        let token_spans = base_token_spans(snapshot, line_base);
+                        let token_spans =
+                            line_base.map_or(&[][..], |line| base_token_spans(snapshot, line));
                         paint_base_segment(
                             buf,
                             left_text_x + indent as u16,
@@ -1308,14 +1267,10 @@ pub(crate) fn paint_diff_rows(
                             blend_bg,
                         );
                     }
-                    if !continuation {
-                        base_line += 1;
-                    }
-                } else if row_state.paired {
+                } else if let Some(line_base) = line_base {
                     // The base line breaks beside its live line, a segment per
                     // live row. A row past its last segment shows nothing, and
                     // segments past the live rows sit in an overflow block below.
-                    let line_base = base_line.saturating_sub(u32::from(continuation));
                     let text = snapshot
                         .diff_map()
                         .and_then(|dm| dm.base_line_text(line_base))
@@ -1350,9 +1305,6 @@ pub(crate) fn paint_diff_rows(
                         dials,
                         decorations_only,
                     );
-                    if !continuation {
-                        base_line += 1;
-                    }
                 } else if let Some(sep) = sep_x {
                     if let Some(bg) = absent_bg {
                         for x in left_x..sep {
@@ -3097,143 +3049,6 @@ fn paint_base_side(
     }
 }
 
-/// Base lines the rows above the viewport step past (display row `scroll_row`).
-///
-/// Each block holds one base line, and the block's first row steps past it.
-/// The first row of an unchanged line steps past its base line, and so does the
-/// first row of a paired modified one. A changed line's first row and every
-/// soft-wrap continuation, in a block or in the live text, step none.
-///
-/// So the count is the blocks whose first row is above, plus the live lines
-/// whose first row is above, less those with no base line beside them. The
-/// block map, the wrap map, and the diff map each answer their part without a
-/// per-row walk from the top.
-///
-/// A continuation top row counts its own line's first row, which is above it.
-/// That is the base line the row shows, one less than the value returned.
-///
-/// A moved-away seam removed base lines that take no row at all, so the
-/// seams above the top add their lines on top of that count.
-///
-/// A fold hides whole lines. It hides unchanged lines, or the unmarked rows of
-/// a refined hunk in a changes view excerpt. [`lines_above`] counts each hidden
-/// line, and the rows with no base line come off that count as the shown ones
-/// do. A hidden modified row counts its index-paired base line in both
-/// layouts, because no block shows that line, so the unified layout adds those
-/// lines back through [`hidden_paired_base_lines`].
-fn base_line_at(snapshot: &DisplaySnapshot, scroll_row: u32) -> u32 {
-    let lines_above = lines_above(snapshot, scroll_row);
-    let (changed, seams) = snapshot.diff_map().map_or((0, 0), |dm| {
-        (
-            dm.rows_without_base_before(lines_above, snapshot.pairs_modified_hunks()),
-            dm.seam_base_lines_in(0..lines_above),
-        )
-    });
-    let hidden_paired = match snapshot.pairs_modified_hunks() {
-        true => 0,
-        false => hidden_paired_base_lines(snapshot, 0..lines_above),
-    };
-    snapshot.blocks_above(scroll_row) + lines_above.saturating_sub(changed) + seams + hidden_paired
-}
-
-/// Buffer lines whose first row is above `scroll_row`.
-///
-/// The count is one past the line of the last wrap row above, which counts a
-/// continuation top row's own line and never asks for a wrap row past the end.
-/// That row resolves to a buffer row from its end, which a fold closes, so the
-/// lines a fold hides count too.
-fn lines_above(snapshot: &DisplaySnapshot, scroll_row: u32) -> u32 {
-    match snapshot.buffer_rows_above(scroll_row) {
-        0 => 0,
-        rows => {
-            let row = rows - 1;
-            let end = WrapPoint::new(row, snapshot.wrap_snapshot().line_len(row));
-            snapshot.wrap_to_buffer(end).row + 1
-        },
-    }
-}
-
-/// Base lines beside the buffer rows `rows`, which a fold hid from the walk of
-/// [`paint_diff_rows`].
-///
-/// A row counts one when a base line index-pairs with it, as
-/// [`rows_without_base_before`](stoat_state::diff_map::DiffMap::rows_without_base_before)
-/// decides under pairing. That holds in both layouts: a hidden modified row
-/// hides its index-paired base line, since no block shows that line. A hidden
-/// row of a modified hunk past the hunk's base rows counts none.
-fn hidden_base_lines(snapshot: &DisplaySnapshot, rows: std::ops::Range<u32>) -> u32 {
-    let hidden = rows.end.saturating_sub(rows.start);
-    match snapshot.diff_map() {
-        Some(dm) if hidden > 0 => {
-            let without = dm.rows_without_base_before(rows.end, true)
-                - dm.rows_without_base_before(rows.start, true);
-            hidden - without
-        },
-        _ => hidden,
-    }
-}
-
-/// Base lines index-paired with the modified rows a fold hides among the
-/// buffer rows `rows`.
-///
-/// The unified layout counts every modified row as a row with no base line
-/// beside it, because its hunk's base lines sit in blocks. A hidden row's
-/// index-paired line sits in no block, so [`base_line_at`] adds these back in
-/// that layout.
-fn hidden_paired_base_lines(snapshot: &DisplaySnapshot, rows: std::ops::Range<u32>) -> u32 {
-    let Some(dm) = snapshot.diff_map() else {
-        return 0;
-    };
-    if rows.is_empty() {
-        return 0;
-    }
-
-    let inlays = snapshot.inlay_snapshot();
-    let max = snapshot.buffer_snapshot().rope().max_point();
-    let span = inlays.to_inlay_point(Point::new(rows.start, 0))
-        ..inlays.to_inlay_point(Point::new(rows.end, 0).min(max));
-    snapshot
-        .fold_snapshot()
-        .folds_in_range(span)
-        .into_iter()
-        .map(|fold| {
-            // A fold's first row stays shown with the placeholder, and every
-            // row after it through the fold's end row hides. A fold row's first
-            // row holds the placeholder alone, so that row hides too.
-            let first_hidden = u32::from(!fold.placeholder.is_fold_row());
-            let start =
-                (inlays.to_buffer_point(fold.range.start).row + first_hidden).max(rows.start);
-            let end = (inlays.to_buffer_point(fold.range.end).row + 1).min(rows.end);
-            if start >= end {
-                return 0;
-            }
-            let unified =
-                dm.rows_without_base_before(end, false) - dm.rows_without_base_before(start, false);
-            let paired =
-                dm.rows_without_base_before(end, true) - dm.rows_without_base_before(start, true);
-            unified - paired
-        })
-        .sum()
-}
-
-/// Base lines of the moved-away seams in `seams` at buffer rows `from..=through`.
-///
-/// `seams` is sorted by row, and `cursor` steps past every seam at a row up to
-/// `through`. A seam above `from` was counted already, by an earlier step of
-/// the walk of [`paint_diff_rows`] or by [`base_line_at`], so it adds nothing.
-fn seam_lines_through(seams: &[(u32, u32)], cursor: &mut usize, from: u32, through: u32) -> u32 {
-    let mut lines = 0;
-    while let Some(&(row, seam_lines)) = seams.get(*cursor)
-        && row <= through
-    {
-        if row >= from {
-            lines += seam_lines;
-        }
-        *cursor += 1;
-    }
-    lines
-}
-
 /// Byte span of its buffer line that `display_row` shows.
 ///
 /// An unchanged row's base line and live line are the same bytes, so the left
@@ -3902,7 +3717,7 @@ mod tests {
         display_map::{BlockRowKind, FoldEnd, FoldPlaceholder, InlayKind, ScopeMark},
         test_fixture::{
             diff_changes::map_of,
-            diff_rows::{diff_editor, diff_editor_with_map},
+            diff_rows::{diff_editor, diff_editor_and_buffer, diff_editor_with_map},
         },
         theme::{FULL_CELL_SCALE, Theme},
     };
@@ -4062,25 +3877,31 @@ mod tests {
     }
 
     #[test]
-    fn base_line_at_matches_the_reference_walk() {
+    fn every_row_shows_the_base_line_that_a_walk_from_the_top_reaches() {
         // The per-row walk, kept as the correctness oracle. A row carries a base
         // line when the left column paints one on it: the first row of every
         // block that opens a line, every unchanged row, and, where the layout
         // pairs, a modified row still inside its hunk's base text. A moved-away
         // seam's lines come before the buffer row it sits at, with no row of
         // their own. A soft-wrap continuation, of a block or of a live line, and
-        // a paired line's overflow block belong to the line its first row
-        // counted.
+        // a paired line's overflow block show the line its first row counted.
         //
         // The rows a fold hides count once the walk passes the last row of the
         // line the fold starts on, where the placeholder sits: each unchanged
         // row, and in both layouts each modified row still inside its hunk's
         // base text, whose line hides with it.
-        fn reference(snapshot: &DisplaySnapshot, scroll_row: u32) -> u32 {
-            let seams = |rows: std::ops::Range<u32>| {
-                snapshot
-                    .diff_map()
-                    .map_or(0, |dm| dm.seam_base_lines_in(rows))
+        fn reference(snapshot: &DisplaySnapshot) -> Vec<Option<u32>> {
+            let seams = |rows: std::ops::Range<u32>| -> u32 {
+                snapshot.diff_map().map_or(0, |dm| {
+                    dm.hunks()
+                        .filter(|hunk| {
+                            hunk.status == DiffHunkStatus::Moved
+                                && hunk.buffer_line_range.is_empty()
+                                && rows.contains(&hunk.buffer_start_line)
+                        })
+                        .map(|hunk| dm.base_line_count(hunk))
+                        .sum()
+                })
             };
             let in_base = |buffer_row: u32| {
                 snapshot.diff_map().is_some_and(|dm| {
@@ -4110,40 +3931,42 @@ mod tests {
                     .unwrap_or(snapshot.buffer_line_count())
             };
 
-            let mut base_line = 0;
-            for row in 0..scroll_row {
+            let mut next_line = 0;
+            let mut shown = None;
+            let mut rows = Vec::new();
+            for row in 0..snapshot.line_count() {
                 let continuation = snapshot.is_wrap_continuation(row);
                 match snapshot.classify_row(row) {
                     BlockRowKind::Block { block, line_index } => {
-                        base_line +=
-                            u32::from(!continuation && block.0.first_segment + line_index == 0)
+                        if !continuation && block.0.first_segment + line_index == 0 {
+                            shown = Some(next_line);
+                            next_line += 1;
+                        }
+                        rows.push(shown);
                     },
                     BlockRowKind::BufferRow { buffer_row } => {
                         if !continuation {
-                            base_line += seams(buffer_row..buffer_row + 1)
-                                + u32::from(carries(buffer_row, true));
+                            next_line += seams(buffer_row..buffer_row + 1);
+                            shown = carries(buffer_row, true).then_some(next_line);
+                            next_line += u32::from(shown.is_some());
                         }
+                        rows.push(shown);
+
                         let last_row = row + 1 >= snapshot.line_count()
                             || !snapshot.is_wrap_continuation(row + 1);
                         if last_row {
                             let hidden = buffer_row + 1..next_shown(row);
-                            base_line += seams(hidden.clone())
+                            next_line += seams(hidden.clone())
                                 + hidden.filter(|&hidden| carries(hidden, false)).count() as u32;
                         }
                     },
                 }
             }
-            base_line
+            rows
         }
 
         fn assert_agrees(snapshot: &DisplaySnapshot, fixture: &str) {
-            for row in 0..snapshot.line_count() {
-                assert_eq!(
-                    base_line_at(snapshot, row),
-                    reference(snapshot, row),
-                    "base_line_at disagrees with the walk at row {row} for {fixture}"
-                );
-            }
+            assert_eq!(base_lines(snapshot), reference(snapshot), "{fixture}");
         }
 
         // Each fixture is (base HEAD, buffer). Together they span a mid-file
@@ -4267,8 +4090,16 @@ mod tests {
         }
     }
 
-    /// A fold hides unchanged lines alone, so each row it keeps starts on the
-    /// base line it starts on with no fold, in both layouts.
+    /// The base line that each display row of `snapshot` shows.
+    fn base_lines(snapshot: &DisplaySnapshot) -> Vec<Option<u32>> {
+        diff_rows::diff_row_states(snapshot, 0..snapshot.line_count(), &mut None)
+            .iter()
+            .map(|state| state.base_line)
+            .collect()
+    }
+
+    /// A fold hides unchanged lines alone, so each row it keeps shows the base
+    /// line it shows with no fold, in both layouts.
     #[test]
     fn a_fold_keeps_the_base_line_of_every_row_it_keeps() {
         let base: String = (1..=20).map(|n| format!("{n}\n")).collect();
@@ -4285,16 +4116,17 @@ mod tests {
                 .display_map
                 .fold(vec![Point::new(5, 1)..Point::new(11, 2)]);
             let (plain, folded) = (plain.display_map.snapshot(), folded.display_map.snapshot());
+            let (plain_lines, folded_lines) = (base_lines(&plain), base_lines(&folded));
 
-            let kept: Vec<(u32, u32, u32)> = (0..folded.line_count())
+            let kept: Vec<(u32, Option<u32>, Option<u32>)> = (0..folded.line_count())
                 .filter(|&row| !folded.is_wrap_continuation(row))
                 .filter_map(|row| match folded.classify_row(row) {
                     BlockRowKind::BufferRow { buffer_row } => {
                         let plain_row = plain.buffer_to_display(Point::new(buffer_row, 0)).row;
                         Some((
                             buffer_row,
-                            base_line_at(&folded, row),
-                            base_line_at(&plain, plain_row),
+                            folded_lines[row as usize],
+                            plain_lines[plain_row as usize],
                         ))
                     },
                     BlockRowKind::Block { .. } => None,
@@ -6221,9 +6053,107 @@ mod tests {
         );
     }
 
-    /// Each display row of `editor` as a diff view `width` cells wide paints it,
-    /// its columns parted by a bar. A column reads as its number, its mark, and
-    /// its text.
+    /// A fold draws the removed lines among its hidden rows below its own line.
+    /// They read the lines that were removed, on the top row of a scrolled view
+    /// too, where nothing above them shows how many lines the fold hides.
+    #[test]
+    fn a_removed_line_under_a_fold_reads_its_own_line_at_the_top_of_a_view() {
+        let rows = [60, 120].map(|width| {
+            let mut editor = diff_editor("{\n1\n2\n3\n4\n}\nend\n", "{\n1\n4\n}\nend\n");
+            editor
+                .display_map
+                .fold(vec![Point::new(0, 1)..Point::new(3, 0)]);
+            [0, 1, 2].map(|scroll_row| {
+                editor.scroll_row = scroll_row;
+                column_rows(&mut editor, width)
+            })
+        });
+        let unified = ["1 {...}", "3 - 2", "4 - 3", "5 end", "6"];
+        let split = [
+            "1 { | 1 {...}",
+            "3 - 2 | ^",
+            "4 - 3 |",
+            "7 end | 5 end",
+            "8 | 6",
+        ];
+        assert_eq!(
+            rows,
+            [unified, split].map(|rows| [0, 1, 2].map(|top| rows[top..].to_vec())),
+        );
+    }
+
+    /// The empty last row of a text has no base line beside it when the base
+    /// text ends with no line break. Its base side takes the absent surface, as
+    /// beside an added line.
+    #[test]
+    fn a_row_past_the_last_base_line_shows_no_base_line() {
+        let rows = |text: &str| column_rows(&mut diff_editor("a\nb", text), 120);
+        assert_eq!(
+            [rows("a\nb\n"), rows("")],
+            [
+                vec!["1 a | 1 a", "2 - b | 2 + b", "| 3"],
+                vec!["1 - a | ^", "2 - b |", "| 1"],
+            ],
+        );
+
+        let area = Rect::new(0, 0, 120, 3);
+        let theme = rgb_diff_theme_with(r##"diff.absent.bg = "#101010";"##);
+        let buf = paint_cells_on(&mut diff_editor("a\nb", "a\nb\n"), area, &theme);
+        let cols = two_digit_columns(area);
+        let side = |y: u16| {
+            (cols.left_x..cols.right_x - 1)
+                .map(|x| buf[(x, y)].bg)
+                .collect::<Vec<_>>()
+        };
+        let absent = Color::Rgb(16, 16, 16);
+        assert_eq!(
+            [side(1), side(2)].map(|side| side.iter().all(|&bg| bg == absent)),
+            [false, true],
+        );
+    }
+
+    /// The base column outlines a cell beside the cursor only on a row that
+    /// shows a base line.
+    #[test]
+    fn a_row_past_the_last_base_line_takes_no_ghost_cursor() {
+        let area = Rect::new(0, 0, 120, 3);
+        let cols = two_digit_columns(area);
+        let mut editor = diff_editor("a\nb", "a\nb\n");
+        paint_cells(&mut editor, area);
+
+        let ghosts = [0, 2, 4].map(|offset| {
+            let snapshot = editor.display_map.snapshot();
+            editor
+                .selections
+                .set_block_cursor(offset, snapshot.buffer_snapshot());
+            ghost_cursor_cell(&mut editor, &snapshot, &cols, 3)
+        });
+        assert_eq!(
+            ghosts,
+            [
+                Some((cols.left_text_x, 0)),
+                Some((cols.left_text_x, 1)),
+                None
+            ],
+        );
+    }
+
+    /// A removed line carries its own text, so it reads the same while the diff
+    /// is older than a line opened above it.
+    #[test]
+    fn a_removed_line_keeps_its_text_when_a_line_opens_above_it() {
+        let (mut editor, buffer) = diff_editor_and_buffer("1\n2\n3\n4\n5\n", "1\n2\n3\n5\n");
+        editor.display_map.snapshot();
+        buffer.write().expect("poisoned").edit(2..2, "new\n");
+        assert_eq!(
+            column_rows(&mut editor, 60),
+            ["1 1", "2 new", "3 2", "4 3", "4 - 4", "5 5", "6"],
+        );
+    }
+
+    /// Each display row of `editor` from its scroll row, as a diff view `width`
+    /// cells wide paints it, its columns parted by a bar. A column reads as its
+    /// number, its mark, and its text.
     ///
     /// The mark is `-` for a removed line's bar, `+` for an added line's, and
     /// `^` for the tick beside a removal.
@@ -6254,7 +6184,8 @@ mod tests {
                 .join(" ")
         };
 
-        (0..editor.display_map.snapshot().line_count() as u16)
+        let rows = editor.display_map.snapshot().line_count() - editor.scroll_row;
+        (0..rows as u16)
             .map(|y| {
                 let right = column(y, cols.right_num_x, cols.status_right_x, right_text(&cols));
                 match cols.sep_x {
