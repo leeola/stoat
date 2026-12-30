@@ -3871,8 +3871,10 @@ fn screen_mut<'a>(
 /// page and does not hop when the glide settles.
 fn inset_anchor(anchor: AnchoredCursor, [cw, ch]: [f32; 2], scale_factor: f32) -> AnchoredCursor {
     let [ix, iy] = region_inset_px(anchor.region, scale_factor);
+    let inset = |[col, row]: [f32; 2]| [col + ix / cw, row + iy / ch];
     AnchoredCursor {
-        pos: [anchor.pos[0] + ix / cw, anchor.pos[1] + iy / ch],
+        pos: inset(anchor.pos),
+        last_pos: inset(anchor.last_pos),
         ..anchor
     }
 }
@@ -4712,10 +4714,11 @@ mod tests {
         time::{Duration, Instant},
     };
     use stoatty_protocol::command::{
-        FillCommand, HelloCommand, IdentReply, PoolAnchorCommand, PoolDropCommand, PoolKind,
-        PoolRegionCommand, ScrollCommand, WindowOpenCommand, encode_fill, encode_fill_end,
-        encode_hello, encode_ident_reply, encode_pool_anchor, encode_pool_drop, encode_pool_region,
-        encode_scroll, encode_window_open,
+        FillCommand, HelloCommand, IdentReply, PoolAnchorCommand, PoolCursorCommand,
+        PoolDropCommand, PoolKind, PoolRegionCommand, ScrollCommand, WindowOpenCommand,
+        encode_fill, encode_fill_end, encode_hello, encode_ident_reply, encode_pool_anchor,
+        encode_pool_cursor, encode_pool_drop, encode_pool_region, encode_scroll,
+        encode_window_open,
     };
     use stoatty_render::{
         gpu::{FontConfig, GpuContext, PoolCell, headless_gpu},
@@ -5536,6 +5539,31 @@ mod tests {
         );
     }
 
+    /// A gliding pool gives its cursor the place that the line had in the frame
+    /// before, which is where a cursor on that line was drawn.
+    #[test]
+    fn a_gliding_pool_gives_its_cursor_the_last_place_of_its_line() {
+        let mut terminal = pooled_terminal(&[(1, 0, 4)]);
+        terminal.advance(&encode_pool_cursor(&PoolCursorCommand {
+            pool: 1,
+            row: 3,
+            col: 2,
+        }));
+        let mut frame = PoolFrame::default();
+        project(&mut terminal, &mut frame);
+        scroll_pool(&mut terminal, 1, 1, 0);
+
+        let mut drawn = [2.0, 3.0];
+        for _ in 0..3 {
+            let anchor = project(&mut terminal, &mut frame)
+                .cursor_anchor
+                .expect("a gliding pool anchors its cursor");
+            assert_eq!(anchor.last_pos, drawn);
+            assert!(anchor.pos[1] < drawn[1], "the line should move up");
+            drawn = anchor.pos;
+        }
+    }
+
     /// A cursor anchored to a pool's first cell starts where the pool's
     /// composite starts its page, at whole and fractional scales, so the block
     /// covers the text it stands on through the glide and its settle.
@@ -5568,15 +5596,14 @@ mod tests {
             };
             let anchor = AnchoredCursor {
                 pos: [10.0, 4.0],
+                last_pos: [10.0, 4.0],
                 in_region: true,
                 region,
                 cell: (0, 10),
             };
             let composite = pool_composite(&tile, &grid, None, None, [cw, ch], layout, scale, 10);
-            (
-                inset_anchor(anchor, [cw, ch], scale).pos,
-                composite.origin_cells,
-            )
+            let AnchoredCursor { pos, last_pos, .. } = inset_anchor(anchor, [cw, ch], scale);
+            ([pos, last_pos], [composite.origin_cells; 2])
         };
 
         let starts = [

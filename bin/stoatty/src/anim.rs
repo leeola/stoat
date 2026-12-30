@@ -135,10 +135,14 @@ type CursorStep = (Option<[f32; 2]>, Option<[[f32; 2]; 4]>, bool);
 /// One frame of [`step_cursor`] toward the VT `cursor`'s cell, its block drawn
 /// as high as a grid inset of `grid` raises that cell.
 ///
-/// The block covers the risen glyph it stands on. The ligature-break cell stays
-/// the VT cell, because the renderer rounds it to a whole cell, and a cell
-/// risen more than half a row would round to the row above. A cell a floating
-/// panel holds keeps its place, so a cursor on it rises nothing.
+/// The block covers the risen glyph it stands on. A cell a floating panel holds
+/// keeps its place, so a cursor on it rises nothing. `point` and `corners` hold
+/// the drawn place, so a glide takes the cursor over where it stands and hands
+/// it back there.
+///
+/// The ligature-break cell stays the VT cell, because the renderer rounds it to
+/// a whole cell, and a cell risen more than half a row would round to the row
+/// above.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn step_vt_cursor(
     animation: CursorAnimation,
@@ -152,14 +156,9 @@ pub(crate) fn step_vt_cursor(
     dt: Duration,
 ) -> CursorStep {
     let rise_rows = grid.rise_at(cursor.row, cursor.col, cell_height, scale_factor) / cell_height;
-    let target = cursor_position(cursor);
+    let target = cursor_position(cursor).map(|[col, row]| [col, row - rise_rows]);
     let (cell, quad, moving) = step_cursor(animation, point, corners, last_target, target, dt);
-    (cell, quad.map(|quad| risen(quad, rise_rows)), moving)
-}
-
-/// The cursor block's `corners` drawn `rows` higher.
-fn risen(corners: [[f32; 2]; 4], rows: f32) -> [[f32; 2]; 4] {
-    corners.map(|[x, y]| [x, y - rows])
+    (cell.map(|[col, row]| [col, row + rise_rows]), quad, moving)
 }
 
 /// Advance the cursor animation by the elapsed frame time `dt` toward `target`
@@ -505,6 +504,12 @@ pub(crate) fn block_corners(origin: [f32; 2]) -> [[f32; 2]; 4] {
 pub(crate) struct AnchoredCursor {
     /// Fractional cell position [col, row] the anchor sits at this frame.
     pub(crate) pos: [f32; 2],
+    /// Where the anchor sat in the last frame, before this frame's step of the
+    /// glide.
+    ///
+    /// A cursor drawn there stood on its line, so it rides on, however far the
+    /// step takes the line.
+    pub(crate) last_pos: [f32; 2],
     /// Whether [`Self::pos`] sits within the pool. The cursor hides once its line
     /// has scrolled off either edge.
     pub(crate) in_region: bool,
@@ -815,6 +820,7 @@ pub(crate) fn project_frame(
             continue;
         }
         let reposition = terminal.take_reposition(pool.id);
+        let last_scroll = anim.scroll;
         let step = advance_pool_glide(anim, pool, terminal, reposition, dt);
         if matches!(step, PoolStep::Settled) {
             continue;
@@ -831,15 +837,20 @@ pub(crate) fn project_frame(
         // this pool's eased content offset instead of easing it
         // toward the VT cell.
         if let Some((row, col)) = pool.cursor_anchor {
-            let (pos, in_region) = anchored_cursor_pos(
-                pool.region.top as f32,
-                (pool.region.height as f32).max(1.0),
-                row as f32,
-                col as f32,
-                anim.scroll,
-            );
+            let pos_at = |scroll| {
+                anchored_cursor_pos(
+                    pool.region.top as f32,
+                    (pool.region.height as f32).max(1.0),
+                    row as f32,
+                    col as f32,
+                    scroll,
+                )
+            };
+            let (pos, in_region) = pos_at(anim.scroll);
+            let (last_pos, _) = pos_at(last_scroll);
             cursor_anchor = Some(AnchoredCursor {
                 pos,
+                last_pos,
                 in_region,
                 region: pool.region,
                 cell: (row, col),
@@ -965,8 +976,8 @@ pub(crate) fn forced_damage(force_full: bool, projected: Damage) -> Damage {
 /// length regardless of how far the content scrolled. A block stretched by a
 /// flight keeps its shape.
 ///
-/// It also releases the anchor lock in `locked`, so the next glide starts with
-/// a flight to its anchor.
+/// It also releases the anchor lock in `locked`, so the next glide locks the
+/// cursor only when it finds it on its line.
 pub(crate) fn seed_settle_flight(
     was_anchored: &mut bool,
     locked: &mut Option<(u64, u16)>,
@@ -981,22 +992,24 @@ pub(crate) fn seed_settle_flight(
     *locked = None;
 
     let row = point[1].clamp(-1.0, rows as f32);
-    *corners = risen(*corners, point[1] - row);
+    let pulled = row - point[1];
+    *corners = corners.map(|[x, y]| [x, y + pulled]);
     point[1] = row;
 }
 
-/// How near a flying cursor must come to its anchor, in cells on each axis,
-/// before it locks on and rides it.
+/// How near its anchor a cursor must have been drawn, in cells on each axis, to
+/// lock on and ride it.
 const ANCHOR_LOCK_CELLS: f32 = 0.25;
 
 /// Advance the primary cursor one frame against its glide anchor, returning the
 /// same render inputs as [`step_cursor`].
 ///
 /// The cursor flies from where it was drawn to the anchor with its own ease.
-/// Once every corner of its block is within [`ANCHOR_LOCK_CELLS`] of the
+/// Once every corner of its block was drawn within [`ANCHOR_LOCK_CELLS`] of the
 /// anchor's block, it locks on and rides the anchor frame-locked, which keeps a
-/// wheel glide's ride stable. `locked` names the cell of the lock, so the lock
-/// ends when the anchor names another cell, and the cursor flies to the new one.
+/// wheel glide's ride stable. A cursor at rest on its line rides from the first
+/// frame of the glide. `locked` holds the cell of the lock, so the lock ends
+/// when the anchor moves to another cell, and the cursor flies to the new one.
 ///
 /// The flight target stays within one row of the pool region, so a line still
 /// outside the pane draws the cursor flying to the edge the line enters by. A
@@ -1011,9 +1024,9 @@ pub(crate) fn step_anchored_cursor(
     dt: Duration,
 ) -> CursorStep {
     if *locked != Some(anchor.cell) {
-        *locked = None;
-        if let Some(flight) = fly_to_anchor(animation, point, corners, anchor, dt) {
-            return flight;
+        if !drawn_on_line(*corners, anchor) {
+            *locked = None;
+            return fly_to_anchor(animation, point, corners, anchor, dt);
         }
         *locked = Some(anchor.cell);
     }
@@ -1026,8 +1039,22 @@ pub(crate) fn step_anchored_cursor(
     }
 }
 
-/// One frame of [`step_anchored_cursor`]'s flight, or `None` once the cursor's
-/// block has come within [`ANCHOR_LOCK_CELLS`] of the anchor's block.
+/// Whether the block last drawn at `corners` stood within [`ANCHOR_LOCK_CELLS`]
+/// of the anchor's block.
+///
+/// The corners decide it, because a warp cursor's block is still stretched when
+/// its middle reaches the anchor.
+fn drawn_on_line(corners: [[f32; 2]; 4], anchor: AnchoredCursor) -> bool {
+    corners
+        .iter()
+        .zip(block_corners(anchor.last_pos))
+        .all(|(corner, home)| {
+            (corner[0] - home[0]).abs() <= ANCHOR_LOCK_CELLS
+                && (corner[1] - home[1]).abs() <= ANCHOR_LOCK_CELLS
+        })
+}
+
+/// One frame of [`step_anchored_cursor`]'s flight.
 ///
 /// The target is the anchor's position held within one row of the pool region,
 /// as [`seed_settle_flight`] holds a settle's start.
@@ -1037,33 +1064,17 @@ fn fly_to_anchor(
     corners: &mut [[f32; 2]; 4],
     anchor: AnchoredCursor,
     dt: Duration,
-) -> Option<CursorStep> {
+) -> CursorStep {
     let top = anchor.region.top as f32;
     let bottom = top + (anchor.region.height as f32).max(1.0);
     let target = [anchor.pos[0], anchor.pos[1].clamp(top - 1.0, bottom)];
     let (cell, quad, moving) = step_cursor(animation, point, corners, &mut None, Some(target), dt);
-    let (Some(cell), Some(quad)) = (cell, quad) else {
-        return Some((None, None, moving));
-    };
-
-    // The corners decide the arrival, because a warp cursor's block is still
-    // stretched when its middle reaches the anchor.
-    let arrived = quad
-        .iter()
-        .zip(block_corners(anchor.pos))
-        .all(|(corner, home)| {
-            (corner[0] - home[0]).abs() <= ANCHOR_LOCK_CELLS
-                && (corner[1] - home[1]).abs() <= ANCHOR_LOCK_CELLS
-        });
-    if arrived {
-        return None;
-    }
 
     // The scissor clips the quad, but the ligature-break cell must not reach
     // another pane's row.
-    match cell[1] >= top && cell[1] < bottom {
-        true => Some((Some(cell), Some(quad), moving)),
-        false => Some((None, None, moving)),
+    match cell.is_some_and(|[_, row]| row >= top && row < bottom) {
+        true => (cell, quad, moving),
+        false => (None, None, moving),
     }
 }
 
@@ -1748,7 +1759,7 @@ mod tests {
         SketchShape, SketchStyle, encode_fill, encode_fill_end, encode_pool_region, encode_scroll,
     };
     use stoatty_term::{
-        grid::{DocumentOffset, PopoverChrome, Rgb},
+        grid::{DocumentOffset, GridInset, PopoverChrome, Rgb},
         theme::Theme,
     };
 
@@ -2308,18 +2319,6 @@ mod tests {
         assert_eq!(pos, [7.0, 13.0]);
     }
 
-    /// Every corner of a cursor block on a risen cell moves up by the rise, a
-    /// block a warp has stretched included.
-    #[test]
-    fn a_risen_cursor_moves_every_corner_by_the_rise() {
-        let warped = [[2.0, 3.0], [3.5, 3.25], [2.0, 4.0], [3.0, 4.5]];
-
-        assert_eq!(
-            risen(warped, 0.25),
-            [[2.0, 2.75], [3.5, 3.0], [2.0, 3.75], [3.0, 4.25]]
-        );
-    }
-
     #[test]
     fn anchored_shift_tracks_the_gap_between_the_assumed_and_eased_top() {
         // A 40-row host eased to a quarter page sits at document row 10. A
@@ -2598,6 +2597,7 @@ mod tests {
     fn anchor_at(pos: [f32; 2], in_region: bool) -> AnchoredCursor {
         AnchoredCursor {
             pos,
+            last_pos: pos,
             in_region,
             region: PoolRegion {
                 pool: 1,
@@ -2698,6 +2698,69 @@ mod tests {
     }
 
     #[test]
+    fn a_cursor_at_rest_on_its_line_rides_from_the_first_step_of_a_glide() {
+        let glide = AnchoredCursor {
+            last_pos: [5.0, 14.0],
+            ..anchor_at([5.0, 12.5], true)
+        };
+        for animation in [CursorAnimation::Block, CursorAnimation::Warp] {
+            assert_eq!(
+                anchored_step(animation, [5.0, 14.0], None, glide),
+                (
+                    (Some([5.0, 12.5]), Some(block_corners([5.0, 12.5])), false),
+                    [5.0, 12.5],
+                    Some((20, 5)),
+                ),
+                "the {animation:?} cursor should move with its line",
+            );
+        }
+    }
+
+    #[test]
+    fn a_cursor_on_a_risen_row_rests_where_its_glide_left_it() {
+        let mut grid = Grid::new(6, 4);
+        grid.set_insets(&[GridInset {
+            top: 0,
+            left: 0,
+            width: 4,
+            height: 6,
+            inset: 11,
+            seq: 0,
+        }]);
+        let cursor = Cursor {
+            row: 3,
+            col: 1,
+            shape: CursorShape::Block,
+        };
+
+        let drawn = [1.0, 3.0 - 5.0 / 16.0];
+        for animation in [CursorAnimation::Block, CursorAnimation::Warp] {
+            let mut point = drawn;
+            let mut corners = block_corners(drawn);
+            let step = step_vt_cursor(
+                animation,
+                &mut point,
+                &mut corners,
+                &mut None,
+                &grid,
+                cursor,
+                16.0,
+                1.0,
+                EASE_BASELINE_FRAME,
+            );
+            assert_eq!(
+                (step, point, corners),
+                (
+                    (Some([1.0, 3.0]), Some(block_corners(drawn)), false),
+                    drawn,
+                    block_corners(drawn),
+                ),
+                "the {animation:?} cursor should stay on its risen row",
+            );
+        }
+    }
+
+    #[test]
     fn a_lock_ends_when_the_anchor_names_another_cell() {
         let moved = AnchoredCursor {
             cell: (24, 5),
@@ -2736,21 +2799,24 @@ mod tests {
 
     #[test]
     fn a_stretched_warp_block_flies_on_after_its_middle_arrives() {
-        let mut corners = [[3.0, 3.0], [8.0, 3.0], [3.0, 4.0], [8.0, 4.0]];
-        let mut locked = None;
-        let (_, _, moving) = step_anchored_cursor(
-            CursorAnimation::Warp,
-            &mut [5.0, 3.0],
-            &mut corners,
-            &mut locked,
-            anchor_at([5.0, 3.0], true),
-            EASE_BASELINE_FRAME,
-        );
-        assert_eq!(
-            (moving, locked),
-            (true, None),
-            "a block stretched around its anchor should collapse before it locks",
-        );
+        let around = [[3.0, 3.0], [8.0, 3.0], [3.0, 4.0], [8.0, 4.0]];
+        let on_one_side = [[5.0, 3.0], [9.0, 3.0], [5.0, 4.0], [9.0, 4.0]];
+        for mut corners in [around, on_one_side] {
+            let mut locked = None;
+            let (_, _, moving) = step_anchored_cursor(
+                CursorAnimation::Warp,
+                &mut [5.0, 3.0],
+                &mut corners,
+                &mut locked,
+                anchor_at([5.0, 3.0], true),
+                EASE_BASELINE_FRAME,
+            );
+            assert_eq!(
+                (moving, locked),
+                (true, None),
+                "a block stretched around its anchor should collapse before it locks",
+            );
+        }
     }
 
     /// One [`step_cursor`] call from `point` toward `target`, with `last` as the

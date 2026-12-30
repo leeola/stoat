@@ -54,13 +54,16 @@ pub(crate) struct Screen {
     /// The cursor's animated position in fractional cell coordinates, eased
     /// toward the terminal's actual cursor cell each frame. Drives the
     /// [`Block`](crate::config::CursorAnimation::Block) motion.
+    ///
+    /// It is the place the block draws at, which stands higher than the cell
+    /// where a grid inset raises it.
     pub(crate) cursor_anim: [f32; 2],
     /// The warp cursor's four animated corners [TL, TR, BL, BR] in fractional
     /// cell coordinates, eased independently toward the target cell's block so
     /// the cursor stretches along its path. Drives the
     /// [`Warp`](crate::config::CursorAnimation::Warp) motion.
     pub(crate) cursor_corner_anim: [[f32; 2]; 4],
-    /// The cell the cursor last eased toward.
+    /// The drawn place of the cell the cursor last eased toward.
     ///
     /// [`step_vt_cursor`](crate::anim::step_vt_cursor) measures the next move
     /// against it to tell a typed character's hop from a motion. `None` before
