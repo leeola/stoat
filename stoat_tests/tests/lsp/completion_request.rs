@@ -830,6 +830,27 @@ mod harness_tests {
         );
     }
 
+    /// The Backspace asks the server again, and the popup keeps its rows until
+    /// the answer lands. Tab takes one of those rows, whatever the narrow for the
+    /// deleted letter would leave of them.
+    #[test]
+    fn a_backspace_drops_a_narrow_that_has_not_landed() {
+        let mut h = TestHarness::default();
+        large_popup(&mut h);
+
+        type_unrendered(&mut h, "b");
+        press_unrendered(&mut h, KeyCode::Backspace);
+        press_unrendered(&mut h, KeyCode::Tab);
+
+        let popup = h.stoat.pending_completion.as_ref().expect("popup");
+        let text = h.buffer_text_at(&PathBuf::from("/ws/buf.rs"));
+        assert_eq!(
+            (popup.len(), text.as_str()),
+            (NARROW_INLINE_MAX + 2, "foo_filler_0000"),
+            "tab should take the first row on the screen"
+        );
+    }
+
     /// A narrow scored against a popup that has since been replaced names rows
     /// of an item list that is no longer there. Installing it pins the popup to
     /// whatever now sits at those positions.

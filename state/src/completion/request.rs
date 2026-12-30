@@ -307,6 +307,10 @@ pub fn trigger(stoat: &mut Stoat) {
         }
     }
 
+    // The request below replaces a narrow that is still on the pool, so the
+    // question of that narrow goes with it.
+    stoat.pending_narrow = None;
+
     let mut sources = applicable_sources(&owned.as_borrowed());
     if is_trigger_char && !sources.contains(&CompletionSource::Lsp) {
         let at = sources
