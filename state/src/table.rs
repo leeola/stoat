@@ -1750,6 +1750,8 @@ pub struct TableState {
     /// The body lines and the whole columns the last paint showed, which the
     /// view follows the cursor by and a page key steps.
     ///
+    /// A grid's first column counts where it shows cut, too.
+    ///
     /// Under the tree layout the rows count only the tree's rows that scroll,
     /// and leave out its root row, when it has one.
     pub viewport: (u16, u16),

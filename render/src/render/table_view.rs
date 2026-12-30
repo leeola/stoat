@@ -442,7 +442,8 @@ struct PxColumn {
     index: usize,
     left: u32,
     width: u32,
-    /// The chars the column's values and name measure, which its px hold.
+    /// The chars of the column's values and name that its px hold, all of them
+    /// but in a column that shows cut.
     ///
     /// Text fits to these chars by [`Self::fit`] rather than to the px, since
     /// rounding the chars' width to whole px and then to sixteenths can leave
@@ -1155,10 +1156,12 @@ impl QueryGutter {
 /// first diagnostic's message when its run could not read or run.
 ///
 /// The grid shows its rows and columns from `state`'s scroll and writes back
-/// the rows and whole columns it showed, which the cursor's view follows by.
-/// A pane whose size moved scrolls the rows to keep the cursor's row in view.
-/// In a `focused` pane the cursor's row fills with `ui.table.row.cursor`, and
-/// its column's header cell and its own cell with `ui.table.column.cursor`.
+/// the rows and columns it showed, which the cursor's view follows by. Its
+/// first column shows cut where it is wider than the grid, and every later one
+/// whole or not at all. A pane whose size moved scrolls the rows to keep the
+/// cursor's row in view. In a `focused` pane the cursor's row fills with
+/// `ui.table.row.cursor`, and its column's header cell and its own cell with
+/// `ui.table.column.cursor`.
 ///
 /// Inside stoatty the grid sits in its Table Frame, a dashed ring with the
 /// Frame Label cut into its top edge, which says what source in `buffers`
@@ -3645,7 +3648,7 @@ pub(crate) struct EditBox {
     pub(crate) line: u32,
     /// The sixteenths from the pane's left to the text.
     pub(crate) text: u16,
-    /// The chars that the column was sized for, which the text is cut to.
+    /// The chars that the column shows, which the text is cut to.
     pub(crate) chars: u16,
 }
 
@@ -4562,8 +4565,8 @@ pub(crate) fn menu_surface(theme: &Theme) -> Color {
 /// many it shows, which it writes back.
 ///
 /// A count of columns from the last paint stops short where the columns past
-/// it are wider, so the scroll moves on until the cursor's column is drawn
-/// whole.
+/// it are wider, so the scroll moves on until the grid shows the cursor's
+/// column, whole or as the first one.
 fn fit_columns(state: &mut TableState, regions: TableRegions) -> Vec<Placed> {
     let mut columns = placed_columns(&state.result.widths, state.scroll.1, regions);
     while state.scroll.1 < state.cursor.1
@@ -6340,37 +6343,42 @@ fn join_lines(state: &TableState) -> Option<[Vec<JoinRun>; 3]> {
 }
 
 /// The columns of `widths` from column `first` that fit the grid, from the
-/// cell after the gutter.
+/// cell after the gutter, each as wide as [`shown_chars`] answers.
 fn placed_columns(widths: &[u16], first: usize, regions: TableRegions) -> Vec<Placed> {
+    let right = regions.header.right();
     let mut columns = Vec::new();
     let mut x = regions.header.x.saturating_add(regions.gutter);
     for (index, &width) in widths.iter().enumerate().skip(first) {
-        let end = x.saturating_add(width).saturating_add(2);
-        if end > regions.header.right() {
+        let fits = |width: u16| x.saturating_add(width).saturating_add(2) <= right;
+        let Some(width) = shown_chars(width, index == first, fits) else {
             break;
-        }
+        };
+
         columns.push(Placed {
             index,
             at: x + 1,
             end: x + 1 + width,
         });
-        x = end;
+        x += width + 2;
     }
     columns
 }
 
 /// The columns of `widths`, in chars at `scale`, from column `first` that fit
-/// `look`'s pixel grid, from the rows' lead to the frame's inner right.
+/// `look`'s pixel grid, from the rows' lead to the frame's inner right, each in
+/// the chars that [`shown_chars`] answers.
 fn placed_px(widths: &[u16], first: usize, look: &TableBox, scale: u16) -> Vec<PxColumn> {
     let [left, _, inner_width, _] = look.inner();
     let right = left + inner_width;
     let mut x = left + look.metrics.px(TableBox::LEAD_PX);
     let mut columns = Vec::new();
     for (index, &chars) in widths.iter().enumerate().skip(first) {
-        let width = look.column_px(chars, scale);
-        if x + width > right {
+        let fits = |chars: u16| x + look.column_px(chars, scale) <= right;
+        let Some(chars) = shown_chars(chars, index == first, fits) else {
             break;
-        }
+        };
+
+        let width = look.column_px(chars, scale);
         columns.push(PxColumn {
             index,
             left: x,
@@ -6380,6 +6388,19 @@ fn placed_px(widths: &[u16], first: usize, look: &TableBox, scale: u16) -> Vec<P
         x += width;
     }
     columns
+}
+
+/// The chars that a grid shows of a column `chars` wide, or `None` for a column
+/// it leaves off.
+///
+/// The `first` column a grid shows takes the most chars that `fits` allows, at
+/// least one, so that a cursor on a column wider than the grid still stands on
+/// a cell. Every later column shows whole or not at all.
+fn shown_chars(chars: u16, first: bool, fits: impl Fn(u16) -> bool) -> Option<u16> {
+    match first {
+        true => (1..=chars).rev().find(|&chars| fits(chars)),
+        false => fits(chars).then_some(chars),
+    }
 }
 
 /// Fill the cursor's row with the row cursor's background, and the cursor's
@@ -6664,7 +6685,7 @@ fn split_at_char(text: &str, chars: usize) -> (&str, &str) {
 mod tests {
     use super::{
         ROW_NUMBER_PAD_PX, TREE_CLOSED, TreeStyles, fitted, foot_lines, frame_edges, placed_px,
-        value_pieces, write_lead_number,
+        shown_chars, value_pieces, write_lead_number,
     };
     use crate::render::paint;
     use ratatui::{layout::Rect, style::Style};
@@ -6774,6 +6795,19 @@ mod tests {
                 [column.fit("price"), column.fit("prices")].map(Cow::into_owned),
             ),
             (72, 73, ["price", "pric\u{2026}"].map(String::from)),
+        );
+    }
+
+    /// A grid's first column shows the chars that fit, at least one of them, and
+    /// a later one shows whole or not at all.
+    #[test]
+    fn only_the_first_column_shows_cut() {
+        let shown =
+            |first, room| [2, 5].map(|chars| shown_chars(chars, first, |chars| chars <= room));
+
+        assert_eq!(
+            [shown(true, 3), shown(true, 0), shown(false, 3)],
+            [[Some(2), Some(3)], [None, None], [Some(2), None]],
         );
     }
 

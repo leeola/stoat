@@ -8536,6 +8536,35 @@ fn a_narrow_pixel_grid_scrolls_to_the_cursors_column() {
     );
 }
 
+/// A column wider than the pane shows cut to it once the cursor stands there,
+/// in cells and in pixels.
+///
+/// Past the row numbers a 30 cell terminal holds 22 cells of the column, and 21
+/// chars in pixels, the last of them U+2026.
+#[test]
+fn a_column_wider_than_the_pane_shows_cut() {
+    let csv = format!("id,note\n1,{}\n", "n".repeat(60));
+    let mut cells = shown_in_cells_at(30, "notes.csv", &csv);
+    let mut pixels = shown_in_pixels_at(30, "notes.csv", &csv);
+    for h in [&mut cells, &mut pixels] {
+        h.type_keys("l");
+        h.snapshot();
+    }
+
+    let cut = |chars: usize| format!("{}\u{2026}", "n".repeat(chars));
+    let runs = [None, Some(0)].map(|row| grid_runs(&pixels, grid_line(&pixels, 1, row)));
+    assert_eq!(
+        (
+            [3, 4].map(|y| field(&cells, y, 6..30).trim_end().to_string()),
+            runs.map(|runs| runs.into_iter().map(|run| run.3).collect::<Vec<_>>()),
+        ),
+        (
+            ["note string".to_string(), cut(21)],
+            [vec!["note".to_string()], vec![cut(20)]],
+        ),
+    );
+}
+
 /// An unfocused pane's pixel grid fades its header band, its names, its cells,
 /// and its row numbers toward the surface as the pane's colors do, and the
 /// focused split beside it draws its own whole.
