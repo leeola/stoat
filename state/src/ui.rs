@@ -518,15 +518,16 @@ impl ExtendedStreams {
             let (shown, stamp) = self.shown.entry(frame.window).or_default();
             let mut bytes = Vec::new();
             queue!(bytes, BeginSynchronizedUpdate)?;
-            shown.flush_stream(
+            let rewrote = shown.flush_stream(
                 &mut CrosstermBackend::new(&mut bytes),
                 &frame.buffer,
                 frame.cursor,
                 &frame.resident,
                 &frame.captures,
             )?;
-            if let Some(undercurl) = stamp.advance(frame.buffer.area, &frame.undercurl) {
-                bytes.extend_from_slice(undercurl);
+            let restamp = stamp.advance(frame.buffer.area, &frame.undercurl).is_some();
+            if restamp || rewrote {
+                bytes.extend_from_slice(&stamp.written);
             }
             for batch in batches.iter().filter(|batch| batch.window == frame.window) {
                 bytes.extend_from_slice(&batch.bytes);
@@ -745,7 +746,9 @@ async fn run(
                         }
                         // Compared here rather than after the draw so an
                         // unchanged squiggle never leaves the watch at all.
-                        let restamp = stamp.advance(src.buffer.area, &src.undercurl);
+                        let restamp = stamp
+                            .advance(src.buffer.area, &src.undercurl)
+                            .is_some();
                         (
                             src.buffer.clone(),
                             src.cursor,
@@ -757,23 +760,22 @@ async fn run(
                         )
                     })
                 };
-                let (undercurl, batches, extended) = match framed {
-                    Some((buffer, cursor, resident, captures, batches, undercurl, extended)) => {
-                        shown.flush(terminal, &buffer, cursor, &resident, &captures)?;
+                let (restamp, batches, extended) = match framed {
+                    Some((buffer, cursor, resident, captures, batches, restamp, extended)) => {
+                        let rewrote =
+                            shown.flush(terminal, &buffer, cursor, &resident, &captures)?;
                         // Drop the Arc before draining APC so the main thread's
                         // recycle can reclaim this buffer's allocation via
                         // Arc::try_unwrap instead of falling back to a fresh one.
                         drop(buffer);
-                        (undercurl, Some(batches), extended)
+                        (restamp || rewrote, Some(batches), extended)
                     },
-                    None => (None, None, Vec::new()),
+                    None => (false, None, Vec::new()),
                 };
                 // Re-stamp diagnostic curly underlines over the grid just drawn,
                 // before the APC batches composite over the same stdout.
-                if let Some(bytes) = undercurl
-                    && !bytes.is_empty()
-                {
-                    terminal.backend_mut().write_all(bytes)?;
+                if restamp {
+                    terminal.backend_mut().write_all(&stamp.written)?;
                 }
                 // Write any stoatty APC byte batches the app pushed for this
                 // frame to the same stdout, after the grid frame so the pool
@@ -1712,6 +1714,35 @@ mod tests {
         let mut hide = Vec::new();
         queue!(hide, Hide).unwrap();
         assert_eq!(routed(&second), vec![(2, [begin, hide, end].concat())]);
+    }
+
+    /// An emoji goes out with the cell behind it, and the write takes the
+    /// undercurl off that cell though neither the cell nor the undercurl
+    /// changed. So the undercurl goes out again, which it does for no other
+    /// change beside it.
+    #[test]
+    fn an_undercurl_goes_out_again_after_an_emoji_beside_it() {
+        let mut streams = ExtendedStreams::default();
+        let mut undercurls = |buffer: &Buffer| {
+            let frame = WindowFrame {
+                undercurl: b"CURL".to_vec(),
+                ..window_frame(2, buffer)
+            };
+            let mut out = Vec::new();
+            streams
+                .write_frames(&[frame], Vec::new(), &mut out)
+                .unwrap();
+            String::from_utf8(out).unwrap().matches("CURL").count()
+        };
+
+        let mut buffer = Buffer::with_lines(["abc"]);
+        let whole = undercurls(&buffer);
+        buffer[(2, 0)].set_symbol("x");
+        let letter = undercurls(&buffer);
+        buffer[(0, 0)].set_symbol("\u{2764}\u{fe0f}");
+        let emoji = undercurls(&buffer);
+
+        assert_eq!([whole, letter, emoji], [1, 0, 1]);
     }
 
     /// A window the frame stops listing loses what its terminal showed, so the

@@ -1,4 +1,4 @@
-use crate::display_map;
+use crate::glyph_extent;
 use ratatui::{
     buffer::{Buffer, Cell},
     layout::Rect,
@@ -109,9 +109,12 @@ impl UndercurlBatch {
 ///
 /// The squiggle is an overlay the cell diff knows nothing about, so it needs a
 /// re-stamp exactly when the diff rewrites the cells under it. Byte equality
-/// answers that question, because [`build`] encodes each stamped cell's
+/// finds the cells that changed, because [`build`] encodes each stamped cell's
 /// position, colors, and symbol. Two equal blobs describe cells the diff found
-/// unchanged and left alone, and the squiggle over them survived with them.
+/// unchanged, and the squiggle survived over each one that it left alone.
+///
+/// The diff also writes some unchanged cells, such as the one behind an emoji.
+/// The flush answers that it did, and its caller writes [`Self::written`] again.
 ///
 /// This belongs to the thread that writes to the terminal, not the one that
 /// paints frames. Frames reach the writer through a watch, which drops the
@@ -119,7 +122,7 @@ impl UndercurlBatch {
 /// which blob the terminal received. The writer compares against what it wrote.
 #[derive(Default)]
 pub(crate) struct UndercurlStamp {
-    written: Vec<u8>,
+    pub(crate) written: Vec<u8>,
     area: Rect,
 }
 
@@ -196,7 +199,7 @@ pub fn build(buf: &Buffer, spans: &[UndercurlSpan]) -> Vec<u8> {
         let mut i = 0u16;
         while i < span.len {
             let glyph = &buf[(span.x + i, span.y)];
-            let end = i + cells_taken(glyph);
+            let end = i + glyph_extent::cells_taken(glyph);
             if !(i..end).all(|i| cell_survived(buf, span, i)) {
                 colors = None;
                 i = end;
@@ -233,16 +236,6 @@ pub fn build(buf: &Buffer, spans: &[UndercurlSpan]) -> Vec<u8> {
     out.push_str(&body);
     out.push_str("\x1b8\x1b[0m");
     out.into_bytes()
-}
-
-/// The cells that the glyph in `cell` takes in the editor's row.
-///
-/// The row is laid out char by char, so the glyph's first char decides. The
-/// width of the whole symbol counts one cell more for an emoji that U+FE0F
-/// widens, and that cell holds the next char.
-pub fn cells_taken(cell: &Cell) -> u16 {
-    let first = cell.symbol().chars().next();
-    first.map_or(1, display_map::display_width).max(1) as u16
 }
 
 /// Whether the cell at offset `i` in `span` still matches its editor-paint

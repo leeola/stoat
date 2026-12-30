@@ -55,6 +55,7 @@ pub mod fuzzy;
 pub mod git_jobs;
 pub mod git_status;
 pub mod global_pane;
+pub mod glyph_extent;
 pub mod goto_word;
 pub mod help;
 pub mod host;

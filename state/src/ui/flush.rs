@@ -8,9 +8,14 @@
 //! diffs the next one against it a row at a time, so a row that did not change
 //! costs one comparison and is never copied.
 //!
+//! Terminals disagree on the cells of some glyphs, which [`Extent`] describes.
+//! The writes go out so that the rest of the row stands in its columns in each
+//! of them.
+//!
 //! [`FrameBackend`] holds a frame's bytes until the flush that ends the frame,
 //! so the frame reaches the terminal in one write.
 
+use crate::glyph_extent::{self, Extent};
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
     queue,
@@ -24,6 +29,7 @@ use ratatui::{
 };
 use std::{
     io::{self, BufWriter, Write},
+    iter,
     ops::Range,
     thread,
 };
@@ -65,8 +71,12 @@ impl ShownFrame {
     /// cursor at `cursor`, or hidden when it is `None`.
     ///
     /// A frame of the shown frame's size, on a terminal of that size, writes
-    /// only the cells that differ, as ratatui's own diff picks them. Any other
+    /// only the cells that differ, by the rules of [`FrameDiff`]. Any other
     /// frame clears the screen and writes every cell, clamped to the terminal.
+    ///
+    /// Answers whether a cell went out that did not change. Such a write takes
+    /// away what the caller drew over the cell after the last frame, so the
+    /// caller has to draw it again though neither frame shows a reason to.
     ///
     /// A frame that writes only the cells that differ leaves its bytes in the
     /// backend. The caller's flush sends them with what the caller writes after
@@ -86,46 +96,43 @@ impl ShownFrame {
         cursor: Option<(u16, u16)>,
         resident: &[Rect],
         captures: &[(Rect, u64)],
-    ) -> Result<(), B::Error> {
+    ) -> Result<bool, B::Error> {
         let screen = Rect::from(terminal.size()?);
         let fits = self
             .buffer
             .as_ref()
             .is_some_and(|shown| shown.area == frame.area && shown.area == screen);
-        if fits {
-            self.diff_rows(terminal.backend_mut(), frame, resident, captures)?;
-            // Through the terminal rather than its backend, because the terminal
-            // records a hidden cursor and shows it again when it drops.
-            match cursor {
-                Some(position) => {
-                    terminal.show_cursor()?;
-                    terminal.set_cursor_position(position)?;
-                },
-                None => terminal.hide_cursor()?,
-            }
-            return Ok(());
-        }
-
-        // A whole-screen draw writes the resident rects too, and the pools
-        // composite over them again on the next frame.
-        self.repaint_all(terminal)?;
-        terminal.draw(|f| {
-            let dst = f.buffer_mut();
-            if dst.area == frame.area {
-                dst.content.clone_from(&frame.content);
+        let rewrote = if fits {
+            self.diff_rows(terminal.backend_mut(), frame, resident, captures)?
+        } else {
+            // A whole-screen draw writes the resident rects too, and the pools
+            // composite over them again on the next frame.
+            self.repaint_all(terminal)?;
+            if frame.area == screen {
+                draw_whole(terminal.backend_mut(), frame)?;
+                self.buffer = Some(frame.clone());
             } else {
-                copy_clamped(dst, frame);
+                let mut clamped = Buffer::empty(screen);
+                copy_clamped(&mut clamped, frame);
+                draw_whole(terminal.backend_mut(), &clamped)?;
             }
-            if let Some(position) = cursor {
-                f.set_cursor_position(position);
-            }
-        })?;
-        self.buffer = (frame.area == screen).then(|| frame.clone());
-        self.resident.clear();
-        self.resident.extend_from_slice(resident);
-        self.captures.clear();
-        self.captures.extend_from_slice(captures);
-        Ok(())
+            self.show_rects(resident, captures);
+            true
+        };
+
+        // Through the terminal rather than its backend, because the terminal
+        // records a hidden cursor and shows it again when it drops.
+        match cursor {
+            Some(position) => {
+                terminal.show_cursor()?;
+                terminal.set_cursor_position(position)?;
+            },
+            None => terminal.hide_cursor()?,
+        }
+        if !fits {
+            terminal.backend_mut().flush()?;
+        }
+        Ok(rewrote)
     }
 
     /// Bring an Extended Window's screen from the shown frame to `frame`.
@@ -133,8 +140,9 @@ impl ShownFrame {
     /// The screen is taken to be `frame.area`, since an Extended Window's frame
     /// is painted at the size its window reported, and no terminal is queried.
     /// A frame of the shown frame's size writes only the cells that differ, by
-    /// the rules of [`Self::flush`]. Any other frame clears the screen and
-    /// writes the whole frame, as the main window's whole-screen draw does.
+    /// the rules of [`Self::flush`], and answers as it does. Any other frame
+    /// clears the screen and writes the whole frame, as the main window's
+    /// whole-screen draw does.
     ///
     /// The cursor goes to `cursor` through the backend, or is hidden when it is
     /// `None`.
@@ -145,26 +153,20 @@ impl ShownFrame {
         cursor: Option<(u16, u16)>,
         resident: &[Rect],
         captures: &[(Rect, u64)],
-    ) -> Result<(), B::Error> {
-        if self
+    ) -> Result<bool, B::Error> {
+        let fits = self
             .buffer
             .as_ref()
-            .is_some_and(|shown| shown.area == frame.area)
-        {
-            self.diff_rows(backend, frame, resident, captures)?;
+            .is_some_and(|shown| shown.area == frame.area);
+        let rewrote = if fits {
+            self.diff_rows(backend, frame, resident, captures)?
         } else {
-            // A diff against a blank screen steps over the trailing columns of
-            // a wide cell. A write there would print at the column the wide
-            // glyph moved the cursor to, one right of where it belongs.
             backend.clear()?;
-            let blank = Buffer::empty(frame.area);
-            backend.draw(blank.diff_iter(frame))?;
+            draw_whole(backend, frame)?;
             self.buffer = Some(frame.clone());
-            self.resident.clear();
-            self.resident.extend_from_slice(resident);
-            self.captures.clear();
-            self.captures.extend_from_slice(captures);
-        }
+            self.show_rects(resident, captures);
+            true
+        };
 
         match cursor {
             Some(position) => {
@@ -173,23 +175,22 @@ impl ShownFrame {
             },
             None => backend.hide_cursor()?,
         }
-        Ok(())
+        Ok(rewrote)
     }
 
     /// Write the cells of `frame` that differ from the shown frame of its size,
     /// and record `frame` as shown.
     ///
-    /// A diff that writes no cell makes no draw call, since a crossterm draw
-    /// writes its attribute resets even for no cell.
+    /// Answers whether a cell went out that did not change.
     fn diff_rows<B: Backend>(
         &mut self,
         backend: &mut B,
         frame: &Buffer,
         resident: &[Rect],
         captures: &[(Rect, u64)],
-    ) -> Result<(), B::Error> {
+    ) -> Result<bool, B::Error> {
         let Some(shown) = self.buffer.as_mut() else {
-            return Ok(());
+            return Ok(false);
         };
 
         let uncovered: Vec<Rect> = self
@@ -204,22 +205,25 @@ impl ShownFrame {
             .map(|&(rect, _)| rect)
             .collect();
         let mut changed = Vec::new();
-        let mut diff =
-            FrameDiff::new(shown, frame, resident, &uncovered, &shared, &mut changed).peekable();
-        if diff.peek().is_some() {
-            backend.draw(diff)?;
-        }
+        let mut diff = FrameDiff::new(shown, frame, resident, &uncovered, &shared, &mut changed);
+        draw_in_columns(backend, &mut diff)?;
+        let rewrote = diff.rewrote;
 
         let width = usize::from(frame.area.width);
         for row in changed {
             let cells = row * width..(row + 1) * width;
             shown.content[cells.clone()].clone_from_slice(&frame.content[cells]);
         }
+        self.show_rects(resident, captures);
+        Ok(rewrote)
+    }
+
+    /// Record the rects that the frame on the screen lists.
+    fn show_rects(&mut self, resident: &[Rect], captures: &[(Rect, u64)]) {
         self.resident.clear();
         self.resident.extend_from_slice(resident);
         self.captures.clear();
         self.captures.extend_from_slice(captures);
-        Ok(())
     }
 
     /// Clear the screen and have the next frame paint every cell.
@@ -353,6 +357,13 @@ impl<W: Write> Write for DiscardOnPanic<W> {
 /// columns a wide cell covers, honor each cell's [`CellDiffOption`], and write
 /// again the trailing columns where some terminals leave stale paint.
 ///
+/// The rules part from ratatui's for a contested glyph, as [`Extent`] calls it.
+/// It goes out together with each cell behind it that some terminal gives it,
+/// whichever of them changed. That terminal loses the glyph to a write of such a
+/// cell, and the cell to a write of the glyph. A glyph on the screen that such a
+/// write cuts goes out whole for the same reason. So a row shows in each
+/// terminal what it shows there alone, whatever it showed before.
+///
 /// Each row starts the rules afresh, and a span stops at its row's end.
 /// ratatui's walk carries a span past a row's end into the next row's first
 /// columns, where no terminal draws it.
@@ -363,10 +374,10 @@ impl<W: Write> Write for DiscardOnPanic<W> {
 /// since the terminal never received the cell there.
 ///
 /// A cell inside a shared rect, and outside every uncovered one, is never
-/// compared and never written, whatever its diff option asks, since both
-/// frames show the same cells there. The walk steps over a shared span whole.
-/// A pane paints inside its rect, so no wide cell runs across the edge of the
-/// span.
+/// compared, whatever its diff option asks, since both frames show the same
+/// cells there. The walk steps over a shared span whole. A pane paints inside
+/// its rect, so no wide cell runs across the edge of the span. Only behind a
+/// contested glyph at that edge does a cell of the span go out.
 struct FrameDiff<'a, 'frame> {
     shown: &'a [Cell],
     frame: &'frame [Cell],
@@ -385,18 +396,17 @@ struct FrameDiff<'a, 'frame> {
     pos: usize,
     /// Where the open row ends.
     end: usize,
-    trailing: Option<Trailing>,
+    /// The columns that the last write leaves stale, which go out next whatever
+    /// they hold.
+    trailing: Range<usize>,
+    /// Where the cells end that a contested glyph takes along, which count as
+    /// changed.
+    taken_along: usize,
     /// Each row that held a change, for the caller to copy once the writes
     /// are out.
     changed: &'a mut Vec<usize>,
-}
-
-/// The trailing columns of a written wide cell that the rules still visit.
-struct Trailing {
-    next_index: usize,
-    end: usize,
-    /// Write every visited column, whether its symbol changed or not.
-    force: bool,
+    /// Whether a write so far holds what the shown frame holds.
+    rewrote: bool,
 }
 
 /// The columns of one row that masked, uncovered, and shared rects cover, as
@@ -502,8 +512,10 @@ impl<'a, 'frame> FrameDiff<'a, 'frame> {
             row: 0,
             pos: 0,
             end: 0,
-            trailing: None,
+            trailing: 0..0,
+            taken_along: 0,
             changed,
+            rewrote: false,
         }
     }
 
@@ -541,29 +553,17 @@ impl<'a, 'frame> FrameDiff<'a, 'frame> {
     /// The next write in the open row.
     fn next_in_row(&mut self) -> Option<(u16, u16, &'frame Cell)> {
         let row_start = self.end.saturating_sub(usize::from(self.area.width));
-        if let Some(Trailing {
-            next_index,
-            end,
-            force,
-        }) = &mut self.trailing
-        {
-            while *next_index < *end {
-                let j = *next_index;
-                // A wide cell in the trailing columns covers columns of its
-                // own, which the walk steps over rather than writing blank.
-                *next_index += usize::from(self.frame[j].cell_width().max(1));
-                *end = (*end).max(*next_index).min(self.end);
-
-                if !is_skip(&self.frame[j])
-                    && !self.spans.masked(j - row_start)
-                    && (*force || self.shown[j].symbol() != self.frame[j].symbol())
-                {
-                    return Some(self.write(j));
-                }
+        while self.trailing.start < self.trailing.end {
+            let j = self.trailing.start;
+            // A wide cell in the trailing columns covers columns of its own,
+            // which the walk steps over rather than writing blank.
+            self.trailing.start += Extent::of(&self.frame[j]).own();
+            self.trailing.end = self.trailing.end.max(self.trailing.start).min(self.end);
+            if !is_skip(&self.frame[j]) && !self.spans.masked(j - row_start) {
+                return Some(self.write(j));
             }
-            self.pos = *end;
-            self.trailing = None;
         }
+        self.pos = self.pos.max(self.trailing.end);
 
         while self.pos < self.end {
             let i = self.pos;
@@ -571,15 +571,14 @@ impl<'a, 'frame> FrameDiff<'a, 'frame> {
             if self.spans.masked(i - row_start) {
                 continue;
             }
-            if let Some(end) = self.spans.shared_end(i - row_start) {
+            if i >= self.taken_along
+                && let Some(end) = self.spans.shared_end(i - row_start)
+            {
                 self.pos = row_start + end;
                 continue;
             }
             let current = &self.frame[i];
             let previous = &self.shown[i];
-            // The terminal never received the cell an uncovered rect held, so
-            // the shown frame says nothing of what the terminal holds there.
-            let forced = self.spans.uncovered(i - row_start);
 
             match current.diff_option {
                 CellDiffOption::Skip => {},
@@ -588,43 +587,29 @@ impl<'a, 'frame> FrameDiff<'a, 'frame> {
                     self.pos = self
                         .pos
                         .saturating_add(usize::from(width.get()).saturating_sub(1));
-                    if forced || current != previous {
+                    if self.differs(i) {
                         return Some(self.write(i));
                     }
                 },
                 CellDiffOption::None | CellDiffOption::AlwaysUpdate => {
-                    let width = usize::from(current.cell_width());
-                    if !forced && current.diff_option == CellDiffOption::None && current == previous
-                    {
-                        self.pos += width.saturating_sub(1);
+                    let extent = Extent::of(current);
+                    self.pos = i + extent.own();
+                    let differs = match extent.contested() {
+                        true => self.reached(i, extent).any(|j| self.differs(j)),
+                        false => self.differs(i),
+                    };
+                    if !differs {
                         continue;
                     }
 
-                    let previous_width = usize::from(previous.cell_width());
-                    // Some terminals leave the trailing column of an emoji
-                    // presentation sequence uncleared. Other wide cells skip
-                    // their trailing columns, which terminals clear themselves.
-                    let vs16 = width > 1 && current.symbol().contains('\u{fe0f}');
-                    if vs16 {
-                        self.trailing = Some(Trailing {
-                            next_index: i + 1,
-                            end: (i + width).min(self.end),
-                            force: false,
-                        });
-                    } else if width > 1 {
-                        self.pos += width - 1;
-                    } else if previous_width > width
-                        && (previous.bg != Color::Reset
-                            || previous.modifier.intersects(VISIBLE_ON_BLANK))
-                    {
+                    let painted = previous.bg != Color::Reset
+                        || previous.modifier.intersects(VISIBLE_ON_BLANK);
+                    if painted && current.cell_width() < 2 {
                         // The wide cell this one replaces painted its trailing
                         // columns, which the terminal keeps showing until they
                         // are written again.
-                        self.trailing = Some(Trailing {
-                            next_index: i + 1,
-                            end: (i + previous_width).min(self.end),
-                            force: true,
-                        });
+                        let previous_width = usize::from(previous.cell_width());
+                        self.trailing = i + 1..(i + previous_width).min(self.end);
                     }
                     return Some(self.write(i));
                 },
@@ -633,7 +618,39 @@ impl<'a, 'frame> FrameDiff<'a, 'frame> {
         None
     }
 
-    fn write(&self, index: usize) -> (u16, u16, &'frame Cell) {
+    /// Whether the cell at `index` has to go out.
+    ///
+    /// No masked cell has to. The terminal never received the cell that an
+    /// uncovered rect held, so the shown frame says nothing of what the terminal
+    /// holds there.
+    fn differs(&self, index: usize) -> bool {
+        let col = index % usize::from(self.area.width);
+        !self.spans.masked(col)
+            && (index < self.taken_along
+                || self.spans.uncovered(col)
+                || !cell_unchanged(&self.shown[index], &self.frame[index]))
+    }
+
+    /// The cells of the open row that some terminal gives the glyph at `index`.
+    fn reached(&self, index: usize, extent: Extent) -> Range<usize> {
+        index..(index + extent.reach()).min(self.end)
+    }
+
+    /// The write of the cell at `index`.
+    ///
+    /// It takes the rest of a contested glyph along, and the rest of each glyph
+    /// on the screen that it cuts, where one of the two is contested.
+    fn write(&mut self, index: usize) -> (u16, u16, &'frame Cell) {
+        self.rewrote |= cell_unchanged(&self.shown[index], &self.frame[index]);
+
+        let extent = Extent::of(&self.frame[index]);
+        for j in self.reached(index, extent) {
+            let cut = Extent::of(&self.shown[j]);
+            if extent.contested() || cut.contested() {
+                self.taken_along = self.taken_along.max(self.reached(j, cut).end);
+            }
+        }
+
         let width = usize::from(self.area.width);
         let x = index % width + usize::from(self.area.x);
         let y = index / width + usize::from(self.area.y);
@@ -706,17 +723,44 @@ fn is_skip(cell: &Cell) -> bool {
         || (cell.skip && cell.diff_option == CellDiffOption::None)
 }
 
+/// Write every cell of `frame` to a screen that has just been cleared.
+fn draw_whole<B: Backend>(backend: &mut B, frame: &Buffer) -> Result<(), B::Error> {
+    let blank = Buffer::empty(frame.area);
+    let mut changed = Vec::new();
+    draw_in_columns(
+        backend,
+        FrameDiff::new(&blank, frame, &[], &[], &[], &mut changed),
+    )
+}
+
+/// Draw `writes`, which come by their columns, each cell in its own column.
+///
+/// The backend takes the cursor to stand one cell past its last write, but
+/// starts each draw call with a cursor move. So a write that finds the cursor
+/// lost starts a call.
+///
+/// No write makes no call, since a crossterm draw writes its attribute resets
+/// even then.
+fn draw_in_columns<'a, B: Backend>(
+    backend: &mut B,
+    writes: impl Iterator<Item = (u16, u16, &'a Cell)>,
+) -> Result<(), B::Error> {
+    let mut writes = glyph_extent::in_columns(writes).peekable();
+    while let Some((_, first)) = writes.next() {
+        let rest = iter::from_fn(|| writes.next_if(|&(lost, _)| !lost));
+        backend.draw(iter::once(first).chain(rest.map(|(_, write)| write)))?;
+    }
+    Ok(())
+}
+
 /// Copy `src` into `dst` over their overlapping top-left region, leaving `dst`'s
 /// area unchanged.
 ///
-/// `dst` is the terminal's buffer, which ratatui's autoresize holds at the live
-/// terminal size. `src` is the frame the main thread rendered, which lags a
-/// resize by a frame and then still carries the previous size. Resizing `dst`
-/// to match is never an option, because ratatui flushes by diffing `dst`
-/// against its sibling buffer at the live size, and a differing origin or width
-/// there panics. Copying only the intersection keeps that diff valid, and an
-/// uncovered margin stays blank for the one frame until the main thread paints
-/// at the new size.
+/// `dst` has the size of the terminal. `src` is the frame the main thread
+/// rendered, which lags a resize by a frame and then still carries the previous
+/// size. Copying only the intersection keeps a write from landing outside the
+/// terminal, which would wrap it onto the next row. An uncovered margin stays
+/// blank for the one frame until the main thread paints at the new size.
 fn copy_clamped(dst: &mut Buffer, src: &Buffer) {
     dst.reset();
 
@@ -732,7 +776,8 @@ fn copy_clamped(dst: &mut Buffer, src: &Buffer) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::backend::TestBackend;
+    use crate::term_screen::TermScreen;
+    use ratatui::{backend::TestBackend, style::Style};
     use std::{
         cell::RefCell,
         convert::Infallible,
@@ -741,6 +786,12 @@ mod tests {
         panic::{self, AssertUnwindSafe},
         rc::Rc,
     };
+
+    /// An emoji that the frame gives one cell and some terminals two.
+    const HEART: &str = "\u{2764}\u{fe0f}";
+
+    /// A glyph that the frame gives two cells and some terminals one.
+    const WATCH: &str = "\u{231a}\u{fe0e}";
 
     /// One call a flush made on the terminal.
     #[derive(Debug, PartialEq)]
@@ -1059,22 +1110,31 @@ mod tests {
     /// A change inside a shared rect writes nothing and leaves its row
     /// unchanged, while a change beside the rect writes. An uncovered rect
     /// inside the shared one still writes its cells, since the terminal never
-    /// received them.
+    /// received them. An emoji beside the rect takes the cell behind it along.
     #[test]
     fn a_change_inside_a_shared_rect_writes_nothing() {
         let shared = [Rect::new(0, 0, 2, 2)];
         let uncovered = [Rect::new(1, 0, 1, 1)];
+        let behind = [Rect::new(1, 0, 2, 1)];
 
         assert_eq!(
             [
                 masked_diff(["abc", "def"], ["xbc", "dyf"], &[], &[], &shared),
                 masked_diff(["abc", "def"], ["xbz", "def"], &[], &[], &shared),
                 masked_diff(["abc", "def"], ["xbc", "def"], &[], &uncovered, &shared),
+                masked_diff(
+                    ["abc", "def"],
+                    ["\u{2764}\u{fe0f}c", "def"],
+                    &[],
+                    &[],
+                    &behind
+                ),
             ],
             [
                 (vec![], vec![]),
                 (vec![(2, 0)], vec![0]),
-                (vec![(1, 0)], vec![0])
+                (vec![(1, 0)], vec![0]),
+                (vec![(0, 0), (1, 0)], vec![0]),
             ],
         );
     }
@@ -1207,6 +1267,331 @@ mod tests {
                 Op::MoveCursor(2, 0),
             ],
         );
+    }
+
+    /// A row that holds `symbols`, one to a cell, where `_` stands for a blank
+    /// on a ground of its own and `~` for a reversed one.
+    fn row(symbols: &[&str]) -> Buffer {
+        let mut row = Buffer::empty(Rect::new(0, 0, symbols.len() as u16, 1));
+        for (cell, &symbol) in row.content.iter_mut().zip(symbols) {
+            match symbol {
+                "_" => cell.set_bg(Color::Indexed(1)),
+                "~" => cell.set_style(Modifier::REVERSED),
+                _ => cell.set_symbol(symbol),
+            };
+        }
+        row
+    }
+
+    /// The draw calls of a flush of `frame` onto a screen that shows `shown`.
+    fn draws(shown: &Buffer, frame: &Buffer) -> Vec<Op> {
+        let mut terminal = recorder(frame.area.width, 1);
+        let mut on_screen = ShownFrame::default();
+        on_screen
+            .flush(&mut terminal, shown, None, &[], &[])
+            .unwrap();
+        terminal.backend_mut().ops.clear();
+        on_screen
+            .flush(&mut terminal, frame, None, &[], &[])
+            .unwrap();
+
+        let mut ops = mem::take(&mut terminal.backend_mut().ops);
+        ops.retain(|op| matches!(op, Op::Draw(_)));
+        ops
+    }
+
+    /// Terminals disagree on the cells of an emoji with a variation selector. A
+    /// blank behind one goes out before it, and any other cell in a call of its
+    /// own, which starts with a cursor move. A change of either writes both.
+    ///
+    /// A symbol without a width moves no cursor, so the cell behind one starts
+    /// a call too.
+    #[test]
+    fn an_emoji_goes_out_with_the_cell_behind_it() {
+        let cases: [(&[&str], &[&str], Vec<Op>); 14] = [
+            (
+                &["x", "y", "z"],
+                &[HEART, " ", "b"],
+                vec![draw(&[(1, 0, " "), (0, 0, HEART), (2, 0, "b")])],
+            ),
+            (
+                &["x", "y", "z"],
+                &[WATCH, " ", "b"],
+                vec![draw(&[(1, 0, " "), (0, 0, WATCH), (2, 0, "b")])],
+            ),
+            (
+                &["x", "y", "z"],
+                &[WATCH, "_", "b"],
+                vec![draw(&[(1, 0, " "), (0, 0, WATCH), (2, 0, "b")])],
+            ),
+            (
+                &["x", "y", "z"],
+                &[HEART, "b", "c"],
+                vec![draw(&[(0, 0, HEART)]), draw(&[(1, 0, "b"), (2, 0, "c")])],
+            ),
+            (
+                &["x", "y", "z"],
+                &[HEART, HEART, " "],
+                vec![draw(&[(0, 0, HEART), (2, 0, " "), (1, 0, HEART)])],
+            ),
+            (
+                &["x", "y", "z"],
+                &[HEART, "_", "b"],
+                vec![draw(&[(0, 0, HEART)]), draw(&[(1, 0, " "), (2, 0, "b")])],
+            ),
+            (
+                &["x", "y", "z"],
+                &[HEART, "~", "b"],
+                vec![draw(&[(0, 0, HEART)]), draw(&[(1, 0, " "), (2, 0, "b")])],
+            ),
+            (
+                &["x", "y", "z"],
+                &["\u{200b}", "b", "z"],
+                vec![draw(&[(0, 0, "\u{200b}")]), draw(&[(1, 0, "b")])],
+            ),
+            (
+                &["x", "y"],
+                &["a", HEART],
+                vec![draw(&[(0, 0, "a"), (1, 0, HEART)])],
+            ),
+            (
+                &["x", "b", "c"],
+                &[HEART, "b", "c"],
+                vec![draw(&[(0, 0, HEART)]), draw(&[(1, 0, "b")])],
+            ),
+            (
+                &[HEART, "b", "c"],
+                &[HEART, " ", "c"],
+                vec![draw(&[(1, 0, " "), (0, 0, HEART)])],
+            ),
+            (
+                &[HEART, "_", "c"],
+                &["a", "_", "c"],
+                vec![draw(&[(0, 0, "a"), (1, 0, " ")])],
+            ),
+            (
+                &[WATCH, " ", "c"],
+                &[WATCH, " ", "d"],
+                vec![draw(&[(2, 0, "d")])],
+            ),
+            (
+                &["a", HEART, " "],
+                &["b", HEART, " "],
+                vec![draw(&[(0, 0, "b")])],
+            ),
+        ];
+
+        for (shown, frame, calls) in cases {
+            assert_eq!(
+                draws(&row(shown), &row(frame)),
+                calls,
+                "{shown:?} to {frame:?}"
+            );
+        }
+    }
+
+    /// What the caller drew over an unchanged cell is gone once the cell goes
+    /// out, which a whole draw does to all of them.
+    #[test]
+    fn a_flush_answers_whether_it_wrote_an_unchanged_cell() {
+        let (mut terminal, mut shown) = (recorder(3, 1), ShownFrame::default());
+        let frames = [
+            ["a", " ", "c"],
+            ["a", " ", "c"],
+            ["a", " ", "d"],
+            [HEART, " ", "d"],
+        ];
+
+        let answers = frames.map(|symbols| {
+            shown
+                .flush(&mut terminal, &row(&symbols), None, &[], &[])
+                .unwrap()
+        });
+        assert_eq!(answers, [true, false, false, true]);
+    }
+
+    /// The grid of stoatty gives a glyph the cells that its first char takes,
+    /// as the frame does. So it holds each glyph and each ground of the frame,
+    /// after a whole draw and after another row alike.
+    #[test]
+    fn a_row_with_an_emoji_keeps_each_glyph_and_ground_in_its_cell() {
+        let ground = Style::new().bg(Color::Indexed(4));
+        for symbols in [
+            [HEART, " ", "b", "c"],
+            [HEART, "b", " ", "c"],
+            [HEART, HEART, "b", "c"],
+            [WATCH, " ", "b", "c"],
+        ] {
+            let mut frame = row(&symbols);
+            frame.set_style(frame.area, ground);
+            let cells: Vec<_> = frame
+                .content
+                .iter()
+                .map(|cell| (cell.symbol().chars().next().unwrap(), Some(cell.bg)))
+                .collect();
+
+            for before in [None, Some(row(&["w", "x", "y", "z"]))] {
+                let (mut shown, mut bytes) = (ShownFrame::default(), Vec::new());
+                for frame in before.iter().chain([&frame]) {
+                    let mut backend = CrosstermBackend::new(&mut bytes);
+                    shown
+                        .flush_stream(&mut backend, frame, None, &[], &[])
+                        .unwrap();
+                }
+                let mut screen = TermScreen::new(1, 4);
+                screen.feed(&bytes);
+
+                let on_screen: Vec<_> = screen.row(0).iter().map(|c| (c.ch, c.bg)).collect();
+                assert_eq!(
+                    (on_screen, screen.text()),
+                    (
+                        cells.clone(),
+                        symbols.concat().replace("\u{fe0e} ", "\u{fe0e}")
+                    ),
+                );
+            }
+        }
+    }
+
+    /// The cell behind an emoji never relies on where the emoji left the
+    /// terminal's cursor.
+    #[test]
+    fn a_cursor_move_leads_to_the_cell_behind_an_emoji() {
+        let written = |symbols: &[&str]| {
+            let mut bytes = Vec::new();
+            ShownFrame::default()
+                .flush_stream(
+                    &mut CrosstermBackend::new(&mut bytes),
+                    &row(symbols),
+                    None,
+                    &[],
+                    &[],
+                )
+                .unwrap();
+            String::from_utf8(bytes).unwrap()
+        };
+        let reset = "\x1b[39m\x1b[49m\x1b[59m\x1b[0m";
+
+        assert_eq!(
+            [written(&[HEART, " ", "b"]), written(&[HEART, "b", "c"])],
+            [
+                format!("\x1b[2J\x1b[1;2H \x1b[1;1H{HEART}\x1b[1;3Hb{reset}\x1b[?25l"),
+                format!("\x1b[2J\x1b[1;1H{HEART}{reset}\x1b[1;2Hbc{reset}\x1b[?25l"),
+            ],
+        );
+    }
+
+    /// A row with an emoji shows in each terminal what it shows there alone,
+    /// whatever row was on the screen before it. A terminal that gives a glyph
+    /// the cells of its first char shows the frame.
+    #[test]
+    fn a_row_with_an_emoji_shows_alike_whatever_it_replaces() {
+        let widths: [fn(&Cell) -> u16; 3] = [
+            glyph_extent::cells_taken,
+            |cell| glyph_extent::cells_taken(cell).max(cell.cell_width()),
+            |cell| cell.cell_width(),
+        ];
+        let mut state = 3;
+        for case in 0..4000 {
+            let (shown, frame) = random_emoji_rows(&mut state);
+            let cells: Vec<_> = frame.content.iter().map(|c| (c.symbol(), c.bg)).collect();
+
+            let alone = widths.map(|width| seen(&[&frame], width));
+            assert_eq!(alone[0], cells, "case {case}");
+            assert_eq!(
+                widths.map(|width| seen(&[&shown, &frame], width)),
+                alone,
+                "case {case}"
+            );
+        }
+    }
+
+    /// The glyph and the ground of each cell in a row of a terminal that gives
+    /// a glyph `width` cells, after a flush of each of `frames`.
+    ///
+    /// A write to one cell of a glyph takes the glyph away. Terminals differ on
+    /// what its other cells show then, so they get a ground that no row has.
+    fn seen<'a>(frames: &[&'a Buffer], width: fn(&Cell) -> u16) -> Vec<(&'a str, Color)> {
+        let cols = frames[0].area.width;
+        let (mut terminal, mut shown) = (recorder(cols, 1), ShownFrame::default());
+        // The first item of a cell is the column in which its glyph starts.
+        let mut cells = Vec::new();
+        for frame in frames {
+            shown.flush(&mut terminal, frame, None, &[], &[]).unwrap();
+            for op in mem::take(&mut terminal.backend_mut().ops) {
+                match op {
+                    Op::Clear(_) => cells = (0..cols).map(|x| (x, " ", Color::Reset)).collect(),
+                    Op::Draw(writes) => {
+                        let (mut last, mut cursor) = (None, 0);
+                        for (x, ..) in writes {
+                            if last.is_none_or(|last| last + 1 != x) {
+                                cursor = x;
+                            }
+                            last = Some(x);
+                            let cell = &frame[(x, 0)];
+                            let taken = usize::from(cursor)..usize::from(cursor + width(cell));
+                            for column in taken.clone() {
+                                let glyph = cells[column].0;
+                                for (cell, x) in cells.iter_mut().zip(0..) {
+                                    if cell.0 == glyph {
+                                        *cell = (x, " ", Color::Indexed(9));
+                                    }
+                                }
+                            }
+                            cells[taken.clone()].fill((cursor, " ", cell.bg));
+                            cells[taken.start].1 = cell.symbol();
+                            cursor = taken.end as u16;
+                        }
+                    },
+                    _ => {},
+                }
+            }
+        }
+        cells
+            .into_iter()
+            .map(|(_, symbol, bg)| (symbol, bg))
+            .collect()
+    }
+
+    /// Two rows of eight cells over random glyphs, emoji among them. The second
+    /// holds the glyphs of the first with some of them drawn again.
+    ///
+    /// No other wide glyph is among them. The rules leave it to the terminal to
+    /// clear one that a second one cuts.
+    fn random_emoji_rows(state: &mut u64) -> (Buffer, Buffer) {
+        const SYMBOLS: [&str; 5] = ["a", "b", " ", HEART, WATCH];
+        let glyph = |state: &mut u64| {
+            let mut cell = Cell::new(SYMBOLS[(lcg(state) % 5) as usize]);
+            if lcg(state).is_multiple_of(3) {
+                cell.bg = Color::Indexed(1);
+            }
+            cell
+        };
+        let mut glyphs: Vec<_> = (0..8).map(|_| glyph(state)).collect();
+        let lay_out = |glyphs: &[Cell]| {
+            let mut row = Buffer::empty(Rect::new(0, 0, 8, 1));
+            let mut x = 0;
+            for glyph in glyphs {
+                let cells = glyph_extent::cells_taken(glyph);
+                if x + cells.max(glyph.cell_width()) > 8 {
+                    break;
+                }
+                for column in x..x + cells {
+                    row[(column, 0)].bg = glyph.bg;
+                }
+                row[(x, 0)] = glyph.clone();
+                x += cells;
+            }
+            row
+        };
+
+        let shown = lay_out(&glyphs);
+        for cell in &mut glyphs {
+            if lcg(state).is_multiple_of(4) {
+                *cell = glyph(state);
+            }
+        }
+        (shown, lay_out(&glyphs))
     }
 
     /// A writer that counts the writes it takes and keeps their bytes, shared
@@ -1392,7 +1777,7 @@ mod tests {
     /// ratatui's walk part ways by design.
     #[allow(deprecated)] // sets the deprecated skip flag, which the rules honor
     fn random_cell(state: &mut u64, room: u16) -> Cell {
-        const SYMBOLS: [&str; 5] = ["a", "b", " ", "\u{4e16}", "\u{2764}\u{fe0f}"];
+        const SYMBOLS: [&str; 5] = ["a", "b", " ", "\u{4e16}", "\u{17d8}"];
         let symbol = SYMBOLS[(lcg(state) % 5) as usize];
         let mut cell = Cell::new(if symbol.cell_width() <= room {
             symbol

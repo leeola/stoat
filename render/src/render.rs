@@ -111,6 +111,7 @@ use stoat_state::{
     data_diff::{DataDiffId, DataDiffState},
     diff_changes::{DiffChangesId, DiffChangesState},
     editor_state::{EditorId, EditorState},
+    glyph_extent,
     host::git::HunkTallies,
     key_hints,
     keymap::KeymapState,
@@ -150,7 +151,6 @@ use stoatty_protocol::{
     BACKDROP_PANEL_PROTOCOL, BATCHED_DECORATIONS_PROTOCOL,
     command::{Edge, PopoverChrome, ScrimCommand},
 };
-use unicode_width::UnicodeWidthStr;
 
 /// The scene lane for everything a frame draws after its split panes, such as
 /// the dividers, the docks, and every overlay from a hover card to a modal.
@@ -1230,7 +1230,7 @@ pub(crate) fn clear_overhang(area: Rect, buf: &mut Buffer) {
     let nearest = area.left().saturating_sub(2).max(buf.area.left());
     for y in area.top()..area.bottom() {
         let cut = (nearest..area.left())
-            .find(|&x| x + undercurl::cells_taken(&buf[(x, y)]) > area.left());
+            .find(|&x| x + glyph_extent::cells_taken(&buf[(x, y)]) > area.left());
         if let Some(x) = cut {
             buf[(x, y)].set_symbol(" ");
         }
@@ -1306,7 +1306,7 @@ fn shown_cells<'a>(buf: &'a Buffer, y: u16, shown: &mut Vec<(u16, &'a Cell)>) {
             hidden -= 1;
             continue;
         }
-        hidden = cell.symbol().width().saturating_sub(1);
+        hidden = glyph_extent::cells_taken(cell) - 1;
         shown.push((x, cell));
     }
 }
@@ -4393,6 +4393,31 @@ mod serialize_tests {
         screen.feed(&serialize_buffer(&buf));
 
         assert_eq!(screen.text(), "a\n\u{4e2d}bcde");
+    }
+
+    /// The first char of a glyph says how many cells it covers, as it does in
+    /// the grid that takes the page. The width of the whole symbol differs for
+    /// an emoji with a variation selector.
+    #[test]
+    fn cells_after_an_emoji_with_a_variation_selector_keep_their_columns() {
+        let (heart, watch) = ("\u{2764}\u{fe0f}", "\u{231a}\u{fe0e}");
+        let mut buf = themed_page(1, 7);
+        for (cell, symbol) in buf
+            .content
+            .iter_mut()
+            .zip([heart, "a", heart, " ", watch, " ", "b"])
+        {
+            cell.set_symbol(symbol);
+        }
+
+        let mut screen = TermScreen::new(1, 7);
+        screen.feed(&serialize_buffer(&buf));
+
+        assert_eq!(screen.text(), format!("{heart}a{heart} {watch}b"));
+        assert!(
+            screen.row(0).iter().all(|cell| cell.bg == Some(BLANK_BG)),
+            "every cell should keep the page's ground"
+        );
     }
 
     #[test]
