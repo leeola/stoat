@@ -1,7 +1,7 @@
 use crate::render::{
     chrome::{ISLAND_BOTTOM, ISLAND_GAP, ISLAND_SIDE, ISLAND_TOP},
     file_finder::file_finder_layout,
-    paint::{blend, style_rgb},
+    paint::{blend, paint_matches, style_rgb},
     picker::{FILTER_PROMPT, FilterHeader, Footer},
     table::{self, Column, Width},
     text::write_str_clipped,
@@ -771,33 +771,10 @@ pub fn paint_commit_picker_rows(
                 Some(active) if active != COLUMN_ORDER[column] => dimmed(cell_style, muted),
                 _ => cell_style,
             };
-            table::paint_cell(
-                buf,
-                text_x + start,
-                y,
-                &row.cells[column].text,
-                width,
-                cell_style,
-                bounds,
-            );
-        }
-
-        let cell_starts: Vec<usize> = row.cells.iter().map(|cell| cell.start).collect();
-        let cell_lens: Vec<usize> = row
-            .cells
-            .iter()
-            .map(|cell| cell.text.chars().count())
-            .collect();
-        for &offset in indices {
-            let Some(col) =
-                table::cell_column(offset as usize, &cell_starts, &cell_lens, &widths, &starts)
-            else {
-                continue;
-            };
-            let col = text_x + col;
-            if col < end_x {
-                buf[(col, y)].set_style(match_style);
-            }
+            let (x, cell) = (text_x + start, &row.cells[column]);
+            table::paint_cell(buf, x, y, &cell.text, width, cell_style, bounds);
+            let at = (x, y, (x + width).min(bounds.right()));
+            paint_matches(buf, at, &cell.text, cell.start, indices, match_style);
         }
     }
 }

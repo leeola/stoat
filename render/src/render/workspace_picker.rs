@@ -1,9 +1,9 @@
 use crate::render::{
     TypeScale,
     chrome::{ISLAND_BOTTOM, ISLAND_SIDE, ISLAND_TOP},
-    paint::style_rgb,
+    paint::{paint_matches, style_rgb},
     picker::{FILTER_PROMPT, FOOTER_ROWS, FilterHeader, Footer, ListWindow, PathStyles},
-    text::{write_str, write_str_clipped},
+    text::{char_width, text_width, write_str, write_str_clipped},
 };
 use ratatui::{
     buffer::Buffer,
@@ -148,7 +148,7 @@ fn root_label(entry: &PickerEntry, label: &mut String) -> usize {
 fn entry_lines(entry: &PickerEntry, path_w: u16) -> u32 {
     let (mut label, mut starts) = (String::new(), Vec::new());
     root_label(entry, &mut label);
-    crate::render::picker::label_lines(&label, true, usize::from(path_w), &mut starts);
+    crate::render::picker::label_lines(&label, true, usize::from(path_w), char_width, &mut starts);
     u32::try_from(starts.len()).unwrap_or(u32::MAX)
 }
 
@@ -324,7 +324,13 @@ pub(crate) fn render_workspace_picker(
         let entry = &entries[idx];
         let indices = picker.row_indices(i, &mut derived, &mut matching);
         let host_chars = root_label(entry, &mut root);
-        crate::render::picker::label_lines(&root, true, usize::from(path_w), &mut starts);
+        crate::render::picker::label_lines(
+            &root,
+            true,
+            usize::from(path_w),
+            char_width,
+            &mut starts,
+        );
         let lines = u16::try_from(starts.len())
             .unwrap_or(u16::MAX)
             .min(list.bottom() - row);
@@ -352,23 +358,20 @@ pub(crate) fn render_workspace_picker(
 
         let label = picker.display_label(idx);
         // The label ends with the row's own name, where the haystack's match
-        // offsets start, so the offsets shift past any parent prefix.
-        let prefix = label.chars().count() - entry.basename.chars().count();
-        let name: String = label.chars().take(NAME_W as usize).collect();
-        write_str(buf, name_x, row, &name, base_style);
-        for j in 0..prefix.min(name.chars().count()) {
-            let style = if j + 1 == prefix {
-                disabled_style
-            } else {
-                parent_style
-            };
-            buf[(name_x + j as u16, row)].set_style(style);
+        // offsets start. Before it stand any parents and the separator.
+        let (prefix, name) = label.split_at(label.len() - entry.basename.len());
+        let separator = prefix.char_indices().next_back().map_or(0, |(at, _)| at);
+        let name_end = name_x + NAME_W;
+        let mut x = name_x;
+        for (part, style) in [
+            (&prefix[..separator], base_style.patch(parent_style)),
+            (&prefix[separator..], base_style.patch(disabled_style)),
+        ] {
+            write_str_clipped(buf, x, row, part, style, name_end);
+            x = x.saturating_add(text_width(part) as u16);
         }
-        for j in prefix..name.chars().count() {
-            if indices.binary_search(&((j - prefix) as u32)).is_ok() {
-                buf[(name_x + j as u16, row)].set_style(match_style);
-            }
-        }
+        write_str_clipped(buf, x, row, name, base_style, name_end);
+        paint_matches(buf, (x, row, name_end), name, 0, indices, match_style);
 
         let styles = PathStyles {
             head: base_style.patch(run_style),
@@ -419,7 +422,13 @@ pub(crate) fn render_workspace_picker(
 
     if creating {
         let root = stoat_state::paths::display_relative(&ws.git_root, Path::new(""));
-        crate::render::picker::label_lines(&root, true, usize::from(path_w), &mut starts);
+        crate::render::picker::label_lines(
+            &root,
+            true,
+            usize::from(path_w),
+            char_width,
+            &mut starts,
+        );
         let lines = u16::try_from(starts.len())
             .unwrap_or(u16::MAX)
             .min(list.height);

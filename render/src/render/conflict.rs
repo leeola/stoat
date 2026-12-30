@@ -346,7 +346,7 @@ fn file_starts(
     if room > WRAP_INDENT {
         label.push_str(&stoat_state::paths::display_relative(path, workspace_root));
     }
-    crate::render::picker::label_lines(label, true, usize::from(room), starts);
+    crate::render::picker::label_lines(label, true, usize::from(room), |_| 1, starts);
 }
 
 /// Paint one column of a merge row. A present side renders a muted line number

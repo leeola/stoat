@@ -1,4 +1,5 @@
 use crate::{
+    cell_text::text_width,
     commit_graph::{self, GraphRow},
     commit_list::{PendingPreview, PreviewCache},
     fuzzy,
@@ -135,8 +136,8 @@ pub fn now_epoch(executor: &Executor) -> i64 {
         .unwrap_or(0)
 }
 
-/// Longest text in each column across the rows `filtered` names, in
-/// characters.
+/// The cells of the widest text in each column across the rows `filtered`
+/// holds.
 ///
 /// `rows` is indexed by commit, not by filter position, so this reads through
 /// `filtered` rather than zipping the two.
@@ -145,7 +146,7 @@ fn measure_columns(rows: &[CommitRow], filtered: &[usize]) -> [u16; COMMIT_COLUM
     for &idx in filtered {
         let Some(row) = rows.get(idx) else { continue };
         for (column, cell) in row.cells.iter().enumerate() {
-            widest[column] = widest[column].max(cell.text.chars().count() as u16);
+            widest[column] = widest[column].max(text_width(&cell.text) as u16);
         }
     }
     widest

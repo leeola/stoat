@@ -1,6 +1,6 @@
 use crate::render::{
     picker::{FILTER_PROMPT, FilterHeader, Footer},
-    text::{write_str, write_str_clipped},
+    text::{text_width, write_str, write_str_clipped},
 };
 use ratatui::{buffer::Buffer, layout::Rect};
 use std::path::Path;
@@ -182,7 +182,7 @@ pub(crate) fn paint_match_rows(
         let location_style = if is_selected { style } else { dim_style };
         write_str_clipped(buf, label_x, row, &location, location_style, end_x);
 
-        let snippet_x = label_x + location.chars().count() as u16 + 2;
+        let snippet_x = label_x + text_width(&location) as u16 + 2;
         if snippet_x < end_x {
             write_str_clipped(buf, snippet_x, row, &m.snippet, style, end_x);
         }

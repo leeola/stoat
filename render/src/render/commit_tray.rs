@@ -1585,7 +1585,7 @@ fn path_label(file: &TrayFile) -> String {
 /// [`picker::WRAP_INDENT`] chars fewer, and a name longer than a line breaks
 /// at the line's last cell.
 fn path_lines(file: &TrayFile, path_chars: usize, starts: &mut Vec<usize>) {
-    picker::label_lines(&path_label(file), true, path_chars, starts);
+    picker::label_lines(&path_label(file), true, path_chars, |_| 1, starts);
 }
 
 /// The chars `chars` of `file`'s path as the spans a row draws them in, the

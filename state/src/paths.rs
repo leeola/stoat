@@ -5,6 +5,7 @@
 //! under the user's home, and only print the absolute form when neither
 //! prefix applies.
 
+use crate::cell_text::{clip_to_last_cols, text_width};
 use etcetera::{BaseStrategy, base_strategy::Xdg};
 use std::path::{Path, PathBuf};
 
@@ -124,30 +125,22 @@ pub fn display_name(path: &Path) -> String {
 }
 
 /// Render `path` relative to `git_root` when possible, falling back to the
-/// absolute path, cut to `max_chars`.
+/// absolute path, cut to `max_cols` cells.
 ///
 /// Truncates from the left, marking the cut with a leading ellipsis, because
 /// the basename is what identifies a row and the leading directories are what
 /// a narrow column can afford to lose.
-pub fn display_path(path: &Path, git_root: &Path, max_chars: usize) -> String {
+pub fn display_path(path: &Path, git_root: &Path, max_cols: usize) -> String {
     let relative = path
         .strip_prefix(git_root)
         .unwrap_or(path)
         .to_string_lossy()
         .into_owned();
-    if relative.chars().count() <= max_chars {
+    if text_width(&relative) <= max_cols {
         return relative;
     }
     let ellipsis = "...";
-    let keep = max_chars.saturating_sub(ellipsis.chars().count());
-    let tail: String = relative
-        .chars()
-        .rev()
-        .take(keep)
-        .collect::<Vec<char>>()
-        .into_iter()
-        .rev()
-        .collect();
+    let tail = clip_to_last_cols(&relative, max_cols.saturating_sub(ellipsis.len()));
     format!("{ellipsis}{tail}")
 }
 
@@ -205,5 +198,28 @@ mod tests {
     fn display_relative_empty_context_falls_back_to_tilde() {
         let out = display_relative_with_home(p("/home/lee/src/x"), p(""), Some(p("/home/lee")));
         assert_eq!(out, "~/src/x");
+    }
+
+    /// A path past its cells keeps the end that fits behind an ellipsis, and a
+    /// wide glyph that crosses the cut leaves its cell empty.
+    #[test]
+    fn display_path_keeps_the_end_that_fits_its_cells() {
+        let shown = |path, cells| display_path(p(path), p("/repo"), cells);
+        assert_eq!(
+            [
+                shown("/repo/src/a.rs", 8),
+                shown("/repo/src/a.rs", 7),
+                shown("/repo/\u{65e5}\u{672c}.rs", 7),
+                shown("/repo/x\u{65e5}\u{672c}.rs", 7),
+                shown("/repo/a", 0),
+            ],
+            [
+                "src/a.rs",
+                "...a.rs",
+                "\u{65e5}\u{672c}.rs",
+                "....rs",
+                "..."
+            ],
+        );
     }
 }

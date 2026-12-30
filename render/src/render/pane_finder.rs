@@ -1,4 +1,5 @@
 use crate::render::{
+    paint::paint_matches,
     picker::{FILTER_PROMPT, FilterHeader, Footer, PICKER_HINTS},
     table::{self, Column, Width},
 };
@@ -178,16 +179,13 @@ fn paint_view_rows(
             continue;
         }
         let title_x = table_x + table::column_starts(&widths)[1];
-        let title_end = title_x + widths[1];
-        let prefix_len = stoat_state::pane_finder::haystack_prefix_len(entry);
-        for &index in indices {
-            let Some(col) = index.checked_sub(prefix_len) else {
-                continue;
-            };
-            let x = title_x + col as u16;
-            if x < title_end {
-                buf[(x, row)].set_style(match_style);
-            }
-        }
+        paint_matches(
+            buf,
+            (title_x, row, title_x + widths[1]),
+            &entry.title,
+            stoat_state::pane_finder::haystack_prefix_len(entry) as usize,
+            indices,
+            match_style,
+        );
     }
 }

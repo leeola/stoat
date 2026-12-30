@@ -1,4 +1,5 @@
 use crate::render::{
+    paint::paint_matches,
     picker::{FILTER_PROMPT, FilterHeader, Footer, PICKER_HINTS},
     table::{self, Column, Width},
 };
@@ -231,18 +232,16 @@ fn paint_diagnostic_rows(
         if indices.is_empty() {
             continue;
         }
-        let message_x = table_x + table::column_starts(&widths)[columns.len() - 1];
-        let prefix_len = stoat_state::diagnostics_picker::haystack_prefix_len(entry);
-        let end_x = area.x + area.width;
-        for &index in indices {
-            let Some(col) = index.checked_sub(prefix_len) else {
-                continue;
-            };
-            let x = message_x + col as u16;
-            if x < end_x {
-                buf[(x, row)].set_style(match_style);
-            }
-        }
+        let message = columns.len() - 1;
+        let message_x = table_x + table::column_starts(&widths)[message];
+        paint_matches(
+            buf,
+            (message_x, row, message_x + widths[message]),
+            &entry.message,
+            stoat_state::diagnostics_picker::haystack_prefix_len(entry) as usize,
+            indices,
+            match_style,
+        );
     }
 }
 

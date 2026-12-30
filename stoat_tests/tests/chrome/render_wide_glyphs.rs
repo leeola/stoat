@@ -5,24 +5,32 @@
 //! cell after its last glyph.
 
 use crate::render_control_chars::{CURSOR_POPUPS, in_cells, open_seeded};
-use lsp_types::{HoverProviderCapability, MessageType, ServerCapabilities};
+use lsp_types::{Diagnostic, HoverProviderCapability, MessageType, Position, ServerCapabilities};
 use ratatui::{buffer::Cell, style::Modifier};
+use serde_json::json;
 use std::{
+    collections::BTreeSet,
     ops::{Range, RangeInclusive},
     path::{Path, PathBuf},
     time::Duration,
 };
 use stoat::{
-    action_handlers::dispatch,
+    action_handlers::{dispatch, lsp},
     badge::{Anchor, Badge, BadgeSource, BadgeState},
     commit_picker,
     completion::{CompletionItem, CompletionPopup},
+    debounce::CODE_SEARCH_DEBOUNCE,
+    location_picker::LocationEntry,
     lsp::signature_help::SignatureHelpPopup,
     review_walk::{ReturnRef, ReviewWalk, WalkStash},
-    test_fixture::render_completion::make_item,
+    test_fixture::{render_completion::make_item, seed},
     test_harness::TestHarness,
 };
-use stoat_action::{Conflict, DiffPair, Hover, NewTab};
+use stoat_action::{
+    Conflict, DiffPair, Hover, NewTab, OpenCodeSearch, OpenFileFinder, OpenJumplistPicker,
+    OpenPaneFinder, OpenWalkthroughPicker, OpenWorkspaceDiagnosticsPicker, SaveSelection,
+    SwitchWorkspace,
+};
 use stoat_config::TabBarMode;
 
 /// What a surface shows, and what opens it with a glyph in its names and its
@@ -185,11 +193,185 @@ const BARS: [Surface; 13] = [
     }),
 ];
 
+/// The pickers, with a glyph in each column that can hold one, and a query that
+/// matches the start of the word `value` behind it.
+const LISTS: [Surface; 11] = [
+    ("the files of a tree", |h, glyph| {
+        let nested = format!("src/{glyph}of_the_crate/in{glyph}/{glyph}name{glyph}value.txt");
+        let table = format!("{glyph}c/data_of_{glyph}value.csv");
+        seed(h, &[(&nested, ""), (&table, "")]);
+        dispatch(&mut h.stoat, &OpenFileFinder);
+        h.settle();
+        h.type_text("val");
+    }),
+    ("the problems of the files", |h, glyph| {
+        let path = open_seeded(
+            h,
+            &format!("a_long_{glyph}of/the{glyph}b.rs"),
+            "fn a() {}\n",
+        );
+        let start = Position::new(0, 3);
+        let message = format!("{glyph}b unknown {glyph}name of a value{glyph}");
+        let problem = Diagnostic::new_simple(lsp_types::Range::new(start, start), message);
+        h.seed_diagnostics(path, vec![problem]);
+        dispatch(&mut h.stoat, &OpenWorkspaceDiagnosticsPicker);
+        h.type_text("val");
+    }),
+    ("the locations of a name", |h, glyph| {
+        let root = seed(h, &[]);
+        let entry = LocationEntry {
+            path: root.join(format!("a_long_{glyph}of/the{glyph}b.rs")),
+            offset: 0,
+            line: 3,
+            column: 7,
+            text: format!("{glyph}b uses {glyph}name of a value{glyph}"),
+            block: None,
+        };
+        let picker = lsp::open_location_picker(&mut h.stoat, vec![entry]);
+        h.stoat.location_picker = Some(picker);
+        h.type_text("val");
+    }),
+    ("the jumps", |h, glyph| {
+        let text = format!("{glyph}b jump {glyph}name of a value{glyph}\nx\n");
+        open_seeded(h, &format!("{glyph}of_the{glyph}b.txt"), &text);
+        dispatch(&mut h.stoat, &SaveSelection);
+        h.type_keys("j");
+        dispatch(&mut h.stoat, &OpenJumplistPicker);
+        h.type_text("val");
+    }),
+    ("the tours", |h, glyph| {
+        let tour = json!({
+            "slug": format!("{glyph}of_the{glyph}tour"),
+            "title": format!("{glyph}b tour {glyph}name of a value{glyph}"),
+            "git_head": null,
+            "next_stop_id": 1,
+            "next_annotation_id": 1,
+            "stops": [],
+        });
+        seed(h, &[(".stoat/walkthroughs/tour.json", &tour.to_string())]);
+        dispatch(&mut h.stoat, &OpenWalkthroughPicker);
+        h.type_text("val");
+    }),
+    ("the panes", |h, glyph| {
+        let name = format!("{glyph}b_{glyph}name_of_a_value{glyph}.rs");
+        open_seeded(h, &name, "fn a() {}\n");
+        h.type_action("SplitRight()");
+        dispatch(&mut h.stoat, &OpenPaneFinder);
+        h.type_text("val");
+    }),
+    ("the commits of a title", |h, glyph| {
+        let title = format!("{glyph}b title {glyph}name of a value{glyph}");
+        list_commit(
+            h,
+            &format!("{glyph}/x{glyph}"),
+            &title,
+            &format!("{glyph}da L"),
+        );
+    }),
+    ("the commits of an author", |h, glyph| {
+        let branch = format!("{glyph}/a_long_branch{glyph}");
+        list_commit(
+            h,
+            &branch,
+            &format!("{glyph}b"),
+            &format!("{glyph}da{glyph} valentine"),
+        );
+    }),
+    ("the sessions", |h, glyph| {
+        open_seeded(h, "a.rs", "fn a() {}\n");
+        h.advance_clock(Duration::from_secs(1));
+        h.type_action("CopyWorkspace()");
+        for (_, ws) in h.stoat.workspaces.iter_mut() {
+            ws.name = format!("{glyph}b the_value");
+            ws.git_root = PathBuf::from(format!("/src/{glyph}of_the_tree/in{glyph}/{glyph}name"));
+        }
+        dispatch(&mut h.stoat, &SwitchWorkspace);
+        h.type_text("val");
+    }),
+    ("a session to create", |h, glyph| {
+        let ws = h.stoat.active_workspace_mut();
+        ws.name = format!("{glyph}b");
+        ws.git_root = PathBuf::from(format!("/src/{glyph}of_the_tree/in{glyph}/{glyph}name"));
+        dispatch(&mut h.stoat, &SwitchWorkspace);
+        h.type_text("val");
+    }),
+    ("the lines of a search", |h, glyph| {
+        let text = format!("value {glyph}b of a {glyph}name{glyph}\n");
+        seed(h, &[(&format!("{glyph}of/the{glyph}b.rs"), &text)]);
+        dispatch(&mut h.stoat, &OpenCodeSearch);
+        h.type_text("val");
+        h.settle();
+        h.advance_clock(CODE_SEARCH_DEBOUNCE);
+    }),
+];
+
 /// Every bar places and cuts its texts by their cells, and a press on a tab
 /// meets the cells the tab draws in.
 #[test]
 fn the_bars_lay_out_a_wide_glyph_as_two_narrow_ones() {
     assert_same_cells(&BARS, 24..=110);
+}
+
+/// Every list cuts and wraps its columns by their cells.
+#[test]
+fn the_lists_lay_out_a_wide_glyph_as_two_narrow_ones() {
+    assert_same_cells(&LISTS, 40..=130);
+}
+
+/// A list colors the chars its query matches, and nothing past the end of their
+/// column.
+#[test]
+fn the_lists_color_the_chars_that_match() {
+    let colored = LISTS.map(|(list, open)| {
+        let mut h = in_cells();
+        open(&mut h, WIDE);
+        let lit = h.stoat.theme.list_match();
+        let texts: BTreeSet<String> = (40..=130)
+            .map(|width| {
+                h.resize(width, 30);
+                (h.rendered_buffer().content.iter())
+                    .filter(|cell| Some(cell.fg) == lit.fg && cell.modifier == lit.add_modifier)
+                    .map(Cell::symbol)
+                    .collect()
+            })
+            .collect();
+        (list, texts.into_iter().collect::<Vec<_>>().join(" "))
+    });
+    assert_eq!(
+        colored,
+        [
+            ("the files of a tree", " valval"),
+            ("the problems of the files", " v va val"),
+            ("the locations of a name", " v va val"),
+            ("the jumps", " v va val"),
+            ("the tours", " v va val"),
+            ("the panes", " v va val"),
+            ("the commits of a title", " v va val"),
+            ("the commits of an author", " v va val"),
+            ("the sessions", " val vaval"),
+            ("a session to create", ""),
+            ("the lines of a search", ""),
+        ]
+        .map(|(list, texts)| (list, texts.to_owned()))
+    );
+}
+
+/// Open the list of one commit, by `author` on `branch` with `title`, under a
+/// query.
+fn list_commit(h: &mut TestHarness, branch: &str, title: &str, author: &str) {
+    const SHA: &str = "c1aaaaaaaa";
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
+    let now = commit_picker::now_epoch(&h.stoat.executor);
+    h.fake_git()
+        .add_repo("/repo")
+        .commit_with_message(SHA, title, &[("a.rs", "fn a() {}\n")])
+        .authored(SHA, author, now - 86_400)
+        .branch(branch, SHA)
+        .set_head_branch(branch);
+    h.type_text(":git ls");
+    h.type_keys("enter");
+    h.settle();
+    h.type_text("val");
 }
 
 /// Check that each of `surfaces` draws a wide glyph in the cells it draws two

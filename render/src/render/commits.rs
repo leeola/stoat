@@ -1281,7 +1281,7 @@ fn file_path_lines(
         let name = label.rfind('/').map_or(0, |at| at + 1);
         *label = fitted_cells(&label[name..], room).into_owned();
     }
-    crate::render::picker::label_lines(label, true, room, starts);
+    crate::render::picker::label_lines(label, true, room, |_| 1, starts);
     label
         .rfind('/')
         .map_or(0, |at| label[..=at].chars().count())
@@ -1871,7 +1871,7 @@ fn chunk_label<'a>(
         0 => "",
         _ => file.rel_path.as_str(),
     };
-    crate::render::picker::label_lines(path, true, room, starts);
+    crate::render::picker::label_lines(path, true, room, |_| 1, starts);
     path
 }
 

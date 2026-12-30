@@ -456,6 +456,30 @@ mod tests {
         assert_eq!(lit_cells, [1, 2, 4]);
     }
 
+    /// The cells of a table row, `abcdefg`, `main` and `a title`, start at 0, 8
+    /// and 13 of the string that was matched. The match at 7 lies between two of
+    /// them, and the last column cuts the one at 17 away.
+    #[test]
+    fn a_match_lights_only_in_the_cell_that_shows_its_char() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 1));
+        let lit = Color::Rgb(1, 2, 3);
+        for (text, start, width) in [("abcdefg", 0, 7), ("main", 8, 4), ("a title", 13, 3)] {
+            let x = start as u16;
+            let style = Style::default().bg(lit);
+            paint_matches(
+                &mut buf,
+                (x, 0, x + width),
+                text,
+                start,
+                &[2, 7, 9, 17],
+                style,
+            );
+        }
+
+        let lit_cells: Vec<u16> = (0..20).filter(|&x| buf[(x, 0)].bg == lit).collect();
+        assert_eq!(lit_cells, [2, 9]);
+    }
+
     #[test]
     fn a_text_past_its_room_ends_in_an_ellipsis_inside_it() {
         let fits = [

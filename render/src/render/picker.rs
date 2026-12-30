@@ -12,7 +12,7 @@ use crate::render::{
     input_view,
     paint::style_rgb,
     pixel_rows::{self, PixelBar, Placer, ROW_PAD, RowMetrics, RunsAt},
-    text::{clip_to_width, write_str, write_str_clipped},
+    text::{char_width, clip_to_cols, clip_to_width, text_width, write_str, write_str_clipped},
 };
 use ratatui::{
     buffer::Buffer,
@@ -1408,7 +1408,7 @@ impl PathRows<'_> {
         let Some(is_path) = self.label(result, label) else {
             return 0;
         };
-        label_lines(label, is_path, width, starts);
+        label_lines(label, is_path, width, char_width, starts);
         starts.len() as u16
     }
 }
@@ -1618,8 +1618,9 @@ pub(crate) fn paint_path_rows(
         if let Some(tag) = opens_tag(rows, measured)
             && shown.contains(&top)
         {
-            let label_end = (area.x + LABEL_PAD)
-                .saturating_add(u16::try_from(painter.first_line_chars()).unwrap_or(u16::MAX));
+            let first_line = first_line_width(&painter.label, &painter.starts);
+            let label_end =
+                (area.x + LABEL_PAD).saturating_add(u16::try_from(first_line).unwrap_or(u16::MAX));
             paint_cell_tag(tag, label_end, area, top as u16, &painter, buf);
         }
 
@@ -1721,7 +1722,7 @@ struct RowPainter<'r, 'a> {
     dir_style: Style,
     chip_style: Style,
     wrap_fg: Option<Color>,
-    /// The chars that a label's first line holds.
+    /// The cells that a label's first line holds.
     width: usize,
     prefix_len: u32,
     label: String,
@@ -1803,21 +1804,19 @@ impl<'r, 'a> RowPainter<'r, 'a> {
         let rows = self.rows;
         let is_path = rows.label(result, &mut self.label)?;
         let path = rows.path(result)?;
-        label_lines(&self.label, is_path, self.width, &mut self.starts);
+        label_lines(
+            &self.label,
+            is_path,
+            self.width,
+            char_width,
+            &mut self.starts,
+        );
         Some(Measured {
             result,
             is_path,
             path,
             lines: self.starts.len() as u32,
         })
-    }
-
-    /// The chars of the first line of the result this painter measured last.
-    fn first_line_chars(&self) -> usize {
-        match self.starts.get(1) {
-            Some(&next) => next,
-            None => self.label.chars().count(),
-        }
     }
 
     /// Paint the lines of `measured` that fall on the rows of `area`, where its
@@ -1877,24 +1876,26 @@ impl<'r, 'a> RowPainter<'r, 'a> {
                     area.x + LABEL_PAD + WRAP_INDENT
                 },
             };
-            let text = &label[char_byte(label, line_start)..char_byte(label, line_end)];
+            let text = clip_to_cols(
+                &label[char_byte(label, line_start)..char_byte(label, line_end)],
+                usize::from(text_end.saturating_sub(text_x)),
+            );
             write_str_clipped(buf, text_x, y, text, style, text_end);
 
-            for (offset, label_col) in (line_start..line_end).enumerate() {
-                let col = text_x + offset as u16;
-                if col >= text_end {
-                    break;
-                }
-                let cell = &mut buf[(col, y)];
+            let mut x = text_x;
+            for (label_col, ch) in (line_start..).zip(text.chars()) {
+                let cells = Rect::new(x, y, char_width(ch) as u16, 1);
+                x = cells.right();
+
                 if label_col < name_col {
-                    cell.set_style(self.dir_style);
+                    buf.set_style(cells, self.dir_style);
                 } else if measured.is_path {
-                    cell.set_style(Style::default().add_modifier(Modifier::BOLD));
+                    buf.set_style(cells, Style::default().add_modifier(Modifier::BOLD));
                 }
                 if let Some((ext_col, ext_style)) = ext
                     && label_col >= ext_col
                 {
-                    cell.set_style(ext_style);
+                    buf.set_style(cells, ext_style);
                 }
                 let label_col = label_col as u32;
                 // The literal `prefix` is never matched. The picklist's indices
@@ -1905,7 +1906,7 @@ impl<'r, 'a> RowPainter<'r, 'a> {
                         .binary_search(&(label_col - self.prefix_len))
                         .is_ok()
                 {
-                    cell.set_style(self.match_style);
+                    buf.set_style(cells, self.match_style);
                 }
             }
         }
@@ -1990,7 +1991,7 @@ fn paint_pixel_rows(
             };
             pixel_tag(
                 tag,
-                painter.first_line_chars(),
+                first_line_width(&painter.label, &painter.starts),
                 right,
                 &metrics,
                 [caption, small],
@@ -2105,7 +2106,7 @@ fn pixel_mark(
 }
 
 /// The `opens as` tag reading `tag` on a pixel row whose label's first line
-/// holds `chars` chars, with its chip's right edge at sixteenth `right`, or
+/// takes `cells` cells, with its chip's right edge at sixteenth `right`, or
 /// `None` where the tag would stand within [`TAG_GAP`] of the label.
 ///
 /// The chip is its label at the Caption size of `[caption, small]` with
@@ -2113,7 +2114,7 @@ fn pixel_mark(
 /// [`TAG_GAP`] before it.
 fn pixel_tag(
     tag: &'static str,
-    chars: usize,
+    cells: usize,
     right: u16,
     metrics: &RowMetrics,
     [caption, small]: [u16; 2],
@@ -2122,7 +2123,7 @@ fn pixel_tag(
     let width = text_run::advance_sixteenths(tag.len(), caption) + 2 * metrics.cols(TAG_CHIP_PAD);
     let chip = right.checked_sub(width)?;
     let words = chip.checked_sub(gap + text_run::advance_sixteenths(OPENS_AS.len(), small))?;
-    let label_end = text_run::advance_sixteenths(usize::from(LABEL_PAD) + chars, FULL_CELL_SCALE);
+    let label_end = text_run::advance_sixteenths(usize::from(LABEL_PAD) + cells, FULL_CELL_SCALE);
 
     (label_end.saturating_add(gap) <= words).then_some(PixelTag {
         tag,
@@ -2180,50 +2181,67 @@ fn dirty_dot(color: [u8; 3]) -> Bar {
 }
 
 /// Break `label` into the lines that a list row shows it on, where the first
-/// line holds `width` chars, and write the char index each line starts at into
-/// `starts`.
+/// line holds `width` columns, and write the char index each line starts at
+/// into `starts`.
 ///
-/// Each later line holds [`WRAP_INDENT`] chars fewer, at least one. A path
+/// `columns` gives the columns a char takes. That is [`char_width`] for a label
+/// in cells, and one for a label in runs, which step by chars.
+///
+/// Each later line holds [`WRAP_INDENT`] columns fewer, at least one. A path
 /// breaks only after a `/`. A line takes the segments that fit whole, where a
 /// segment ends after its `/`. A segment longer than a whole line starts on a
-/// fresh line and breaks at the last cell of each line, so no char is cut. A
-/// relative entry is one segment, so it breaks at the last cell of each line.
-pub(crate) fn label_lines(label: &str, is_path: bool, width: usize, starts: &mut Vec<usize>) {
+/// fresh line and breaks at the last column of each line, so no char is cut. A
+/// relative entry is one segment, so it breaks at the last column of each line.
+pub(crate) fn label_lines(
+    label: &str,
+    is_path: bool,
+    width: usize,
+    columns: impl Fn(char) -> usize,
+    starts: &mut Vec<usize>,
+) {
     starts.clear();
     starts.push(0);
-    let total = label.chars().count();
-    if total <= width {
+    if label.chars().map(&columns).sum::<usize>() <= width {
         return;
     }
 
     let later = width.saturating_sub(usize::from(WRAP_INDENT)).max(1);
     let (mut budget, mut used) = (width.max(1), 0);
-    let mut segment_start = 0;
-    for (index, ch) in label.chars().enumerate() {
-        let end = index + 1;
-        if end < total && !(is_path && ch == '/') {
+    let (mut segment_start, mut segment_byte, mut segment_width) = (0, 0, 0);
+    for (index, (byte, ch)) in label.char_indices().enumerate() {
+        segment_width += columns(ch);
+        let end_byte = byte + ch.len_utf8();
+        if end_byte < label.len() && !(is_path && ch == '/') {
             continue;
         }
 
-        let len = end - segment_start;
-        if used + len <= budget {
-            used += len;
+        if used + segment_width <= budget {
+            used += segment_width;
         } else {
-            let (mut at, mut rest) = (segment_start, len);
             if used > 0 {
-                starts.push(at);
-                budget = later;
+                starts.push(segment_start);
+                (budget, used) = (later, 0);
             }
-            while rest > budget {
-                at += budget;
-                rest -= budget;
-                starts.push(at);
-                budget = later;
+            for (at, ch) in (segment_start..).zip(label[segment_byte..end_byte].chars()) {
+                let width = columns(ch);
+                if used > 0 && used + width > budget {
+                    starts.push(at);
+                    (budget, used) = (later, 0);
+                }
+                used += width;
             }
-            used = rest;
         }
-        segment_start = end;
+        (segment_start, segment_byte, segment_width) = (index + 1, end_byte, 0);
     }
+}
+
+/// The cells that `label`'s first line takes, where [`label_lines`] put the
+/// lines at the chars in `starts`.
+fn first_line_width(label: &str, starts: &[usize]) -> usize {
+    let end = starts
+        .get(1)
+        .map_or(label.len(), |&next| char_byte(label, next));
+    text_width(&label[..end])
 }
 
 /// The styles a path's lines write in: its directory, the rest of it, and the
@@ -2294,7 +2312,7 @@ pub(crate) fn write_path_line(
     let middle = split.clamp(start, end);
     let head = &label[char_byte(label, start)..char_byte(label, middle)];
     let tail = &label[char_byte(label, middle)..char_byte(label, end)];
-    let head_cells = u16::try_from(middle - start).unwrap_or(u16::MAX);
+    let head_cells = u16::try_from(text_width(head)).unwrap_or(u16::MAX);
     write_str(buf, text_x, y, head, styles.head);
     write_str(buf, text_x.saturating_add(head_cells), y, tail, styles.tail);
 }
@@ -2973,7 +2991,7 @@ const PREVIEW_SAMPLE_BYTES: usize = 4096;
 /// preview beside it.
 const FITTED_SPLIT_MIN_COLUMNS: u16 = 80;
 
-/// The columns of a list fitted to its labels, where `widest` is the most chars
+/// The columns of a list fitted to its labels, where `widest` is the most cells
 /// of a label on show.
 ///
 /// The labels keep [`LIST_MIN_COLUMNS`] however short they are. The list adds
@@ -2997,7 +3015,7 @@ pub(crate) fn fitted_plate_width(list: u16, preview: u16) -> u16 {
     u16::try_from(plate.max(floor)).unwrap_or(u16::MAX)
 }
 
-/// The most chars of a label among the `list_rows` results that a list shows
+/// The most cells of a label among the `list_rows` results that a list shows
 /// from [`window_start`].
 ///
 /// A fitted list sizes its plate from this. Below the plate's cap no label
@@ -3008,7 +3026,7 @@ pub(crate) fn widest_label(rows: &PathRows<'_>, list_rows: u16) -> u16 {
     let widest = (first..first.saturating_add(usize::from(list_rows)))
         .map_while(|result| {
             rows.label(result, &mut label)?;
-            Some(label.chars().count())
+            Some(text_width(&label))
         })
         .max()
         .unwrap_or(0);
@@ -3100,7 +3118,11 @@ fn typical_line_columns(sample: &str) -> u16 {
     let mut widths: Vec<usize> = sample
         .lines()
         .filter(|line| !line.trim().is_empty())
-        .map(|line| line.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum())
+        .map(|line| {
+            line.chars()
+                .map(|c| if c == '\t' { 4 } else { char_width(c) })
+                .sum()
+        })
         .collect();
     if widths.is_empty() {
         return 0;
@@ -3152,13 +3174,10 @@ mod tests {
         test_support::{ROW_SELECT, match_theme, rounded_row_boxes, rounded_row_theme, row_boxes},
         *,
     };
-    use crate::render::{
-        test_fixture::render_picker::{
-            FINDER_HEADER, PLATE_CHIP_FILL, PLATE_CHIP_TEXT, PLATE_GROUND, PLATE_LABEL,
-            PLATE_MUTED, PLATE_TEXT, painted_title_header, plate_caret_bar, plate_chip_bar,
-            plate_commands, plate_header_theme, plate_run, title_meta,
-        },
-        text::char_width,
+    use crate::render::test_fixture::render_picker::{
+        FINDER_HEADER, PLATE_CHIP_FILL, PLATE_CHIP_TEXT, PLATE_GROUND, PLATE_LABEL, PLATE_MUTED,
+        PLATE_TEXT, painted_title_header, plate_caret_bar, plate_chip_bar, plate_commands,
+        plate_header_theme, plate_run, title_meta,
     };
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::{buffer::Cell, style::Color};
@@ -3991,8 +4010,8 @@ mod tests {
     }
 
     /// The typical line is the width that nine in ten lines fit, so one long
-    /// line among short ones leaves it short. A blank line is not counted, and
-    /// a tab counts 4 columns.
+    /// line among short ones leaves it short. A blank line is not counted, a
+    /// tab counts 4 columns, and a wide glyph 2.
     #[test]
     fn a_typical_line_is_the_width_nine_in_ten_lines_fit() {
         let lines = |widths: &[usize]| -> String {
@@ -4011,8 +4030,9 @@ mod tests {
                 typical_line_columns(""),
                 typical_line_columns(&format!("abcd{}", "\n".repeat(10))),
                 typical_line_columns("\ta"),
+                typical_line_columns("\u{65e5}\u{672c}a"),
             ],
-            [90, 20, 0, 4, 5],
+            [90, 20, 0, 4, 5, 5],
         );
     }
 
@@ -4809,7 +4829,7 @@ mod tests {
     fn a_path_breaks_into_lines_at_its_slashes() {
         let lines = |label: &str| {
             let mut starts = Vec::new();
-            label_lines(label, true, 55, &mut starts);
+            label_lines(label, true, 55, char_width, &mut starts);
             starts
         };
 
@@ -4835,7 +4855,7 @@ mod tests {
                     tree-sitter-markdown-inline/src/generated/scanner/\
                     scene_external_scanner_state_serialization_tables.c";
         let mut starts = Vec::new();
-        label_lines(path, true, 47, &mut starts);
+        label_lines(path, true, 47, char_width, &mut starts);
 
         assert_eq!((path.len(), starts), (161, vec![0, 39, 60, 102, 110, 153]));
     }
@@ -4847,7 +4867,7 @@ mod tests {
     fn a_label_that_is_no_path_breaks_at_the_last_cell_of_each_line() {
         let lines = |label: &str| {
             let mut starts = Vec::new();
-            label_lines(label, false, 17, &mut starts);
+            label_lines(label, false, 17, char_width, &mut starts);
             starts
         };
 
@@ -4857,6 +4877,28 @@ mod tests {
                 lines("feature/a-long-bra"),
             ],
             [vec![0, 17, 30], vec![0, 17]],
+        );
+    }
+
+    /// A line of cells holds the glyphs that fit whole, so it breaks a cell
+    /// early before a wide one that would cross its end. A mark stays on the
+    /// line of its glyph. The same label in runs breaks after each line's chars.
+    #[test]
+    fn a_label_in_cells_breaks_between_its_glyphs() {
+        let lines = |label: &str, columns: fn(char) -> usize| {
+            let mut starts = Vec::new();
+            label_lines(label, true, 7, columns, &mut starts);
+            starts
+        };
+        let label = "\u{65e5}\u{672c}/a\u{8a9e}\u{8a9e}\u{8a9e}e\u{301}.rs";
+
+        assert_eq!(
+            [
+                lines(label, char_width),
+                lines(label, |_| 1),
+                lines("\u{65e5}\u{672c}\u{8a9e}b", char_width),
+            ],
+            [vec![0, 3, 5, 6, 9], vec![0, 3, 6, 9], vec![0]],
         );
     }
 
@@ -4894,6 +4936,51 @@ mod tests {
         ]);
 
         assert_eq!([written(3), written(1)], [both, first]);
+    }
+
+    /// The rest of a line stands behind the cells of its directory.
+    #[test]
+    fn a_path_line_puts_its_name_behind_a_wide_directory() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
+        let styles = PathStyles {
+            head: Style::default(),
+            tail: Style::default(),
+            mark: Style::default(),
+        };
+        write_path_line(&mut buf, (0, 0), "\u{65e5}/ab", 2, &[0], 0, styles);
+        assert_eq!(row_text(&buf, 0, buf.area), "\u{65e5} /ab ");
+    }
+
+    /// The label takes 9 cells of the 7 that a line of the row has, and its
+    /// third glyph is the match.
+    #[test]
+    fn a_wide_label_wraps_and_colors_by_its_cells() {
+        let path = PathBuf::from("/r/\u{65e5}\u{672c}\u{8a9e}.rs");
+        let list = list_of(vec![path], vec![vec![2]]);
+        let area = Rect::new(0, 0, 10, 2);
+        let height = rows_of(&list, None).height(
+            0,
+            label_columns(area.width),
+            &mut String::new(),
+            &mut Vec::new(),
+        );
+
+        let theme = match_theme();
+        let buf = painted_list(&list, area, from_result(0), &theme);
+        let lit: Vec<u16> = (0..area.width)
+            .filter(|&x| Some(buf[(x, 0)].fg) == theme.list_match().fg)
+            .collect();
+        assert_eq!(
+            (height, row_texts(&buf, area), lit),
+            (
+                2,
+                vec![
+                    " \u{65e5} \u{672c} \u{8a9e} .".to_owned(),
+                    "   \u{21b3} rs".to_owned()
+                ],
+                vec![5, 6],
+            ),
+        );
     }
 
     /// The Wrap Mark of a continuation line takes the foreground of
@@ -5370,16 +5457,36 @@ mod tests {
     /// At the board's Caption and Small sizes, a `table` chip is its 68
     /// sixteenth label with 11 sixteenths of pad at each side, and the 104
     /// sixteenths of the words end 18 before it. A label whose first line ends
-    /// 18 sixteenths before the words keeps the tag, and one char more drops
+    /// 18 sixteenths before the words keeps the tag, and one cell more drops
     /// it.
     #[test]
     fn a_pixel_tag_takes_the_board_sizes_and_keeps_its_gap() {
-        let at = |chars| {
-            pixel_tag("table", chars, 582, &PIXELS, [216, 208])
+        let at = |cells| {
+            pixel_tag("table", cells, 582, &PIXELS, [216, 208])
                 .map(|tag| (tag.words, tag.chip, tag.width))
         };
 
         assert_eq!([at(21), at(22)], [Some((370, 492, 90)), None]);
+    }
+
+    /// The label of a pixel row draws at a full cell, so its cells and not its
+    /// chars decide whether the tag has room. The labels take 21 and 22 cells.
+    #[test]
+    fn a_pixel_tag_yields_to_the_cells_of_its_label() {
+        let tags = |stem: &str| {
+            let path = PathBuf::from(format!("/r/{stem}.csv"));
+            let list = list_of(vec![path], vec![vec![]]);
+            let (commands, _) = pixel_paint(&list, Rect::new(0, 0, 40, 1), from_result(0));
+            (commands.iter())
+                .filter(|command| matches!(command, Command::TextRun(run) if run.text == OPENS_AS))
+                .count()
+        };
+        let wide = "\u{65e5}".repeat(8);
+
+        assert_eq!(
+            [tags(&format!("{wide}x")), tags(&format!("{wide}xx"))],
+            [1, 0]
+        );
     }
 
     /// In a page 36 px high, `c.rs` 8 px into the list draws from pixel row 35

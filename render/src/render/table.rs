@@ -1,12 +1,10 @@
 //! A column table for the modal pickers. Resolves column widths, paints a
-//! header row, truncates per cell, and keeps fuzzy-match highlights on the
-//! column that holds them.
+//! header row, and truncates per cell.
 //!
 //! A picker row is a single joined string so the fuzzy matcher can report one
-//! character offset per match. Splitting that row into columns therefore has to
-//! carry the join with it, which is what [`cell_column`] resolves: given where
-//! a cell starts within the join, it maps a match offset onto the screen column
-//! showing that character, or reports that truncation cut it away.
+//! character offset per match. A picker that splits that row into columns
+//! therefore passes [`paint_matches`](super::paint::paint_matches) where each
+//! cell starts within the join.
 //!
 //! Nothing here knows what the columns hold, so a picker supplies its own cell
 //! text and styles.
@@ -147,36 +145,9 @@ pub(crate) fn paint_cell(
     crate::render::text::write_str_clipped(buf, x, y, text, style, end);
 }
 
-/// The screen column showing the character at haystack `offset`, or `None`
-/// when no cell holds it or its cell truncated it away.
-///
-/// `cell_starts` is each cell's character offset within the row's joined
-/// haystack, and `widths` each cell's on-screen width. A match past a cell's
-/// visible width is dropped rather than clamped, so a highlight never lands on
-/// a character the user is not looking at.
-pub(crate) fn cell_column(
-    offset: usize,
-    cell_starts: &[usize],
-    cell_lens: &[usize],
-    widths: &[u16],
-    column_starts: &[u16],
-) -> Option<u16> {
-    for (i, (&start, &len)) in cell_starts.iter().zip(cell_lens).enumerate() {
-        if offset < start || offset >= start + len {
-            continue;
-        }
-        let within = offset - start;
-        if within >= usize::from(*widths.get(i)?) {
-            return None;
-        }
-        return Some(column_starts.get(i)? + within as u16);
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Column, Width, cell_column, column_starts, resolve_widths};
+    use super::{Column, Width, column_starts, resolve_widths};
 
     const COLUMNS: [Column; 3] = [
         Column {
@@ -226,38 +197,5 @@ mod tests {
     #[test]
     fn columns_start_after_the_one_before_plus_a_gap() {
         assert_eq!(column_starts(&[7, 6, 25]), [0, 8, 15]);
-    }
-
-    /// A highlight has to land on the character the matcher matched, which
-    /// means translating out of the joined haystack and dropping anything the
-    /// cell's truncation removed.
-    #[test]
-    fn a_match_maps_into_its_cell_unless_truncation_cut_it() {
-        // Cells "abcdefg" at 0, "main" at 8, "a title" at 13 in the join.
-        let starts = [0usize, 8, 13];
-        let lens = [7usize, 4, 7];
-        let widths = [7u16, 4, 3];
-        let column_starts = [0u16, 8, 13];
-
-        assert_eq!(
-            cell_column(2, &starts, &lens, &widths, &column_starts),
-            Some(2),
-            "an offset inside the first cell keeps its position"
-        );
-        assert_eq!(
-            cell_column(9, &starts, &lens, &widths, &column_starts),
-            Some(9),
-            "and one in a later cell lands at that cell's own start"
-        );
-        assert_eq!(
-            cell_column(17, &starts, &lens, &widths, &column_starts),
-            None,
-            "a match past the cell's truncated width is dropped, not clamped"
-        );
-        assert_eq!(
-            cell_column(7, &starts, &lens, &widths, &column_starts),
-            None,
-            "so is one in the gap between cells"
-        );
     }
 }

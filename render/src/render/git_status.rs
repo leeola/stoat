@@ -663,7 +663,7 @@ fn row_path(
     let rel = file.path.strip_prefix(root).unwrap_or(&file.path);
     label.clear();
     label.push_str(&rel.to_string_lossy());
-    picker::label_lines(label, true, room, starts);
+    picker::label_lines(label, true, room, |_| 1, starts);
     label
         .rfind('/')
         .map_or(0, |at| label[..=at].chars().count())

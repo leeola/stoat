@@ -1,4 +1,5 @@
 use crate::render::{
+    paint::paint_matches,
     picker::{FILTER_PROMPT, FilterHeader, Footer, PICKER_HINTS},
     table::{self, Column, Width},
 };
@@ -191,16 +192,14 @@ fn paint_candidate_rows(
         let text_x = table_x + table::column_starts(&widths)[2];
         let prefix_len = format!("{}:{} ", entry.path.display(), entry.line)
             .chars()
-            .count() as u32;
-        let end_x = area.x + area.width;
-        for &index in indices {
-            let Some(col) = index.checked_sub(prefix_len) else {
-                continue;
-            };
-            let x = text_x + col as u16;
-            if x < end_x {
-                buf[(x, row)].set_style(match_style);
-            }
-        }
+            .count();
+        paint_matches(
+            buf,
+            (text_x, row, text_x + widths[2]),
+            &entry.text,
+            prefix_len,
+            indices,
+            match_style,
+        );
     }
 }
