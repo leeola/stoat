@@ -57,6 +57,7 @@ fn accept_replaces_prefix_with_insert_text() {
         kind: None,
         detail: None,
         replace_range: anchors(&h, 0..3),
+        lead: None,
         insert_text: "foobar".into(),
         is_snippet: false,
         documentation: None,
@@ -85,6 +86,7 @@ fn accept_keeps_a_selection_the_reader_typed_into() {
         kind: None,
         detail: None,
         replace_range: anchors(&h, 0..2),
+        lead: None,
         insert_text: "foo".into(),
         is_snippet: false,
         documentation: None,
@@ -114,6 +116,7 @@ fn accept_honors_widened_replace_range_from_lsp_text_edit() {
         kind: None,
         detail: None,
         replace_range: anchors(&h, 0..5),
+        lead: None,
         insert_text: "println!(\"\")".into(),
         is_snippet: false,
         documentation: None,
@@ -145,6 +148,7 @@ fn accept_uses_selected_idx_not_first_item() {
                 kind: None,
                 detail: None,
                 replace_range: replace_range.clone(),
+                lead: None,
                 insert_text: "foo".into(),
                 is_snippet: false,
                 documentation: None,
@@ -157,6 +161,7 @@ fn accept_uses_selected_idx_not_first_item() {
                 kind: None,
                 detail: None,
                 replace_range,
+                lead: None,
                 insert_text: "foobar".into(),
                 is_snippet: false,
                 documentation: None,
@@ -196,6 +201,7 @@ fn accept_snippet_expands_placeholder_and_arms_cursor() {
         kind: None,
         detail: None,
         replace_range: anchors(&h, 0..3),
+        lead: None,
         insert_text: "println!(${1:msg})$0".into(),
         is_snippet: true,
         documentation: None,
@@ -240,6 +246,7 @@ fn accept_snippet_with_only_exit_does_not_arm_active() {
         kind: None,
         detail: None,
         replace_range: anchors(&h, 0..3),
+        lead: None,
         insert_text: "println!()$0".into(),
         is_snippet: true,
         documentation: None,
@@ -266,6 +273,7 @@ fn accept_snippet_with_linked_tabstops_places_multi_cursor() {
         kind: None,
         detail: None,
         replace_range: anchors(&h, 0..3),
+        lead: None,
         insert_text: "${1:x} = ${1}".into(),
         is_snippet: true,
         documentation: None,
@@ -305,6 +313,7 @@ fn non_snippet_item_keeps_existing_behavior() {
         kind: None,
         detail: None,
         replace_range: anchors(&h, 0..3),
+        lead: None,
         insert_text: "foobar".into(),
         is_snippet: false,
         documentation: None,
@@ -337,6 +346,7 @@ fn lsp_row(h: &TestHarness, label: &str, range: Range<usize>) -> CompletionItem 
         kind: None,
         detail: None,
         replace_range: anchors(h, range),
+        lead: None,
         insert_text: label.into(),
         is_snippet: false,
         documentation: None,
@@ -458,6 +468,7 @@ fn word_accept_arms_no_resolve() {
         kind: None,
         detail: None,
         replace_range: anchors(&h, 0..3),
+        lead: None,
         insert_text: "foobar".into(),
         is_snippet: false,
         documentation: None,
@@ -491,6 +502,7 @@ fn accept_after_backspacing_beside_a_multibyte_character_replaces_live_text() {
         kind: None,
         detail: None,
         replace_range: anchors(&h, 0..3),
+        lead: None,
         insert_text: "foobar".into(),
         is_snippet: false,
         documentation: None,
@@ -528,6 +540,7 @@ fn a_character_typed_after_the_popup_opened_joins_what_accept_replaces() {
             kind: None,
             detail: None,
             replace_range: anchors(&h, 0..3),
+            lead: None,
             insert_text: "println!()".into(),
             is_snippet: false,
             documentation: None,
@@ -612,6 +625,39 @@ fn accept_completes_a_cursor_with_other_text_at_its_own_prefix() {
     );
 }
 
+/// A cursor with other text replaces its word, and the names in front of it only
+/// where the accepted text or the newest cursor's text begins with them.
+#[test]
+fn accept_replaces_the_name_that_stands_at_each_cursor() {
+    for (newest, other, label, completed) in [
+        ("foo.b", "one.bo", "bar", ["foo.bar", "one.bar"]),
+        (
+            "fo",
+            "x.data.fr",
+            "data.frame",
+            ["data.frame", "x.data.frame"],
+        ),
+        ("bg-c", "bg-co", "background-clip", ["background-clip"; 2]),
+    ] {
+        let mut h = TestHarness::default();
+        let path = open_scratch(&mut h, &format!("{other}\n{newest}\n"));
+        let end = other.len() + 1 + newest.len();
+        set_cursors(&mut h, &[other.len(), end]);
+        let word = newest.rfind('.').map_or(0, |dot| dot + 1);
+        let replaced = other.len() + 1 + word..end;
+        let items = vec![lsp_row(&h, label, replaced.clone())];
+        install_popup(&mut h, items, replaced);
+
+        dispatch(&mut h.stoat, &AcceptCompletion);
+
+        let [at_newest, at_other] = completed;
+        assert_eq!(
+            h.buffer_text_at(&path),
+            format!("{at_other}\n{at_newest}\n")
+        );
+    }
+}
+
 /// A server's text edit sometimes reaches past the typed prefix. That range
 /// replaces the same span around every cursor whose text there matches.
 #[test]
@@ -644,6 +690,7 @@ fn accept_expands_a_snippet_at_every_cursor() {
         kind: None,
         detail: None,
         replace_range: anchors(&h, 3..5),
+        lead: None,
         insert_text: "foo($1)$0".into(),
         is_snippet: true,
         documentation: None,

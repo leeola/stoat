@@ -94,6 +94,7 @@ pub fn fetch(ctx: &CompletionContext<'_>, buffer: &TextBufferSnapshot) -> Vec<Co
             kind: None,
             detail: None,
             replace_range: replace_range.clone(),
+            lead: None,
             insert_text: label,
             is_snippet: false,
             documentation: None,
@@ -127,7 +128,7 @@ mod tests {
             cursor_offset: len,
             prefix,
             prefix_range: 0..len,
-            text_before_cursor: prefix,
+            path: prefix,
         }
     }
 
@@ -266,7 +267,7 @@ mod tests {
                 cursor_offset: cursor,
                 prefix: "wo",
                 prefix_range: cursor - 2..cursor,
-                text_before_cursor: "wo",
+                path: "wo",
             },
             &buffer,
         );

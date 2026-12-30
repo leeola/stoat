@@ -1,5 +1,5 @@
 //! Filesystem-entry completion source. Triggered when the cursor
-//! sits on a path-shaped prefix; lists the parent directory via
+//! sits at the end of a path; lists the parent directory via
 //! [`crate::host::FsHost`] and produces a row per entry, with a
 //! trailing `/` on directories so chained completions feel natural.
 
@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 /// root). `home_dir` enables `~/`-prefixed lookups when `Some`;
 /// `None` falls through to a relative resolution.
 ///
-/// Returns an empty `Vec` when the prefix is not path-shaped, when
+/// Returns an empty `Vec` when the cursor sits behind no path, when
 /// the parent directory does not exist, or when the listing
 /// fails. All IO is mediated by `fs`, so tests drive this with
 /// `FakeFs`.
@@ -30,11 +30,11 @@ pub fn fetch(
     base_dir: &Path,
     home_dir: Option<&Path>,
 ) -> Vec<CompletionItem> {
-    if !ctx.prefix.contains('/') && !ctx.prefix.starts_with('~') {
+    if !ctx.path.contains('/') && !ctx.path.starts_with('~') {
         return Vec::new();
     }
 
-    let (parent_subpath, typed_name) = split_path_prefix(ctx.prefix);
+    let (parent_subpath, typed_name) = split_path(ctx.path);
     let parent_dir = resolve_parent(parent_subpath, base_dir, home_dir);
 
     let entries = match fs.list_dir(&parent_dir) {
@@ -46,6 +46,9 @@ pub fn fetch(
     let typed_byte_len = typed_name.len();
     let cursor = ctx.cursor_offset;
     let replace_range = anchor_range(buffer, cursor.saturating_sub(typed_byte_len)..cursor);
+    let lead = typed_name
+        .strip_suffix(ctx.prefix)
+        .filter(|lead| !lead.is_empty());
 
     let mut items = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -68,6 +71,7 @@ pub fn fetch(
             }),
             detail: None,
             replace_range: replace_range.clone(),
+            lead: lead.map(str::to_string),
             insert_text: label,
             is_snippet: false,
             documentation: None,
@@ -78,14 +82,13 @@ pub fn fetch(
     items
 }
 
-/// Split a path prefix on the last `/`. When the prefix ends with
-/// a slash, the typed name is empty and the entire prefix is the
-/// parent.
-fn split_path_prefix(prefix: &str) -> (&str, &str) {
-    if let Some(pos) = prefix.rfind('/') {
-        (&prefix[..pos + 1], &prefix[pos + 1..])
+/// Split a path on the last `/`. When the path ends with a slash,
+/// the typed name is empty and the entire path is the parent.
+fn split_path(path: &str) -> (&str, &str) {
+    if let Some(pos) = path.rfind('/') {
+        (&path[..pos + 1], &path[pos + 1..])
     } else {
-        ("", prefix)
+        ("", path)
     }
 }
 

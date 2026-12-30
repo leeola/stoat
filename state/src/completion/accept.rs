@@ -8,9 +8,9 @@
 //! An item's `replace_range` is anchored against the text its source
 //! read, so it still names that text after the keystrokes the popup
 //! outlived. LSP items widen it beyond the typed prefix when the
-//! server returns a `text_edit.range`. Non-LSP items scope it to the
-//! prefix range. Acceptance resolves the range against the live
-//! buffer, so both shapes work uniformly.
+//! server returns a `text_edit.range`. Other items scope it to the
+//! name that they complete. Acceptance resolves the range against the
+//! live buffer, so both shapes work uniformly.
 
 use crate::{
     app::{Stoat, UpdateEffect},
@@ -165,7 +165,7 @@ pub(super) fn insert_at_every_cursor(
         .iter()
         .find(|(id, _)| *id == newest)
         .map_or(edit_range.end, |&(_, at)| at);
-    let groups = replace_ranges(buffer.rope(), &cursors, newest_at, edit_range);
+    let groups = replace_ranges(buffer.rope(), &cursors, newest_at, edit_range, text);
 
     // Left bias keeps each start ahead of the text inserted there.
     let starts: Vec<Anchor> = groups
@@ -219,7 +219,8 @@ pub(super) fn land_past_copies(
 /// at `newest` replaces `edit_range`. Every other cursor replaces that range
 /// moved to itself when its text there is the same. A completion that reaches
 /// past the typed prefix then lands the same way at each cursor. A cursor whose
-/// text differs replaces its own word prefix.
+/// text differs replaces its own word, with the names in front of it that `text`
+/// or the text of `edit_range` begins with.
 ///
 /// The groups come sorted by start descending, with no overlap and no shared
 /// start, which is what a batch edit takes. A cursor whose range collides with
@@ -229,7 +230,9 @@ fn replace_ranges(
     cursors: &[(usize, usize)],
     newest: usize,
     edit_range: Range<usize>,
+    text: &str,
 ) -> Vec<(Range<usize>, Vec<usize>)> {
+    let replaced = rope.slice(edit_range.clone()).to_string();
     let mut ranges: Vec<(Range<usize>, usize)> = cursors
         .iter()
         .map(|&(id, at)| {
@@ -243,7 +246,10 @@ fn replace_ranges(
                             .eq(rope.bytes_in_range(edit_range.clone()))
                 });
             let range = moved.unwrap_or_else(|| {
-                crate::completion::request::compute_context(rope, at).prefix_range
+                let context = crate::completion::request::compute_context(rope, at);
+                let [by_text, by_replaced] =
+                    [text, &replaced].map(|text| context.as_borrowed().range_replaced_by(text));
+                by_text.start.min(by_replaced.start)..at
             });
             (range, id)
         })

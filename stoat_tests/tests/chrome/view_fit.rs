@@ -1844,6 +1844,7 @@ fn accept_word(h: &mut TestHarness, text: &str, item: ServerItem) {
             detail: None,
             documentation: None,
             replace_range: anchor_range_in_focused(&h.stoat, typed),
+            lead: None,
             insert_text: text.into(),
             is_snippet: text.contains('$'),
             lsp_item: Some(Box::new(item)),

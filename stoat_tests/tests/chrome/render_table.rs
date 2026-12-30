@@ -6217,6 +6217,7 @@ fn a_completion_over_risen_text_rises_with_it() {
         kind: None,
         detail: None,
         replace_range: completion::unused_replace_range(),
+        lead: None,
         insert_text: label.into(),
         is_snippet: false,
         documentation: None,

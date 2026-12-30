@@ -1,8 +1,9 @@
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
+use std::{array, ops::Range};
 use stoat::{
     EventLoop, apc_emit,
-    completion::{CompletionItem, CompletionItemKind, CompletionPopup},
-    test_fixture::{open_scratch_file, render_completion::make_item},
+    completion::{CompletionItem, CompletionItemKind, CompletionPopup, CompletionSource},
+    test_fixture::{completion_request::served, open_scratch_file, render_completion::make_item},
     test_harness::TestHarness,
 };
 use stoatty_protocol::command::{
@@ -145,6 +146,51 @@ fn snapshot_popup_highlights_matched_chars() {
         ])
     });
     h.assert_snapshot("snapshot_completion_popup_with_match");
+}
+
+/// A row highlights all that the reader typed for its item, and a label that a
+/// server matches by another text highlights the word alone.
+#[test]
+fn a_label_highlights_what_the_reader_typed_for_its_item() {
+    let highlights = |typed: &str, word: Range<usize>| -> [String; 5] {
+        let mut h = TestHarness::with_size(40, 12);
+        let _path = open_scratch_file(&mut h, typed);
+        h.type_keys("A");
+        let item = |label: &str, filter: Option<&str>, lead: Option<&str>| CompletionItem {
+            lead: lead.map(str::to_owned),
+            ..served(label, filter, None)
+        };
+        h.stoat.pending_completion = Some(CompletionPopup {
+            anchor_offset: 0,
+            prefix_range: word,
+            ..CompletionPopup::showing(vec![
+                item("my-color", None, Some("my-")),
+                item("arc", None, None),
+                item("arc", None, Some("my-")),
+                item("cyan", Some("my-cyan"), Some("my-")),
+                CompletionItem {
+                    source: CompletionSource::Path,
+                    ..item("my-Cat", None, Some("My-"))
+                },
+            ])
+        });
+
+        let buf = h.stoat.render();
+        let (_, layout) = stoat::render::completion::completion_popup_layout(&mut h.stoat)
+            .expect("the popup lays out");
+        let marked = h.stoat.theme.list_match().fg.expect("a match has a color");
+        array::from_fn(|row| {
+            let y = layout.inner.y + row as u16;
+            (layout.inner.left()..layout.inner.right())
+                .map(|x| &buf[(x, y)])
+                .filter(|cell| cell.fg == marked)
+                .map(|cell| cell.symbol())
+                .collect()
+        })
+    };
+
+    assert_eq!(highlights("my-c", 3..4), ["my-c", "c", "", "c", "my-C"]);
+    assert_eq!(highlights("my-", 3..3), ["my-", "", "", "", "my-"]);
 }
 
 #[test]

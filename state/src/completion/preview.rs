@@ -128,7 +128,7 @@ pub(crate) fn revert(stoat: &mut Stoat) -> Option<TextBufferSnapshot> {
         .collect();
     accept::land_past_copies(stoat, editor_id, &copies, &lens, &tails);
     request::record_dismiss(stoat);
-    anchor_popup_at_newest(stoat, &copies, newest);
+    move_popup_with_newest(stoat, &copies, newest);
     Some(preview.pristine)
 }
 
@@ -198,7 +198,7 @@ pub fn show(stoat: &mut Stoat) {
     let lens = vec![text.len(); copies.len()];
     accept::land_past_copies(stoat, editor_id, &copies, &lens, &tails);
     request::record_dismiss(stoat);
-    anchor_popup_at_newest(stoat, &copies, newest);
+    move_popup_with_newest(stoat, &copies, newest);
     stoat.pending_completion_request.clear();
 
     let Some((_, version, landing)) = request::focused_buffer_probe(stoat) else {
@@ -236,20 +236,20 @@ fn focused_editor_pane(stoat: &Stoat) -> Option<EditorId> {
     }
 }
 
-/// Anchor the popup at the start of the copy the newest cursor landed in.
+/// Move the popup by as much as a write moved the copy the newest cursor landed
+/// in.
 ///
-/// The popup paints over the word the reader completes, and copies ahead of
-/// the newest cursor change length with each write.
-fn anchor_popup_at_newest(
+/// Copies ahead of the newest cursor change length with each write. The popup
+/// stands at the same text for every row, though the rows can replace different
+/// lengths of it.
+fn move_popup_with_newest(
     stoat: &mut Stoat,
     copies: &[(Range<usize>, usize, Vec<usize>)],
     newest: usize,
 ) {
-    let start = copies
-        .iter()
-        .find(|(_, _, ids)| ids.contains(&newest))
-        .map(|&(_, start, _)| start);
-    if let (Some(popup), Some(start)) = (stoat.pending_completion.as_mut(), start) {
-        popup.anchor_offset = start;
+    let copy = copies.iter().find(|(_, _, ids)| ids.contains(&newest));
+    if let (Some(popup), Some((written_over, start, _))) = (stoat.pending_completion.as_mut(), copy)
+    {
+        popup.anchor_offset = (popup.anchor_offset + start).saturating_sub(written_over.start);
     }
 }

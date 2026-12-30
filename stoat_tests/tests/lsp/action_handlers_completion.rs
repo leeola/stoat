@@ -114,6 +114,7 @@ fn smart_tab_leaves_an_open_popup_alone() {
             kind: None,
             detail: None,
             replace_range,
+            lead: None,
             insert_text: "foo".into(),
             is_snippet: false,
             documentation: None,
@@ -192,6 +193,7 @@ fn lsp_row(label: &str) -> CompletionItem {
         detail: None,
         documentation: None,
         replace_range: stoat::completion::unused_replace_range(),
+        lead: None,
         insert_text: label.to_string(),
         is_snippet: false,
         lsp_item: Some(Box::new(lsp_types::CompletionItem {

@@ -2558,8 +2558,8 @@ pub struct Stoat {
     /// Editor autocomplete popup waiting to be painted. Set by the
     /// trigger pipeline (item 83) when a completion request resolves;
     /// cleared by `Esc` or `Ctrl-c` in insert mode, by motion that leaves
-    /// the popup's `prefix_range`, by acceptance, or by a switch of the
-    /// workspace.
+    /// the text that its items replace, by acceptance, or by a switch of
+    /// the workspace.
     pub pending_completion: Option<crate::completion::CompletionPopup>,
 
     /// The buffer write that shows the selected completion row, which the next

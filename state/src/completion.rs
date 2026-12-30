@@ -17,7 +17,10 @@ pub mod resolve;
 pub mod snippet;
 pub mod word;
 
-use crate::buffer::TextBufferSnapshot;
+use crate::{
+    buffer::TextBufferSnapshot,
+    fuzzy::{self, Pattern},
+};
 use ratatui::layout::Rect;
 use std::{ops::Range, sync::Arc};
 use stoat_text::{Anchor, Bias, char_is_mark, char_is_word};
@@ -90,6 +93,11 @@ pub struct CompletionItem {
     /// to the server's `text_edit.range`. Each source mints it via
     /// [`anchor_range`] against the snapshot it read.
     pub replace_range: Range<Anchor>,
+    /// The text in front of the popup's prefix that the item is matched by
+    /// as well, such as `background-` where accepting it replaces the whole
+    /// of a typed `background-c`. `None` for an item that is matched by the
+    /// prefix alone.
+    pub lead: Option<String>,
     /// Text inserted into the buffer when the user accepts this
     /// row.
     pub insert_text: String,
@@ -113,12 +121,32 @@ pub struct CompletionItem {
     pub server: Option<Arc<str>>,
 }
 
+impl CompletionItem {
+    /// The pattern that this item is matched by while the popup's prefix is
+    /// `prefix`, `None` where nothing is typed for it.
+    pub fn pattern(&self, prefix: &str) -> Option<Pattern> {
+        match &self.lead {
+            Some(lead) => self.source.pattern(&format!("{lead}{prefix}")),
+            None => self.source.pattern(prefix),
+        }
+    }
+
+    /// The text that [`Self::pattern`] is matched against, which is the
+    /// `filterText` where a server set one and the label otherwise.
+    pub fn match_text(&self) -> &str {
+        self.lsp_item
+            .as_ref()
+            .and_then(|lsp| lsp.filter_text.as_deref())
+            .unwrap_or(&self.label)
+    }
+}
+
 /// In-flight completion popup. Held on
 /// [`crate::Stoat::pending_completion`] while the popup is showing;
 /// the trigger pipeline (item 83) replaces the items as the prefix
-/// changes and clears the field when the cursor leaves
-/// [`Self::prefix_range`]; the acceptance handler (item 89)
-/// consumes the entry on `Enter`.
+/// changes and clears the field when the cursor leaves the text that
+/// the items replace; the acceptance handler (item 89) consumes the
+/// entry on `Enter`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompletionPopup {
     /// Every item the sources answered with, in the order they answered.
@@ -148,11 +176,15 @@ pub struct CompletionPopup {
     /// Byte offset in the buffer the popup is anchored to. The
     /// renderer maps this to a screen cell via the focused editor's
     /// display map.
+    ///
+    /// The text that the items are matched by starts here, which is ahead
+    /// of [`Self::prefix_range`] by the longest [`CompletionItem::lead`].
     pub anchor_offset: usize,
-    /// Byte range the popup matches against -- the substring
-    /// acceptance replaces. Defaults to the buffer span the prefix
-    /// at trigger time covers; LSP items may widen via their own
-    /// `text_edit.range`.
+    /// Byte range the popup matches against, which starts at the word that
+    /// the sources were asked for and ends at the cursor.
+    ///
+    /// It can hold more than that word. A name such as `map-indexed` keeps
+    /// the popup of its first word open behind the `-`.
     pub prefix_range: Range<usize>,
     /// The text these items were fetched for.
     ///
@@ -260,22 +292,46 @@ impl CompletionPopup {
 pub struct CompletionContext<'a> {
     /// Byte offset of the cursor in the buffer.
     pub cursor_offset: usize,
-    /// Substring immediately preceding the cursor that completions
-    /// should match against (path tail, identifier, etc).
+    /// The word immediately preceding the cursor, which completions
+    /// should match against. Empty behind a `.` or a `/`.
     pub prefix: &'a str,
-    /// Byte range of [`Self::prefix`] in the buffer; acceptance
-    /// scopes the default `replace_range` to this span.
+    /// Byte range of [`Self::prefix`] in the buffer.
     pub prefix_range: Range<usize>,
-    /// Buffer text from the start of the line (or other relevant
-    /// scope) up to the cursor. Sources that need wider context
-    /// than [`Self::prefix`] (e.g. path-prefix detection on `./`)
-    /// read from this slice.
-    pub text_before_cursor: &'a str,
+    /// The path or the chain of names that ends at the cursor, such as
+    /// `./src/lib` or `foo.bar`, whose last word is [`Self::prefix`].
+    pub path: &'a str,
+}
+
+impl CompletionContext<'_> {
+    /// The range that `text` replaces where no edit of a server says so.
+    ///
+    /// That is [`Self::prefix`] with the names in front of it that `text`
+    /// begins with, since those would stand there twice. No rule for the chars
+    /// of a name fits every language. `data.frame` is one name in some, and in
+    /// others `frame` is a member of `data`.
+    pub(crate) fn range_replaced_by(&self, text: &str) -> Range<usize> {
+        let in_word = |ch: char| char_is_word(ch) || char_is_mark(ch);
+        let ahead = self.path.strip_suffix(self.prefix).unwrap_or_default();
+
+        let lead = ahead
+            .char_indices()
+            .rev()
+            .map(|(at, _)| ahead.split_at(at))
+            .take_while(|(_, lead)| lead.len() <= text.len())
+            .filter(|(before, lead)| !(before.ends_with(in_word) && lead.starts_with(in_word)))
+            .filter(|(_, lead)| {
+                let start = text.get(..lead.len());
+                start.is_some_and(|start| start.eq_ignore_ascii_case(lead))
+            })
+            .last()
+            .map_or(0, |(_, lead)| lead.len());
+        self.prefix_range.start - lead..self.prefix_range.end
+    }
 }
 
 impl CompletionSource {
     /// Whether this source should fire given the current cursor
-    /// context. Path source triggers on path-shaped prefixes; LSP
+    /// context. Path source triggers at the end of a path; LSP
     /// and Word source trigger on identifier-shaped prefixes. Each
     /// per-source fetch routine (added in items 84-86) is
     /// responsible for returning items consistent with its
@@ -285,6 +341,18 @@ impl CompletionSource {
             CompletionSource::Path => is_path_like(ctx),
             CompletionSource::Lsp => is_identifier_like(ctx),
             CompletionSource::Word => is_identifier_like(ctx),
+        }
+    }
+
+    /// The pattern that an item of this source is matched by when the
+    /// reader typed `typed` for it, `None` where that asks for nothing.
+    ///
+    /// The path source lists a name in any case, so a path item is
+    /// matched in any case too.
+    pub fn pattern(&self, typed: &str) -> Option<Pattern> {
+        match self {
+            CompletionSource::Path => fuzzy::parse_literal(&typed.to_lowercase()),
+            CompletionSource::Lsp | CompletionSource::Word => fuzzy::parse_literal(typed),
         }
     }
 }
@@ -405,29 +473,23 @@ pub fn anchor_range_in_focused(stoat: &crate::app::Stoat, range: Range<usize>) -
     anchor_range(&guard.snapshot, range)
 }
 
-/// Path-like prefix detection. Returns true when the prefix already
-/// contains a `/`, or when the wider text immediately before the
-/// cursor ends with one of the leading-segment shapes `/`, `./`,
-/// `../`, `~`. Together these cover both "user is typing inside a
-/// path segment" and "cursor sits at the start of a fresh segment".
+/// Path detection. Returns true when the text in front of the cursor
+/// contains a `/`, whether or not a name is typed behind it, and for a
+/// `~` right in front of the cursor.
 fn is_path_like(ctx: &CompletionContext<'_>) -> bool {
-    if ctx.prefix.contains('/') {
-        return true;
-    }
-    let trail = ctx.text_before_cursor;
-    trail.ends_with('/') || trail.ends_with("./") || trail.ends_with("../") || trail.ends_with('~')
+    ctx.path.contains('/') || ctx.path.ends_with('~')
 }
 
 /// Identifier-like prefix detection. Matches non-empty prefixes
 /// that start with an alphabetic character or `_` and continue with
-/// alphanumerics, `_`, or combining marks. Slashed prefixes are
-/// rejected -- those route through the Path source instead.
+/// alphanumerics, `_`, or combining marks. A name behind a `/` is
+/// rejected, since the Path source answers it instead.
 fn is_identifier_like(ctx: &CompletionContext<'_>) -> bool {
     let mut chars = ctx.prefix.chars();
     let Some(first) = chars.next() else {
         return false;
     };
-    if !(first.is_alphabetic() || first == '_') {
+    if ctx.path.contains('/') || !(first.is_alphabetic() || first == '_') {
         return false;
     }
     chars.all(|c| char_is_word(c) || char_is_mark(c))
@@ -437,14 +499,14 @@ fn is_identifier_like(ctx: &CompletionContext<'_>) -> bool {
 mod tests {
     use super::*;
 
-    fn ctx<'a>(text_before_cursor: &'a str, prefix: &'a str) -> CompletionContext<'a> {
-        let cursor_offset = text_before_cursor.len();
+    fn ctx<'a>(path: &'a str, prefix: &'a str) -> CompletionContext<'a> {
+        let cursor_offset = path.len();
         let prefix_start = cursor_offset.saturating_sub(prefix.len());
         CompletionContext {
             cursor_offset,
             prefix,
             prefix_range: prefix_start..cursor_offset,
-            text_before_cursor,
+            path,
         }
     }
 
@@ -470,7 +532,7 @@ mod tests {
 
     #[test]
     fn path_like_triggers_when_prefix_contains_slash() {
-        assert!(is_path_like(&ctx("foo/bar", "foo/bar")));
+        assert!(is_path_like(&ctx("foo/bar", "bar")));
     }
 
     #[test]
@@ -520,7 +582,7 @@ mod tests {
 
     #[test]
     fn identifier_like_rejects_slashed_prefix() {
-        assert!(!is_identifier_like(&ctx("foo/bar", "foo/bar")));
+        assert!(!is_identifier_like(&ctx("foo/bar", "bar")));
     }
 
     #[test]
@@ -541,7 +603,7 @@ mod tests {
 
     #[test]
     fn applicable_sources_returns_path_first_for_slashed_prefix() {
-        let s = applicable_sources(&ctx("foo/bar", "foo/bar"));
+        let s = applicable_sources(&ctx("foo/bar", "bar"));
         assert_eq!(s, vec![CompletionSource::Path]);
     }
 
@@ -571,6 +633,7 @@ mod tests {
             kind: Some(CompletionItemKind::Function),
             detail: Some("fn open_file(path: &Path)".into()),
             replace_range: unused_replace_range(),
+            lead: None,
             insert_text: "open_file(${1:path})".into(),
             is_snippet: true,
             documentation: None,
@@ -582,11 +645,30 @@ mod tests {
 
     #[test]
     fn context_records_cursor_and_prefix_range() {
-        let c = ctx("let foo", "foo");
+        let c = ctx("let.foo", "foo");
         assert_eq!(c.cursor_offset, 7);
         assert_eq!(c.prefix_range, 4..7);
         assert_eq!(c.prefix, "foo");
-        assert_eq!(c.text_before_cursor, "let foo");
+        assert_eq!(c.path, "let.foo");
+    }
+
+    #[test]
+    fn a_text_replaces_the_names_in_front_of_the_word_that_it_begins_with() {
+        for (path, prefix, text, replaced) in [
+            ("foo.ba", "ba", "bar", "ba"),
+            ("foo.", "", "bar", ""),
+            ("data.f", "f", "data.frame", "data.f"),
+            ("Data.f", "f", "data.frame", "Data.f"),
+            ("a.data.f", "f", "data.frame", "data.f"),
+            ("mydata.f", "f", "data.frame", "f"),
+            ("map-in", "in", "map-indexed", "map-in"),
+            ("x--am", "am", "--amend", "--am"),
+            ("foo-", "", "foo", ""),
+            ("e\u{301}t.a", "a", "t.ab", "a"),
+        ] {
+            let range = ctx(path, prefix).range_replaced_by(text);
+            assert_eq!(&path[range], replaced, "{text} over {path}");
+        }
     }
 
     #[test]
@@ -597,6 +679,7 @@ mod tests {
             kind: Some(CompletionItemKind::Function),
             detail: None,
             replace_range: unused_replace_range(),
+            lead: None,
             insert_text: "open_file()".into(),
             is_snippet: false,
             documentation: None,
@@ -640,6 +723,7 @@ mod tests {
                 kind: Some(kind),
                 detail: None,
                 replace_range: unused_replace_range(),
+                lead: None,
                 insert_text: String::new(),
                 is_snippet: false,
                 documentation: None,

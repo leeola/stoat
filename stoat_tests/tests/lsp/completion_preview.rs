@@ -115,6 +115,24 @@ fn every_cursor_previews_the_row_and_gets_its_text_back() {
     );
 }
 
+/// The copy ahead of the newest cursor changes its length with each row.
+#[test]
+fn the_popup_moves_with_the_text_ahead_of_the_newest_cursor() {
+    let mut h = TestHarness::default();
+    open_scratch_file(&mut h, "\n\n");
+    h.type_keys("C i f o");
+    let items = ["foobar", "foo_quxx"].map(|text| row(&h, text, 3..5, false));
+    install(&mut h, items.to_vec(), 3..5, "fo");
+
+    let places = ["tab", "tab", "tab"].map(|key| {
+        h.type_keys(key);
+        let popup = h.stoat.pending_completion.as_ref();
+        popup.map(|popup| popup.anchor_offset)
+    });
+
+    assert_eq!(places, [Some(7), Some(9), Some(7)]);
+}
+
 /// A snippet row previews its rendered text, and an accept from the preview
 /// expands it as an accept with no preview does.
 #[test]
@@ -214,6 +232,7 @@ fn row(h: &TestHarness, insert_text: &str, range: Range<usize>, snippet: bool) -
         kind: None,
         detail: None,
         replace_range: anchor_range_in_focused(&h.stoat, range),
+        lead: None,
         insert_text: insert_text.into(),
         is_snippet: snippet,
         documentation: None,

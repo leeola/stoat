@@ -10,6 +10,7 @@ use crate::{
     completion::{
         CompletionContext, CompletionItem, CompletionItemKind, CompletionSource, anchor_range,
     },
+    fuzzy,
     host::{LspHost, OffsetEncoding},
     lsp::util,
 };
@@ -17,7 +18,7 @@ use lsp_types::{
     CompletionItem as LspCompletionItem, CompletionItemKind as LspCompletionItemKind,
     CompletionParams, CompletionResponse, CompletionTextEdit, Documentation,
 };
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 /// What one server offered, and whether that is all of it.
 #[derive(Default)]
@@ -58,10 +59,39 @@ pub fn translate_all(
     server: &Arc<str>,
     encoding: OffsetEncoding,
 ) -> Vec<CompletionItem> {
-    items
+    let mut items: Vec<CompletionItem> = items
         .into_iter()
         .map(|item| translate(item, server, ctx, buffer, encoding))
-        .collect()
+        .collect();
+    drop_unwritten_leads(&mut items, ctx.prefix);
+    items
+}
+
+/// Drop each [`CompletionItem::lead`] that no text of `items` has.
+///
+/// A server can replace more than the word at the cursor and still give the
+/// word alone as the text to match, as one that turns a typed `ptr.me` into
+/// `ptr->member` does with `member`.
+fn drop_unwritten_leads(items: &mut [CompletionItem], prefix: &str) {
+    // Every lead ends at the word, so its length tells it apart.
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (index, item) in items.iter().enumerate() {
+        if let Some(lead) = &item.lead {
+            groups.entry(lead.len()).or_default().push(index);
+        }
+    }
+
+    for group in groups.into_values() {
+        let texts = group.iter().map(|&index| ((), items[index].match_text()));
+        let written = items[group[0]]
+            .pattern(prefix)
+            .is_some_and(|pattern| !fuzzy::score_only(&pattern, texts).is_empty());
+        if !written {
+            for index in group {
+                items[index].lead = None;
+            }
+        }
+    }
 }
 
 /// Split a response into its items and whether the server called the list
@@ -82,21 +112,31 @@ fn translate(
     buffer: &TextBufferSnapshot,
     encoding: OffsetEncoding,
 ) -> CompletionItem {
-    let (byte_range, edit_text) = match &lsp_item.text_edit {
+    let rope = &buffer.visible_text;
+    let (edit_range, edit_text) = match &lsp_item.text_edit {
         Some(CompletionTextEdit::Edit(edit)) => (
-            util::lsp_range_to_byte_range(&buffer.visible_text, edit.range, encoding),
+            Some(util::lsp_range_to_byte_range(rope, edit.range, encoding)),
             Some(edit.new_text.clone()),
         ),
         Some(CompletionTextEdit::InsertAndReplace(edit)) => (
-            util::lsp_range_to_byte_range(&buffer.visible_text, edit.replace, encoding),
+            Some(util::lsp_range_to_byte_range(rope, edit.replace, encoding)),
             Some(edit.new_text.clone()),
         ),
-        None => (ctx.prefix_range.clone(), None),
+        None => (None, None),
     };
 
     let insert_text = edit_text
         .or_else(|| lsp_item.insert_text.clone())
         .unwrap_or_else(|| lsp_item.label.clone());
+    let byte_range = edit_range.unwrap_or_else(|| ctx.range_replaced_by(&insert_text));
+
+    // An edit off the cursor's line breaks the protocol, and its lead would copy
+    // all the lines between for every item.
+    let word = ctx.prefix_range.start;
+    let row = |at: usize| rope.offset_to_point(at).row;
+    let lead =
+        (byte_range.start < word && word <= byte_range.end && row(byte_range.start) == row(word))
+            .then(|| rope.slice(byte_range.start..word).to_string());
 
     let is_snippet = matches!(
         lsp_item.insert_text_format,
@@ -110,6 +150,7 @@ fn translate(
         detail: lsp_item.detail.clone(),
         documentation: documentation_string(lsp_item.documentation.as_ref()),
         replace_range: anchor_range(buffer, byte_range),
+        lead,
         insert_text,
         is_snippet,
         lsp_item: Some(Box::new(lsp_item)),
@@ -158,7 +199,7 @@ mod tests {
     use super::*;
     use crate::{
         buffer::{BufferId, TextBuffer},
-        completion::replace_offsets,
+        completion::{replace_offsets, request},
         host::{FakeLsp, completion_params},
     };
     use lsp_types::{Position, Range, TextEdit};
@@ -169,7 +210,7 @@ mod tests {
             cursor_offset: prefix_end,
             prefix: "",
             prefix_range: prefix_start..prefix_end,
-            text_before_cursor: "",
+            path: "",
         }
     }
 
@@ -305,6 +346,65 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(replace_offsets(&buffer, &items[0]), 0..5);
         assert_eq!(items[0].insert_text, "println!(\"\")");
+    }
+
+    /// The start and the end of an edit, each as a line and a column.
+    type Ends = [(u32, u32); 2];
+
+    /// The word at the cursor is `co`.
+    #[test]
+    fn an_item_has_a_lead_where_it_replaces_and_holds_the_text_ahead_of_the_word() {
+        let buffer = snapshot("first\nmy-co");
+        let context = request::compute_context(&buffer.visible_text, 11);
+        let answer = |offered: &[(&str, Option<Ends>)]| {
+            let item = |&(label, edit): &(&str, Option<Ends>)| LspCompletionItem {
+                label: label.into(),
+                text_edit: edit.map(|ends| {
+                    let [start, end] = ends.map(|(line, column)| Position::new(line, column));
+                    CompletionTextEdit::Edit(TextEdit::new(Range::new(start, end), label.into()))
+                }),
+                ..LspCompletionItem::default()
+            };
+            let items = translate_all(
+                offered.iter().map(item).collect(),
+                &context.as_borrowed(),
+                &buffer,
+                &Arc::from("test-server"),
+                OffsetEncoding::Utf16,
+            );
+            let shape = |item: &CompletionItem| (item.lead.clone(), replace_offsets(&buffer, item));
+            items.iter().map(shape).collect::<Vec<_>>()
+        };
+
+        let lead = || Some("my-".to_string());
+        for (label, edit, expected) in [
+            ("my-color", Some([(1, 0), (1, 5)]), (lead(), 6..11)),
+            ("color", Some([(1, 3), (1, 5)]), (None, 9..11)),
+            ("color", Some([(1, 0), (1, 5)]), (None, 6..11)),
+            ("my-color", Some([(1, 0), (1, 1)]), (None, 6..7)),
+            ("first\nmy-color", Some([(0, 0), (1, 5)]), (None, 0..11)),
+            ("my-color", None, (lead(), 6..11)),
+            ("color", None, (None, 9..11)),
+        ] {
+            assert_eq!(
+                answer(&[(label, edit)]),
+                [expected],
+                "{label:?} at {edit:?}"
+            );
+        }
+
+        let [whole, dashed] = [0, 2].map(|start| Some([(1, start), (1, 5)]));
+        assert_eq!(
+            [
+                answer(&[("cyan", whole), ("my-color", whole)]),
+                answer(&[("cyan", whole), ("-color", dashed)]),
+            ],
+            [
+                [(lead(), 6..11), (lead(), 6..11)],
+                [(None, 6..11), (Some("-".to_string()), 8..11)],
+            ],
+            "a lead should stay on all of its items where one of their texts has it"
+        );
     }
 
     #[test]

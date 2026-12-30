@@ -274,7 +274,8 @@ pub(crate) fn render_completion(
 }
 
 /// Paint completion rows into `area` starting at item `start_row`, one row per
-/// item, highlighting the selected row and the characters matching `prefix`.
+/// item, highlighting the selected row and the characters that match what the
+/// reader typed for the item while the popup's prefix is `prefix`.
 ///
 /// A row leads with its kind badge from [`kind_glyph`] and sets its label from
 /// [`LABEL_COLUMN`], clipped to the area, each control char of the label as its
@@ -312,7 +313,6 @@ pub(crate) fn paint_completion_rows(
     let match_style = theme.list_match();
     let name_style = theme.get(scope::UI_TEXT_MUTED);
 
-    let pattern = fuzzy::parse_query(prefix);
     let mut indices = Vec::new();
     let mut matching = fuzzy::Scratch::default();
 
@@ -366,8 +366,17 @@ pub(crate) fn paint_completion_rows(
         }
 
         let label = clip_to_cols(&item.label, width.saturating_sub(LABEL_COLUMN));
-        if let Some(pattern) = &pattern {
-            fuzzy::indices_of_parsed(pattern, label, &mut indices, &mut matching);
+        // A server can put an item's lead into its filter text alone, such as
+        // the `.` of `.length` over the label `length`.
+        let word = item
+            .source
+            .pattern(prefix)
+            .filter(|_| item.match_text() != item.label);
+        indices.clear();
+        for pattern in [item.pattern(prefix), word].iter().flatten() {
+            if fuzzy::indices_of_parsed(pattern, label, &mut indices, &mut matching) {
+                break;
+            }
         }
         // A match style with no background keeps the row's own fill, so the
         // selected row stays whole under a matched char.

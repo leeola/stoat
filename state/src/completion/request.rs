@@ -43,13 +43,14 @@ use lsp_types::{
     WorkDoneProgressParams,
 };
 use std::{
+    collections::HashMap,
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 use stoat_scheduler::Task;
-use stoat_text::{Point, Rope, char_is_mark};
+use stoat_text::{Point, Rope, char_is_mark, char_is_word};
 
 /// Quiet window from the most recent keystroke before a completion
 /// request is dispatched. Each new keystroke replaces the in-flight
@@ -73,6 +74,7 @@ pub(crate) struct ContextOwned {
     pub cursor_offset: usize,
     pub prefix: String,
     pub prefix_range: Range<usize>,
+    pub path: String,
     pub text_before_cursor: String,
 }
 
@@ -82,24 +84,33 @@ impl ContextOwned {
             cursor_offset: self.cursor_offset,
             prefix: &self.prefix,
             prefix_range: self.prefix_range.clone(),
-            text_before_cursor: &self.text_before_cursor,
+            path: &self.path,
         }
+    }
+
+    /// The text from `start` to the cursor, `None` unless all of it is part of
+    /// one name.
+    ///
+    /// A name can hold a `.` or a `-`, so it can be more than the word at the
+    /// cursor. A `/` begins the name of another folder's entry.
+    fn typed_from(&self, start: usize) -> Option<&str> {
+        let name = self.path.rsplit('/').next()?;
+        let ahead = start.checked_sub(self.cursor_offset - name.len())?;
+        name.get(ahead..)
     }
 }
 
 /// Compute the cursor's completion context from a rope plus byte
 /// offset. Walks back from the cursor through identifier-or-path
 /// characters (alphanumeric, `_`, `/`, `.`, `-`, `~`) to determine
-/// the prefix and its byte range. A combining mark goes with the
-/// character in front of it.
+/// the path, whose last word is the prefix. A combining mark goes with
+/// the character in front of it.
 ///
-/// [`CompletionContext::text_before_cursor`] is the prefix plus the one
+/// [`ContextOwned::text_before_cursor`] is the path plus the one
 /// character preceding it, not the whole line. That character is what a
 /// caller reads to spot a trigger character, since those (`(`, `,`, `:`)
-/// are never prefix characters and so sit just outside it. Nothing needs
-/// more, since the path-shape tests all look for prefix characters. The
-/// window stops at the line start, so it never reports text from the line
-/// above.
+/// are never path characters and so sit just outside it. The window stops
+/// at the line start, so it never reports text from the line above.
 ///
 /// Bounded rather than sliced from the line start because this runs on
 /// every insert-mode keystroke, and a long line would otherwise cost a
@@ -110,7 +121,7 @@ pub(crate) fn compute_context(rope: &Rope, cursor_offset: usize) -> ContextOwned
     let row = rope.offset_to_point(cursor_offset).row;
     let line_start = rope.point_to_offset(Point::new(row, 0));
 
-    let mut prefix_start = cursor_offset;
+    let mut path_start = cursor_offset;
     let mut window_start = cursor_offset;
     for ch in rope.reversed_chars_at(cursor_offset) {
         if window_start <= line_start {
@@ -118,20 +129,29 @@ pub(crate) fn compute_context(rope: &Rope, cursor_offset: usize) -> ContextOwned
         }
         window_start -= ch.len_utf8();
         if is_word_or_path_char(ch) {
-            prefix_start = window_start;
+            path_start = window_start;
         } else if !char_is_mark(ch) {
             // Kept by the window so a trigger character is readable, but not
-            // by the prefix, which is what it terminates.
+            // by the path, which is what it terminates.
             break;
         }
     }
 
+    let path = rope.slice(path_start..cursor_offset).to_string();
+    let prefix = last_word(&path).to_string();
     ContextOwned {
         cursor_offset,
-        prefix: rope.slice(prefix_start..cursor_offset).to_string(),
-        prefix_range: prefix_start..cursor_offset,
+        prefix_range: cursor_offset - prefix.len()..cursor_offset,
+        prefix,
+        path,
         text_before_cursor: rope.slice(window_start..cursor_offset).to_string(),
     }
+}
+
+/// The word that ends `path`, which is empty behind a `.`, a `-` or a `/`.
+fn last_word(path: &str) -> &str {
+    let ahead = path.trim_end_matches(|ch| char_is_word(ch) || char_is_mark(ch));
+    path[ahead.len()..].trim_start_matches(char_is_mark)
 }
 
 fn is_word_or_path_char(ch: char) -> bool {
@@ -261,7 +281,7 @@ pub fn trigger(stoat: &mut Stoat) {
     // A server asked to answer a trigger character wants to answer it, so the
     // cached list is not consulted even where the prefix only grew.
     if !is_trigger_char {
-        match refine_open_popup(stoat, &owned) {
+        match refine_open_popup(stoat, &snapshot.buffer.visible_text, &owned) {
             Refine::Fresh => {
                 // The edit moved the cursor somewhere the open popup was never
                 // filtered for, so it goes now rather than lingering until the
@@ -346,9 +366,10 @@ pub fn trigger(stoat: &mut Stoat) {
     stoat.pending_completion_request.arm(task);
 }
 
-/// Whether the cursor has left the span `popup` was filtered for.
+/// Whether the cursor has left the text that the items of `popup` are matched
+/// by.
 fn cursor_left_popup(popup: &CompletionPopup, cursor_offset: usize) -> bool {
-    cursor_offset < popup.prefix_range.start || cursor_offset > popup.prefix_range.end
+    cursor_offset < popup.anchor_offset || cursor_offset > popup.prefix_range.end
 }
 
 /// What an open popup can do for a prefix that has grown since it was filled.
@@ -422,29 +443,73 @@ pub(crate) struct NarrowRequest {
     generation: u64,
 }
 
-/// Decide what the open popup can do for `owned`'s prefix.
+/// Decide what the open popup can do for the text in front of `owned`'s cursor.
 ///
 /// The cached items only answer a question narrower than the one they were
-/// fetched for, so the prefix has to have grown at the same anchor and to still
-/// start with what it grew from. A prefix that shrank, moved, or diverged can
+/// fetched for, so the text has to have grown from the same place and to still
+/// start with what it grew from. A text that shrank, moved, or diverged can
 /// match items that were never fetched.
+///
+/// The text in front of that place has to be the same as well where an item
+/// replaces it. The popup stays open while the cursor is in there, so the reader
+/// can have changed it.
+///
+/// The text can grow past the word that the items were fetched for, as from
+/// `map` to `map-in`. An item that still matches has a name of both words.
+/// Without one the popup has nothing to say about the word at the cursor, which
+/// is a new question.
 ///
 /// The items are filtered as well as re-ranked, which the install path
 /// deliberately does not do. A server filters for itself and its list is
 /// authoritative at the moment it answered, but between answers the client is
 /// what narrows, so a cached item the prefix no longer matches goes rather than
 /// sinking down the list.
-fn refine_open_popup(stoat: &mut Stoat, owned: &ContextOwned) -> Refine {
+fn refine_open_popup(stoat: &mut Stoat, rope: &Rope, owned: &ContextOwned) -> Refine {
     let Some(popup) = &stoat.pending_completion else {
         return Refine::Fresh;
     };
 
-    let grew = owned.prefix_range.start == popup.prefix_range.start
-        && owned.prefix.len() > popup.prefix.len()
-        && owned.prefix.starts_with(&popup.prefix);
-    if !grew {
+    let start = popup.prefix_range.start;
+    let grown = owned
+        .typed_from(start)
+        .filter(|typed| typed.len() > popup.prefix.len() && typed.starts_with(&popup.prefix))
+        .filter(|_| is_in_front_of(rope, start, longest_lead(&popup.items)));
+    let Some(typed) = grown else {
+        return Refine::Fresh;
+    };
+    let same_word = start == owned.prefix_range.start;
+
+    // A large narrow scores every row through nucleo, so it goes to the pool.
+    // The items are shared and the index is a pair of `u32`s per row, so what
+    // crosses is a refcount bump and a small vector.
+    //
+    // Whether any row still matches shows only once that lands. Past the end of
+    // the word that is too late to ask for the word at the cursor, so there the
+    // sources are asked right away.
+    if popup.incomplete.is_empty() && popup.matches.len() > NARROW_INLINE_MAX {
+        if !same_word {
+            return Refine::Fresh;
+        }
+        arm_narrow(stoat, owned);
+        return Refine::Narrowing;
+    }
+
+    let matches = narrowed(&popup.items, &popup.matches, typed);
+    if matches.is_empty() && !same_word {
         return Refine::Fresh;
     }
+
+    // The items carry over untouched. Only which of them match, and in what
+    // order, has moved.
+    let servers = popup.incomplete.clone();
+    let popup = stoat
+        .pending_completion
+        .as_mut()
+        .expect("borrowed one just above");
+    popup.matches = matches;
+    popup.selected_idx = None;
+    popup.prefix_range = start..owned.cursor_offset;
+    popup.prefix = typed.to_string();
 
     // A server that stopped early is re-asked, and `ask_again` does not replace
     // the popup until its request lands a debounce later, so the popup keeps its
@@ -455,45 +520,21 @@ fn refine_open_popup(stoat: &mut Stoat, owned: &ContextOwned) -> Refine {
     // at the prefix they were fetched for until the answer lands. The items and
     // the generation are untouched, so the landing refill still recognizes the
     // popup its survivors came from.
-    if !popup.incomplete.is_empty() {
-        let servers = popup.incomplete.clone();
-        let popup = stoat
-            .pending_completion
-            .as_mut()
-            .expect("borrowed one just above");
-        popup.matches = narrowed(&popup.items, &popup.matches, &owned.prefix);
-        popup.selected_idx = None;
-        popup.anchor_offset = owned.prefix_range.start;
-        popup.prefix_range = owned.prefix_range.clone();
-        popup.prefix = owned.prefix.clone();
+    if !servers.is_empty() {
         return Refine::Ask { servers };
     }
+    Refine::Done(
+        stoat
+            .pending_completion
+            .take()
+            .expect("narrowed just above"),
+    )
+}
 
-    // A large narrow scores every row through nucleo, so it goes to the pool.
-    // The items are shared and the index is a pair of `u32`s per row, so what
-    // crosses is a refcount bump and a small vector.
-    if popup.matches.len() > NARROW_INLINE_MAX {
-        arm_narrow(stoat, owned);
-        return Refine::Narrowing;
-    }
-
-    // Nothing is re-asked, so this call replaces the popup outright. The items
-    // carry over untouched. Only which of them match, and in what order, has
-    // moved.
-    let popup = stoat
-        .pending_completion
-        .take()
-        .expect("borrowed one just above");
-
-    Refine::Done(CompletionPopup {
-        matches: narrowed(&popup.items, &popup.matches, &owned.prefix),
-        items: popup.items,
-        selected_idx: None,
-        anchor_offset: owned.prefix_range.start,
-        prefix_range: owned.prefix_range.clone(),
-        prefix: owned.prefix.clone(),
-        incomplete: Vec::new(),
-    })
+/// Whether `text` stands right in front of `offset`, a char boundary of `rope`.
+fn is_in_front_of(rope: &Rope, offset: usize, text: &str) -> bool {
+    let mut ahead = rope.reversed_chars_at(offset);
+    text.chars().rev().all(|ch| ahead.next() == Some(ch))
 }
 
 /// The rows of `matches` that `prefix` still matches, ranked.
@@ -562,12 +603,12 @@ fn surviving(
 ) -> Vec<(u32, u32)> {
     let fresh = without_stale(items, matches, stale);
 
-    let haystacks: Vec<&str> = fresh
+    let rows: Vec<&CompletionItem> = fresh
         .iter()
-        .map(|&(index, _)| match_against(&items[index as usize]))
+        .map(|&(index, _)| &items[index as usize])
         .collect();
 
-    scores_for(&haystacks, prefix)
+    scores_for(&rows, prefix)
         .into_iter()
         .zip(&fresh)
         .filter_map(|(score, &(index, _))| Some((index, score?)))
@@ -604,8 +645,8 @@ fn without_stale(
 /// them here would hide answers it meant the reader to see. Narrowing a popup
 /// already open is [`surviving`], which does drop them.
 fn all_matches(items: &[CompletionItem], prefix: &str) -> Vec<(u32, u32)> {
-    let haystacks: Vec<&str> = items.iter().map(match_against).collect();
-    scores_for(&haystacks, prefix)
+    let rows: Vec<&CompletionItem> = items.iter().collect();
+    scores_for(&rows, prefix)
         .into_iter()
         .enumerate()
         .map(|(index, score)| (index as u32, score.unwrap_or(0)))
@@ -647,25 +688,12 @@ fn ask_again(
         // The server is no longer there to ask, so the popup's own items are all
         // of it. Its rows already answer the grown prefix, and what its answer
         // would have superseded goes with it. The items carry over as they are.
-        let narrowed = stoat.pending_completion.take().map(|popup| {
-            let matches = without_stale(&popup.items, &popup.matches, &servers);
-            (popup.items, matches)
-        });
-        let (items, matches) = narrowed.unwrap_or_else(|| (Arc::from([]), Vec::new()));
-
         stoat.pending_completion_request.clear();
-        install_popup(
-            stoat,
-            CompletionPopup {
-                items,
-                matches,
-                selected_idx: None,
-                anchor_offset: owned.prefix_range.start,
-                prefix_range: owned.prefix_range,
-                prefix: owned.prefix,
-                incomplete: Vec::new(),
-            },
-        );
+        if let Some(mut popup) = stoat.pending_completion.take() {
+            popup.matches = without_stale(&popup.items, &popup.matches, &servers);
+            popup.incomplete.clear();
+            install_popup(stoat, popup);
+        }
         return;
     };
 
@@ -681,6 +709,7 @@ fn ask_again(
         Some(popup) => without_stale(&popup.items, &popup.matches, &servers)
             .into_iter()
             .map(|(index, _)| popup.items[index as usize].clone())
+            .map(|item| behind_word_of(popup, item, &owned.prefix))
             .collect(),
         None => Vec::new(),
     };
@@ -755,6 +784,32 @@ fn ask_again(
     stoat.pending_completion_request.arm(task);
 }
 
+/// `item` of `popup`, for a popup whose prefix is `word`, the word at the
+/// cursor.
+///
+/// The prefix of `popup` can hold a word in front of that one, as the `map-` of
+/// `map-in`. The item is still matched by it, so it goes to the item's lead.
+fn behind_word_of(popup: &CompletionPopup, mut item: CompletionItem, word: &str) -> CompletionItem {
+    let ahead = popup.prefix.strip_suffix(word).unwrap_or_default();
+    if !ahead.is_empty() {
+        item.lead.get_or_insert_default().push_str(ahead);
+    }
+    item
+}
+
+/// Where a popup of `items` stands when its prefix starts at `prefix_start`,
+/// which is the start of the text that they are matched by.
+fn anchor_of(items: &[CompletionItem], prefix_start: usize) -> usize {
+    prefix_start.saturating_sub(longest_lead(items).len())
+}
+
+/// The longest lead of `items`. The others are the end of it, since all of them
+/// stop at the same prefix.
+fn longest_lead(items: &[CompletionItem]) -> &str {
+    let leads = items.iter().filter_map(|item| item.lead.as_deref());
+    leads.max_by_key(|lead| lead.len()).unwrap_or_default()
+}
+
 /// Install `popup` as the current one, or clear the popup when it came out
 /// empty, the way a landed request does.
 ///
@@ -798,10 +853,10 @@ pub fn install_refill(stoat: &mut Stoat, refill: Refill) {
     install_popup(
         stoat,
         CompletionPopup {
+            anchor_offset: anchor_of(&items, prefix_range.start),
             items: items.into(),
             matches,
             selected_idx: None,
-            anchor_offset: prefix_range.start,
             prefix_range,
             prefix,
             incomplete,
@@ -853,13 +908,11 @@ fn install_narrow(
     install_popup(
         stoat,
         CompletionPopup {
-            items: popup.items,
             matches,
             selected_idx: None,
-            anchor_offset: prefix_range.start,
             prefix_range,
             prefix,
-            incomplete: Vec::new(),
+            ..popup
         },
     );
     true
@@ -893,12 +946,10 @@ pub fn settle_pending_narrow(stoat: &mut Stoat) {
         stoat,
         CompletionPopup {
             matches: narrowed(&popup.items, &popup.matches, &request.prefix),
-            items: popup.items,
             selected_idx: None,
-            anchor_offset: request.prefix_range.start,
             prefix_range: request.prefix_range,
             prefix: request.prefix,
-            incomplete: Vec::new(),
+            ..popup
         },
     );
 }
@@ -1313,10 +1364,10 @@ async fn run_request(
         .await;
 
     RequestOutcome::Replace(CompletionPopup {
+        anchor_offset: anchor_of(&items, owned.prefix_range.start),
         items: items.into(),
         matches,
         selected_idx: None,
-        anchor_offset: owned.prefix_range.start,
         prefix_range: owned.prefix_range,
         prefix: owned.prefix,
         incomplete,
@@ -1337,12 +1388,11 @@ async fn run_request(
 /// label the prefix does not match, so the ones that do not score keep their
 /// order behind the ones that do rather than disappearing.
 ///
-/// An empty prefix leaves the order alone, having nothing to rank by.
+/// An empty prefix scores nothing, as behind the `.` of a member access. The
+/// servers' `sortText` alone then orders their items.
 pub fn rank_by_prefix(items: &[CompletionItem], prefix: &str) -> Vec<(u32, u32)> {
     let mut matches = all_matches(items, prefix);
-    if !prefix.is_empty() {
-        rank_scored(items, &mut matches);
-    }
+    rank_scored(items, &mut matches);
     matches
 }
 
@@ -1364,29 +1414,32 @@ fn rank_scored(items: &[CompletionItem], matches: &mut [(u32, u32)]) {
 /// A match scoring zero and no match at all are different answers, and the
 /// refine path drops on the second, so they stay apart here rather than
 /// collapsing onto zero.
-fn scores_for(haystacks: &[&str], prefix: &str) -> Vec<Option<u32>> {
-    let Some(scored) = fuzzy::score_only(
-        prefix,
-        haystacks.iter().enumerate().map(|(idx, hay)| (idx, *hay)),
-    ) else {
-        // No usable atoms, so nothing is being asked and nothing is rejected.
-        return vec![Some(0); haystacks.len()];
-    };
+fn scores_for(items: &[&CompletionItem], prefix: &str) -> Vec<Option<u32>> {
+    // Items of one source and one lead share their pattern, and a large answer
+    // has few leads.
+    let mut groups: HashMap<_, Vec<usize>> = HashMap::new();
+    for (index, item) in items.iter().enumerate() {
+        let group = groups.entry((item.source, item.lead.as_deref()));
+        group.or_default().push(index);
+    }
 
-    let mut out = vec![None; haystacks.len()];
-    for (idx, score) in scored {
-        out[idx] = Some(score);
+    let mut out = vec![None; items.len()];
+    for group in groups.into_values() {
+        // Without usable atoms nothing is being asked and nothing is rejected.
+        let Some(pattern) = items[group[0]].pattern(prefix) else {
+            for index in group {
+                out[index] = Some(0);
+            }
+            continue;
+        };
+        let texts = group
+            .iter()
+            .map(|&index| (index, items[index].match_text()));
+        for (index, score) in fuzzy::score_only(&pattern, texts) {
+            out[index] = Some(score);
+        }
     }
     out
-}
-
-/// The text an item is matched against, which is its `filterText` when the
-/// server set one and its label otherwise.
-fn match_against(item: &CompletionItem) -> &str {
-    item.lsp_item
-        .as_ref()
-        .and_then(|lsp| lsp.filter_text.as_deref())
-        .unwrap_or(&item.label)
 }
 
 /// Put the rows carrying a `sortText` in that order among themselves, leaving
@@ -1463,7 +1516,7 @@ mod tests {
         assert_eq!(ctx.text_before_cursor.chars().last(), Some('('));
     }
 
-    /// The walk stops at the prefix, so the cost of a keystroke does not grow
+    /// The walk stops with the path, so the cost of a keystroke does not grow
     /// with how far along the line the cursor sits.
     #[test]
     fn a_long_line_does_not_widen_the_window() {
@@ -1479,16 +1532,48 @@ mod tests {
     fn path_shaped_prefix_walks_back_through_slashes_and_dots() {
         let r = rope("let p = ./src/lib");
         let ctx = compute_context(&r, r.len());
-        assert_eq!(ctx.prefix, "./src/lib");
-        assert_eq!(ctx.prefix_range, 8..17);
+        assert_eq!(ctx.path, "./src/lib");
+        assert_eq!((ctx.prefix.as_str(), ctx.prefix_range), ("lib", 14..17));
     }
 
     #[test]
     fn dot_slash_prefix_is_path_shaped() {
         let r = rope("./");
         let ctx = compute_context(&r, 2);
-        assert_eq!(ctx.prefix, "./");
-        assert_eq!(ctx.prefix_range, 0..2);
+        assert_eq!(ctx.path, "./");
+        assert_eq!((ctx.prefix.as_str(), ctx.prefix_range), ("", 2..2));
+    }
+
+    #[test]
+    fn the_prefix_is_the_last_word_of_the_path() {
+        for (path, word) in [
+            ("foo.ba", "ba"),
+            ("foo.", ""),
+            ("well-kn", "kn"),
+            ("~fl", "fl"),
+            ("x.\u{301}ba", "ba"),
+            ("a.b/my-file.tx", "tx"),
+        ] {
+            assert_eq!(last_word(path), word, "{path} should end in {word:?}");
+        }
+    }
+
+    #[test]
+    fn the_text_typed_from_an_offset_stays_in_one_name() {
+        let r = rope("a b/my-file.tx");
+        let ctx = compute_context(&r, r.len());
+        assert_eq!(
+            [4, 7, 12, 14, 3, 1, 15].map(|start| ctx.typed_from(start)),
+            [
+                Some("my-file.tx"),
+                Some("file.tx"),
+                Some("tx"),
+                Some(""),
+                None,
+                None,
+                None
+            ],
+        );
     }
 
     #[test]
@@ -1537,18 +1622,18 @@ mod tests {
     fn a_combining_mark_goes_with_the_character_in_front_of_it() {
         let context = |text: &str| {
             let ctx = compute_context(&rope(text), text.len());
-            (ctx.prefix, ctx.text_before_cursor)
+            (ctx.path, ctx.text_before_cursor)
         };
 
         assert_eq!(
             context("(e\u{301}/a\u{301}"),
             ("e\u{301}/a\u{301}".into(), "(e\u{301}/a\u{301}".into()),
-            "a mark on a prefix character should stay in the prefix"
+            "a mark on a path character should stay in the path"
         );
         assert_eq!(
             context("x(\u{301}foo"),
             ("foo".into(), "(\u{301}foo".into()),
-            "a mark on any other character should end the prefix with it"
+            "a mark on any other character should end the path with it"
         );
     }
 
@@ -1689,8 +1774,52 @@ mod harness_tests {
         );
     }
 
+    /// A server's edit can start ahead of the word at the cursor, as one over
+    /// the whole of a typed `background-c` does.
     #[test]
-    fn an_empty_prefix_leaves_the_sources_order_alone() {
+    fn an_item_is_matched_by_all_the_text_it_replaces() {
+        let behind = |lead: &str, label: &str| CompletionItem {
+            lead: Some(lead.to_string()),
+            ..served(label, None, None)
+        };
+        let narrow = |items: &[CompletionItem], prefix: &str| {
+            let matches = rank_by_prefix(items, "");
+            ranked(items, &narrowed(items, &matches, prefix))
+        };
+
+        let names = [
+            behind("background-", "clear"),
+            behind("background-", "background-color"),
+            word("cyan"),
+        ];
+        assert_eq!(
+            ranked(&names, &rank_by_prefix(&names, "")),
+            ["background-color", "clear", "cyan"],
+            "a lead should rank an item before a word is typed behind it"
+        );
+        assert_eq!(narrow(&names, "c"), ["background-color", "cyan"]);
+
+        let marks = [behind("!", "inherit"), behind("!", "!important")];
+        assert_eq!(narrow(&marks, "i"), ["!important"]);
+    }
+
+    #[test]
+    fn a_path_item_is_matched_in_any_case() {
+        let entry = |label: &str| CompletionItem {
+            source: CompletionSource::Path,
+            ..word(label)
+        };
+        let items = [entry("readme.md"), entry("src/"), word("readme")];
+
+        let matches = rank_by_prefix(&items, "");
+        assert_eq!(
+            ranked(&items, &narrowed(&items, &matches, "READ")),
+            ["readme.md"]
+        );
+    }
+
+    #[test]
+    fn an_empty_prefix_leaves_the_order_to_the_servers_sort_text() {
         let items = vec![
             word("zebra"),
             served("beta", None, Some("0001")),
@@ -1701,8 +1830,8 @@ mod harness_tests {
 
         assert_eq!(
             ranked(&items, &matches),
-            ["zebra", "beta", "alpha"],
-            "nothing to rank by, so the order the sources gave stands"
+            ["zebra", "alpha", "beta"],
+            "a member list should stand in its server's order before a letter is typed"
         );
     }
 

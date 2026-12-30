@@ -10,7 +10,7 @@
 pub(crate) use nucleo::pattern::Pattern;
 use nucleo::{
     Matcher, Utf32Str, chars,
-    pattern::{CaseMatching, Normalization},
+    pattern::{AtomKind, CaseMatching, Normalization},
 };
 use std::{
     cell::RefCell,
@@ -67,6 +67,21 @@ pub fn parse_query(text: &str) -> Option<Pattern> {
         return None;
     }
     Some(pattern)
+}
+
+/// Parses text of a document into a [`Pattern`], `None` where it has no usable
+/// atoms.
+///
+/// A `!`, `^`, `'` or `$` in it stands for itself, where [`parse_query`] reads
+/// an operator.
+pub fn parse_literal(text: &str) -> Option<Pattern> {
+    let pattern = Pattern::new(
+        text,
+        CaseMatching::Smart,
+        Normalization::Smart,
+        AtomKind::Fuzzy,
+    );
+    (!pattern.atoms.is_empty()).then_some(pattern)
 }
 
 /// Whether appending to `query` can only shrink the set of haystacks it
@@ -156,18 +171,16 @@ pub fn match_and_rank<'a, T>(
 /// `/`, so a caller whose queries are single atoms over haystacks without paths
 /// gets the same order either way. Anything else may reshuffle.
 ///
-/// Returns `None` on a query with no usable atoms and the matches unsorted
-/// otherwise, both as [`match_and_rank`] does.
+/// Returns the matches unsorted, as [`match_and_rank`] does.
 ///
 /// See also:
 /// - [`rank_indexing_best`] to keep the bonuses for the rows that lead a list while skipping the
 ///   traceback below them.
 pub(crate) fn score_only<'a, T>(
-    query: &str,
+    pattern: &Pattern,
     items: impl IntoIterator<Item = (T, &'a str)>,
-) -> Option<Vec<(T, u32)>> {
-    let pattern = parse_query(query)?;
-    Some(with_matcher(|matcher| {
+) -> Vec<(T, u32)> {
+    with_matcher(|matcher| {
         let mut hay_buf = UnitBuf::default();
         let mut out: Vec<(T, u32)> = Vec::new();
 
@@ -179,7 +192,7 @@ pub(crate) fn score_only<'a, T>(
         }
 
         out
-    }))
+    })
 }
 
 /// The `indexed` best matches ordered best-first, then every other match.
@@ -572,6 +585,21 @@ mod tests {
     #[test]
     fn whitespace_only_query_returns_none() {
         assert!(parse_query("   ").is_none());
+        assert!(parse_literal("   ").is_none());
+    }
+
+    #[test]
+    fn a_literal_reads_an_operator_as_itself() {
+        let rows = ["!im", "im", "^im$", "'im"];
+        let matched = |text: &str| {
+            let pattern = parse_literal(text).expect("a literal");
+            let scored = score_only(&pattern, rows.into_iter().map(|row| (row, row)));
+            scored.into_iter().map(|(row, _)| row).collect::<Vec<_>>()
+        };
+
+        assert_eq!(matched("!im"), ["!im"]);
+        assert_eq!(matched("^im$"), ["^im$"]);
+        assert_eq!(matched("'im"), ["'im"]);
     }
 
     fn matched(query: &str, haystack: &str) -> Option<Vec<u32>> {
@@ -628,7 +656,7 @@ mod tests {
         let ranked = rank_indexing_best("'cafes", rows(), 3).expect("a query");
         assert_eq!(shape(&ranked.matches), shape(&indexed));
 
-        let scored = score_only("'cafes", rows()).expect("a query");
+        let scored = score_only(&parse_query("'cafes").expect("a query"), rows());
         assert_eq!(scored.len(), 3);
     }
 
@@ -679,7 +707,7 @@ mod tests {
         };
 
         let bonused = match_and_rank("app", pairs()).expect("a real query");
-        let raw = score_only("app", pairs()).expect("a real query");
+        let raw = score_only(&parse_query("app").expect("a real query"), pairs());
 
         assert_eq!(
             order(bonused.iter().map(|m| (m.item, m.score)).collect()),
@@ -701,7 +729,7 @@ mod tests {
         let items = [(0usize, "src/apply.rs")];
 
         let bonused = match_and_rank("app", items).expect("a real query");
-        let raw = score_only("app", items).expect("a real query");
+        let raw = score_only(&parse_query("app").expect("a real query"), items);
 
         assert_eq!(bonused.len(), 1);
         assert_eq!(raw.len(), 1);

@@ -1,8 +1,9 @@
 mod harness_tests {
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
     use lsp_types::{
-        CompletionContext as LspCompletionContext, CompletionOptions, CompletionTriggerKind,
-        ServerCapabilities,
+        CompletionContext as LspCompletionContext, CompletionItem as LspCompletionItem,
+        CompletionOptions, CompletionTextEdit, CompletionTriggerKind, Position, Range,
+        ServerCapabilities, TextEdit,
     };
     use std::{path::PathBuf, sync::Arc, time::Duration};
     use stoat::{
@@ -957,6 +958,317 @@ mod harness_tests {
         );
     }
 
+    /// The popup outlives the Backspace, and typing on outgrows it with another
+    /// text than it was asked for.
+    #[test]
+    fn a_text_that_diverged_from_the_popups_asks_again() {
+        for (typed, then, labels, shown) in [
+            ("foo", "xy", ["foo", "foxy"], "0: foxy foo"),
+            ("my-", "xc", ["my-color", "myxcot"], "0: myxcot my-color"),
+        ] {
+            let mut h = TestHarness::default();
+            enable_completion_with_triggers(&h, &["-"]);
+            open_scratch(&mut h, "");
+            offer(&h, &labels, true);
+            popups_after_each_key(&mut h, typed);
+
+            press_unrendered(&mut h, KeyCode::Backspace);
+            type_unrendered(&mut h, then);
+            h.advance_clock(COMPLETION_DEBOUNCE);
+
+            assert_eq!(popup_text(&h), shown);
+        }
+    }
+
+    /// The popup as the offset that it stands at and its rows, or an empty text
+    /// where none is open.
+    fn popup_text(h: &TestHarness) -> String {
+        let popup = h.stoat.pending_completion.as_ref();
+        popup.map_or_else(String::new, |popup| {
+            format!("{}: {}", popup.anchor_offset, shown(popup).join(" "))
+        })
+    }
+
+    /// The [`popup_text`] a debounce after each key of `typed`, in insert mode.
+    fn popups_after_each_key(h: &mut TestHarness, typed: &str) -> Vec<String> {
+        h.type_keys("i");
+        let after = |key: char| {
+            h.type_text(&key.to_string());
+            h.advance_clock(COMPLETION_DEBOUNCE);
+            h.settle();
+            popup_text(h)
+        };
+        typed.chars().map(after).collect()
+    }
+
+    /// Have the server offer `labels` at the first nine columns of the first
+    /// line, over all the text in front of the cursor where `whole` is set and
+    /// with no edit of its own otherwise.
+    fn offer(h: &TestHarness, labels: &[&str], whole: bool) {
+        for column in 1..=9 {
+            let line = Range::new(Position::new(0, 0), Position::new(0, column));
+            let item = |label: &&str| LspCompletionItem {
+                label: label.to_string(),
+                text_edit: whole
+                    .then(|| CompletionTextEdit::Edit(TextEdit::new(line, label.to_string()))),
+                ..LspCompletionItem::default()
+            };
+            let items = labels.iter().map(item).collect();
+            h.fake_lsp()
+                .set_completion_items("/ws/buf.rs", 0, column, items);
+        }
+    }
+
+    #[test]
+    fn a_name_typed_behind_a_dot_narrows_the_open_popup() {
+        let mut h = TestHarness::default();
+        enable_completion_with_triggers(&h, &["."]);
+        open_scratch(&mut h, "");
+        h.fake_lsp()
+            .set_completions("/ws/buf.rs", 0, 2, &["carrot", "bar", "baz"]);
+
+        assert_eq!(
+            popups_after_each_key(&mut h, "x.bar"),
+            [
+                "",
+                "2: carrot bar baz",
+                "2: bar baz",
+                "2: bar baz",
+                "2: bar"
+            ],
+        );
+    }
+
+    #[test]
+    fn a_server_item_accepted_behind_a_dot_keeps_the_text_in_front_of_it() {
+        for text in ["x.", "n/x."] {
+            let mut h = TestHarness::default();
+            enable_completion_with_triggers(&h, &["."]);
+            let path = open_scratch(&mut h, "");
+            offer(&h, &["bar"], false);
+
+            popups_after_each_key(&mut h, text);
+            h.type_keys("tab");
+
+            assert_eq!(h.buffer_text_at(&path), format!("{text}bar"));
+        }
+    }
+
+    /// The answer to the `.` is still on its way when the next letter comes, so
+    /// the open popup is that of the word in front of it.
+    #[test]
+    fn a_letter_typed_ahead_of_the_member_list_asks_for_it() {
+        let mut h = TestHarness::default();
+        enable_completion_with_triggers(&h, &["."]);
+        open_scratch(&mut h, "");
+        offer(&h, &["foo", "bar", "baz"], false);
+        assert_eq!(popups_after_each_key(&mut h, "foo")[2], "0: foo");
+
+        type_unrendered(&mut h, ".b");
+        h.advance_clock(COMPLETION_DEBOUNCE);
+
+        assert_eq!(popup_text(&h), "4: bar baz foo");
+    }
+
+    #[test]
+    fn a_dashed_name_narrows_by_all_the_text_an_item_replaces() {
+        let mut h = TestHarness::default();
+        enable_completion_with_triggers(&h, &["-"]);
+        open_scratch(&mut h, "");
+        offer(&h, &["cyan", "my-color", "my-size"], true);
+
+        assert_eq!(
+            popups_after_each_key(&mut h, "my-c"),
+            [
+                "0: my-color my-size cyan",
+                "0: my-color my-size",
+                "0: my-color my-size cyan",
+                "0: my-color",
+            ],
+        );
+    }
+
+    /// Without an edit, the server leaves it to the editor which text a name
+    /// replaces.
+    #[test]
+    fn a_name_of_two_words_without_an_edit_keeps_its_popup_and_is_replaced_whole() {
+        let all = "0: map map-indexed max";
+        let narrowed = [all, all, "0: map map-indexed"];
+        for (stops_early, first_word, second_word) in [
+            (false, narrowed, "0: map-indexed"),
+            (true, [all; 3], "0: map-indexed map max"),
+        ] {
+            let mut h = TestHarness::default();
+            enable_completion(&h);
+            let path = open_scratch(&mut h, "");
+            offer(&h, &["map", "map-indexed", "max"], false);
+            for column in (1..=9).filter(|_| stops_early) {
+                h.fake_lsp()
+                    .set_completions_incomplete("/ws/buf.rs", 0, column);
+            }
+
+            let popups = popups_after_each_key(&mut h, "map-in");
+            assert_eq!(popups[..3], first_word);
+            assert_eq!(popups[3..], [second_word; 3]);
+
+            h.type_keys("tab");
+            assert_eq!(h.buffer_text_at(&path), "map-indexed");
+        }
+    }
+
+    #[test]
+    fn a_word_behind_a_minus_is_asked_for_on_its_own() {
+        for (stops_early, first_word, last) in [
+            (false, "0: foo", "4: bar baz"),
+            (true, "0: foo bar baz", "4: bar baz foo"),
+        ] {
+            let mut h = TestHarness::default();
+            enable_completion(&h);
+            let path = open_scratch(&mut h, "");
+            offer(&h, &["foo", "bar", "baz"], false);
+            for column in (1..=9).filter(|_| stops_early) {
+                h.fake_lsp()
+                    .set_completions_incomplete("/ws/buf.rs", 0, column);
+            }
+
+            assert_eq!(
+                popups_after_each_key(&mut h, "foo-ba"),
+                [
+                    "0: foo bar baz",
+                    first_word,
+                    first_word,
+                    "",
+                    "4: bar baz foo",
+                    last
+                ],
+            );
+
+            h.type_keys("tab");
+            assert_eq!(h.buffer_text_at(&path), "foo-bar");
+        }
+    }
+
+    #[test]
+    fn a_word_behind_a_minus_is_asked_for_over_a_long_list() {
+        let mut h = TestHarness::default();
+        large_popup(&mut h);
+        h.fake_lsp().set_completions("/ws/buf.rs", 0, 5, &["bar"]);
+
+        type_unrendered(&mut h, "-b");
+        h.advance_clock(COMPLETION_DEBOUNCE);
+
+        assert_eq!(popup_text(&h), "4: bar");
+    }
+
+    /// One server answered in full, so only the other is asked again for the
+    /// second word of the name.
+    #[test]
+    fn a_re_ask_in_the_middle_of_a_name_keeps_what_the_other_server_offered() {
+        let mut h = TestHarness::default();
+        let [full, early] = ["full", "early"].map(|name| h.install_lsp_server("rust", name));
+        for host in [&full, &early] {
+            host.set_capabilities(ServerCapabilities {
+                completion_provider: Some(CompletionOptions::default()),
+                ..ServerCapabilities::default()
+            });
+        }
+        full.set_completions("/ws/buf.rs", 0, 3, &["map-indexed"]);
+        for column in 3..=5 {
+            early.set_completions("/ws/buf.rs", 0, column, &["mapper"]);
+            early.set_completions_incomplete("/ws/buf.rs", 0, column);
+        }
+        open_scratch(&mut h, "");
+
+        assert_eq!(
+            popups_after_each_key(&mut h, "map-i")[2..],
+            [
+                "0: map-indexed mapper",
+                "0: map-indexed mapper",
+                "0: map-indexed mapper"
+            ],
+        );
+    }
+
+    #[test]
+    fn a_path_popup_follows_every_letter_of_the_name() {
+        let mut h = TestHarness::default();
+        for name in ["bar.txt", "bat-x.txt", "carrot.txt"] {
+            h.fake_fs()
+                .insert_file(PathBuf::from("/ws/sub").join(name), b"");
+        }
+        open_scratch(&mut h, "");
+
+        assert_eq!(
+            popups_after_each_key(&mut h, "sub/BAT-x.")[3..],
+            [
+                "4: bar.txt bat-x.txt carrot.txt",
+                "4: bar.txt bat-x.txt",
+                "4: bar.txt bat-x.txt",
+                "4: bat-x.txt bar.txt",
+                "4: bat-x.txt",
+                "4: bat-x.txt",
+                "4: bat-x.txt",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_name_asked_for_in_its_middle_is_matched_whole() {
+        let mut h = TestHarness::default();
+        enable_completion(&h);
+        h.fake_fs().insert_file("/ws/a/bat-x.txt", b"");
+        let path = open_scratch(&mut h, "");
+        offer(&h, &["index", "map-indexed"], false);
+        h.type_keys("i");
+
+        let mut asked = |text: &str| {
+            h.type_text(text);
+            h.advance_clock(COMPLETION_DEBOUNCE);
+            let popup = popup_text(&h);
+            h.type_keys("tab enter");
+            format!("{popup} > {}", h.buffer_text_at(&path))
+        };
+        assert_eq!(
+            [asked("map-in"), asked(" a/BAT-x")],
+            [
+                "0: map-indexed index > map-indexed",
+                "14: bat-x.txt > map-indexed a/bat-x.txt",
+            ],
+        );
+    }
+
+    /// `cyan` replaces the last word alone and `my-color` all of the name.
+    #[test]
+    fn the_popup_stands_still_while_the_cursor_is_in_the_name() {
+        let after_each = |keys: [&str; 3]| {
+            let mut h = TestHarness::default();
+            enable_completion_with_triggers(&h, &["-"]);
+            let path = open_scratch(&mut h, "");
+            offer(&h, &["my-color", "cyan"], false);
+            h.type_keys("i");
+            h.type_text("my-c");
+            h.advance_clock(COMPLETION_DEBOUNCE);
+            keys.map(|key| {
+                h.type_keys(key);
+                format!("{} {}", h.buffer_text_at(&path), popup_text(&h))
+            })
+        };
+
+        let rows = "0: my-color cyan";
+        assert_eq!(
+            after_each(["tab", "tab", "tab"]),
+            ["my-color", "my-cyan", "my-color"].map(|text| format!("{text} {rows}")),
+        );
+        assert_eq!(
+            after_each(["left", "left", "left"]),
+            ["my-c"; 3].map(|text| format!("{text} {rows}")),
+        );
+        assert_eq!(
+            after_each(["backspace", "backspace", "backspace"]),
+            ["my-", "my", "m"].map(|text| format!("{text} {rows}")),
+        );
+    }
+
     #[test]
     fn a_trigger_character_asks_again_even_though_the_prefix_grew() {
         // A dot is both a trigger character and a prefix character, so typing
@@ -1072,6 +1384,27 @@ mod harness_tests {
             ["apples", "appleseed"],
             "the word the buffer offers survives beside the fresh answer, and \
              the re-asked server's earlier item goes",
+        );
+    }
+
+    /// The rows of that server go with it, and what is left is all there is.
+    #[test]
+    fn a_popup_outlives_the_server_that_stopped_early() {
+        let mut h = TestHarness::default();
+        open_scratch(&mut h, "");
+        h.type_keys("i");
+        h.type_text("app");
+        h.stoat.pending_completion = Some(CompletionPopup {
+            incomplete: vec!["test".into()],
+            ..popup_over(vec![word("appleseed"), served("apply", None, None)], "app")
+        });
+
+        h.type_text("l");
+
+        let popup = h.stoat.pending_completion.as_ref().expect("popup");
+        assert_eq!(
+            (popup_text(&h), popup.incomplete.as_slice()),
+            ("0: appleseed".to_string(), [].as_slice()),
         );
     }
 
