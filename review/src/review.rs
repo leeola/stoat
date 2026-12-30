@@ -8,7 +8,7 @@ use stoat_language::{
     Language,
     structural_diff::{
         self, BufferRef, ChangeKind as LangChangeKind, DiffChange, DiffResult, FileDiffInput,
-        MatchedPair, MatchedPairs, Side, TreeCache,
+        MatchedPairs, Side, TreeCache,
     },
 };
 
@@ -236,18 +236,8 @@ fn walk_plans_with<T>(
     let lhs_lines = split_lines(base_text);
     let rhs_lines = split_lines(buffer_text);
 
-    let lhs_changed = mark_changed_lines(
-        &lhs_lines,
-        &diff_result.changes,
-        &diff_result.unchanged_lines,
-        Side::Lhs,
-    );
-    let rhs_changed = mark_changed_lines(
-        &rhs_lines,
-        &diff_result.changes,
-        &diff_result.unchanged_lines,
-        Side::Rhs,
-    );
+    let lhs_changed = mark_changed_lines(&lhs_lines, diff_result, Side::Lhs);
+    let rhs_changed = mark_changed_lines(&rhs_lines, diff_result, Side::Rhs);
 
     let lhs_spans = collect_line_spans(&lhs_lines, &diff_result.changes, Side::Lhs);
     let rhs_spans = collect_line_spans(&rhs_lines, &diff_result.changes, Side::Rhs);
@@ -312,15 +302,11 @@ pub(crate) fn line_count(text: &str) -> u32 {
 
 /// Flag each line of `side` that a change touches.
 ///
-/// A line that a refined prose pair holds equal, as `unchanged` lists it, stays
-/// unflagged, though its pair's byte range covers it. So a line inserted inside
-/// a long string flags alone, and the string's other lines read as context.
-fn mark_changed_lines(
-    lines: &[&str],
-    changes: &[DiffChange],
-    unchanged: &[MatchedPair],
-    side: Side,
-) -> Vec<bool> {
+/// A line that a refined prose pair holds equal, one of
+/// [`DiffResult::unchanged_lines`], stays unflagged, though its pair's byte range
+/// covers it. So a line inserted inside a long string flags alone, and the
+/// string's other lines read as context.
+fn mark_changed_lines(lines: &[&str], diff: &DiffResult, side: Side) -> Vec<bool> {
     let mut changed = vec![false; lines.len()];
     if lines.is_empty() {
         return changed;
@@ -328,7 +314,8 @@ fn mark_changed_lines(
 
     let offsets = line_byte_offsets(lines);
     let unchanged = {
-        let mut ranges: Vec<&Range<usize>> = unchanged
+        let mut ranges: Vec<&Range<usize>> = diff
+            .unchanged_lines
             .iter()
             .map(|pair| match side {
                 Side::Lhs => &pair.lhs,
@@ -344,20 +331,26 @@ fn mark_changed_lines(
             .is_ok_and(|i| unchanged[i].end == held.end)
     };
 
-    for change in changes {
-        if change.side != side || change.byte_range.start >= change.byte_range.end {
+    // A change of the line diff is a run of whole lines without the last
+    // newline. A blank line at the end of the run has no byte in its range, and
+    // starts where the range ends.
+    let whole_lines = diff.fell_back_to_line_diff;
+
+    for change in &diff.changes {
+        let cr = &change.byte_range;
+        if change.side != side || (cr.is_empty() && !whole_lines) {
             continue;
         }
-        let cr = &change.byte_range;
+
         let first = offsets.partition_point(|&(_, end)| end < cr.start);
         for (i, &(start, end)) in offsets[first..].iter().enumerate() {
-            if start >= cr.end {
+            if start > cr.end || (start == cr.end && !whole_lines) {
                 break;
             }
             // The refine lists a line by the part of it that its change holds,
             // so the lookup clips the line to the change.
             let held = cr.start.max(start)..cr.end.min(end);
-            if cr.start < end + 1 && cr.end > start && !is_unchanged(held) {
+            if !is_unchanged(held) {
                 changed[first + i] = true;
             }
         }
@@ -793,6 +786,7 @@ fn extract_hunks_with_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stoat_language::structural_diff::MatchedPair;
 
     fn hunks(base: &str, buffer: &str, ctx: u32) -> Vec<ReviewHunk> {
         let inputs = vec![ReviewFileInput {
@@ -1288,9 +1282,38 @@ mod tests {
             refined_spans: None,
             prose: false,
         }];
+        let diff = DiffResult {
+            changes,
+            ..DiffResult::default()
+        };
         assert_eq!(
-            mark_changed_lines(&lines, &changes, &[], Side::Lhs),
+            mark_changed_lines(&lines, &diff, Side::Lhs),
             vec![false, true, false]
+        );
+    }
+
+    /// The rows behind a blank line keep their pairs when a text without a
+    /// grammar gains or loses it.
+    #[test]
+    fn a_blank_line_changes_no_other_row_of_a_plain_text() {
+        let changed = |base: &str, buffer: &str| -> Vec<(Option<String>, Option<String>)> {
+            aligned_rows(base, buffer, None, None)
+                .into_iter()
+                .filter_map(|row| match row {
+                    ReviewRow::Changed { left, right } => {
+                        Some((left.map(|side| side.text), right.map(|side| side.text)))
+                    },
+                    ReviewRow::Context { .. } => None,
+                })
+                .collect()
+        };
+        let line = |text: &str| Some(text.to_owned());
+
+        assert_eq!(changed("a\nb\nc\n", "a\n\nb\nc\n"), [(None, line(""))]);
+        assert_eq!(changed("a\n\nb\nc\n", "a\nb\nc\n"), [(line(""), None)]);
+        assert_eq!(
+            changed("a\nx\n\nb\nc\n", "a\nb\nc\n"),
+            [(line("x"), None), (line(""), None)],
         );
     }
 
@@ -1315,13 +1338,13 @@ mod tests {
             lhs: rhs.clone(),
             rhs,
         };
+        let diff = DiffResult {
+            changes,
+            unchanged_lines: vec![unchanged(0..4), unchanged(5..5), unchanged(12..15)],
+            ..DiffResult::default()
+        };
         assert_eq!(
-            mark_changed_lines(
-                &lines,
-                &changes,
-                &[unchanged(0..4), unchanged(5..5), unchanged(12..15)],
-                Side::Rhs,
-            ),
+            mark_changed_lines(&lines, &diff, Side::Rhs),
             vec![false, false, true, true, false],
             "the equal lines read as context, the edited line and the new blank line as changed",
         );

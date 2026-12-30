@@ -902,6 +902,23 @@ mod tests {
         assert!(ranges.is_empty(), "no conflict chunks to anchor");
     }
 
+    /// A line that theirs inserts keeps its neighbors where ours adds or drops a
+    /// blank line above it.
+    #[test]
+    fn initial_center_keeps_an_insertion_in_place_behind_a_blank_line() {
+        let center =
+            |[ancestor, ours, theirs]: [&str; 3]| doc(ancestor, ours, theirs).initial_center_text();
+
+        assert_eq!(
+            center(["a\nb\nc\n", "a\n\nb\nc\n", "a\nb\nX\nc\n"]),
+            ("a\n\nb\nX\nc\n".to_owned(), Vec::new()),
+        );
+        assert_eq!(
+            center(["a\n\nb\nc\n", "a\nb\nc\n", "a\n\nb\nX\nc\n"]),
+            ("a\nb\nX\nc\n".to_owned(), Vec::new()),
+        );
+    }
+
     #[test]
     fn initial_center_emits_marker_block_with_byte_range() {
         let merged = doc("a\nb\nc\n", "a\nO\nc\n", "a\nT\nc\n");
