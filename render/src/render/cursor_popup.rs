@@ -16,7 +16,7 @@ use crate::render::{
     pane::{self, OverlayRise},
     screen, text,
 };
-use ratatui::{buffer::Buffer, layout::Rect, style::Style};
+use ratatui::{buffer::Buffer, layout::Rect};
 use stoat_state::{
     app::Stoat,
     diff_changes,
@@ -173,7 +173,7 @@ pub(crate) fn content_size(body: &[String], footer: Option<&String>) -> (u16, u1
     let width = body
         .iter()
         .chain(footer)
-        .map(|line| line.chars().count())
+        .map(|line| text::text_width(line))
         .max()
         .unwrap_or(0) as u16;
     let height = body.len() as u16 + u16::from(footer.is_some());
@@ -215,7 +215,7 @@ pub(crate) fn paint_numbered_rows(
         } else {
             base_style
         };
-        paint_row(line, inner, row, style, buf);
+        text::write_str_clipped(buf, inner.x, row, line, style, inner.right());
     }
 
     let Some(footer) = footer else {
@@ -223,17 +223,7 @@ pub(crate) fn paint_numbered_rows(
     };
     let row = inner.y + body.len() as u16;
     if row < inner.y + inner.height {
-        paint_row(footer, inner, row, base_style, buf);
-    }
-}
-
-fn paint_row(line: &str, inner: Rect, row: u16, style: Style, buf: &mut Buffer) {
-    for (col_idx, ch) in line.chars().enumerate() {
-        let col = inner.x + col_idx as u16;
-        if col >= inner.x + inner.width {
-            break;
-        }
-        text::write_cell(buf, col, row, ch, style);
+        text::write_str_clipped(buf, inner.x, row, footer, base_style, inner.right());
     }
 }
 
@@ -331,5 +321,10 @@ mod tests {
             "the footer takes a row without widening a wider body"
         );
         assert_eq!(content_size(&[], None), (0, 0));
+        assert_eq!(
+            content_size(&["1. \u{6771}e\u{301}".to_string()], None),
+            (6, 1),
+            "a wide glyph takes two cells and a mark none"
+        );
     }
 }

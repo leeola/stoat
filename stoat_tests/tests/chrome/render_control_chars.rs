@@ -10,7 +10,7 @@ use std::{
 use stoat::{
     action_handlers::dispatch,
     app::focused_editor_mut,
-    completion::{self, CompletionItem, CompletionPopup, CompletionSource},
+    completion::CompletionPopup,
     diff_map::{
         ChangeKind, ChangeSpan, DiffHunk, DiffHunkStatus, DiffMap, ProseChange, TokenDetail,
     },
@@ -20,78 +20,71 @@ use stoat::{
         signature_help::SignatureHelpPopup,
     },
     symbol_finder::{SymbolEntry, SymbolPicker},
-    test_fixture::{self, enable_document_symbols_and_hover, flat_symbol, open_buffer, seed},
+    test_fixture::{
+        self, enable_document_symbols_and_hover, flat_symbol, open_buffer,
+        render_completion::make_item, seed,
+    },
     test_harness::TestHarness,
 };
 use stoat_action::{OpenSymbolPicker, ToggleLspStatus};
 use stoat_language::structural_diff::{BufferRef, MoveMetadata, MoveSource, Side};
 use stoatty_protocol::command::{self, Command};
 
-/// A cursor popup's name, the picture it must show, and the setup that opens
-/// it over the focused editor.
-type PopupCase = (&'static str, &'static str, fn(&mut TestHarness));
+/// A cursor popup's name, and what opens it over the focused editor with a
+/// text of its own.
+type CursorPopup = (&'static str, fn(&mut TestHarness, &str));
+
+/// Each cursor popup, the signature help with its text on its doc row too.
+pub(crate) const CURSOR_POPUPS: [CursorPopup; 4] = [
+    ("signature help", |h, text| {
+        h.stoat.pending_signature_help = Some(SignatureHelpPopup {
+            label: text.to_string(),
+            active_param: None,
+            doc: Some(text.to_string()),
+            anchor_offset: 0,
+        });
+    }),
+    ("code action picker", |h, text| {
+        h.stoat.pending_code_action_picker = Some(CodeActionPicker {
+            entries: vec![CodeActionEntry::Direct {
+                title: text.to_string(),
+                edit: Box::default(),
+                command: None,
+                server: String::new(),
+            }],
+            anchor_offset: 0,
+            selected_idx: 0,
+            server: String::new(),
+            requested_at: None,
+        });
+    }),
+    ("symbol picker", |h, text| {
+        h.stoat.pending_symbol_picker = Some(SymbolPicker {
+            entries: vec![SymbolEntry {
+                title: text.to_string(),
+                symbol: SymbolKey([0; 16]),
+            }],
+            anchor_offset: 0,
+            selected_idx: 0,
+        });
+    }),
+    ("completion", |h, text| {
+        let mut popup = CompletionPopup::showing(vec![make_item(text)]);
+        popup.selected_idx = Some(0);
+        h.stoat.pending_completion = Some(popup);
+    }),
+];
 
 /// Each cursor popup draws a control char of its text as its picture, the
 /// signature help's doc row included.
 #[test]
 fn every_cursor_popup_draws_a_control_char_as_its_picture() {
-    let opens: [PopupCase; 4] = [
-        ("signature help", "fn a\u{241b}b()", |h| {
-            h.stoat.pending_signature_help = Some(SignatureHelpPopup {
-                label: "fn a\u{1b}b()".to_string(),
-                active_param: None,
-                doc: Some("rings \u{7}".to_string()),
-                anchor_offset: 0,
-            });
-        }),
-        ("code action picker", "fix\u{241b}it", |h| {
-            h.stoat.pending_code_action_picker = Some(CodeActionPicker {
-                entries: vec![CodeActionEntry::Direct {
-                    title: "fix\u{1b}it".to_string(),
-                    edit: Box::default(),
-                    command: None,
-                    server: String::new(),
-                }],
-                anchor_offset: 0,
-                selected_idx: 0,
-                server: String::new(),
-                requested_at: None,
-            });
-        }),
-        ("symbol picker", "total  /p\u{241b}.rs", |h| {
-            h.stoat.pending_symbol_picker = Some(SymbolPicker {
-                entries: vec![SymbolEntry {
-                    title: "total  /p\u{1b}.rs".to_string(),
-                    symbol: SymbolKey([0; 16]),
-                }],
-                anchor_offset: 0,
-                selected_idx: 0,
-            });
-        }),
-        ("completion", "a\u{241b}b", |h| {
-            let mut popup = CompletionPopup::showing(vec![CompletionItem {
-                label: "a\u{1b}b".into(),
-                source: CompletionSource::Lsp,
-                kind: None,
-                detail: None,
-                replace_range: completion::unused_replace_range(),
-                insert_text: "ab".into(),
-                is_snippet: false,
-                documentation: None,
-                lsp_item: None,
-                server: None,
-            }]);
-            popup.selected_idx = Some(0);
-            h.stoat.pending_completion = Some(popup);
-        }),
-    ];
-
-    for (popup, picture, open) in opens {
+    for (popup, open) in CURSOR_POPUPS {
         let mut h = in_cells();
         open_seeded(&mut h, "main.rs", "fn main() {}\n");
-        open(&mut h);
+        open(&mut h, "a\u{1b}b");
         assert_eq!(
-            painted(&mut h, picture),
+            painted(&mut h, "a\u{241b}b"),
             (0, true),
             "the {popup} should draw each control char as its picture",
         );
@@ -232,14 +225,14 @@ fn a_control_char_in_a_scene_run_draws_as_its_picture() {
 }
 
 /// A harness that paints in cells, the frame a terminal without stoatty reads.
-fn in_cells() -> TestHarness {
+pub(crate) fn in_cells() -> TestHarness {
     let mut h = TestHarness::with_size(120, 30);
     h.stoat.stoatty = false;
     h
 }
 
 /// Open `name`, holding `text`, in `h`'s focused editor.
-fn open_seeded(h: &mut TestHarness, name: &str, text: &str) -> PathBuf {
+pub(crate) fn open_seeded(h: &mut TestHarness, name: &str, text: &str) -> PathBuf {
     let path = seed(h, &[(name, text)]).join(name);
     open_buffer(h, path.clone());
     path

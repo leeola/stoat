@@ -5,7 +5,7 @@ use crate::render::{
         SELECTED_ROW_RADIUS,
     },
     cmd_line::{self, CmdLine, CmdStatus},
-    paint::style_rgb,
+    paint::{paint_matches, style_rgb},
     picker::{
         DEFAULT_DATA_OPEN, FOOTER_ROWS, Footer, ListWindow, PREVIEW_TEXT_COLUMNS, PathRows,
         RowMarks,
@@ -4110,31 +4110,6 @@ pub(crate) fn command_page_start(
         result,
         skip: skip as u16,
     })
-}
-
-/// Paint `style` over each cell of `text` whose char sits at a position in
-/// `indices`, where `text` reads from cell `x` of row `y`.
-///
-/// A row leaves out a name's first `offset` chars, and `indices` index the
-/// whole name, so the text's char `i` sits at `offset + i`. No cell at or
-/// past `end_x` takes the style.
-fn paint_matches(
-    buf: &mut Buffer,
-    (x, y, end_x): (u16, u16, u16),
-    text: &str,
-    offset: usize,
-    indices: &[u32],
-    style: Style,
-) {
-    for col in 0..text.chars().count() {
-        let cell = x + col as u16;
-        if cell >= end_x {
-            break;
-        }
-        if indices.binary_search(&((offset + col) as u32)).is_ok() {
-            buf[(cell, y)].set_style(style);
-        }
-    }
 }
 
 /// The positions in an internal action's PascalCase name of the letters at

@@ -10,33 +10,74 @@ pub fn write_cell(buf: &mut Buffer, x: u16, y: u16, ch: char, style: Style) {
     }
 }
 
-/// Write `s` from `x` on row `y`, a char a cell and each control char as its
-/// [`shape::picture`], up to the buffer's right edge.
+/// Write `s` from `x` on row `y` up to the buffer's right edge, each char in
+/// the cells it takes, as [`write_cells`] writes a text.
+///
+/// Text that goes on behind `s` starts [`text_width`] cells after `x`.
 pub fn write_str(buf: &mut Buffer, x: u16, y: u16, s: &str, style: Style) {
-    for (i, ch) in s.chars().enumerate() {
-        let col = x + i as u16;
-        if col >= buf.area.x + buf.area.width {
-            break;
-        }
-        if y >= buf.area.y + buf.area.height {
-            break;
-        }
-        buf[(col, y)].set_char(shape::picture(ch)).set_style(style);
-    }
+    let end = buf.area.right();
+    write_cells(s, x..end, y, style, buf);
 }
 
 /// [`write_str`] that also stops before `end_x`.
 pub fn write_str_clipped(buf: &mut Buffer, x: u16, y: u16, s: &str, style: Style, end_x: u16) {
-    for (i, ch) in s.chars().enumerate() {
-        let col = x + i as u16;
-        if col >= end_x || col >= buf.area.x + buf.area.width {
-            break;
+    let end = end_x.min(buf.area.right());
+    write_cells(s, x..end, y, style, buf);
+}
+
+/// Write `text` into the cells `xs` of row `y` in `style`, each char in the
+/// cells it takes.
+///
+/// A wide char's second cell holds a blank in `style`, so nothing drawn there
+/// before shows beside the char. A char whose cells would cross the end of
+/// `xs` ends the text. A mark takes no cell and joins the cell of the char
+/// before it, so it draws nowhere when the text starts with it. A control char
+/// draws as its picture in a cell of its own, as [`write_cell`] writes it.
+pub fn write_cells(text: &str, xs: Range<u16>, y: u16, style: Style, buf: &mut Buffer) {
+    let mut x = xs.start;
+    let mut last = None;
+    for ch in text.chars() {
+        let width = u16::try_from(char_width(ch)).unwrap_or(u16::MAX);
+        if width == 0 {
+            if let Some(base) = last {
+                join_mark(buf, base, y, ch);
+            }
+            continue;
         }
-        if y >= buf.area.y + buf.area.height {
-            break;
-        }
-        buf[(col, y)].set_char(shape::picture(ch)).set_style(style);
+
+        let Some(next) = x.checked_add(width).filter(|&next| next <= xs.end) else {
+            return;
+        };
+        write_glyph(buf, x, y, ch, width, style);
+        last = Some(x);
+        x = next;
     }
+}
+
+/// Write `ch` in `style` over the `width` cells it takes from `x` on.
+///
+/// The first cell holds the char and the rest hold a blank, so nothing drawn
+/// there before shows beside a wide glyph. A cell off the buffer is left out,
+/// as [`write_cell`] leaves it out.
+pub fn write_glyph(buf: &mut Buffer, x: u16, y: u16, ch: char, width: u16, style: Style) {
+    write_cell(buf, x, y, ch, style);
+    for blank in x + 1..x + width {
+        write_cell(buf, blank, y, ' ', style);
+    }
+}
+
+/// Draw the zero-width `mark` on the glyph whose first cell is `base`, or
+/// nowhere when that cell is off the buffer.
+///
+/// A cell holds a whole cluster, so the mark joins the glyph's symbol and takes
+/// no cell of its own.
+pub fn join_mark(buf: &mut Buffer, base: u16, y: u16, mark: char) {
+    let Some(cell) = buf.cell_mut((base, y)) else {
+        return;
+    };
+    let mut symbol = String::from(cell.symbol());
+    symbol.push(mark);
+    cell.set_symbol(&symbol);
 }
 
 /// Cells `text` draws in, which is not its character count in every script.
@@ -295,27 +336,11 @@ pub fn pre_wrap_rows(cells: &[char], room: usize, caret_cell: bool) -> Vec<Range
     rows
 }
 
-/// Cut `line` to at most `width` characters.
-///
-/// Counts characters, not display columns, so a wide glyph still counts once.
-/// The popups that use this lay their text out in character positions, which
-/// keeps the truncation in the same units as the layout. See
-/// [`truncate_to_cols`] for the display-column counterpart.
-pub fn truncate_to_width(line: &str, width: usize) -> String {
-    if line.chars().count() <= width {
-        return line.to_string();
-    }
-    line.chars().take(width).collect()
-}
-
 /// Borrow the first `width` characters of `line`.
 ///
-/// The borrowing counterpart of [`truncate_to_width`], for a caller that only
-/// paints the result and has no use for a string of its own. The cut lands on
-/// the byte index of the first character past `width`, which is what keeps the
-/// result a borrow. Taking `width` characters instead collects them.
-///
 /// Counts characters, not display columns, so a wide glyph still counts once.
+/// A scaled run steps by characters, so its text is cut this way. See
+/// [`clip_to_cols`] for text that goes into cells.
 pub fn clip_to_width(line: &str, width: usize) -> &str {
     match line.char_indices().nth(width) {
         Some((end, _)) => &line[..end],
@@ -323,23 +348,42 @@ pub fn clip_to_width(line: &str, width: usize) -> &str {
     }
 }
 
-/// The start of `text` that fits in `max_cols` cells, each char taking the
-/// cells [`char_width`] counts.
-pub fn truncate_to_cols(text: &str, max_cols: usize) -> String {
+/// Borrow the start of `text` that fits in `max_cols` cells, each char taking
+/// the cells [`char_width`] counts.
+pub fn clip_to_cols(text: &str, max_cols: usize) -> &str {
     if max_cols == 0 {
-        return String::new();
+        return "";
     }
-    let mut out = String::new();
     let mut used = 0;
-    for ch in text.chars() {
-        let w = char_width(ch);
-        if used + w > max_cols {
-            break;
-        }
-        out.push(ch);
-        used += w;
-    }
-    out
+    let end = text.char_indices().find_map(|(at, ch)| {
+        used += char_width(ch);
+        (used > max_cols).then_some(at)
+    });
+    &text[..end.unwrap_or(text.len())]
+}
+
+/// Borrow the end of `text` that fits in `max_cols` cells, each char taking
+/// the cells [`char_width`] counts.
+///
+/// A mark whose char is cut goes with it, so the end never starts with a mark
+/// that would join whatever stands before it.
+pub fn clip_to_last_cols(text: &str, max_cols: usize) -> &str {
+    let mut used = 0;
+    let start = text
+        .char_indices()
+        .rev()
+        .take_while(|&(_, ch)| {
+            used += char_width(ch);
+            used <= max_cols
+        })
+        .last()
+        .map_or(text.len(), |(at, _)| at);
+    text[start..].trim_start_matches(|ch| char_width(ch) == 0)
+}
+
+/// [`clip_to_cols`] as a string of its own.
+pub fn truncate_to_cols(text: &str, max_cols: usize) -> String {
+    clip_to_cols(text, max_cols).to_owned()
 }
 
 /// `count` with its thousands grouped by `,`, as the boards write `1,284`.
@@ -358,8 +402,8 @@ pub fn grouped(count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        clip_to_width, pre_wrap_rows, text_width, truncate_to_cols, wrap_styled, write_cell,
-        write_str, write_str_clipped,
+        clip_to_cols, clip_to_last_cols, clip_to_width, pre_wrap_rows, text_width,
+        truncate_to_cols, wrap_styled, write_cell, write_cells, write_str, write_str_clipped,
     };
     use ratatui::{
         buffer::{Buffer, Cell},
@@ -551,6 +595,89 @@ mod tests {
         assert_eq!(
             wrap_styled(&[(String::new(), Style::default())], 20),
             vec![Vec::new()],
+        );
+    }
+
+    /// The symbol of each cell of a row `width` cells wide after `write`, every
+    /// cell a `.` until it is written.
+    fn row(width: u16, write: impl Fn(&mut Buffer)) -> Vec<String> {
+        let mut buf = Buffer::filled(Rect::new(0, 0, width, 1), Cell::new("."));
+        write(&mut buf);
+        buf.content
+            .iter()
+            .map(|cell| cell.symbol().to_string())
+            .collect()
+    }
+
+    /// `text` as [`write_cells`] writes it into a row `width` cells wide, open
+    /// to it up to the cell `end`.
+    fn written(text: &str, end: u16, width: u16) -> Vec<String> {
+        row(width, |buf| {
+            write_cells(text, 0..end, 0, Style::default(), buf)
+        })
+    }
+
+    #[test]
+    fn a_wide_char_takes_its_cell_and_blanks_the_next() {
+        assert_eq!(
+            written("\u{6771}\u{4eac}x", 5, 6),
+            ["\u{6771}", " ", "\u{4eac}", " ", "x", "."],
+        );
+    }
+
+    #[test]
+    fn a_char_whose_cells_cross_the_end_ends_the_text() {
+        assert_eq!(written("x\u{6771}y", 2, 3), ["x", ".", "."]);
+    }
+
+    #[test]
+    fn a_mark_joins_the_cell_of_the_char_before_it() {
+        assert_eq!(
+            [written("e\u{301}x", 3, 3), written("\u{301}ex", 3, 3)],
+            [["e\u{301}", "x", "."], ["e", "x", "."]],
+        );
+    }
+
+    #[test]
+    fn text_past_the_buffer_is_left_out() {
+        assert_eq!(written("xye\u{301}\u{6771}", 9, 2), ["x", "y"]);
+    }
+
+    /// [`write_str`] ends at the buffer's edge, and [`write_str_clipped`] at
+    /// the cell it is given or at that edge.
+    #[test]
+    fn a_text_ends_before_a_wide_glyph_that_crosses_its_end() {
+        let text = "a\u{6771}e\u{301}\u{4eac}";
+        let style = Style::default();
+        let whole = |width| row(width, |buf| write_str(buf, 0, 0, text, style));
+        let clipped = |end| row(5, |buf| write_str_clipped(buf, 0, 0, text, style, end));
+
+        assert_eq!(
+            [whole(6), whole(5), clipped(9), clipped(2)],
+            [
+                vec!["a", "\u{6771}", " ", "e\u{301}", "\u{4eac}", " "],
+                vec!["a", "\u{6771}", " ", "e\u{301}", "."],
+                vec!["a", "\u{6771}", " ", "e\u{301}", "."],
+                vec!["a", ".", ".", ".", "."],
+            ],
+        );
+    }
+
+    /// A cut from either end keeps no part of a wide glyph that crosses it, and
+    /// a mark stays or goes with its char.
+    #[test]
+    fn a_cut_by_cells_keeps_whole_glyphs() {
+        let text = "a\u{6771}e\u{301}\u{4eac}";
+        let cells = [0, 1, 2, 3, 4, 5, 6];
+        let (head, tail) = ("a\u{6771}e\u{301}", "e\u{301}\u{4eac}");
+
+        assert_eq!(
+            cells.map(|cols| clip_to_cols(text, cols)),
+            ["", "a", "a", "a\u{6771}", head, head, text]
+        );
+        assert_eq!(
+            cells.map(|cols| clip_to_last_cols(text, cols)),
+            ["", "", "\u{4eac}", tail, tail, &text[1..], text]
         );
     }
 

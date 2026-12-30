@@ -1,7 +1,7 @@
 use crate::render::{
     cursor_popup,
-    paint::style_rgb,
-    text::{clip_to_width, write_cell, write_str, write_str_clipped},
+    paint::{paint_matches, style_rgb},
+    text::{clip_to_cols, text_width, write_str, write_str_clipped},
 };
 use nucleo::Utf32Str;
 use ratatui::{
@@ -124,17 +124,14 @@ pub fn completion_popup_layout(stoat: &mut Stoat) -> Option<(String, CompletionL
     let viewport_top = viewport_top_for(selected_idx.unwrap_or(0), total, MAX_VISIBLE_ROWS);
     let visible_count = total.saturating_sub(viewport_top).min(MAX_VISIBLE_ROWS);
 
-    // Counted rather than truncated, since the width is all these want and a
-    // truncation allocates a string per visible row to hand it over.
-    let clipped_width = |text: &str| text.chars().take(interior_width as usize).count();
-
+    let clipped_width = |text: &str| text_width(clip_to_cols(text, interior_width as usize));
     let (label_width, name_width) =
         popup
             .rows()
             .skip(viewport_top)
             .take(visible_count)
             .fold((0, 0), |(label, name), item| {
-                let item_name = kind_name(item).chars().count();
+                let item_name = text_width(kind_name(item));
                 (label.max(clipped_width(&item.label)), name.max(item_name))
             });
     let name_room = match name_width {
@@ -373,27 +370,29 @@ pub(crate) fn paint_completion_rows(
                 crate::render::chrome::selection_bar(area.x, row, theme, buf, scene);
             }
 
-            let label = clip_to_width(&item.label, width.saturating_sub(LABEL_COLUMN));
+            let label = clip_to_cols(&item.label, width.saturating_sub(LABEL_COLUMN));
             indices_buf.clear();
             if let Some(p) = &pattern {
                 let hay = Utf32Str::new(label, &mut hay_buf);
                 p.indices(hay, matcher, &mut indices_buf);
+                indices_buf.sort_unstable();
             }
-            for (col_idx, ch) in label.chars().enumerate() {
-                let col = area.x + (LABEL_COLUMN + col_idx) as u16;
-                // A match style with no background keeps the row's own fill, so
-                // the selected row stays whole under a matched char.
-                let style = if indices_buf.contains(&(col_idx as u32)) {
-                    row_style.patch(match_style)
-                } else {
-                    row_style
-                };
-                write_cell(buf, col, row, ch, style);
-            }
+            // A match style with no background keeps the row's own fill, so the
+            // selected row stays whole under a matched char.
+            let (label_x, end) = (area.x + LABEL_COLUMN as u16, area.right());
+            write_str_clipped(buf, label_x, row, label, row_style, end);
+            paint_matches(
+                buf,
+                (label_x, row, end),
+                label,
+                0,
+                &indices_buf,
+                match_style,
+            );
 
             let name = kind_name(item);
-            let name_width = name.chars().count();
-            let label_end = LABEL_COLUMN + label.chars().count();
+            let name_width = text_width(name);
+            let label_end = LABEL_COLUMN + text_width(label);
             if name_width > 0 && label_end + KIND_GAP + name_width <= width {
                 let name_x = area.x + (width - name_width) as u16;
                 write_str(buf, name_x, row, name, row_style.patch(name_style));
@@ -516,7 +515,11 @@ fn viewport_top_for(selected: usize, total: usize, window: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::{buffer::Buffer, layout::Rect};
+    use ratatui::{
+        buffer::{Buffer, Cell},
+        layout::Rect,
+        style::Color,
+    };
     use stoat_state::{
         completion::{CompletionItem, CompletionItemKind, CompletionPopup},
         test_fixture::render_completion::make_item,
@@ -613,34 +616,61 @@ mod tests {
     /// label, so the name never runs into the label.
     #[test]
     fn a_narrow_row_drops_its_name_and_then_clips_its_label() {
-        let popup = CompletionPopup::showing(vec![CompletionItem {
-            kind: Some(CompletionItemKind::Function),
-            ..make_item("abcdefghij")
-        }]);
-        let theme = {
-            let (config, _) = stoat_config::parse("theme t { }");
-            Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads")
-        };
-        let row = |width: u16| -> String {
-            let area = Rect::new(0, 0, width, 1);
-            let mut buf = Buffer::empty(area);
-            let mut scene = ApcScene::new();
-            super::paint_completion_rows(
-                &popup,
-                Some(0),
-                "",
-                0,
-                area,
-                &theme,
-                true,
-                &mut buf,
-                &mut scene,
-            );
-            (0..width).map(|x| buf[(x, 0)].symbol()).collect()
-        };
+        let row = |width| painted_row("abcdefghij", "", width).0;
         assert_eq!(
-            [row(8), row(20), row(22)],
+            [8, 20, 22].map(row),
             ["f abcdef", "f abcdefghij        ", "f abcdefghij  function"]
         );
+    }
+
+    /// A label counts its cells where the row clips it, where its name fits
+    /// behind it, and where a match colors it. The prefix has two words, which
+    /// match the label in the other order.
+    #[test]
+    fn a_wide_label_is_clipped_and_colored_by_its_cells() {
+        let row = |width| painted_row("\u{65e5}\u{672c}ab", "b \u{672c}", width);
+        let lit = "\u{672c} b".to_string();
+        assert_eq!(
+            [5, 8, 17, 18].map(row),
+            [
+                ("f \u{65e5}  ".to_string(), String::new()),
+                ("f \u{65e5} \u{672c} ab".to_string(), lit.clone()),
+                ("f \u{65e5} \u{672c} ab         ".to_string(), lit.clone()),
+                ("f \u{65e5} \u{672c} ab  function".to_string(), lit),
+            ]
+        );
+    }
+
+    /// The row `width` cells wide of a function labeled `label`, as `prefix`
+    /// matches it, and of that row the cells in the match color.
+    fn painted_row(label: &str, prefix: &str, width: u16) -> (String, String) {
+        let popup = CompletionPopup::showing(vec![CompletionItem {
+            kind: Some(CompletionItemKind::Function),
+            ..make_item(label)
+        }]);
+        let theme = {
+            let (config, _) = stoat_config::parse(r##"theme t { ui.list.match.fg = "#010203"; }"##);
+            Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads")
+        };
+        let area = Rect::new(0, 0, width, 1);
+        let mut buf = Buffer::empty(area);
+        super::paint_completion_rows(
+            &popup,
+            Some(0),
+            prefix,
+            0,
+            area,
+            &theme,
+            true,
+            &mut buf,
+            &mut ApcScene::new(),
+        );
+
+        let read = |cells: &[&Cell]| cells.iter().map(|cell| cell.symbol()).collect();
+        let cells: Vec<&Cell> = buf.content.iter().collect();
+        let lit: Vec<&Cell> = (cells.iter().copied())
+            .filter(|cell| cell.fg == Color::Rgb(1, 2, 3))
+            .collect();
+        (read(&cells), read(&lit))
     }
 }

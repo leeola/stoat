@@ -20,12 +20,11 @@
 use crate::render::{
     TypeScale,
     editor::{
-        EOL_MESSAGE_GAP, gutter_background, line_end_rows, paint_clipped_message,
-        paint_offset_range, visible_byte_ranges,
+        EOL_MESSAGE_GAP, gutter_background, line_end_rows, paint_offset_range, visible_byte_ranges,
     },
-    paint::{dim_rgb, style_rgb},
+    paint::{dim_rgb, fitted_cells, style_rgb},
     pixel_rows::{self, RowMetrics},
-    text::write_cell,
+    text::{text_width, write_str_clipped},
 };
 use ratatui::{
     buffer::Buffer,
@@ -1007,20 +1006,20 @@ fn note_cells(
     y: u16,
     right: u16,
 ) {
-    let room = u32::from(right).saturating_sub(x);
-    let chip = chip
-        .map(|(label, style)| (label, style, label.chars().count() as u32 + 3))
-        .filter(|&(.., cells)| cells <= room);
-    let note_room = room - chip.map_or(0, |(.., cells)| cells);
-    paint_clipped_message(buf, text, x, y, (x + note_room) as u16, style);
-
-    let Some((label, chip_style, _)) = chip else {
+    let Some(room) = u32::from(right).checked_sub(x) else {
         return;
     };
-    let shown = (text.chars().count() as u32).min(note_room);
-    let cells = [' '].into_iter().chain(label.chars()).chain([' ']);
-    for (col, ch) in (x + shown + 1..).zip(cells) {
-        write_cell(buf, col as u16, y, ch, chip_style);
+    let x = x as u16;
+    let chip = chip
+        .map(|(label, style)| (format!(" {label} "), style))
+        .filter(|(label, _)| text_width(label) < room as usize);
+    let chip_cells = chip.as_ref().map_or(0, |(label, _)| 1 + text_width(label));
+
+    let note = fitted_cells(text, room as usize - chip_cells);
+    write_str_clipped(buf, x, y, &note, style, right);
+    if let Some((label, chip_style)) = chip {
+        let chip_x = x + text_width(&note) as u16 + 1;
+        write_str_clipped(buf, chip_x, y, &label, chip_style, right);
     }
 }
 
@@ -1121,43 +1120,15 @@ mod tests {
     /// ellipsis in that cell.
     #[test]
     fn a_note_stands_three_cells_after_the_line_and_ends_in_an_ellipsis_at_the_edge() {
-        let text = "[\n  {\"id\": 1},\n]";
-        let mut editor = editor_of(text);
-        let snapshot = editor.display_map.snapshot();
-        let note = |offset, text: &str| LineNote {
-            at: snapshot.buffer_snapshot().anchor_at(offset, Bias::Right),
-            kind: NoteKind::Quiet,
-            text: text.to_string(),
-            chip: None,
-        };
-        let marks = LineMarks {
-            revision: 1,
-            notes: vec![
-                note(0, "array \u{b7} 1 object"),
-                note(4, "$[0] \u{b7} 1 key"),
+        let buf = cell_notes(
+            "[\n  {\"id\": 1},\n]",
+            NoteKind::Quiet,
+            &[
+                (0, "array \u{b7} 1 object", None),
+                (4, "$[0] \u{b7} 1 key", None),
             ],
-            ..LineMarks::default()
-        };
-
-        let area = Rect::new(0, 0, 24, 3);
-        let mut buf = Buffer::empty(area);
-        for (y, line) in text.lines().enumerate() {
-            buf.set_string(0, y as u16, line, Style::default());
-        }
-        let notes = notes_in_view(Some(&marks), &[], &[], None, None, &snapshot, 0..3);
-        let theme = Theme::empty();
-        paint_notes(
-            &notes,
-            false,
-            &snapshot,
-            area,
-            0,
-            3,
-            Style::default(),
-            0.0,
-            &theme,
-            &mut buf,
-            None,
+            24,
+            &Theme::empty(),
         );
 
         let row = |y: u16, italic: bool| -> String {
@@ -1188,48 +1159,21 @@ mod tests {
     /// alone gives the note the whole room and draws no chip.
     #[test]
     fn a_fix_chip_follows_the_note_and_survives_the_cut() {
-        let text = "a\nabcdef\nabcdefghijklmnopqrstuvwxyz";
-        let mut editor = editor_of(text);
-        let snapshot = editor.display_map.snapshot();
-        let note = |offset, text: &str, chip: &str| LineNote {
-            at: snapshot.buffer_snapshot().anchor_at(offset, Bias::Right),
-            kind: NoteKind::Error,
-            text: text.to_string(),
-            chip: Some(chip.to_string()),
-        };
-        let marks = LineMarks {
-            revision: 1,
-            notes: vec![
-                note(0, "trailing comma", "Space T a remove"),
-                note(
+        let remove = Some("Space T a remove");
+        let buf = cell_notes(
+            "a\nabcdef\nabcdefghijklmnopqrstuvwxyz",
+            NoteKind::Error,
+            &[
+                (0, "trailing comma", remove),
+                (
                     2,
                     "missing comma before \"line_numbers\"",
-                    "Space T a insert ,",
+                    Some("Space T a insert ,"),
                 ),
-                note(9, "trailing comma", "Space T a remove"),
+                (9, "trailing comma", remove),
             ],
-            ..LineMarks::default()
-        };
-
-        let area = Rect::new(0, 0, 40, 3);
-        let mut buf = Buffer::empty(area);
-        for (y, line) in text.lines().enumerate() {
-            buf.set_string(0, y as u16, line, Style::default());
-        }
-        let notes = notes_in_view(Some(&marks), &[], &[], None, None, &snapshot, 0..3);
-        let theme = theme_of("ui.data.fix.bg = \"#1b2a2d\";");
-        paint_notes(
-            &notes,
-            false,
-            &snapshot,
-            area,
-            0,
-            3,
-            Style::default(),
-            0.0,
-            &theme,
-            &mut buf,
-            None,
+            40,
+            &theme_of("ui.data.fix.bg = \"#1b2a2d\";"),
         );
 
         let look = |cell: &Cell| match (cell.modifier.contains(Modifier::ITALIC), cell.bg) {
@@ -1269,6 +1213,31 @@ mod tests {
                     runs(&[(29, ' '), (11, 'n')]),
                 ],
             ),
+        );
+    }
+
+    /// A wide note and its chip take their cells. A glyph that does not fit in
+    /// front of the ellipsis leaves its spare cell behind the chip, not in
+    /// front of it.
+    #[test]
+    fn a_wide_note_is_cut_before_its_chip_by_its_cells() {
+        let row = |width| -> String {
+            let note = (0, "\u{65e5}\u{672c}\u{8a9e}", Some("\u{65e5}x"));
+            cell_notes("a", NoteKind::Error, &[note], width, &Theme::empty())
+                .content
+                .iter()
+                .map(Cell::symbol)
+                .collect()
+        };
+        assert_eq!(
+            [16, 15, 14, 10, 9].map(row),
+            [
+                "a   \u{65e5} \u{672c} \u{8a9e}   \u{65e5} x ",
+                "a   \u{65e5} \u{672c} \u{2026}  \u{65e5} x ",
+                "a   \u{65e5} \u{2026}  \u{65e5} x  ",
+                "a     \u{65e5} x ",
+                "a   \u{65e5} \u{672c} \u{2026}",
+            ]
         );
     }
 
@@ -2304,6 +2273,58 @@ mod tests {
     fn theme_of(body: &str) -> Theme {
         let (config, _) = stoat_config::parse(&format!("theme t {{ {body} }}"));
         Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads")
+    }
+
+    /// The cells of `text` in a view `width` cells wide, with `notes` painted
+    /// in cells under `theme`.
+    ///
+    /// Each note is of `kind` at its byte, with its text and the label of its
+    /// fix chip.
+    fn cell_notes(
+        text: &str,
+        kind: NoteKind,
+        notes: &[(usize, &str, Option<&str>)],
+        width: u16,
+        theme: &Theme,
+    ) -> Buffer {
+        let mut editor = editor_of(text);
+        let snapshot = editor.display_map.snapshot();
+        let marks = LineMarks {
+            revision: 1,
+            notes: notes
+                .iter()
+                .map(|&(offset, text, chip)| LineNote {
+                    at: snapshot.buffer_snapshot().anchor_at(offset, Bias::Right),
+                    kind,
+                    text: text.to_string(),
+                    chip: chip.map(str::to_string),
+                })
+                .collect(),
+            ..LineMarks::default()
+        };
+
+        let rows = text.lines().count() as u16;
+        let area = Rect::new(0, 0, width, rows);
+        let mut buf = Buffer::empty(area);
+        for (y, line) in (0..).zip(text.lines()) {
+            buf.set_string(0, y, line, Style::default());
+        }
+        let end_row = u32::from(rows);
+        let notes = notes_in_view(Some(&marks), &[], &[], None, None, &snapshot, 0..end_row);
+        paint_notes(
+            &notes,
+            false,
+            &snapshot,
+            area,
+            0,
+            end_row,
+            Style::default(),
+            0.0,
+            theme,
+            &mut buf,
+            None,
+        );
+        buf
     }
 
     /// The scene commands that `notes` paint over `text` in pixel rows of a 9

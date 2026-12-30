@@ -29,5 +29,6 @@ mod render_screen;
 mod render_table;
 mod render_term_pane;
 mod render_walkthrough;
+mod render_wide_glyphs;
 mod toggle;
 mod view_fit;

@@ -1,6 +1,6 @@
 use crate::render::{
     cursor_popup,
-    text::{truncate_to_width, write_cell},
+    text::{clip_to_cols, clip_to_width, text_width, write_str_clipped},
 };
 use ratatui::{buffer::Buffer, style::Modifier};
 use stoat_state::app::Stoat;
@@ -44,16 +44,13 @@ pub(crate) fn render_signature_help(
         Some(p) => p,
         None => return false,
     };
-    let label = truncate_to_width(&popup.label, interior_width as usize);
+    let label = clip_to_cols(&popup.label, interior_width as usize).to_owned();
     let doc = popup
         .doc
         .as_ref()
-        .map(|d| truncate_to_width(d, interior_width as usize));
+        .map(|d| clip_to_cols(d, interior_width as usize).to_owned());
 
-    let max_line_width = label
-        .chars()
-        .count()
-        .max(doc.as_ref().map(|d| d.chars().count()).unwrap_or(0)) as u16;
+    let max_line_width = text_width(&label).max(doc.as_deref().map_or(0, text_width)) as u16;
     let line_count = 1 + doc.is_some() as u16;
     let popup_area = cursor_popup::popup_rect(
         content_area,
@@ -76,30 +73,21 @@ pub(crate) fn render_signature_help(
         scene,
     );
 
-    let label_row = inner.y;
-    for (col_idx, ch) in label.chars().enumerate() {
-        let col = inner.x + col_idx as u16;
-        if col >= inner.x + inner.width {
-            break;
-        }
-        let style = match &popup.active_param {
-            Some(range) if range.contains(&col_idx) => modal_style.add_modifier(Modifier::BOLD),
-            _ => modal_style,
-        };
-        write_cell(buf, col, label_row, ch, style);
+    let end = inner.right();
+    write_str_clipped(buf, inner.x, inner.y, &label, modal_style, end);
+    if let Some(chars) = &popup.active_param {
+        let head = clip_to_width(&label, chars.start);
+        let param = clip_to_width(&label[head.len()..], chars.len());
+        let x = inner.x + text_width(head) as u16;
+        let bold = modal_style.add_modifier(Modifier::BOLD);
+        write_str_clipped(buf, x, inner.y, param, bold, end);
     }
 
     if let Some(doc) = &doc {
         let doc_row = inner.y + 1;
         if doc_row < inner.y + inner.height {
             let doc_style = modal_style.add_modifier(Modifier::DIM);
-            for (col_idx, ch) in doc.chars().enumerate() {
-                let col = inner.x + col_idx as u16;
-                if col >= inner.x + inner.width {
-                    break;
-                }
-                write_cell(buf, col, doc_row, ch, doc_style);
-            }
+            write_str_clipped(buf, inner.x, doc_row, doc, doc_style, end);
         }
     }
     if let Some(rise) = rise {

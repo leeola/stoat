@@ -1,4 +1,4 @@
-use crate::render::{cursor_popup, text::truncate_to_width};
+use crate::render::{cursor_popup, text::truncate_to_cols};
 use ratatui::buffer::Buffer;
 use stoat_state::app::Stoat;
 
@@ -46,11 +46,11 @@ pub(crate) fn render_symbol_picker(
         .enumerate()
         .map(|(i, e)| {
             let raw = format!("{}. {}", i + 1, e.title);
-            truncate_to_width(&raw, interior_width as usize)
+            truncate_to_cols(&raw, interior_width as usize)
         })
         .collect();
     let footer = (total > VISIBLE_WINDOW).then(|| {
-        truncate_to_width(
+        truncate_to_cols(
             &format!(
                 "{}-{} / {}",
                 viewport_top + 1,

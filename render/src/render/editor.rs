@@ -3,13 +3,12 @@ use crate::render::{
     blame::{self, BlamePaint, resolve_blame_colors},
     conflict_view::render_conflict_view,
     line_marks,
-    paint::{dim_rgb, floor_style, join_mark, style_rgb, write_glyph},
+    paint::{dim_rgb, fitted_cells, floor_style, join_mark, style_rgb, write_cells, write_glyph},
     pixel_rows::{self, RowMetrics},
     review::{
         self, BufferNumbering, DIFF_TWO_COLUMN_MIN, DiffColumns, DiffDials, DiffLayout,
         render_diff_view,
     },
-    text,
     undercurl::{UndercurlBatch, UnderlineKind},
 };
 use lsp_types::DiagnosticSeverity;
@@ -3662,21 +3661,11 @@ pub(crate) fn paint_clipped_message(
     right: u16,
     style: Style,
 ) {
-    let room = u32::from(right).saturating_sub(x) as usize;
-    if room == 0 {
+    let Some(room) = u32::from(right).checked_sub(x) else {
         return;
-    }
-
-    let fits = message.chars().count() <= room;
-    let shown = if fits { room } else { room - 1 };
-    let mut col = x;
-    for ch in message.chars().take(shown) {
-        text::write_cell(buf, col as u16, y, ch, style);
-        col += 1;
-    }
-    if !fits {
-        buf[(col as u16, y)].set_char('\u{2026}').set_style(style);
-    }
+    };
+    let shown = fitted_cells(message, room as usize);
+    write_cells(&shown, x as u16..right, y, style, buf);
 }
 
 /// Place a `w`x`h` popover for a span whose start sits at cell `(anchor_col,
@@ -5128,6 +5117,27 @@ mod tests {
             ]
             .map(&mut messages),
             [["", ""], ["", ""], ["m0", ""]],
+        );
+    }
+
+    /// A message that takes the whole room shows whole. A longer one ends in an
+    /// ellipsis, behind the last glyph whose cells leave room for it.
+    #[test]
+    fn a_message_is_cut_by_the_cells_of_its_glyphs() {
+        let shown = |room: u16| -> String {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 9, 1));
+            let message = "\u{672a}\u{77e5}e\u{301}y";
+            super::paint_clipped_message(&mut buf, message, 2, 0, 2 + room, Style::default());
+            buf.content.iter().map(Cell::symbol).collect()
+        };
+        assert_eq!(
+            [6, 5, 4, 0].map(shown),
+            [
+                "  \u{672a} \u{77e5} e\u{301}y ",
+                "  \u{672a} \u{77e5} \u{2026}  ",
+                "  \u{672a} \u{2026}    ",
+                "         ",
+            ]
         );
     }
 

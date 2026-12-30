@@ -15,9 +15,12 @@ use ratatui::{
 };
 use std::{borrow::Cow, fmt::Write};
 use stoat_state::display_map::display_width;
-pub(crate) use stoat_state::theme_colors::{
-    FAINT_CONTRAST_FLOOR, blend, brighten_style, dim_rgb, floor_rgb, floor_style, luma,
-    palette_index, style_rgb,
+pub(crate) use stoat_state::{
+    cell_text::{join_mark, write_cells, write_glyph},
+    theme_colors::{
+        FAINT_CONTRAST_FLOOR, blend, brighten_style, dim_rgb, floor_rgb, floor_style, luma,
+        palette_index, style_rgb,
+    },
 };
 
 /// Fill `cols` content cells from `start_x` with a background wash, leaving each
@@ -217,30 +220,35 @@ fn paint_run(buf: &mut Buffer, mut x: u16, y: u16, text: &str, end_x: u16, style
     x
 }
 
-/// Write `ch` in `style` over the `width` cells it takes from `x` on.
+/// Paint `style` over the cells of each char of `text` at a position in
+/// `indices`, where `text` reads from cell `x` of row `y`.
 ///
-/// The first cell holds the char and the rest hold a blank, so nothing drawn
-/// there before shows beside a wide glyph. A cell off the buffer is left out,
-/// as [`text::write_cell`] leaves it out.
-pub(crate) fn write_glyph(buf: &mut Buffer, x: u16, y: u16, ch: char, width: u16, style: Style) {
-    text::write_cell(buf, x, y, ch, style);
-    for blank in x + 1..x + width {
-        text::write_cell(buf, blank, y, ' ', style);
-    }
-}
+/// `indices`, in ascending order, index the string that was matched, and
+/// `text` starts `offset` chars into it. So the char `i` of `text` sits at
+/// `offset + i`, apart from the cell it stands in. A wide char takes the style
+/// in each of its cells, and a char with a cell at or past `end_x` in none.
+pub(crate) fn paint_matches(
+    buf: &mut Buffer,
+    (x, y, end_x): (u16, u16, u16),
+    text: &str,
+    offset: usize,
+    indices: &[u32],
+    style: Style,
+) {
+    let mut cell = x;
+    for (index, ch) in (offset..).zip(text.chars()) {
+        let next = cell.saturating_add(text::char_width(ch) as u16);
+        if next > end_x {
+            break;
+        }
 
-/// Draw the zero-width `mark` on the glyph whose first cell is `base`, or
-/// nowhere when that cell is off the buffer.
-///
-/// A cell holds a whole cluster, so the mark joins the glyph's symbol and takes
-/// no cell of its own.
-pub(crate) fn join_mark(buf: &mut Buffer, base: u16, y: u16, mark: char) {
-    let Some(cell) = buf.cell_mut((base, y)) else {
-        return;
-    };
-    let mut symbol = String::from(cell.symbol());
-    symbol.push(mark);
-    cell.set_symbol(&symbol);
+        if indices.binary_search(&(index as u32)).is_ok() {
+            for col in cell..next {
+                buf[(col, y)].set_style(style);
+            }
+        }
+        cell = next;
+    }
 }
 
 /// `text` as it fits `room` cells, ending in U+2026 when it takes more.
@@ -261,46 +269,10 @@ pub(crate) fn fitted_cells(text: &str, room: usize) -> Cow<'_, str> {
     }
 }
 
-/// Write `text` into the cells `xs` of row `y` in `style`, each char in the
-/// cells it takes.
-///
-/// A wide char's second cell holds a blank in `style`, so nothing drawn there
-/// before shows beside the char. A char whose cells would cross the end of
-/// `xs` ends the text. A mark takes no cell and joins the cell of the char
-/// before it, so it draws nowhere when the text starts with it. A control char
-/// draws as its picture in a cell of its own, as [`text::write_cell`] writes
-/// it.
-pub(crate) fn write_cells(
-    text: &str,
-    xs: std::ops::Range<u16>,
-    y: u16,
-    style: Style,
-    buf: &mut Buffer,
-) {
-    let mut x = xs.start;
-    let mut last = None;
-    for ch in text.chars() {
-        let width = u16::try_from(text::char_width(ch)).unwrap_or(u16::MAX);
-        if width == 0 {
-            if let Some(base) = last {
-                join_mark(buf, base, y, ch);
-            }
-            continue;
-        }
-
-        let Some(next) = x.checked_add(width).filter(|&next| next <= xs.end) else {
-            return;
-        };
-        write_glyph(buf, x, y, ch, width, style);
-        last = Some(x);
-        x = next;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::{buffer::Cell, layout::Rect};
+    use ratatui::layout::Rect;
     use std::{ops::Range, slice};
 
     /// A wide glyph occupies the two columns its width claims, and a span over
@@ -465,39 +437,23 @@ mod tests {
         );
     }
 
-    /// `text` as [`write_cells`] writes it into a row `width` cells wide, open
-    /// to it up to the cell `end`, as the symbol of each cell, every cell a `.`
-    /// until it is written.
-    fn written(text: &str, end: u16, width: u16) -> Vec<String> {
-        let mut buf = Buffer::filled(Rect::new(0, 0, width, 1), Cell::new("."));
-        write_cells(text, 0..end, 0, Style::default(), &mut buf);
-        buf.content
-            .iter()
-            .map(|cell| cell.symbol().to_string())
-            .collect()
-    }
-
+    /// The matched chars are the wide one at 2, `b`, and the wide one that
+    /// crosses the end. The index 0 lies before the text.
     #[test]
-    fn a_wide_char_takes_its_cell_and_blanks_the_next() {
-        assert_eq!(
-            written("\u{6771}\u{4eac}x", 5, 6),
-            ["\u{6771}", " ", "\u{4eac}", " ", "x", "."],
+    fn a_match_takes_the_style_in_the_cells_of_its_char() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 8, 1));
+        let lit = Color::Rgb(1, 2, 3);
+        paint_matches(
+            &mut buf,
+            (1, 0, 6),
+            "\u{6771}ab\u{4eac}",
+            2,
+            &[0, 2, 4, 5],
+            Style::default().bg(lit),
         );
-    }
 
-    #[test]
-    fn a_char_whose_cells_cross_the_end_ends_the_text() {
-        assert_eq!(written("x\u{6771}y", 2, 3), ["x", ".", "."]);
-    }
-
-    #[test]
-    fn a_mark_joins_the_cell_of_the_char_before_it() {
-        assert_eq!(written("e\u{301}x", 3, 3), ["e\u{301}", "x", "."]);
-    }
-
-    #[test]
-    fn text_past_the_buffer_is_left_out() {
-        assert_eq!(written("xye\u{301}\u{6771}", 9, 2), ["x", "y"]);
+        let lit_cells: Vec<u16> = (0..8).filter(|&x| buf[(x, 0)].bg == lit).collect();
+        assert_eq!(lit_cells, [1, 2, 4]);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use crate::render::{
+    paint::paint_matches,
     picker::{FILTER_PROMPT, FilterHeader, Footer, PICKER_HINTS},
-    text::{write_cell, write_str_clipped},
+    text::{clip_to_last_cols, text_width, write_str_clipped},
 };
 use lsp_types::SymbolKind;
 use ratatui::{
@@ -248,7 +249,7 @@ pub(crate) fn paint_symbol_rows(
                 format!(" {} :{}", symbol_kind_label(entry.kind), entry.line + 1)
             },
         };
-        let suffix_x = end_x.saturating_sub(suffix.chars().count() as u16);
+        let suffix_x = end_x.saturating_sub(text_width(&suffix) as u16);
         if suffix_x > label_x {
             let suffix_style = if is_selected { style } else { dim_style };
             write_str_clipped(buf, suffix_x, row, &suffix, suffix_style, end_x);
@@ -256,30 +257,23 @@ pub(crate) fn paint_symbol_rows(
 
         let title = &entry.title;
         let width = suffix_x.saturating_sub(label_x) as usize;
-        let title_len = title.chars().count();
-        let (dropped, text_x) = if title_len > width && width > 1 {
-            let dropped = title_len - (width - 1);
+        let (shown, text_x) = if text_width(title) > width && width > 1 {
             buf[(label_x, row)].set_char('\u{2026}').set_style(style);
-            let tail_start = title
-                .char_indices()
-                .nth(dropped)
-                .map_or(title.len(), |(byte, _)| byte);
-            write_str_clipped(buf, label_x + 1, row, &title[tail_start..], style, suffix_x);
-            (dropped, label_x + 1)
+            (clip_to_last_cols(title, width - 1), label_x + 1)
         } else {
-            write_str_clipped(buf, label_x, row, title, style, suffix_x);
-            (0, label_x)
+            (title.as_str(), label_x)
         };
+        let dropped = title[..title.len() - shown.len()].chars().count();
 
-        for (title_col, _) in title.chars().enumerate().skip(dropped) {
-            let col = text_x + (title_col - dropped) as u16;
-            if col >= suffix_x {
-                break;
-            }
-            if indices.binary_search(&(title_col as u32)).is_ok() {
-                buf[(col, row)].set_style(match_style);
-            }
-        }
+        write_str_clipped(buf, text_x, row, shown, style, suffix_x);
+        paint_matches(
+            buf,
+            (text_x, row, suffix_x),
+            shown,
+            dropped,
+            indices,
+            match_style,
+        );
     }
 }
 
@@ -309,13 +303,8 @@ fn render_doc_pane(
         let y = area.y + row_idx as u16;
         let mut x = area.x;
         for (text, style) in line {
-            for ch in text.chars() {
-                if x >= end_x {
-                    break;
-                }
-                write_cell(buf, x, y, ch, *style);
-                x += 1;
-            }
+            write_str_clipped(buf, x, y, text, *style, end_x);
+            x = x.saturating_add(text_width(text) as u16);
         }
     }
 
@@ -367,9 +356,18 @@ mod tests {
     use crate::render::picker::test_support::{
         ROW_SELECT, rounded_row_boxes, rounded_row_theme, row_boxes,
     };
-    use ratatui::{buffer::Buffer, layout::Rect, style::Style};
+    use ratatui::{
+        buffer::{Buffer, Cell},
+        layout::Rect,
+        style::{Color, Style},
+    };
     use std::path::Path;
-    use stoat_state::{picker::DEFAULT_LIST_SHARE, symbol_finder::test_support::finder};
+    use stoat_state::{
+        buffer::BufferId,
+        picker::DEFAULT_LIST_SHARE,
+        symbol_finder::{SymbolTarget, test_support::finder},
+        theme::Theme,
+    };
 
     /// The doc pane used to pass no scene, so its separator fell back to dash
     /// glyphs while every sibling separator in the same modal drew a hairline.
@@ -380,7 +378,7 @@ mod tests {
         let area = Rect::new(0, 0, 40, 10);
         let mut buf = Buffer::empty(area);
         let mut scene = stoat_widgets::ApcScene::new();
-        let rgb = Style::default().fg(ratatui::style::Color::Rgb(1, 2, 3));
+        let rgb = Style::default().fg(Color::Rgb(1, 2, 3));
 
         let doc = vec![vec![("one line of doc".to_string(), Style::default())]];
         let source = render_doc_pane(&doc, area, rgb, &mut buf, &mut scene);
@@ -430,6 +428,74 @@ mod tests {
             symbol_finder_layout(Rect::new(0, 0, 200, 60), u16::MAX, 0, DEFAULT_LIST_SHARE)
                 .expect("the area hosts the finder");
         assert_eq!(modal.height, 56, "growth stops at the area less its margin");
+    }
+
+    /// A title and the path behind it take their cells. A title longer than its
+    /// room shows its end behind an ellipsis, from the first glyph that fits
+    /// whole. A match colors the cells of its chars in each.
+    #[test]
+    fn a_wide_title_is_cut_and_colored_by_its_cells() {
+        let (config, _) = stoat_config::parse(r##"theme t { ui.list.match.fg = "#010203"; }"##);
+        let theme = Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads");
+        let mut f = finder(&[
+            "\u{672c}a",
+            "\u{65e5}\u{672c}ab",
+            "\u{65e5}\u{672c}\u{8a9e}\u{65e5}\u{672c}a",
+        ]);
+        f.entries[0].target = SymbolTarget::Excerpt {
+            buffer: BufferId::new(0),
+            path: "/r/\u{65e5}.rs".into(),
+            offset: 0,
+        };
+        f.refilter("\u{672c}a");
+        let area = Rect::new(0, 0, 14, 3);
+        let mut buf = Buffer::empty(area);
+        paint_symbol_rows(
+            &f,
+            area,
+            0,
+            Path::new("/r"),
+            &theme,
+            true,
+            &mut buf,
+            &mut stoat_widgets::ApcScene::new(),
+        );
+
+        let row = |y: u16, lit: bool| -> String {
+            (0..14)
+                .map(|x| &buf[(x, y)])
+                .filter(|cell| !lit || cell.fg == Color::Rgb(1, 2, 3))
+                .map(Cell::symbol)
+                .collect()
+        };
+        assert_eq!(
+            [0, 1, 2].map(|y| (row(y, false), row(y, true))),
+            [
+                " \u{672c} a   \u{65e5} .rs:1",
+                " \u{65e5} \u{672c} ab     :1",
+                " \u{2026}\u{8a9e} \u{65e5} \u{672c} a   :1",
+            ]
+            .map(|row| (row.to_string(), "\u{672c} a".to_string())),
+        );
+    }
+
+    /// The second span of a doc line stands behind the cells of the first.
+    #[test]
+    fn a_wide_span_of_a_doc_takes_its_cells() {
+        let area = Rect::new(0, 0, 8, 4);
+        let mut buf = Buffer::empty(area);
+        let plain = Style::default();
+        let spans = ["\u{65e5}\u{672c}", "ab\u{8a9e}x"].map(|text| (text.to_string(), plain));
+        render_doc_pane(
+            &[spans.to_vec()],
+            area,
+            plain,
+            &mut buf,
+            &mut stoat_widgets::ApcScene::new(),
+        );
+
+        let row: String = (0..8).map(|x| buf[(x, 0)].symbol()).collect();
+        assert_eq!(row, "\u{65e5} \u{672c} ab\u{8a9e} ");
     }
 
     /// In a live scene the selected symbol's row draws as the rounded row's box
