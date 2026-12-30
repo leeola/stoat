@@ -8,7 +8,7 @@
 
 use crate::display_map;
 use ratatui::{
-    buffer::{Cell, CellDiffOption, CellWidth},
+    buffer::{Buffer, Cell, CellDiffOption, CellWidth},
     style::Modifier,
 };
 use std::iter;
@@ -62,19 +62,29 @@ impl Extent {
     pub(crate) fn reach(self) -> u16 {
         self.cells.max(self.width)
     }
+
+    /// The cells, from the glyph on, that decide on the order of its writes.
+    ///
+    /// A blank behind a glyph that some terminal widens goes out by the ground of
+    /// the next cell too. A cell that the glyph covers in the frame always goes
+    /// out first.
+    pub(crate) fn deciding(self) -> u16 {
+        self.reach() + u16::from(self.cells < self.width)
+    }
 }
 
-/// Order cell writes, which come by their columns, so that each cell shows in
-/// its own column in every terminal.
+/// Order writes of the cells of `frame`, which come by their columns, so that
+/// each cell shows in its own column in every terminal.
 ///
 /// Each write comes with whether the terminal's cursor is lost before it. That
 /// is so right behind a contested glyph, where the write needs a cursor move
 /// even though it is the next one in the row.
 ///
 /// A terminal that gives a contested glyph the cell behind it drops the glyph
-/// when that cell is written. Where the cell shows nothing beside the glyph, its
-/// write comes first and the glyph stays.
+/// when that cell is written. Where the cell is a blank and no cursor, its write
+/// comes first and the glyph stays.
 pub(crate) fn in_columns<'a>(
+    frame: &Buffer,
     writes: impl Iterator<Item = CellWrite<'a>>,
 ) -> impl Iterator<Item = (bool, CellWrite<'a>)> {
     let mut writes = writes.peekable();
@@ -83,7 +93,7 @@ pub(crate) fn in_columns<'a>(
     iter::from_fn(move || {
         let glyph = held.take().or_else(|| writes.next())?;
         let extent = Extent::of(glyph.2);
-        let first = writes.next_if(|&behind| goes_first(behind, glyph, extent));
+        let first = writes.next_if(|&behind| goes_first(frame, behind, glyph, extent));
 
         let (write, contested) = match first {
             Some(first) => {
@@ -101,16 +111,19 @@ pub(crate) fn in_columns<'a>(
 
 /// Whether the write `behind` a contested glyph comes before the glyph's.
 ///
-/// The frame has the glyph over the cell, or the cell is a blank on the glyph's
-/// ground. Outside stoatty a cursor is a cell with a ground of its own or a
-/// reversed one, and has to show behind an emoji too.
-fn goes_first(behind: CellWrite<'_>, glyph: CellWrite<'_>, extent: Extent) -> bool {
+/// The frame has the glyph over the cell, or the cell is a blank that shares its
+/// ground with a neighbor. Outside stoatty a cursor is one cell with a ground of
+/// its own or a reversed one, and has to show behind an emoji too.
+fn goes_first(frame: &Buffer, behind: CellWrite<'_>, glyph: CellWrite<'_>, extent: Extent) -> bool {
     let ((col, row, cell), (x, y, glyph)) = (behind, glyph);
     let offset = col.saturating_sub(x);
     let ground = |cell: &Cell| (cell.bg, cell.modifier.contains(Modifier::REVERSED));
+    let shares_ground = |neighbor: &Cell| ground(neighbor) == ground(cell);
+    let next = frame.cell((col + 1, row));
 
     extent.contested()
         && row == y
         && (1..extent.reach()).contains(&offset)
-        && (offset < extent.cells || cell.symbol() == " " && ground(cell) == ground(glyph))
+        && (offset < extent.cells
+            || cell.symbol() == " " && (shares_ground(glyph) || next.is_some_and(shares_ground)))
 }

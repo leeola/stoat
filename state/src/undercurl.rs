@@ -205,7 +205,7 @@ pub fn build(buf: &Buffer, spans: &[UndercurlSpan]) -> Vec<u8> {
     for span in spans {
         let mut cursor = None;
         let mut run = None;
-        for (is_lost, (x, y, glyph)) in glyph_extent::in_columns(stamped_cells(buf, span)) {
+        for (is_lost, (x, y, glyph)) in glyph_extent::in_columns(buf, stamped_cells(buf, span)) {
             // A cell that came along with an emoji can stand under other spans,
             // the last of which drew over the rest.
             let line = iter::once(span)

@@ -206,7 +206,7 @@ impl ShownFrame {
             .collect();
         let mut changed = Vec::new();
         let mut diff = FrameDiff::new(shown, frame, resident, &uncovered, &shared, &mut changed);
-        draw_in_columns(backend, &mut diff)?;
+        draw_in_columns(backend, frame, &mut diff)?;
         let rewrote = diff.rewrote;
 
         let width = usize::from(frame.area.width);
@@ -361,8 +361,9 @@ impl<W: Write> Write for DiscardOnPanic<W> {
 /// It goes out together with each cell behind it that some terminal gives it,
 /// whichever of them changed. That terminal loses the glyph to a write of such a
 /// cell, and the cell to a write of the glyph. A glyph on the screen that such a
-/// write cuts goes out whole for the same reason. So a row shows in each
-/// terminal what it shows there alone, whatever it showed before.
+/// write cuts goes out whole for the same reason. The next cell behind them can
+/// decide on the order of the writes, so its change writes them all. So a row
+/// shows in each terminal what it shows there alone, whatever it showed before.
 ///
 /// Each row starts the rules afresh, and a span stops at its row's end.
 /// ratatui's walk carries a span past a row's end into the next row's first
@@ -595,7 +596,10 @@ impl<'a, 'frame> FrameDiff<'a, 'frame> {
                     let extent = Extent::of(current);
                     self.pos = i + usize::from(extent.own());
                     let differs = match extent.contested() {
-                        true => self.reached(i, extent).any(|j| self.differs(j)),
+                        true => {
+                            let end = i + usize::from(extent.deciding());
+                            (i..end.min(self.end)).any(|j| self.differs(j))
+                        },
                         false => self.differs(i),
                     };
                     if !differs {
@@ -729,11 +733,13 @@ fn draw_whole<B: Backend>(backend: &mut B, frame: &Buffer) -> Result<(), B::Erro
     let mut changed = Vec::new();
     draw_in_columns(
         backend,
+        frame,
         FrameDiff::new(&blank, frame, &[], &[], &[], &mut changed),
     )
 }
 
-/// Draw `writes`, which come by their columns, each cell in its own column.
+/// Draw `writes` of the cells of `frame`, which come by their columns, each cell
+/// in its own column.
 ///
 /// The backend takes the cursor to stand one cell past its last write, but
 /// starts each draw call with a cursor move. So a write that finds the cursor
@@ -743,9 +749,10 @@ fn draw_whole<B: Backend>(backend: &mut B, frame: &Buffer) -> Result<(), B::Erro
 /// even then.
 fn draw_in_columns<'a, B: Backend>(
     backend: &mut B,
+    frame: &Buffer,
     writes: impl Iterator<Item = (u16, u16, &'a Cell)>,
 ) -> Result<(), B::Error> {
-    let mut writes = glyph_extent::in_columns(writes).peekable();
+    let mut writes = glyph_extent::in_columns(frame, writes).peekable();
     while let Some((_, first)) = writes.next() {
         let rest = iter::from_fn(|| writes.next_if(|&(lost, _)| !lost));
         backend.draw(iter::once(first).chain(rest.map(|(_, write)| write)))?;
@@ -1270,7 +1277,7 @@ mod tests {
     }
 
     /// A row that holds `symbols`, one to a cell, where `_` stands for a blank
-    /// on a ground of its own and `~` for a reversed one.
+    /// on another ground and `~` for a reversed one.
     fn row(symbols: &[&str]) -> Buffer {
         let mut row = Buffer::empty(Rect::new(0, 0, symbols.len() as u16, 1));
         for (cell, &symbol) in row.content.iter_mut().zip(symbols) {
@@ -1301,14 +1308,15 @@ mod tests {
     }
 
     /// Terminals disagree on the cells of an emoji with a variation selector. A
-    /// blank behind one goes out before it, and any other cell in a call of its
-    /// own, which starts with a cursor move. A change of either writes both.
+    /// blank behind one goes out before it where it shares its ground with a
+    /// neighbor, and any other cell in a call of its own, which starts with a
+    /// cursor move. A change of either, or of the cell behind them, writes both.
     ///
     /// A symbol without a width moves no cursor, so the cell behind one starts
     /// a call too.
     #[test]
     fn an_emoji_goes_out_with_the_cell_behind_it() {
-        let cases: [(&[&str], &[&str], Vec<Op>); 14] = [
+        let cases: [(&[&str], &[&str], Vec<Op>); 16] = [
             (
                 &["x", "y", "z"],
                 &[HEART, " ", "b"],
@@ -1343,6 +1351,16 @@ mod tests {
                 &["x", "y", "z"],
                 &[HEART, "~", "b"],
                 vec![draw(&[(0, 0, HEART)]), draw(&[(1, 0, " "), (2, 0, "b")])],
+            ),
+            (
+                &["x", "y", "z"],
+                &[HEART, "_", "_"],
+                vec![draw(&[(1, 0, " "), (0, 0, HEART), (2, 0, " ")])],
+            ),
+            (
+                &[HEART, "_", "_"],
+                &[HEART, "_", "c"],
+                vec![draw(&[(0, 0, HEART)]), draw(&[(1, 0, " "), (2, 0, "c")])],
             ),
             (
                 &["x", "y", "z"],
