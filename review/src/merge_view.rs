@@ -4,7 +4,10 @@ use crate::{
 };
 use std::{collections::HashSet, ops::Range, sync::Arc};
 use stoat_host_git::ConflictedFile;
-use stoat_language::{Language, structural_diff::TreeCache};
+use stoat_language::{
+    Language,
+    structural_diff::{self, TreeCache},
+};
 use stoat_text::LineEnding;
 
 /// One row of the three-column merge view, aligning the common ancestor with
@@ -12,7 +15,8 @@ use stoat_text::LineEnding;
 ///
 /// A row either pairs a single ancestor line with the ours and theirs lines
 /// that descend from it (`base` set), or carries an inserted line with no
-/// ancestor line (`base` None), of one side or alike on both.
+/// ancestor line (`base` None), of one side or of both. A line that both insert
+/// differs at most in its whitespace.
 ///
 /// `conflict` is set where the two sides change the text at this row in
 /// different ways, and on the rows of a change that conflicts as a whole, except
@@ -23,9 +27,10 @@ pub struct MergeRow {
     pub ours: Option<ReviewSide>,
     pub theirs: Option<ReviewSide>,
     pub conflict: bool,
-    /// Set on the lines of a change that conflicts as a whole. A chunk with such
-    /// a row never resolves by itself, because it can hold one half of the change
-    /// and another chunk the rest.
+    /// Set on the lines of a change that conflicts as a whole, and on the rows of
+    /// [`line_up`] in conflict. A chunk with such a row never resolves by itself. It
+    /// can hold one half of the change and another chunk the rest, or a line of
+    /// theirs beside an ancestor line that the line does not stand for.
     whole: bool,
 }
 
@@ -34,8 +39,9 @@ pub struct MergeRow {
 /// Each side is diffed against the ancestor, then the two aligned walks are
 /// merged on their shared ancestor lines. Rows for the same ancestor line pair
 /// into one [`MergeRow`], and insertions interleave after their preceding
-/// ancestor line with ours before theirs. A line that both sides insert at one
-/// place is one row.
+/// ancestor line with ours before theirs. A line that both sides insert is one
+/// row, unless an unchanged line stands between the places where their diffs put
+/// it.
 ///
 /// A row is a conflict when both sides changed the ancestor line it covers and
 /// not alike. The lines that both sides insert at one place conflict where they
@@ -60,11 +66,13 @@ pub fn build_merge_rows(
     let mut j = 0;
 
     loop {
-        let ours_added = insertions(&ours_rows[i..]);
-        let theirs_added = insertions(&theirs_rows[j..]);
-        i += ours_added.len();
+        let mut added = insertions(&ours_rows[i..], Side::Ours);
+        let theirs_added = insertions(&theirs_rows[j..], Side::Theirs);
+        i += added.len();
         j += theirs_added.len();
-        merge_insertions(&ours_added, &theirs_added, &mut rows);
+        let both_insert = !added.is_empty() && !theirs_added.is_empty();
+        added.extend(theirs_added);
+        rows.extend(if both_insert { line_up(&added) } else { added });
 
         let (Some(ours_row), Some(theirs_row)) = (ours_rows.get(i), theirs_rows.get(j)) else {
             break;
@@ -86,6 +94,8 @@ pub fn build_merge_rows(
         j += 1;
     }
 
+    line_up_shared_changes(&mut rows);
+
     // A change that conflicts as a whole can reach into a change of the other
     // side, which then conflicts too.
     let in_conflict = |rows: &[MergeRow]| rows.iter().filter(|row| row.conflict).count();
@@ -99,57 +109,127 @@ pub fn build_merge_rows(
     }
 }
 
-/// The lines that a side inserts at the start of its `rows`.
-fn insertions(rows: &[ReviewRow]) -> Vec<&ReviewSide> {
+/// The lines that `side` inserts at the start of its `rows`, in a row each.
+fn insertions(rows: &[ReviewRow], side: Side) -> Vec<MergeRow> {
     rows.iter()
         .map_while(|row| match row_parts(row) {
-            (None, inserted, _) => inserted,
+            (None, Some(line), _) => Some(inserted(line, side)),
             _ => None,
         })
         .collect()
 }
 
-/// Push the lines that the two sides insert at one place.
-///
-/// A line that both insert is one row. The lines between two of those conflict,
-/// ours before theirs, so a pick of both sides keeps each side's lines in one
-/// piece. The lines of a side that inserts alone conflict with nothing.
-fn merge_insertions(ours: &[&ReviewSide], theirs: &[&ReviewSide], rows: &mut Vec<MergeRow>) {
-    let row = |ours: Option<&ReviewSide>, theirs: Option<&ReviewSide>, conflict| MergeRow {
+/// The row of a `line` that `side` inserts and the other side does not.
+fn inserted(line: &ReviewSide, side: Side) -> MergeRow {
+    let line_of = |of: Side| (side == of).then(|| line.clone());
+    MergeRow {
         base: None,
-        ours: ours.cloned(),
-        theirs: theirs.cloned(),
-        conflict,
+        ours: line_of(Side::Ours),
+        theirs: line_of(Side::Theirs),
+        conflict: false,
         whole: false,
-    };
-    if ours.is_empty() || theirs.is_empty() {
-        rows.extend(ours.iter().map(|&line| row(Some(line), None, false)));
-        rows.extend(theirs.iter().map(|&line| row(None, Some(line), false)));
-        return;
     }
+}
 
-    let block = |lines: &[&ReviewSide]| -> String {
-        lines.iter().flat_map(|line| [&line.text, "\n"]).collect()
-    };
-    let aligned = review::aligned_rows(&block(ours), &block(theirs), None, None);
+/// Line up the changes that both sides make but whose lines stand in different
+/// rows.
+///
+/// Each side is diffed on its own, so a change that both make can come out at two
+/// places when one side also changes something beside it. The merge would have an
+/// inserted line twice then, and lose both of two equal lines where each side
+/// deletes one.
+///
+/// A run of changed rows has such a change when the two sides have more lines in
+/// common than its rows show. An unchanged row ends a run, because an equal line
+/// behind one is often a change of its own.
+fn line_up_shared_changes(rows: &mut Vec<MergeRow>) {
+    let is_changed =
+        |row: &MergeRow| changes_line(row, Side::Ours) || changes_line(row, Side::Theirs);
 
-    // The aligned sides count their lines from the start of the block, so each
-    // row takes its line from the side instead.
-    let (mut ours, mut theirs) = (ours.iter().copied(), theirs.iter().copied());
-    let mut late = Vec::new();
-    for pair in &aligned {
-        let (left, right, changed) = row_parts(pair);
-        let left = left.and_then(|_| ours.next());
-        let right = right.and_then(|_| theirs.next());
-        if !changed {
-            rows.append(&mut late);
-            rows.push(row(left, right, false));
-            continue;
+    let mut end = rows.len();
+    while let Some(last) = rows[..end].iter().rposition(is_changed) {
+        let kept = rows[..last].iter().rposition(|row| !is_changed(row));
+        let start = kept.map_or(0, |row| row + 1);
+        let run = &rows[start..=last];
+        end = start;
+
+        let changed_by = |side: Side| run.iter().any(|row| changes_line(row, side));
+        if changed_by(Side::Ours) && changed_by(Side::Theirs) {
+            let lined_up = line_up(run);
+            if lines_in_common(&lined_up) > lines_in_common(run) {
+                rows.splice(start..=last, lined_up);
+            }
         }
-        rows.extend(left.map(|line| row(Some(line), None, true)));
-        late.extend(right.map(|line| row(None, Some(line), true)));
     }
-    rows.append(&mut late);
+}
+
+/// How many of `rows` have a line on both sides that differs at most in its
+/// indentation.
+fn lines_in_common(rows: &[MergeRow]) -> usize {
+    rows.iter()
+        .filter_map(|row| side_line(row, Side::Ours).zip(side_line(row, Side::Theirs)))
+        .filter(|(ours, theirs)| ours.trim() == theirs.trim())
+        .count()
+}
+
+/// The lines of `rows` with each line that both sides have in one row, whatever
+/// its indentation.
+///
+/// The lines between two of those stand ours before theirs, so a pick of both
+/// sides keeps each side's lines in one piece. An ancestor line stays beside the
+/// line that ours has for it.
+///
+/// Every row in which the sides differ conflicts and never resolves by itself.
+/// The line of theirs can stand for another ancestor line than the one beside it,
+/// so nothing tells whether theirs only indents it.
+fn line_up(rows: &[MergeRow]) -> Vec<MergeRow> {
+    let ours: Vec<&MergeRow> = rows
+        .iter()
+        .filter(|row| row.base.is_some() || row.ours.is_some())
+        .collect();
+    let theirs: Vec<&ReviewSide> = rows.iter().filter_map(|row| row.theirs.as_ref()).collect();
+
+    let common: Vec<(usize, usize)> = {
+        let (ours_at, ours_lines): (Vec<usize>, Vec<&str>) = ours
+            .iter()
+            .enumerate()
+            .filter_map(|(at, row)| Some((at, side_line(row, Side::Ours)?)))
+            .unzip();
+        let theirs_lines: Vec<&str> = theirs.iter().map(|line| line.text.as_str()).collect();
+
+        structural_diff::align_lines(&ours_lines, &theirs_lines)
+            .into_iter()
+            .filter_map(|(ours, theirs)| ours.zip(theirs))
+            .filter(|&(ours, theirs)| ours_lines[ours].trim() == theirs_lines[theirs].trim())
+            .map(|(ours, theirs)| (ours_at[ours], theirs))
+            .collect()
+    };
+
+    let mut lined_up = Vec::with_capacity(rows.len());
+    let (mut ours_from, mut theirs_from) = (0, 0);
+    for (ours_to, theirs_to) in common.into_iter().chain([(ours.len(), theirs.len())]) {
+        let ours_alone = ours[ours_from..ours_to].iter().map(|&row| MergeRow {
+            theirs: None,
+            ..row.clone()
+        });
+        let theirs_alone = &theirs[theirs_from..theirs_to];
+        lined_up.extend(ours_alone);
+        lined_up.extend(theirs_alone.iter().map(|line| inserted(line, Side::Theirs)));
+
+        if let (Some(&row), Some(&line)) = (ours.get(ours_to), theirs.get(theirs_to)) {
+            lined_up.push(MergeRow {
+                theirs: Some(line.clone()),
+                ..row.clone()
+            });
+        }
+        (ours_from, theirs_from) = (ours_to + 1, theirs_to + 1);
+    }
+
+    for row in &mut lined_up {
+        row.conflict = sides_differ(row);
+        row.whole = row.conflict;
+    }
+    lined_up
 }
 
 /// Put a change of `side` in conflict as a whole where it adds or takes out
@@ -1007,9 +1087,16 @@ mod tests {
 
     #[test]
     fn initial_center_auto_takes_one_sided_edits() {
-        let (center, ranges) = doc("a\nb\nc\n", "a\nB\nc\n", "a\nb\nC\n").initial_center_text();
-        assert_eq!(center, "a\nB\nC\n");
-        assert!(ranges.is_empty(), "no conflict chunks to anchor");
+        for (ours, theirs, center) in [
+            ("a\nB\nc\n", "a\nb\nC\n", "a\nB\nC\n"),
+            ("a\nb\nC\n", "if\n  a\nb\nc\n", "if\n  a\nb\nC\n"),
+        ] {
+            let merged = doc("a\nb\nc\n", ours, theirs);
+            assert_eq!(
+                merged.initial_center_text(),
+                (center.to_owned(), Vec::new())
+            );
+        }
     }
 
     /// A line that theirs inserts keeps its neighbors where ours adds or drops a
@@ -1059,6 +1146,59 @@ mod tests {
                 format!("a\nx\n{}z\n", block("", "t\n")),
             ],
         );
+    }
+
+    /// A change that both sides make stands once where one side also changes a
+    /// line beside it, although the two diffs put it at different places.
+    #[test]
+    fn a_change_that_both_sides_make_stands_once_beside_another() {
+        let rust = rust();
+        let wrapped = "fn f() {\n    if ready {\n        one();\n    }\n}\n";
+        let with = |lines: &str| wrapped.replace("one();\n", &format!("one();\n{lines}"));
+        let two = "        two();\n";
+
+        for (language, [ancestor, ours, theirs], center) in [
+            (
+                Some(&rust),
+                ["fn f() {\n    one();\n}\n", wrapped, &with(two)],
+                with(&block("", two)),
+            ),
+            (
+                None,
+                ["x\nz\n", "x\nx\nz\n", "x\nx\nZ\n"],
+                format!("x\nx\n{}", block("z\n", "Z\n")),
+            ),
+            (
+                None,
+                ["x\nz\n", "x\nx\nz\n", "x\n  x\nZ\n"],
+                format!("x\n{}", block("x\nz\n", "  x\nZ\n")),
+            ),
+            (
+                None,
+                ["x\nx\n", "O\nx\n", "x\n"],
+                format!("{}x\n", block("O\n", "")),
+            ),
+            (
+                None,
+                ["x\nx\n", "x\n", "O\nx\n"],
+                format!("{}x\n", block("", "O\n")),
+            ),
+            (None, ["x\n  x\n", "x\n", "  x\n"], block("x\n", "  x\n")),
+        ] {
+            let merged = MergeDoc::build(ancestor, ours, theirs, language);
+            assert_eq!(merged.initial_center_text().0, center);
+            assert_eq!(
+                [Side::Ours, Side::Theirs].map(|side| taken(&merged, side)),
+                [ours, theirs],
+            );
+
+            let shown: Vec<&str> = merged
+                .rows
+                .iter()
+                .filter_map(|row| text(&row.base))
+                .collect();
+            assert_eq!(shown, ancestor.lines().collect::<Vec<_>>());
+        }
     }
 
     /// The center of `merged` with each chunk that needs a decision taken from
@@ -1116,6 +1256,11 @@ mod tests {
         ] {
             assert_taken_whole(sides, None);
         }
+        let string = |lines: &str| format!("const T: &str = r\"\n{lines}\";\n");
+        assert_taken_whole(
+            [&string("x\ny\nx\n"), &string("x\nx\n"), &string("\nx\n")],
+            Some(&rust()),
+        );
 
         let merged = doc("a\nz\n", "a\nO1\nO2\nz\n", "a\nT1\nT2\nz\n");
         let chunk = &merged.chunks[0];
@@ -1197,17 +1342,30 @@ mod tests {
     }
 
     /// Two lines that both sides replace by one put no line next to them in
-    /// question.
+    /// question. Neither does an edit or a line that both make above a line that
+    /// stays.
     #[test]
     fn a_line_beside_a_change_that_both_sides_make_is_merged() {
-        let ours = "fn f() {\n    both();\n        three();\n}\n";
-        let merged = MergeDoc::build(
-            "fn f() {\n    one();\n    two();\n    three();\n}\n",
-            ours,
-            "fn f() {\n    both();\n    three();\n}\n",
-            Some(&rust()),
-        );
-        assert_eq!(merged.initial_center_text(), (ours.to_owned(), Vec::new()));
+        for [ancestor, theirs, ours] in [
+            [
+                "fn f() {\n    one();\n    two();\n    three();\n}\n",
+                "fn f() {\n    both();\n    three();\n}\n",
+                "fn f() {\n    both();\n        three();\n}\n",
+            ],
+            [
+                "fn f() {\n    one();\n\n}\n",
+                "fn f() {\n    two(0);\n\n}\n",
+                "fn f() {\n    two(0);\n\n    three();\n}\n",
+            ],
+            [
+                "fn f() {\n    one();\n    two();\n}\n",
+                "fn f() {\n\n    one();\n    two();\n}\n",
+                "fn f() {\n\n    one();\n    two(2);\n}\n",
+            ],
+        ] {
+            let merged = MergeDoc::build(ancestor, ours, theirs, Some(&rust()));
+            assert_eq!(merged.initial_center_text(), (ours.to_owned(), Vec::new()));
+        }
     }
 
     #[test]

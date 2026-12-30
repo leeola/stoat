@@ -8,7 +8,7 @@ use stoat_language::{
     Language,
     structural_diff::{
         self, BufferRef, ChangeKind as LangChangeKind, DiffChange, DiffResult, FileDiffInput,
-        MatchedPairs, Side, TreeCache,
+        MatchedPair, MatchedPairs, Side, TreeCache,
     },
 };
 
@@ -192,7 +192,7 @@ pub(crate) fn aligned_rows(
     language: Option<&Arc<Language>>,
     memo: Option<&TreeCache>,
 ) -> Vec<ReviewRow> {
-    let diff = match language {
+    let mut diff = match language {
         Some(language) => structural_diff::diff_with_language_cancellable(
             language,
             base_text,
@@ -205,6 +205,7 @@ pub(crate) fn aligned_rows(
         .unwrap_or_else(|| structural_diff::diff(base_text, buffer_text)),
         None => structural_diff::diff(base_text, buffer_text),
     };
+    pin_kept_lines(&mut diff, base_text, buffer_text);
     walk_plans_with(
         &diff,
         base_text,
@@ -217,6 +218,45 @@ pub(crate) fn aligned_rows(
                 .collect()
         },
     )
+}
+
+/// Let a line diff decide which lines stay, so that the tokens of `diff` align
+/// only the lines of a changed run.
+///
+/// The tokens alone can pair a line that stays with an inserted line of the same
+/// shape, and one of many equal lines with another one. A diff without matched
+/// tokens aligns by its lines as it is.
+fn pin_kept_lines(diff: &mut DiffResult, base_text: &str, buffer_text: &str) {
+    if diff.matched.is_empty() {
+        return;
+    }
+
+    let (lhs_end, rhs_end) = (base_text.len(), buffer_text.len());
+    let changed: Vec<_> = structural_diff::line_hunks(base_text, buffer_text)
+        .into_iter()
+        .chain([(lhs_end..lhs_end, rhs_end..rhs_end)])
+        .collect();
+
+    let in_one_run = |pair: &MatchedPair| {
+        let next = changed.partition_point(|(lhs, _)| lhs.end <= pair.lhs.start);
+        changed
+            .get(next)
+            .is_some_and(|(lhs, rhs)| lhs.start <= pair.lhs.start && rhs.contains(&pair.rhs.start))
+    };
+    diff.matched.retain(in_one_run);
+    diff.unchanged_lines.retain(in_one_run);
+
+    let (mut lhs_at, mut rhs_at) = (0, 0);
+    for (lhs, rhs) in changed {
+        if lhs_at < lhs.start {
+            diff.matched.push(MatchedPair {
+                lhs: lhs_at..lhs.start,
+                rhs: rhs_at..rhs.start,
+            });
+        }
+        (lhs_at, rhs_at) = (lhs.end, rhs.end);
+    }
+    diff.matched.sort_unstable_by_key(|pair| pair.lhs.start);
 }
 
 /// Run the aligned walk and hand `consume` the plans it produced together with

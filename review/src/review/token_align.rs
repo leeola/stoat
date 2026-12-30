@@ -106,10 +106,10 @@ fn anchor_lines<'a>(
                 continue;
             }
             let rhs_line = match last {
-                Some((_, rhs_last)) => rhs_lines.clone().find(|&line| line > rhs_last),
-                None => Some(rhs_lines.start),
+                Some((_, rhs_last)) => rhs_lines.start.max(rhs_last + 1),
+                None => rhs_lines.start,
             };
-            if let Some(rhs_line) = rhs_line {
+            if rhs_lines.contains(&rhs_line) {
                 anchors.push((Some(lhs_line), Some(rhs_line)));
                 last = Some((lhs_line, rhs_line));
             }
