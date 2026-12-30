@@ -33,17 +33,17 @@ pub fn cells_taken(cell: &Cell) -> u16 {
 #[derive(Clone, Copy)]
 pub(crate) struct Extent {
     /// The cells in the frame.
-    cells: usize,
+    cells: u16,
     /// The cells by the whole symbol.
-    width: usize,
+    width: u16,
 }
 
 impl Extent {
     pub(crate) fn of(cell: &Cell) -> Self {
-        let width = usize::from(cell.cell_width());
+        let width = cell.cell_width();
         let cells = match cell.diff_option {
             CellDiffOption::ForcedWidth(_) => width,
-            _ => usize::from(cells_taken(cell)),
+            _ => cells_taken(cell),
         };
         Self { cells, width }
     }
@@ -54,12 +54,12 @@ impl Extent {
 
     /// The cells that every terminal gives the glyph, so none of them can hold
     /// another one.
-    pub(crate) fn own(self) -> usize {
+    pub(crate) fn own(self) -> u16 {
         self.cells.min(self.width).max(1)
     }
 
     /// The most cells that a terminal gives the glyph.
-    pub(crate) fn reach(self) -> usize {
+    pub(crate) fn reach(self) -> u16 {
         self.cells.max(self.width)
     }
 }
@@ -106,7 +106,7 @@ pub(crate) fn in_columns<'a>(
 /// reversed one, and has to show behind an emoji too.
 fn goes_first(behind: CellWrite<'_>, glyph: CellWrite<'_>, extent: Extent) -> bool {
     let ((col, row, cell), (x, y, glyph)) = (behind, glyph);
-    let offset = usize::from(col.saturating_sub(x));
+    let offset = col.saturating_sub(x);
     let ground = |cell: &Cell| (cell.bg, cell.modifier.contains(Modifier::REVERSED));
 
     extent.contested()

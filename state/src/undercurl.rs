@@ -1,10 +1,15 @@
-use crate::glyph_extent;
+use crate::glyph_extent::{self, Extent};
 use ratatui::{
+    backend::{Backend, CrosstermBackend},
     buffer::{Buffer, Cell},
     layout::Rect,
     style::Color,
 };
-use std::fmt::{self, Display, Formatter, Write};
+use std::{
+    fmt::{self, Display, Formatter},
+    io::Write,
+    iter,
+};
 
 /// A run of cells to re-stamp with a severity-colored underline.
 ///
@@ -181,6 +186,11 @@ pub fn snapshot_cells(buf: &Buffer, spans: &mut [UndercurlSpan]) {
 /// column. The terminal paints them in the glyph's colors, so their own colors
 /// start no run.
 ///
+/// Terminals disagree on the cells of some glyphs, such as an emoji with a
+/// variation selector. Such a glyph goes out together with the cells behind it,
+/// in the order in which they go out when the grid is drawn. One of those cells
+/// that no span draws under goes out in the look that it has in the grid.
+///
 /// A cell whose final buffer contents no longer match its `cells` record was
 /// repainted by a later overlay, so it is skipped and the surviving cells split
 /// into contiguous segments, each with its own cursor move. A wide glyph that
@@ -190,60 +200,105 @@ pub fn snapshot_cells(buf: &Buffer, spans: &mut [UndercurlSpan]) {
 /// emitted. The batch is wrapped in DECSC/DECRC so the terminal cursor returns
 /// to wherever the grid draw left it.
 pub fn build(buf: &Buffer, spans: &[UndercurlSpan]) -> Vec<u8> {
-    let mut body = String::new();
+    let mut body = Vec::new();
 
     for span in spans {
-        let [ur, ug, ub] = span.color;
         let mut cursor = None;
-        let mut colors = None;
-        let mut i = 0u16;
-        while i < span.len {
-            let glyph = &buf[(span.x + i, span.y)];
-            let end = i + glyph_extent::cells_taken(glyph);
-            if !(i..end).all(|i| cell_survived(buf, span, i)) {
-                colors = None;
-                i = end;
+        let mut run = None;
+        for (is_lost, (x, y, glyph)) in glyph_extent::in_columns(stamped_cells(buf, span)) {
+            // A cell that came along with an emoji can stand under other spans,
+            // the last of which drew over the rest.
+            let line = iter::once(span)
+                .chain(spans.iter().rev())
+                .find(|span| draws_under(buf, span, x, y));
+            let Some(line) = line else {
+                body.extend_from_slice(b"\x1b[0m");
+                CrosstermBackend::new(&mut body)
+                    .draw(iter::once((x, y, glyph)))
+                    .expect("a vector takes every write");
+                (cursor, run) = (None, None);
                 continue;
-            }
+            };
 
-            if cursor != Some(i) {
-                write!(body, "\x1b[{};{}H", span.y + 1, span.x + i + 1)
-                    .expect("writing to a String is infallible");
+            if is_lost || cursor != Some(x) {
+                write!(body, "\x1b[{};{}H", y + 1, x + 1).expect("a vector takes every write");
             }
-            if colors != Some((glyph.fg, glyph.bg)) {
-                colors = Some((glyph.fg, glyph.bg));
+            let look = (glyph.fg, glyph.bg, line.color, line.style);
+            if run != Some((x, look)) {
+                let [ur, ug, ub] = line.color;
                 write!(
                     body,
                     "\x1b[0;{};{};{};58:2::{ur}:{ug}:{ub}m",
                     SgrFg(glyph.fg),
                     SgrBg(glyph.bg),
-                    span.style.sgr(),
+                    line.style.sgr(),
                 )
-                .expect("writing to a String is infallible");
+                .expect("a vector takes every write");
             }
-            body.push_str(glyph.symbol());
+            body.extend_from_slice(glyph.symbol().as_bytes());
 
-            cursor = Some(i + 1);
-            i = end;
+            cursor = Some(x + 1);
+            run = Some((x + glyph_extent::cells_taken(glyph), look));
         }
     }
 
     if body.is_empty() {
         return Vec::new();
     }
-
-    let mut out = String::from("\x1b7");
-    out.push_str(&body);
-    out.push_str("\x1b8\x1b[0m");
-    out.into_bytes()
+    [b"\x1b7".as_slice(), &body, b"\x1b8\x1b[0m"].concat()
 }
 
-/// Whether the cell at offset `i` in `span` still matches its editor-paint
-/// record, meaning no later overlay repainted it.
-fn cell_survived(buf: &Buffer, span: &UndercurlSpan, i: u16) -> bool {
-    span.cells
-        .get(i as usize)
-        .is_some_and(|recorded| buf[(span.x + i, span.y)] == *recorded)
+/// The cells that a stamp of `span` writes, by their columns.
+///
+/// Those are the glyphs that the span draws under. A contested glyph, as
+/// [`Extent`] calls it, comes with each cell behind it that some terminal gives
+/// it, though the span draws under only one of them. Such a glyph can stand
+/// before the span.
+fn stamped_cells<'a>(
+    buf: &'a Buffer,
+    span: &UndercurlSpan,
+) -> impl Iterator<Item = (u16, u16, &'a Cell)> {
+    let y = span.y;
+    let end_of = move |x: u16| {
+        let extent = Extent::of(&buf[(x, y)]);
+        match extent.contested() {
+            true => (x + extent.reach()).min(buf.area.right()),
+            false => x + 1,
+        }
+    };
+
+    // The widest glyph takes three cells.
+    let mut next = (span.x.saturating_sub(2)..span.x)
+        .find(|&x| end_of(x) > span.x)
+        .unwrap_or(span.x);
+    let mut taken_along = next;
+    iter::from_fn(move || {
+        while next < (span.x + span.len).max(taken_along) {
+            let (x, glyph) = (next, &buf[(next, y)]);
+            next += Extent::of(glyph).own();
+
+            let end = end_of(x);
+            if (x..end).any(|x| x < taken_along || draws_under(buf, span, x, y)) {
+                taken_along = taken_along.max(end);
+                return Some((x, y, glyph));
+            }
+        }
+        None
+    })
+}
+
+/// Whether `span` draws its line under the glyph at `(x, y)`.
+///
+/// It does so while the glyph's cells still match the editor-paint record,
+/// meaning no later overlay repainted one of them.
+fn draws_under(buf: &Buffer, span: &UndercurlSpan, x: u16, y: u16) -> bool {
+    let survived = |x: u16| {
+        let recorded = x
+            .checked_sub(span.x)
+            .and_then(|i| span.cells.get(usize::from(i)));
+        recorded.is_some_and(|recorded| buf[(x, y)] == *recorded)
+    };
+    y == span.y && (x..x + glyph_extent::cells_taken(&buf[(x, y)])).all(survived)
 }
 
 struct SgrFg(Color);
@@ -273,11 +328,20 @@ mod tests {
     use super::{
         UndercurlBatch, UndercurlSpan, UndercurlStamp, UnderlineKind, build, snapshot_cells,
     };
+    use crate::term_screen::TermScreen;
     use ratatui::{
+        backend::{Backend, CrosstermBackend},
         buffer::Buffer,
         layout::Rect,
-        style::{Color, Style},
+        style::{Color, Modifier, Style},
     };
+    use std::{iter, mem, ops::Range, slice};
+
+    /// An emoji that the frame gives one cell and some terminals two.
+    const HEART: &str = "\u{2764}\u{fe0f}";
+
+    /// A glyph that the frame gives two cells and some terminals one.
+    const WATCH: &str = "\u{231a}\u{fe0e}";
 
     fn paint(buf: &mut Buffer, x: u16, s: &str, fg: Color, bg: Color) {
         for (i, ch) in s.chars().enumerate() {
@@ -352,16 +416,22 @@ mod tests {
 
     /// One span over the first `len` cells of the row, recorded against `buf`.
     fn span_over(buf: &Buffer, len: u16) -> [UndercurlSpan; 1] {
-        let mut spans = [UndercurlSpan {
-            x: 0,
-            y: 0,
-            len,
-            color: [9, 9, 9],
+        [span(buf, 0, 0..len, 9)]
+    }
+
+    /// A span over `columns` of row `y`, recorded against `buf`, with a line in
+    /// the gray of `level`.
+    fn span(buf: &Buffer, y: u16, columns: Range<u16>, level: u8) -> UndercurlSpan {
+        let mut span = UndercurlSpan {
+            x: columns.start,
+            y,
+            len: columns.end - columns.start,
+            color: [level; 3],
             style: UnderlineKind::Curly,
             cells: Vec::new(),
-        }];
-        snapshot_cells(buf, &mut spans);
-        spans
+        };
+        snapshot_cells(buf, slice::from_mut(&mut span));
+        span
     }
 
     /// The squiggle rides over the grid rather than in it, so the cell diff
@@ -649,16 +719,160 @@ mod tests {
         );
     }
 
-    /// U+FE0F makes an emoji two cells wide by the width of its symbol, while
-    /// the editor lays it out in one. The cell after it holds the next char,
-    /// which belongs under the line too.
+    /// The symbols of a row, the spans over it with the level of their line, and
+    /// the [`pieces`] of their stamp.
+    type StampCase<'a> = (&'a [&'a str], &'a [(Range<u16>, u8)], &'a [[&'a str; 3]]);
+
+    /// The text that a stamp of `spans` over `buf` writes, in pieces. Each comes
+    /// with the column that a cursor move leads it to, and with the color of the
+    /// line under it. A piece without either has an empty one.
+    fn pieces(buf: &Buffer, spans: &[UndercurlSpan]) -> Vec<[String; 3]> {
+        let (mut column, mut line) = ("", "");
+        let mut pieces = Vec::new();
+        let bytes = stamped(buf, spans);
+        for escape in bytes.split('\x1b').skip(1) {
+            let end = escape.find(|c: char| c.is_ascii_alphabetic()).unwrap() + 1;
+            let (code, text) = escape.split_at(end);
+            match code.strip_prefix("[1;").and_then(|at| at.strip_suffix('H')) {
+                Some(at) => column = at,
+                None => line = code.split_once("58:2::").map_or("", |(_, color)| color),
+            }
+            if !text.is_empty() {
+                pieces.push([mem::take(&mut column), text, line].map(str::to_string));
+            }
+        }
+        pieces
+    }
+
+    /// Terminals disagree on the cells of an emoji with a variation selector, so
+    /// it takes the cell behind it along. A blank goes out before the emoji, and
+    /// any other cell after a cursor move. The cell has the line of the last
+    /// span over it, or none where no span reaches.
     #[test]
-    fn the_char_after_an_emoji_with_a_variation_selector_re_stamps() {
-        let buf = row(&["\u{2764}\u{fe0f}", "b", "\u{2764}\u{fe0f}", " ", "c"]);
+    fn an_emoji_is_stamped_with_the_cell_behind_it() {
+        const LINE: &str = "9:9:9m";
+        let cases: [StampCase<'_>; 10] = [
+            (
+                &[HEART, "b", "c"],
+                &[(0..3, 9)],
+                &[["1", HEART, LINE], ["2", "bc", LINE]],
+            ),
+            (
+                &[HEART, " ", "c"],
+                &[(0..3, 9)],
+                &[["2", " ", LINE], ["1", HEART, LINE], ["3", "c", LINE]],
+            ),
+            (
+                &[WATCH, " ", "c"],
+                &[(0..3, 9)],
+                &[["2", " ", LINE], ["1", WATCH, LINE], ["3", "c", LINE]],
+            ),
+            (
+                &[HEART, "b", "c"],
+                &[(0..1, 9)],
+                &[["1", HEART, LINE], ["2", "b", ""]],
+            ),
+            (
+                &["a", HEART, " "],
+                &[(0..2, 9)],
+                &[["1", "a", LINE], ["3", " ", ""], ["2", HEART, LINE]],
+            ),
+            (
+                &["a", HEART, " "],
+                &[(2..3, 9)],
+                &[["3", " ", LINE], ["2", HEART, ""]],
+            ),
+            (
+                &["\u{4e16}\u{ff9e}", " ", " "],
+                &[(2..3, 9)],
+                &[["3", " ", LINE], ["1", "\u{4e16}\u{ff9e}", ""]],
+            ),
+            (
+                &["a", HEART],
+                &[(0..2, 9)],
+                &[["1", "a\u{2764}\u{fe0f}", LINE]],
+            ),
+            (
+                &[HEART, HEART, "c"],
+                &[(0..1, 9)],
+                &[["1", HEART, LINE], ["2", HEART, ""], ["3", "c", ""]],
+            ),
+            (
+                &[HEART, "b", "c"],
+                &[(1..3, 5), (1..3, 7), (0..1, 9)],
+                &[
+                    ["1", HEART, LINE],
+                    ["2", "bc", "5:5:5m"],
+                    ["1", HEART, LINE],
+                    ["2", "bc", "7:7:7m"],
+                    ["1", HEART, LINE],
+                    ["2", "b", "7:7:7m"],
+                ],
+            ),
+        ];
+
+        for (symbols, spans, expected) in cases {
+            let buf = row(symbols);
+            let spans: Vec<_> = spans
+                .iter()
+                .map(|(columns, level)| span(&buf, 0, columns.clone(), *level))
+                .collect();
+            assert_eq!(pieces(&buf, &spans), expected, "{symbols:?}");
+        }
+    }
+
+    /// The cell behind an emoji takes the line of a span in its own row only.
+    #[test]
+    fn spans_in_two_rows_stamp_apart() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 2, 2));
+        for (cell, symbol) in buf.content.iter_mut().zip([HEART, "b", "a", "b"]) {
+            cell.set_symbol(symbol);
+        }
+        let upper = || span(&buf, 0, 0..1, 9);
+        let lower = || span(&buf, 1, 0..2, 7);
 
         assert_eq!(
-            stamped(&buf, &span_over(&buf, 5)),
-            format!("\x1b[1;1H{RUN}\u{2764}\u{fe0f}b\u{2764}\u{fe0f} c"),
+            stamped(&buf, &[upper(), lower()]),
+            stamped(&buf, &[upper()]) + &stamped(&buf, &[lower()]),
         );
+    }
+
+    /// The cell behind a stamped emoji can belong to an overlay or to no span.
+    /// It goes out again all the same, with every part of its look.
+    #[test]
+    fn a_stamp_beside_an_emoji_changes_nothing_but_the_line() {
+        let mut buf = row(&[HEART, "b", WATCH, " ", HEART, "c"]);
+        let spans = [span(&buf, 0, 0..2, 9), span(&buf, 0, 2..5, 9)];
+        for x in [1, 5] {
+            buf[(x, 0)].set_style(Style::new().fg(Color::Rgb(2, 2, 2)).bg(Color::Red).bold());
+        }
+
+        let mut bytes = Vec::new();
+        for x in [0, 1, 2, 4, 5] {
+            CrosstermBackend::new(&mut bytes)
+                .draw(iter::once((x, 0, &buf[(x, 0)])))
+                .unwrap();
+        }
+        let mut screen = TermScreen::new(1, 6);
+        screen.feed(&bytes);
+        let drawn = screen.row(0);
+        screen.feed(&build(&buf, &spans));
+
+        let lined = |x: usize| {
+            if x == 1 || x == 5 {
+                Modifier::empty()
+            } else {
+                Modifier::UNDERLINED
+            }
+        };
+        let expected: Vec<_> = drawn
+            .into_iter()
+            .enumerate()
+            .map(|(x, mut cell)| {
+                cell.modifiers |= lined(x);
+                cell
+            })
+            .collect();
+        assert_eq!(screen.row(0), expected);
     }
 }

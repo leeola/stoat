@@ -557,7 +557,7 @@ impl<'a, 'frame> FrameDiff<'a, 'frame> {
             let j = self.trailing.start;
             // A wide cell in the trailing columns covers columns of its own,
             // which the walk steps over rather than writing blank.
-            self.trailing.start += Extent::of(&self.frame[j]).own();
+            self.trailing.start += usize::from(Extent::of(&self.frame[j]).own());
             self.trailing.end = self.trailing.end.max(self.trailing.start).min(self.end);
             if !is_skip(&self.frame[j]) && !self.spans.masked(j - row_start) {
                 return Some(self.write(j));
@@ -593,7 +593,7 @@ impl<'a, 'frame> FrameDiff<'a, 'frame> {
                 },
                 CellDiffOption::None | CellDiffOption::AlwaysUpdate => {
                     let extent = Extent::of(current);
-                    self.pos = i + extent.own();
+                    self.pos = i + usize::from(extent.own());
                     let differs = match extent.contested() {
                         true => self.reached(i, extent).any(|j| self.differs(j)),
                         false => self.differs(i),
@@ -633,7 +633,7 @@ impl<'a, 'frame> FrameDiff<'a, 'frame> {
 
     /// The cells of the open row that some terminal gives the glyph at `index`.
     fn reached(&self, index: usize, extent: Extent) -> Range<usize> {
-        index..(index + extent.reach()).min(self.end)
+        index..(index + usize::from(extent.reach())).min(self.end)
     }
 
     /// The write of the cell at `index`.
