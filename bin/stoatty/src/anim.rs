@@ -170,8 +170,11 @@ fn risen(corners: [[f32; 2]; 4], rows: f32) -> [[f32; 2]; 4] {
 /// [`CursorAnimation::Block`] eases the single point `point` and derives a rigid
 /// one-cell quad from it. [`CursorAnimation::Warp`] eases the four `corners`
 /// independently so the block stretches along its path and collapses back to a
-/// square as it arrives, taking the eased centroid as the ligature-break cell.
-/// Only the state matching `animation` is eased.
+/// square as it arrives. Only the state matching `animation` is eased.
+///
+/// The block shows the character of the ligature-break cell. That cell is given
+/// by its origin, which the renderer rounds to a whole cell. A stretched block
+/// gives the cell centered on its middle.
 ///
 /// A move that [`is_typing_hop`] accepts places both states on `target` in this
 /// call, whatever flight the cursor is in, so the cursor stays on text a program
@@ -206,7 +209,8 @@ fn step_cursor(
         CursorAnimation::Warp => {
             let (next, settled) = ease_corners(*corners, target, dt);
             *corners = next;
-            (Some(centroid(next)), Some(next), !settled)
+            let origin = centroid(next).map(|middle| middle - 0.5);
+            (Some(origin), Some(next), !settled)
         },
     }
 }
@@ -1035,8 +1039,8 @@ fn fly_to_anchor(
         return Some((None, None, moving));
     };
 
-    // The corners decide the arrival, because a warp cursor reports its block's
-    // centroid as the cell, half a cell off the anchor's origin.
+    // The corners decide the arrival, because a warp cursor's block is still
+    // stretched when its middle reaches the anchor.
     let arrived = quad
         .iter()
         .zip(block_corners(anchor.pos))
@@ -2686,6 +2690,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_stretched_warp_block_flies_on_after_its_middle_arrives() {
+        let mut corners = [[3.0, 3.0], [8.0, 3.0], [3.0, 4.0], [8.0, 4.0]];
+        let mut locked = None;
+        let (_, _, moving) = step_anchored_cursor(
+            CursorAnimation::Warp,
+            &mut [5.0, 3.0],
+            &mut corners,
+            &mut locked,
+            anchor_at([5.0, 3.0], true),
+            EASE_BASELINE_FRAME,
+        );
+        assert_eq!(
+            (moving, locked),
+            (true, None),
+            "a block stretched around its anchor should collapse before it locks",
+        );
+    }
+
     /// One [`step_cursor`] call from `point` toward `target`, with `last` as the
     /// recorded target. Returns the step and the record the call leaves.
     fn step_once(
@@ -2711,23 +2734,28 @@ mod tests {
     #[test]
     fn a_short_move_along_a_row_lands_in_one_step() {
         let from = [4.0, 2.0];
-        for to in [[5.0, 2.0], [3.0, 2.0], [6.0, 2.0]] {
+        for animation in [CursorAnimation::Block, CursorAnimation::Warp] {
+            for to in [[5.0, 2.0], [3.0, 2.0], [6.0, 2.0]] {
+                assert_eq!(
+                    step_once(animation, from, Some(from), Some(to)),
+                    ((Some(to), Some(block_corners(to)), false), Some(to)),
+                    "the {animation:?} cursor lands on {to:?}",
+                );
+            }
+        }
+    }
+
+    /// One step of these flights stretches the block over columns 6.2 to 9.5 and
+    /// over rows 4.2 to 7.5.
+    #[test]
+    fn a_stretched_warp_block_reports_the_cell_at_its_middle() {
+        for (to, middle) in [([14.0, 2.0], [7.0, 2.0]), ([4.0, 12.0], [4.0, 5.0])] {
+            let ((cell, _, moving), _) =
+                step_once(CursorAnimation::Warp, [4.0, 2.0], None, Some(to));
             assert_eq!(
-                step_once(CursorAnimation::Block, from, Some(from), Some(to)),
-                ((Some(to), Some(block_corners(to)), false), Some(to)),
-                "the block cursor lands on {to:?}",
-            );
-            assert_eq!(
-                step_once(CursorAnimation::Warp, from, Some(from), Some(to)),
-                (
-                    (
-                        Some(centroid(block_corners(to))),
-                        Some(block_corners(to)),
-                        false
-                    ),
-                    Some(to)
-                ),
-                "the warp cursor lands on {to:?}",
+                (cell.map(|origin| origin.map(f32::round)), moving),
+                (Some(middle), true),
+                "a flight to {to:?} should report the cell at the middle of the block",
             );
         }
     }
