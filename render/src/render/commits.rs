@@ -109,6 +109,10 @@ const MIN_SUMMARY_COLUMNS: u16 = 8;
 /// a file shows by its name alone.
 const MIN_PATH_COLUMNS: u16 = 8;
 
+/// Fewest rows under a commit's header that its files table shares with the
+/// preview. Of fewer it takes as many as its files need.
+const MIN_SPLIT_ROWS: u16 = 8;
+
 /// Cells the author column takes, for two initials.
 const INITIALS_COLUMNS: u16 = 2;
 
@@ -768,6 +772,8 @@ fn write_right(buf: &mut Buffer, end: u16, y: u16, width: u16, text: &str, style
 ///
 /// A label row names the file the preview stands on. The preview takes the
 /// pane's full width, and the rows above it stand one cell in from each side.
+/// Of many files the table shows the ones around the previewed one, so that the
+/// preview keeps its rows.
 fn render_commit_detail_pane(
     state: &mut CommitListState,
     workspace_root: &Path,
@@ -798,7 +804,15 @@ fn render_commit_detail_pane(
     }
     let changes = state.summaries.get(&sha);
     let listed = changes.map_or(&[][..], Vec::as_slice);
-    let table = Rect::new(area.x, files_y, area.width, end_y - files_y);
+    let (built, document) = match state.preview_sessions.get(&sha) {
+        Preview::Built(document) => (true, Some(Arc::clone(document))),
+        Preview::Empty => (true, None),
+        Preview::Unbuilt => (false, None),
+    };
+    let files = built.then(|| preview_files(listed, document.as_deref()));
+
+    let table_rows = most_table_rows(end_y - files_y, files.as_deref());
+    let table = Rect::new(area.x, files_y, area.width, table_rows);
     let files_rows = changes.map_or(1, |changes| {
         files_table_rows(changes, workspace_root, table, scene.live())
     });
@@ -809,13 +823,6 @@ fn render_commit_detail_pane(
         area.width,
         end_y.saturating_sub(label_y + 1),
     );
-
-    let (built, document) = match state.preview_sessions.get(&sha) {
-        Preview::Built(document) => (true, Some(Arc::clone(document))),
-        Preview::Empty => (true, None),
-        Preview::Unbuilt => (false, None),
-    };
-    let files = built.then(|| preview_files(listed, document.as_deref()));
     if let Some(files) = &files {
         // Clamped here, where the diff's line count and the pane's height
         // are both known. Written back so the wheel and the keys step from
@@ -1029,6 +1036,8 @@ fn body_rows(body: &str, width: usize) -> Vec<String> {
 /// first line. A column too narrow to break one shows the file's name. The row
 /// of `current`, the file the preview stands on, fills `ui.list.current` from
 /// edge to edge down every line.
+///
+/// Of more files than `area` has rows for, the ones around `current` show.
 fn render_commit_files(
     changes: &[CommitFileChange],
     current: Option<usize>,
@@ -1078,7 +1087,10 @@ fn render_commit_files(
     let room = columns.path_room();
     let (mut label, mut starts) = (String::new(), Vec::new());
     let mut y = area.y + 1;
-    for (file, change) in changes.iter().enumerate() {
+    let first = current.map_or(0, |current| {
+        first_shown_file(changes, current, workspace_root, room, area.height - 1)
+    });
+    for (file, change) in changes.iter().enumerate().skip(first) {
         if y >= area.bottom() {
             break;
         }
@@ -1259,6 +1271,56 @@ fn file_path_lines(
     label
         .rfind('/')
         .map_or(0, |at| label[..=at].chars().count())
+}
+
+/// The first file that a files table with `rows` rows under its header shows,
+/// so that the file at index `current` stands in the middle of them.
+///
+/// The last page stops at the end of `changes`. A path of several lines takes as
+/// many rows, and one with more lines than half of the table starts at its top.
+fn first_shown_file(
+    changes: &[CommitFileChange],
+    current: usize,
+    workspace_root: &Path,
+    room: usize,
+    rows: u16,
+) -> usize {
+    let (mut label, mut starts) = (String::new(), Vec::new());
+    let mut page_to = |last: usize, rows: u16| {
+        let mut left = usize::from(rows);
+        let mut first = last;
+        for index in (0..=last).rev() {
+            file_path_lines(
+                &changes[index],
+                workspace_root,
+                room,
+                &mut label,
+                &mut starts,
+            );
+            if starts.len() > left {
+                break;
+            }
+            left -= starts.len();
+            first = index;
+        }
+        first
+    };
+    page_to(changes.len() - 1, rows).min(page_to(current, rows.div_ceil(2)))
+}
+
+/// The most of the `rows` under a commit's header that its files table takes,
+/// where `files` are the commit's files as the preview steps through them.
+///
+/// The table leaves the preview as many rows as the longest of `files` fills,
+/// up to half of them. A preview that still builds gets its half.
+fn most_table_rows(rows: u16, files: Option<&[PreviewFile]>) -> u16 {
+    if rows < MIN_SPLIT_ROWS {
+        return rows;
+    }
+    let longest = files.map_or(usize::MAX, longest_file);
+    // A blank row and the label's stand between the table and the preview.
+    let preview = u16::try_from(longest).unwrap_or(u16::MAX).saturating_add(2);
+    (rows / 2).max(rows.saturating_sub(preview))
 }
 
 /// The rows the files table over `changes` takes in `area`, its header row and
@@ -1677,6 +1739,11 @@ fn file_at_line(files: &[PreviewFile], line: usize) -> Option<(usize, usize)> {
     })
 }
 
+/// The lines of the longest of `files`.
+fn longest_file(files: &[PreviewFile]) -> usize {
+    files.iter().map(|file| file.lines).max().unwrap_or(0)
+}
+
 /// The repo-relative path of the file that a review of `state`'s selected
 /// commit opens on, the one that the commits view's preview shows.
 ///
@@ -1705,11 +1772,12 @@ pub fn file_to_review(state: &CommitListState) -> Option<&Path> {
 /// The preview shows one file at a time, so the offset stops at the later of
 /// two lines. The first line of the last file keeps a short last file
 /// reachable. The line that fills the last page stops a long one on a full
-/// page.
+/// page. A pane with no room for the preview stops on the last line.
 fn clamped_line_scroll(files: &[PreviewFile], scroll: usize, height: u16) -> usize {
     let total: usize = files.iter().map(|file| file.lines).sum();
     let last = files.last().map_or(0, |file| file.lines);
-    scroll.min((total - last).max(total.saturating_sub(usize::from(height))))
+    let page = usize::from(height).max(1);
+    scroll.min((total - last).max(total.saturating_sub(page)))
 }
 
 /// Rows [`render_commit_preview`] would paint for `doc` in full in a patch
@@ -2859,7 +2927,7 @@ mod tests {
         state.summaries.insert("c".into(), files.into());
 
         let mut rows = |width: u16| {
-            let area = Rect::new(0, 0, width, 14);
+            let area = Rect::new(0, 0, width, 20);
             let mut buf = Buffer::empty(area);
             paint_detail(&mut state, area, &mut buf);
             let files_y = row_starting(&buf, "files").expect("the table is painted");
@@ -3133,7 +3201,7 @@ mod tests {
     }
 
     /// A short last file stays reachable from its first line, and a long one
-    /// stops on its last full page.
+    /// stops on its last full page, or on its last line with no row to show it.
     #[test]
     fn the_preview_scroll_stops_on_the_last_file_s_top_or_its_last_page() {
         let (three, twenty) = (added_lines(3), added_lines(20));
@@ -3144,9 +3212,10 @@ mod tests {
             [
                 clamped_line_scroll(&short, 100, 10),
                 clamped_line_scroll(&long, 100, 10),
+                clamped_line_scroll(&long, 100, 0),
                 clamped_line_scroll(&long, 5, 10),
             ],
-            [3, 13, 5],
+            [3, 13, 22, 5],
         );
     }
 
@@ -3209,6 +3278,124 @@ mod tests {
         let files = preview_files(&[odd, change("z.rs", 1, 0)], Some(&doc));
         let pairs: Vec<_> = files.iter().map(|file| (file.diff, file.lines)).collect();
         assert_eq!(pairs, [(Some(0), 2), (Some(1), 1)]);
+    }
+
+    /// Over more files than the detail has rows for, the files table takes half of
+    /// the rows under the header, and its files follow the previewed one.
+    #[test]
+    fn the_files_of_a_large_commit_follow_the_previewed_one() {
+        assert_eq!(
+            [0, 4, 5, 20, 34, 35, 39].map(|file| split_of(40, 20, file, 26)),
+            [
+                (">00 01 02 03 04 05 06 07 08 09".into(), 11),
+                ("00 01 02 03 >04 05 06 07 08 09".into(), 11),
+                ("01 02 03 04 >05 06 07 08 09 10".into(), 11),
+                ("16 17 18 19 >20 21 22 23 24 25".into(), 11),
+                ("30 31 32 33 >34 35 36 37 38 39".into(), 11),
+                ("30 31 32 33 34 >35 36 37 38 39".into(), 11),
+                ("30 31 32 33 34 35 36 37 38 >39".into(), 11),
+            ],
+            "10 files should show over the preview's label and 10 of its lines"
+        );
+    }
+
+    /// The preview takes no more rows than the commit's longest file has lines, so
+    /// the table shows more of a commit of short files. With fewer than 8 rows
+    /// under the header the table takes all that its files need.
+    #[test]
+    fn the_files_table_takes_the_rows_that_no_preview_fills() {
+        assert_eq!(
+            [
+                split_of(40, 4, 20, 26),
+                split_of(18, 0, 17, 26),
+                split_of(40, 20, 20, 11),
+                split_of(40, 20, 20, 10),
+            ],
+            [
+                ("13 14 15 16 17 18 19 >20 21 22 23 24 25 26 27 28".into(), 5),
+                (
+                    "00 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 >17".into(),
+                    2
+                ),
+                ("19 >20 21".into(), 3),
+                ("18 19 >20 21 22 23".into(), 0),
+            ],
+        );
+    }
+
+    /// The names in the files table and the rows from the preview's label down,
+    /// over a commit of `files` files that add `lines` lines each, in a detail
+    /// pane of `height` rows with the preview on file `previewed`.
+    fn split_of(files: usize, lines: usize, previewed: usize, height: u16) -> (String, usize) {
+        let mut state = commit_of(&short_names(files), lines);
+        let rows = detail_rows(&mut state, previewed * lines.max(1), height);
+
+        let table: Vec<String> = rows
+            .iter()
+            .filter(|row| row.starts_with("M ") || row.starts_with("> M "))
+            .map(|row| row.replace("> M ", ">").replace("M ", ""))
+            .map(|row| row.split(' ').next().unwrap_or_default().to_string())
+            .collect();
+        let label = rows.iter().position(|row| row.starts_with("preview"));
+        let preview = label.map_or(0, |label| {
+            rows[label..].iter().filter(|row| !row.is_empty()).count()
+        });
+        (table.join(" "), preview)
+    }
+
+    /// A path that wraps takes a row of the table for each of its lines, so the
+    /// previewed file shows below files with long paths. One with more lines than
+    /// half of the table shows from its top.
+    #[test]
+    fn long_paths_leave_the_previewed_file_in_the_table() {
+        let mut names: Vec<String> = (0..20).map(long_path).collect();
+        names[10] = "z.rs".into();
+        let mut state = commit_of(&names, 1);
+
+        let long = |mark: &str, n: usize| {
+            let path = long_path(n);
+            let [a, b, name] = [&path[..22], &path[22..40], &path[40..]];
+            let lines = [
+                format!("M {a} +1 \u{2212}0"),
+                format!("{WRAP_MARK} {b}"),
+                format!("{WRAP_MARK} {name}"),
+            ];
+            lines.map(|line| format!("{mark}{line}"))
+        };
+        let short = |mark: &str| [format!("{mark}M z.rs +1 \u{2212}0")];
+        assert_eq!(
+            detail_rows(&mut state, 10, 18)[4..14],
+            [&long("", 9)[..], &short("> "), &long("", 11), &long("", 12)].concat(),
+        );
+        assert_eq!(
+            detail_rows(&mut state, 9, 11)[4..8],
+            [&long("> ", 9)[..], &short("")].concat(),
+        );
+    }
+
+    /// The names of `files` files, their two digit numbers.
+    fn short_names(files: usize) -> Vec<String> {
+        (0..files).map(|n| format!("{n:02}")).collect()
+    }
+
+    /// The path of file `n`, which takes three lines of a files table 40 cells
+    /// wide.
+    fn long_path(n: usize) -> String {
+        format!("{}/{}/{n:02}.rs", "a".repeat(21), "b".repeat(17))
+    }
+
+    /// The list of a repo with a commit of a file at each of `names`, each of
+    /// `lines` added lines, with its preview built.
+    fn commit_of(names: &[String], lines: usize) -> CommitListState {
+        let text = added_lines(lines);
+        let texts: Vec<_> = names.iter().map(|name| (&**name, "", &*text)).collect();
+        let changes = names.iter().map(|name| change(name, lines as u32, 0));
+
+        let mut state = one_commit();
+        state.summaries.insert("c".into(), changes.collect());
+        let doc = Arc::new(doc_of(&texts));
+        state.preview_sessions.insert("c".into(), doc);
+        state
     }
 
     /// The rows of a detail pane 40 by `height` cells over `state`, its preview
