@@ -769,8 +769,14 @@ fn the_staged_label_colors_each_count() {
     assert_eq!(
         colors,
         [
-            (" \u{270e}4".to_string(), Some(Color::Rgb(0x7f, 0xb0, 0xff))),
-            (" \u{271a}1".to_string(), Some(Color::Rgb(0x6c, 0xc7, 0xd6))),
+            (
+                " \u{270e} 4".to_string(),
+                Some(Color::Rgb(0x7f, 0xb0, 0xff))
+            ),
+            (
+                " \u{271a} 1".to_string(),
+                Some(Color::Rgb(0x6c, 0xc7, 0xd6))
+            ),
             (" ".to_string(), None),
         ],
     );
@@ -1316,7 +1322,7 @@ fn statusline_shows_staged_and_unstaged_counts() {
     assert!(
         rendered
             .replace('─', " ")
-            .contains("\u{271a} 1 \u{270e} 1 · \u{270e}1 \u{271a}1"),
+            .contains("\u{271a} 1 \u{270e} 1 · \u{270e} 1 \u{271a} 1"),
         "statusline reports the repo's files and the focused file's hunks:\n{rendered}"
     );
 }
@@ -1423,7 +1429,7 @@ fn statusline_words_a_review_s_counts_as_approvals() {
 fn the_git_segment_sits_between_the_diagnostics_and_the_position() {
     assert_eq!(
         error_bar_row(100, None),
-        "NOR repo f.txt \u{25cf} 1 \u{270e} 1 · \u{270e}1 \u{271a}1 1:1",
+        "NOR repo f.txt \u{25cf} 1 \u{270e} 1 · \u{270e} 1 \u{271a} 1 1:1",
     );
 }
 
@@ -1494,7 +1500,7 @@ fn the_staged_summary_gives_way_to_a_message_it_leaves_no_room_for() {
         assert_eq!(
             [bar("saved"), bar("follow changes off")],
             [
-                "NOR repo f.txt saved \u{270e} 1 · \u{270e}1 \u{271a}1 1:1",
+                "NOR repo f.txt saved \u{270e} 1 · \u{270e} 1 \u{271a} 1 1:1",
                 "NOR repo f.txt follow changes off 1:1",
             ],
             "stoatty {stoatty}",

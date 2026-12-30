@@ -4882,9 +4882,10 @@ fn focused_editor_path<'a>(
 ///
 /// The file's counts follow as two segments, the pencil count of unstaged
 /// hunks in `ui.statusbar.unstaged` and the plus count of staged hunks in
-/// `ui.statusbar.staged`, so each count reads in its own color. A range
-/// review's counts keep their words inside the text, `approved / unapproved`,
-/// since the glyphs name git states.
+/// `ui.statusbar.staged`, so each count reads in its own color. A blank parts
+/// each glyph from its number, since a font can draw the glyph wider than its
+/// cell. A range review's counts keep their words inside the text,
+/// `approved / unapproved`, since the glyphs name git states.
 pub fn focused_staged_label(
     kind: MarkKind,
     base_lead: Option<&str>,
@@ -4909,7 +4910,7 @@ pub fn focused_staged_label(
             segments.push((" \u{b7}".to_string(), base_style));
         }
         segments.push((
-            format!(" \u{270e}{unstaged}"),
+            format!(" \u{270e} {unstaged}"),
             tinted(
                 base_style,
                 theme,
@@ -4917,7 +4918,7 @@ pub fn focused_staged_label(
             ),
         ));
         segments.push((
-            format!(" \u{271a}{staged}"),
+            format!(" \u{271a} {staged}"),
             tinted(
                 base_style,
                 theme,
@@ -6243,7 +6244,7 @@ mod tests {
     fn the_staged_label_pairs_the_repo_hunks_with_the_focused_file() {
         assert_eq!(
             staged_label(MarkKind::Staged, None, Some((2, 3)), Some((1, 4)), None).as_deref(),
-            Some(" \u{2387} main \u{2502} \u{271a} 2 \u{270e} 3 · \u{270e}4 \u{271a}1 "),
+            Some(" \u{2387} main \u{2502} \u{271a} 2 \u{270e} 3 · \u{270e} 4 \u{271a} 1 "),
             "both pairs read side by side"
         );
         assert_eq!(
@@ -6258,7 +6259,7 @@ mod tests {
         );
         assert_eq!(
             staged_label(MarkKind::Staged, None, None, Some((1, 4)), None).as_deref(),
-            Some(" \u{270e}4 \u{271a}1 "),
+            Some(" \u{270e} 4 \u{271a} 1 "),
             "no repo tally yet falls back to the file's own counts"
         );
         assert_eq!(
@@ -6273,7 +6274,7 @@ mod tests {
         );
         assert_eq!(
             staged_label(MarkKind::Staged, None, Some((0, 0)), Some((1, 0)), None).as_deref(),
-            Some(" \u{2387} main \u{2502} \u{2713} clean · \u{270e}0 \u{271a}1 "),
+            Some(" \u{2387} main \u{2502} \u{2713} clean · \u{270e} 0 \u{271a} 1 "),
             "a stale clean tally still shows against a file that has hunks"
         );
     }
@@ -6441,7 +6442,7 @@ mod tests {
             )
             .as_deref(),
             Some(
-                " \u{2387} main \u{2502} \u{271a} 2 \u{270e} 3 · file 2/4 · \u{270e}4 \u{271a}1 · hunk 2/7 "
+                " \u{2387} main \u{2502} \u{271a} 2 \u{270e} 3 · file 2/4 · \u{270e} 4 \u{271a} 1 · hunk 2/7 "
             ),
             "the file's place leads its counts, and the hunk position closes the label"
         );
@@ -6467,7 +6468,7 @@ mod tests {
             )
             .as_deref(),
             Some(
-                " \u{2387} main \u{2502} \u{271a} 2 \u{270e} 3 · file 2/4 · \u{270e}4 \u{271a}1 · hunk -/7 "
+                " \u{2387} main \u{2502} \u{271a} 2 \u{270e} 3 · file 2/4 · \u{270e} 4 \u{271a} 1 · hunk -/7 "
             ),
             "a cursor above the first hunk stands at no position"
         );
@@ -6480,7 +6481,7 @@ mod tests {
                 Some(&hunk_position(2, 4, Some(5), 13))
             )
             .as_deref(),
-            Some(" diff vs abc1234 · file 2/4 · \u{270e}4 \u{271a}1 · hunk 5/13 "),
+            Some(" diff vs abc1234 · file 2/4 · \u{270e} 4 \u{271a} 1 · hunk 5/13 "),
             "a named base carries the position too"
         );
         assert_eq!(
@@ -6507,7 +6508,7 @@ mod tests {
                 None
             )
             .as_deref(),
-            Some(" diff vs abc1234 · \u{270e}4 \u{271a}1 "),
+            Some(" diff vs abc1234 · \u{270e} 4 \u{271a} 1 "),
             "the base replaces the repo pair rather than joining it"
         );
         assert_eq!(
