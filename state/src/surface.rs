@@ -124,21 +124,14 @@ pub struct EmitLedger {
     /// which `apc_emit::emit_smooth_scroll` compares a page painted after a
     /// selection change against, so that only the changed rows go out.
     pub diff_changes_pages: HashMap<(u32, u64), HeldStackPage>,
-    /// The cursor anchor last shipped for the focused changes view's resident
-    /// pool, as `(pool, row, col)`.
-    ///
-    /// The terminal draws the cursor at the anchor of every pool it
-    /// composites, and a resident pool composites at rest too. So
-    /// `apc_emit::emit_smooth_scroll` ships every move of the anchor, and an
-    /// idle frame ships nothing. `None` when no changes view holds one.
-    pub stack_cursor: Option<(u32, u64, u16)>,
-    /// The main-window pool that last took a cursor anchor from
-    /// `apc_emit::emit_smooth_scroll`.
+    /// The cursor anchor that the terminal holds, as `(pool, row, col)`.
     ///
     /// The terminal keeps an anchor until it is released, and draws the cursor
-    /// on any anchored pool that glides. So the emit releases this pool once its
-    /// pane is no longer the focused editor. `None` when no pool holds one.
-    pub pool_cursor_holder: Option<u32>,
+    /// there whenever it composites the pool. That is in every move of the
+    /// pool, and at rest too for the resident pool of a changes view. So
+    /// `apc_emit::emit_smooth_scroll` releases the pool once the cursor is no
+    /// longer on this row and column. `None` when no pool holds one.
+    pub pool_cursor: Option<(u32, u64, u16)>,
     /// Images this session has transmitted to the terminal, and where each one
     /// currently sits.
     ///

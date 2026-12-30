@@ -211,8 +211,8 @@ pub struct ScrollCommand {
 /// last VT cell.
 ///
 /// Pairs with [`ScrollCommand`], which moves the same pool's viewport. The anchor
-/// ships once per glide tick, so the drawn cursor stays frame-locked to the eased
-/// content offset.
+/// ships with each move that takes the cursor along, so the drawn cursor stays
+/// frame-locked to the eased content offset.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PoolCursorCommand {
     pub pool: u32,
@@ -224,8 +224,9 @@ pub struct PoolCursorCommand {
 ///
 /// An anchor outlives the glide it was sent for, and the terminal draws the
 /// cursor on any anchored pool that glides. So the program sends this when the
-/// pane behind the pool stops being the one that owns the cursor. A pool with no
-/// anchor, or an id the terminal does not know, makes it a no-op.
+/// cursor leaves the anchored cell, or when the pane behind the pool stops being
+/// the one that owns the cursor. A pool with no anchor, or an id the terminal
+/// does not know, makes it a no-op.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PoolCursorReleaseCommand {
     pub pool: u32,

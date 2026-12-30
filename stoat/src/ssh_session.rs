@@ -45,8 +45,8 @@ pub fn retire_terminal_state(stoat: &mut Stoat) {
         // The next terminal holds none of the pages these pools sent.
         ledger.terminal_pages.clear();
         ledger.diff_changes_pages.clear();
-        // Nor the cursor anchor that the changes view's pool took.
-        ledger.stack_cursor = None;
+        // Nor the cursor anchor that one of them took.
+        ledger.pool_cursor = None;
     }
     // The terminal that drew these pools reported their grids. The next one
     // reports its own, or none, so every term goes back to its pane's cells.

@@ -214,13 +214,15 @@ pub enum Command {
     /// Carries the cursor's document row and grid column for pool
     /// [`PoolCursorCommand::pool`], so the terminal draws the cursor riding the
     /// eased scroll offset instead of easing it toward its last VT cell. Sent
-    /// once per glide tick alongside the pool's [`Command::Scroll`] frame.
+    /// alongside each [`Command::Scroll`] frame whose move takes the cursor
+    /// along.
     PoolCursor(PoolCursorCommand),
     /// Release the cursor from a pool.
     ///
-    /// Sent once, when the pane behind pool [`PoolCursorReleaseCommand::pool`]
-    /// stops being the focused one, so a later glide of that pool leaves the
-    /// cursor on its terminal cell.
+    /// Sent once, when the cursor leaves the cell that pool
+    /// [`PoolCursorReleaseCommand::pool`] anchors it to, for another cell or
+    /// another pane, so a later glide of that pool leaves the cursor on its
+    /// terminal cell.
     PoolCursorRelease(PoolCursorReleaseCommand),
     /// Set how the terminal reports a gesture pressed in a pool.
     ///

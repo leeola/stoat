@@ -347,6 +347,13 @@ pub struct EditorState {
     /// the window per row. `None` for an editor whose pane holds no focus.
     /// Transient, not persisted.
     pub pool_cursor_line: Option<(u32, Option<u32>)>,
+    /// The display row that the focused cursor had in the last pooled frame.
+    ///
+    /// The terminal eases every move of the view, also one that arms no
+    /// [`Self::scroll_glide`]. A view that moves while the cursor keeps this
+    /// row takes the cursor along with its line. A view that follows the cursor
+    /// to another row does not. Transient, not persisted.
+    pub pool_cursor_row: Option<u32>,
     /// A reload's seat placed the view with the text under it, so the terminal
     /// takes the next scroll target with no ease. The emit drops the pane's
     /// pool when that target moved and declares it again on the target.
@@ -870,6 +877,7 @@ impl EditorState {
             follow_deferred: false,
             pool_current_line: None,
             pool_cursor_line: None,
+            pool_cursor_row: None,
             pool_swap: false,
             viewport_rows: None,
             held_screen_row: None,

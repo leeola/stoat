@@ -356,7 +356,9 @@ pub fn emit_font_step(stoat: &Stoat, delta: i32) {
 /// cursor there at rest too.
 ///
 /// A pool that took the cursor anchor is released with `pool_cursor_release` in
-/// the first pass after its pane stops being the focused editor.
+/// the first pass that finds the cursor off the anchor, on another cell or in
+/// another pane. Until then the terminal draws the cursor at the anchor in
+/// every move of the pool.
 ///
 /// Run inside [`Stoat::in_global`], it emits the seated window's global column
 /// against the column's own ledger and pools the column's panes alone, since
@@ -887,17 +889,13 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         .map(|(id, _)| id)
         .filter(|_| pane_focus);
     let band_editor = stoat.active_workspace().band_editor_id();
-    let focused_pool = panes
-        .iter()
-        .find(|(_, id, _)| focused_editor == Some(*id))
-        .map(|(_, _, region)| region.pool);
     let focused_insert = stoat.focused_mode() == "insert";
     let single_band = stoat.surface.single_minimap_rect;
     let single_minimap = single_band.is_some();
     let thumb_min_rows = stoat.minimap_thumb_min_rows();
-    // The pool that takes the cursor anchor in this pass, recorded after the
-    // loop, past the workspace borrow.
-    let mut anchored_pool: Option<u32> = None;
+    // The anchor that the focused editor sends in this pass, or the one that the
+    // terminal already holds at its cursor.
+    let mut editor_anchor: Option<(u32, u64, u16)> = None;
     let theme_epoch = stoat.theme_epoch;
     let ws = &mut stoat.workspaces[stoat.active_workspace];
     let theme = &stoat.theme;
@@ -976,20 +974,19 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             ScrollGlide::None => editor.scroll_row as f32 + editor.scroll_frac,
             ScrollGlide::Page | ScrollGlide::Wheel => editor.scroll_offset,
         };
+        let target_moves = stoat
+            .surface
+            .ledger
+            .smooth_scroll
+            .last_target(region.pool)
+            .is_some_and(|from| from != scroll_offset);
         // A reload's seat moved the view with the text under it. A pool that
         // only takes the moved target eases there, and a pool declared again
         // starts on it, so the pool is dropped before the pages emit below.
-        if std::mem::take(&mut editor.pool_swap)
-            && stoat
-                .surface
-                .ledger
-                .smooth_scroll
-                .last_target(region.pool)
-                .is_some_and(|from| from != scroll_offset)
-        {
+        if std::mem::take(&mut editor.pool_swap) && target_moves {
             drop_pane_pool(
                 &mut stoat.surface.ledger.smooth_scroll,
-                &mut stoat.surface.ledger.stack_cursor,
+                &mut stoat.surface.ledger.pool_cursor,
                 &mut out,
                 region.pool,
             );
@@ -1354,26 +1351,40 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
 
         // While the focused pane glides, ship the cursor's content anchor so
         // the terminal draws it riding the eased offset. A None cell (cursor
-        // off-view at the last paint) skips the emit, so the terminal falls
-        // back to its plain ease.
+        // off-view at the last paint) skips the emit.
         //
         // An unaligned rest ships it too. The terminal holds its composite at
         // that fraction rather than handing the region back, so the drawn
         // cursor has to ride the shifted content after the glide ends.
-        if focused_editor == Some(*editor_id)
-            && (editor.scroll_glide != ScrollGlide::None || editor.scroll_frac != 0.0)
-            && let Some((col, _)) = editor.cursor_screen_cell
-        {
-            let row = editor_view::cursor_display_row(editor) as u64;
-            stoatty_protocol::command::encode_pool_cursor_into(
-                &mut out,
-                &stoatty_protocol::command::PoolCursorCommand {
-                    pool: region.pool,
-                    row,
-                    col,
+        //
+        // The terminal also eases a target that moves with no glide armed. A
+        // cursor that keeps its row there rides with its line. A cursor that
+        // the view follows by one row keeps its screen cell, and an anchor
+        // would pull it off that cell.
+        if focused_editor == Some(*editor_id) {
+            let row = editor_view::cursor_display_row(editor);
+            let keeps_row = editor.pool_cursor_row.replace(row) == Some(row);
+            let rides = editor.scroll_glide != ScrollGlide::None
+                || editor.scroll_frac != 0.0
+                || (target_moves && keeps_row);
+
+            let pool = region.pool;
+            let row = u64::from(row);
+            let col = editor.cursor_screen_cell.map(|(col, _)| col);
+            editor_anchor = match col {
+                Some(col) if rides => {
+                    stoatty_protocol::command::encode_pool_cursor_into(
+                        &mut out,
+                        &stoatty_protocol::command::PoolCursorCommand { pool, row, col },
+                    );
+                    Some((pool, row, col))
                 },
-            );
-            anchored_pool = Some(region.pool);
+                _ => stoat
+                    .surface
+                    .ledger
+                    .pool_cursor
+                    .filter(|held| *held == (pool, row, col.unwrap_or(held.2))),
+            };
         }
 
         if !entered.is_empty() || !redecorated.is_empty() {
@@ -1535,7 +1546,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             {
                 drop_pane_pool(
                     &mut stoat.surface.ledger.smooth_scroll,
-                    &mut stoat.surface.ledger.stack_cursor,
+                    &mut stoat.surface.ledger.pool_cursor,
                     &mut out,
                     region.pool,
                 );
@@ -1681,35 +1692,29 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     // the anchor of every pool it composites. So the focused changes view
     // ships each move of its anchor, not only a glide's, and an idle frame
     // ships nothing. An anchor that goes away falls to the release below.
-    if stack_anchor != stoat.surface.ledger.stack_cursor {
-        if let Some((pool, row, col)) = stack_anchor {
-            stoatty_protocol::command::encode_pool_cursor_into(
-                &mut out,
-                &stoatty_protocol::command::PoolCursorCommand { pool, row, col },
-            );
-        }
-        stoat.surface.ledger.stack_cursor = stack_anchor;
+    if let Some((pool, row, col)) = stack_anchor
+        && stoat.surface.ledger.pool_cursor != stack_anchor
+    {
+        stoatty_protocol::command::encode_pool_cursor_into(
+            &mut out,
+            &stoatty_protocol::command::PoolCursorCommand { pool, row, col },
+        );
     }
-    let focused_pool = focused_pool.or(stack_anchor.map(|(pool, _, _)| pool));
-    if let Some((pool, _, _)) = stack_anchor {
-        anchored_pool = Some(pool);
-    }
+    let anchor = editor_anchor.or(stack_anchor);
 
-    // An anchor outlives its glide in the terminal, so the pool keeps the cursor
-    // on a later glide unless it is released when its pane loses focus. A
-    // focused pane keeps its anchor through its own settle, since the terminal's
-    // ease continues for some frames after the editor's ends. A pass with an
-    // overlay screen has no panes, so it releases a held pool that the same pass
-    // drops, which the terminal ignores.
-    if let Some(pool) = stoat.surface.ledger.pool_cursor_holder
-        && focused_pool != Some(pool)
+    // An anchor outlives its glide in the terminal, so a later move of the pool
+    // draws the cursor there unless the pool is released once the cursor is on
+    // another cell or in another pane. A cursor that stays keeps its anchor
+    // through its own settle, since the terminal's ease continues for some
+    // frames after the editor's ends. A pass with an overlay screen has no
+    // panes, so it releases a held pool that the same pass drops, which the
+    // terminal ignores.
+    if let Some((pool, _, _)) = stoat.surface.ledger.pool_cursor
+        && anchor.is_none_or(|(kept, _, _)| kept != pool)
     {
         stoatty_protocol::command::encode_pool_cursor_release_into(&mut out, pool);
-        stoat.surface.ledger.pool_cursor_holder = None;
     }
-    if anchored_pool.is_some() {
-        stoat.surface.ledger.pool_cursor_holder = anchored_pool;
-    }
+    stoat.surface.ledger.pool_cursor = anchor;
 
     // A terminal page is the emulator's screen, which is already at hand, so it
     // fills here rather than off the run loop as an editor page does.
@@ -3195,7 +3200,7 @@ fn drop_reowned_pools(
     for pool in lost_or_swapped.chain(gained) {
         drop_pane_pool(
             &mut stoat.surface.ledger.smooth_scroll,
-            &mut stoat.surface.ledger.stack_cursor,
+            &mut stoat.surface.ledger.pool_cursor,
             out,
             pool,
         );
@@ -3206,9 +3211,9 @@ fn drop_reowned_pools(
 
 /// Drop pane pool `pool` into `out`.
 ///
-/// `cursor` is the cursor record of a focused changes view. A record that
-/// holds `pool` is forgotten, so the pass ships the cursor to the pool it
-/// declares again.
+/// `cursor` is the anchor that the terminal holds, which goes with its pool. So
+/// an anchor of `pool` is forgotten, and a changes view ships its cursor to the
+/// pool that the pass declares again.
 fn drop_pane_pool(
     smooth_scroll: &mut SmoothScrollState,
     cursor: &mut Option<(u32, u64, u16)>,

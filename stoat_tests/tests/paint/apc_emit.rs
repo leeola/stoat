@@ -9424,10 +9424,83 @@ fn a_focused_pane_keeps_its_anchor_when_its_glide_ends() {
         "the end of a focused glide releases nothing",
     );
     assert_eq!(
-        h.stoat.surface.ledger.pool_cursor_holder,
+        h.stoat.surface.ledger.pool_cursor.map(|(pool, _, _)| pool),
         Some(held),
         "the focused pool still holds the cursor",
     );
+}
+
+/// The terminal eases every move of a pool and draws the cursor at the pool's
+/// anchor meanwhile. So the anchor goes out when the view moves under the
+/// cursor, and is released once the cursor leaves its cell. A follow by one row
+/// sends none, since the cursor keeps its screen cell there.
+#[test]
+fn a_scroll_anchors_the_cursor_only_on_the_row_it_keeps() {
+    let (mut h, mut rx) = split_pool_harness();
+    let pool = focused_session_pool(&h);
+    h.stoat.render();
+    emit_smooth_scroll(&mut h.stoat);
+    let (col, _) = h
+        .stoat
+        .primary_cursor_screen_pos()
+        .expect("a terminal cursor");
+
+    let passes = ["ctrl-d", "", "", "1 6 j", "j", "k", "z k", "", "l", "z z"].map(|keys| {
+        h.type_keys(keys);
+        h.stoat.render();
+        let cursors = pool_cursors(&emit_raw(&mut h, &mut rx), pool);
+        while h.stoat.tick_scroll_anim(1.0) {}
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        (keys, editor.scroll_row, cursors)
+    });
+    assert_eq!(
+        passes,
+        [
+            ("ctrl-d", 8, vec![Some((11, col))]),
+            ("", 8, vec![Some((11, col))]),
+            ("", 8, vec![]),
+            ("1 6 j", 8, vec![None]),
+            ("j", 9, vec![]),
+            ("k", 9, vec![]),
+            ("z k", 8, vec![Some((27, col))]),
+            ("", 8, vec![]),
+            ("l", 8, vec![None]),
+            ("z z", 16, vec![Some((27, col + 1))]),
+        ],
+    );
+}
+
+/// A wheel glide can take the cursor's line out of the view, and the terminal
+/// hides the cursor by the anchor of that line.
+#[test]
+fn a_cursor_out_of_the_view_keeps_its_anchor() {
+    let (mut h, mut rx) = split_pool_harness();
+    arm_focused_glide(&mut h);
+    emit_smooth_scroll(&mut h.stoat);
+    let taken = cursor_frames(&mut rx).0.len();
+
+    app::focused_editor_mut(&mut h.stoat)
+        .expect("focused editor")
+        .cursor_screen_cell = None;
+    emit_smooth_scroll(&mut h.stoat);
+    assert_eq!((taken, cursor_frames(&mut rx)), (1, (vec![], vec![])));
+}
+
+/// A pane that glides as it gains the focus takes the anchor in the pass that
+/// releases the other pane's.
+#[test]
+fn a_gliding_pane_takes_the_anchor_over_from_another() {
+    let (mut h, mut rx) = split_pool_harness();
+    let mut glide = |h: &mut stoat::test_harness::TestHarness| {
+        arm_focused_glide(h);
+        emit_smooth_scroll(&mut h.stoat);
+        (focused_session_pool(h), cursor_frames(&mut rx))
+    };
+
+    let (right, _) = glide(&mut h);
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::FocusLeft);
+    let (left, frames) = glide(&mut h);
+    assert_eq!(frames, (vec![left], vec![right]));
 }
 
 /// A 200-line file in two side-by-side panes, with the APC channel drained.
