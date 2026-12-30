@@ -607,6 +607,13 @@ mod tests {
         indices_of(query, haystack, &mut out).then_some(out)
     }
 
+    /// The haystacks that `query` keeps.
+    fn kept<'a>(query: &str, haystacks: &[&'a str]) -> Vec<&'a str> {
+        let rows = haystacks.iter().map(|&haystack| ((), haystack));
+        let matches = match_and_rank(query, rows).expect("a query");
+        matches.iter().map(|m| m.haystack).collect()
+    }
+
     /// A painter colors the chars at the indices of a match, so each char in
     /// front of the match counts, a mark and the parts of an emoji as well.
     #[test]
@@ -676,6 +683,44 @@ mod tests {
         };
 
         assert_eq!(scores("\u{301}"), scores(""));
+    }
+
+    /// A capital letter makes a query respect case, and its anchors hold as they do
+    /// without one.
+    #[test]
+    fn an_anchored_query_with_a_capital_letter_finds_its_word() {
+        let files = ["README.md", "docs/README.md", "state/Cargo.toml"];
+
+        assert_eq!(
+            ["^README", "!^README", "Cargo.toml$", "^README.md$"].map(|query| kept(query, &files)),
+            [
+                vec!["README.md"],
+                vec!["docs/README.md", "state/Cargo.toml"],
+                vec!["state/Cargo.toml"],
+                vec!["README.md"],
+            ],
+        );
+    }
+
+    #[test]
+    fn an_exact_query_finds_a_word_at_the_end_of_a_non_ascii_text() {
+        assert_eq!(matched("'md", "docs/\u{65e5}\u{672c}.md"), Some(vec![8, 9]));
+    }
+
+    /// A word is found wherever it stands and in either case, whatever chars it
+    /// starts with.
+    #[test]
+    fn an_exact_query_finds_a_word_that_starts_with_no_letter() {
+        let files = ["pkg/__init__.py", "a/___init__", "data/10K", "pkg/init.py"];
+
+        assert_eq!(
+            ["'__init__", "!__init__", "'10k"].map(|query| kept(query, &files)),
+            [
+                vec!["pkg/__init__.py", "a/___init__"],
+                vec!["data/10K", "pkg/init.py"],
+                vec!["data/10K"],
+            ],
+        );
     }
 
     #[test]
