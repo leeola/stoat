@@ -467,7 +467,7 @@ fn gzip_sales_in_pixels() -> TestHarness {
 
 /// `h` on a stoatty that reads pixel rows and inks at a 9 by 18 px cell and
 /// the scale 1.
-fn pixel_stoatty(mut h: TestHarness) -> TestHarness {
+pub(crate) fn pixel_stoatty(mut h: TestHarness) -> TestHarness {
     h.stoat.stoatty = true;
     h.stoat.stoatty_protocol = INK_PROTOCOL;
     h.stoat.surface.cell_pixels = Some((9, 18));
@@ -2813,7 +2813,7 @@ fn with_corner(text: &str, words: &str, width: u16) -> String {
 
 /// Replaces the focused table's query with `text` and waits out the run's
 /// debounce, so the frame shows the rows the query keeps.
-fn ran_query(h: &mut TestHarness, text: &str) {
+pub(crate) fn ran_query(h: &mut TestHarness, text: &str) {
     {
         let ws = h.stoat.active_workspace();
         let table = ws.focused_table().expect("a table");

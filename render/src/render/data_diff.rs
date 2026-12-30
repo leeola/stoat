@@ -1020,13 +1020,13 @@ fn write_runs(runs: &[(String, Style)], gap: u16, mut x: u16, y: u16, end: u16, 
             x = x.saturating_add(gap);
         }
         text::write_str_clipped(buf, x, y, run, *style, end);
-        x = x.saturating_add(chars(run));
+        x = x.saturating_add(text_cells(run));
     }
 }
 
 /// The cells `runs` take written `gap` cells apart.
 fn runs_width(runs: &[(String, Style)], gap: u16) -> u16 {
-    let text: u16 = runs.iter().map(|(run, _)| chars(run)).sum();
+    let text: u16 = runs.iter().map(|(run, _)| text_cells(run)).sum();
     let gaps = u16::try_from(runs.len().saturating_sub(1)).unwrap_or(u16::MAX);
     text.saturating_add(gaps.saturating_mul(gap))
 }
@@ -2109,13 +2109,8 @@ fn fg_only(style: Style) -> Style {
     Style { bg: None, ..style }
 }
 
-/// The cells `text` takes, one per character, as the cell writers place it.
-fn chars(text: &str) -> u16 {
-    u16::try_from(text.chars().count()).unwrap_or(u16::MAX)
-}
-
-/// The cells `text` takes, a wide char counting two, as
-/// [`paint::write_cells`] places it.
+/// The cells `text` takes, a wide char counting two, as the cell writers place
+/// it.
 fn text_cells(text: &str) -> u16 {
     u16::try_from(text::text_width(text)).unwrap_or(u16::MAX)
 }

@@ -4,9 +4,16 @@
 //! text shows only where the second cell is blank, and what stands behind the text starts at the
 //! cell after its last glyph.
 
-use crate::render_control_chars::{CURSOR_POPUPS, in_cells, open_seeded};
+use crate::{
+    render_control_chars::{CURSOR_POPUPS, in_cells, open_seeded},
+    render_table::{pixel_stoatty, ran_query, themed},
+};
+use crossterm::event::{MouseButton, MouseEventKind};
 use lsp_types::{Diagnostic, HoverProviderCapability, MessageType, Position, ServerCapabilities};
-use ratatui::{buffer::Cell, style::Modifier};
+use ratatui::{
+    buffer::Cell,
+    style::{Modifier, Style},
+};
 use serde_json::json;
 use std::{
     collections::BTreeSet,
@@ -15,7 +22,9 @@ use std::{
     time::Duration,
 };
 use stoat::{
+    EventLoop,
     action_handlers::{dispatch, lsp},
+    app::DEFAULT_KEYMAP,
     badge::{Anchor, Badge, BadgeSource, BadgeState},
     commit_picker,
     completion::{CompletionItem, CompletionPopup},
@@ -23,18 +32,19 @@ use stoat::{
     host::ShellOutput,
     keymap::Keymap,
     location_picker::LocationEntry,
-    lsp::signature_help::SignatureHelpPopup,
+    lsp::{hover::HoverPopup, signature_help::SignatureHelpPopup},
     review_walk::{ReturnRef, ReviewWalk, WalkStash},
-    test_fixture::{render_completion::make_item, seed},
+    test_fixture::{mouse_event, render_completion::make_item, seed},
     test_harness::TestHarness,
     workspace::diff::WorktreeBase,
 };
 use stoat_action::{
     Conflict, DiffPair, Hover, NewTab, OpenCodeSearch, OpenFileFinder, OpenHelp,
     OpenJumplistPicker, OpenPaneFinder, OpenWalkthroughPicker, OpenWorkspaceDiagnosticsPicker,
-    SaveSelection, SplitRight, SwitchWorkspace,
+    QuitAll, SaveSelection, SplitRight, SwitchWorkspace, TableView,
 };
 use stoat_config::{LineNumbers, TabBarMode, WrapMode};
+use stoatty_protocol::command::{Command, decode_stream};
 
 /// What a surface shows, and what opens it with a glyph in its names and its
 /// messages.
@@ -201,7 +211,7 @@ const BARS: [Surface; 13] = [
 
 /// The pickers, with a glyph in each column that can hold one, and a query that
 /// matches the start of the word `value` behind it.
-const LISTS: [Surface; 11] = [
+const LISTS: [Surface; 12] = [
     ("the files of a tree", |h, glyph| {
         let nested = format!("src/{glyph}of_the_crate/in{glyph}/{glyph}name{glyph}value.txt");
         let table = format!("{glyph}c/data_of_{glyph}value.csv");
@@ -282,6 +292,13 @@ const LISTS: [Surface; 11] = [
             &format!("{glyph}b"),
             &format!("{glyph}da{glyph} valentine"),
         );
+    }),
+    ("the jobs", |h, glyph| {
+        h.push_job(&format!(
+            "echo {glyph}b of a {glyph}name{glyph} and more of its value{glyph} and more"
+        ));
+        h.type_keys("escape space J j");
+        h.type_text("val");
     }),
     ("the sessions", |h, glyph| {
         open_seeded(h, "a.rs", "fn a() {}\n");
@@ -372,6 +389,7 @@ const PLATES: [Surface; 7] = [
     ("the hints of a mode", |h, glyph| {
         bind(
             h,
+            "pane == editor",
             &format!(
                 "x -> MoveUp() \"to {glyph}b of a {glyph}name{glyph}\"; \
                  y -> MoveDown() \"down {glyph}\";"
@@ -475,6 +493,112 @@ const GIT: [Surface; 9] = [
     }),
 ];
 
+/// The runs of a pane, the box of a Job, the question before a quit, and a
+/// hover, with a glyph in each command, each line of its output, and each name.
+const MESSAGES: [Surface; 5] = [
+    ("the runs of a pane", |h, glyph| {
+        h.open_run();
+        let build = h.submit_run("cargo build");
+        let output = format!(
+            "error[E0425]: no {glyph}name of a {glyph}value{glyph} in this scope\n  \
+             --> src/{glyph}b.rs:3:7\n"
+        );
+        h.inject_cmd_output(build.cmd, output.as_bytes());
+        h.inject_cmd_done(build.cmd, 101);
+        let failed = h.submit_run("ls").cmd;
+        h.inject_cmd_done(failed, 1);
+        h.stoat.active_workspace_mut().cmds[failed].error = Some(format!(
+            "no such file: /a{glyph}/the_{glyph}name{glyph}/of_a{glyph}/file_with_a_{glyph}long_path"
+        ));
+    }),
+    ("the job behind a chip", |h, glyph| {
+        let job = h.push_job(&format!(
+            "echo {glyph}b of a {glyph}name{glyph} and more{glyph} of it"
+        ));
+        let output = format!("{glyph}b says {glyph}that it{glyph} ends{glyph} here, not there\n");
+        h.inject_cmd_output(job.cmd, output.as_bytes());
+        h.type_keys("escape space J k");
+    }),
+    ("the question before a quit", |h, glyph| {
+        let name = format!("a{glyph}/the_{glyph}name{glyph}/of_a{glyph}/file_with_a_{glyph}path");
+        open_seeded(h, &format!("{name}/that_does{glyph}_not_fit.txt"), "a\n");
+        h.edit_focused(0..0, "b");
+        dispatch(&mut h.stoat, &QuitAll);
+    }),
+    ("a hover", selected_hover),
+    ("the keys of a hover", |h, glyph| {
+        let footer = vec![(format!("{glyph}g{glyph} of a{glyph}"), "docs")];
+        hover(h, vec!["a".into()], footer);
+    }),
+];
+
+/// The views of a data file, with a glyph in each name and each value that the
+/// file gives them.
+const DATA: [Surface; 6] = [
+    ("the strip of a document", |h, glyph| {
+        let notes = "// A line over the document.\n".repeat(40);
+        let text = format!("{notes}Theme{glyph}s_of_a{glyph}(\n    a: 1,\n    b: 2,\n)\n");
+        open_seeded(h, "a.ron", &text);
+    }),
+    ("the tree of a document", |h, glyph| {
+        let text = format!(
+            "Theme{glyph}s_of_a{glyph}_long_name(a: Some{glyph}(b: 1), c: One{glyph}_of_a{glyph}_long_name(d: 1))\n"
+        );
+        open_seeded(h, "a.ron", &text);
+        dispatch(&mut h.stoat, &TableView);
+        h.settle();
+    }),
+    ("the tree of an alias", |h, glyph| {
+        let text =
+            format!("a: &the_{glyph}name_of{glyph}_it\n  b: 1\nc: *the_{glyph}name_of{glyph}_it\n");
+        open_seeded(h, "a.yaml", &text);
+        dispatch(&mut h.stoat, &TableView);
+        h.settle();
+    }),
+    ("the type of a column", |h, glyph| {
+        let fields =
+            format!("\"c{glyph}\" INTEGER, \"the_second{glyph}\" INTEGER, the_last INTEGER");
+        let columns = format!("b STRUCT({fields}), e INTEGER");
+        open_database(h, &format!("a({columns}); INSERT INTO a VALUES (NULL, 1);"));
+    }),
+    ("the keys of a catalog", |h, glyph| {
+        let keys = format!(
+            "x -> TableView() \"{glyph}b of {glyph}n\"; y -> TableFocusGrid() \"grid{glyph}\"; \
+             z -> TableCatalogDrop() \"drop\";"
+        );
+        bind(h, "table_focus == catalog", &keys);
+        open_database(h, "a(b INTEGER);");
+    }),
+    ("the two sides of a file", |h, glyph| {
+        let path = format!("a{glyph}/the_{glyph}name{glyph}/of_a{glyph}/file.csv");
+        h.stage_review_scenario("/repo", &[(&path, "a,b\n1,2\n", "a,b\n1,3\n")]);
+        h.stoat.active_workspace_mut().repo_root = Some(PathBuf::from("/repo"));
+        h.open_file(&Path::new("/repo").join(&path));
+        h.settle();
+        h.type_keys("space d f");
+        h.settle();
+    }),
+];
+
+/// The strips of tables whose query reads a name with a glyph.
+///
+/// Stoatty draws the query from the cells of its editor, so its runs end at each
+/// wide glyph.
+const QUERIES: [Surface; 2] = [
+    ("the notes of a run", |h, glyph| {
+        let text = format!("a{glyph}\n1\n2\n3\n4\n5\n6\n7\n8\n9\nx\n");
+        open_seeded(h, "a.csv", &text);
+        ran_query(h, &format!("filter `a{glyph}` >= 3"));
+    }),
+    ("the notes and the time of a run", |h, glyph| {
+        open_database(
+            h,
+            &format!("a(\"b{glyph}\" VARCHAR); INSERT INTO a VALUES ('1'), ('x');"),
+        );
+        ran_query(h, &format!("filter `b{glyph}` >= 3"));
+    }),
+];
+
 /// The boxes over text that a plain terminal shows, one for each painter that
 /// takes the cells under its box.
 const BOXES: [TextBox; 5] = [
@@ -529,6 +653,50 @@ fn the_git_screens_lay_out_a_wide_glyph_as_two_narrow_ones() {
     assert_same_cells(&GIT, 60..=130);
 }
 
+/// The runs, the box of a Job, the question before a quit, and a hover place
+/// and cut their lines by their cells, and a selection in a hover covers the
+/// cells the pointer passed.
+#[test]
+fn the_messages_lay_out_a_wide_glyph_as_two_narrow_ones() {
+    assert_same_cells(&MESSAGES, 40..=130);
+}
+
+/// The views of a data file place, cut and wrap its names, its notes and its
+/// path by their cells.
+#[test]
+fn the_data_views_lay_out_a_wide_glyph_as_two_narrow_ones() {
+    assert_same_cells(&DATA, 40..=130);
+    assert_same_cells(&QUERIES, 40..=160);
+}
+
+/// A text run steps one cell for each char, so a surface that stoatty draws in
+/// runs cuts and wraps wide glyphs where it does so with as many narrow ones.
+#[test]
+fn a_run_counts_a_wide_glyph_as_one_char() {
+    let tables: [&[Surface]; 4] = [&PLATES, &GIT, &MESSAGES, &DATA];
+    for &(surface, open) in tables.into_iter().flatten() {
+        for rows in ["cell", "pixel"] {
+            let mut frames = [WIDE, "\u{e4}"].map(|glyph| {
+                let h = TestHarness::with_size(120, 30);
+                let mut h = themed(h, DEFAULT_KEYMAP, "ermine_night");
+                if rows == "pixel" {
+                    h = pixel_stoatty(h);
+                }
+                open(&mut h, glyph);
+                (h, glyph)
+            });
+            for width in (40..=130).step_by(3) {
+                let [wide, narrow] = frames.each_mut().map(|(h, glyph)| {
+                    h.resize(width, 30);
+                    h.rendered_buffer();
+                    glyph_runs(h, glyph)
+                });
+                assert_eq!(wide, narrow, "{surface} in {rows} rows at width {width}");
+            }
+        }
+    }
+}
+
 /// A terminal shows no half of a glyph, so a box takes the whole of a glyph
 /// that its left edge cuts, and the blank it leaves beside the edge keeps the
 /// style of the text.
@@ -574,7 +742,8 @@ fn a_box_takes_the_whole_glyph_that_its_left_edge_cuts() {
 #[test]
 fn the_help_ends_a_wide_key_at_the_last_cell_of_its_column() {
     let mut h = in_cells();
-    bind(&mut h, "\u{65e5} -> MoveUp(); k -> MoveUp();");
+    let keys = "\u{65e5} -> MoveUp(); k -> MoveUp();";
+    bind(&mut h, "pane == editor", keys);
     dispatch(&mut h.stoat, &OpenHelp);
     h.type_text("moveup");
     let _ = h.snapshot();
@@ -619,12 +788,86 @@ fn the_lists_color_the_chars_that_match() {
             ("the panes", " v va val"),
             ("the commits of a title", " v va val"),
             ("the commits of an author", " v va val"),
+            ("the jobs", " v va val"),
             ("the sessions", " val vaval"),
             ("a session to create", ""),
             ("the lines of a search", ""),
         ]
         .map(|(list, texts)| (list, texts.to_owned()))
     );
+}
+
+/// A line of a hover that its box cuts counts a mark with its char, and ends
+/// before a glyph that does not fit.
+#[test]
+fn a_cut_line_of_a_hover_fills_the_cells_of_its_box() {
+    let mut h = in_cells();
+    h.resize(40, 30);
+    let glyphs = "\u{65e5}".repeat(17) + "aaa";
+    let lines = vec![format!("{glyphs}\u{65e5} b"), "e\u{301}".repeat(40)];
+    hover(&mut h, lines, Vec::new());
+
+    let shown = h.rendered_text();
+    let rows: Vec<&str> = shown
+        .lines()
+        .filter(|row| row.contains('\u{2502}'))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            format!("\u{2502}{}aaa \u{2502}", "\u{65e5} ".repeat(17)),
+            format!("\u{2502}{}\u{2502}", "e\u{301}".repeat(38)),
+        ],
+    );
+}
+
+/// A drag over a hover copies the chars between the two cells it ran between.
+#[test]
+fn a_drag_over_a_hover_copies_the_chars_it_passed() {
+    let mut h = in_cells();
+    selected_hover(&mut h, WIDE);
+    assert_eq!(h.fake_clipboard().writes(), ["b of a \u{65e5}na"]);
+}
+
+/// Open a hover of `lines` at the 31st char of a file's line, each word of it a
+/// span of its own, with the keys of `footer` under them.
+///
+/// The box ends at the right edge of a narrow frame, so its first cell shows its
+/// width.
+fn hover(h: &mut TestHarness, lines: Vec<String>, footer: Vec<(String, &'static str)>) {
+    open_seeded(h, "a.txt", &"a".repeat(40));
+    let editor = h.stoat.focused_editor_ids().expect("an editor").0;
+    let words = |line: &String| {
+        let words = line.split_inclusive(' ');
+        words
+            .map(|word| (word.to_owned(), Style::default()))
+            .collect()
+    };
+    h.stoat.pending_hover = Some(HoverPopup {
+        footer,
+        ..HoverPopup::new(lines.iter().map(words).collect(), 30, editor)
+    });
+    h.snapshot();
+}
+
+/// Open a hover of two lines, the second wider than a narrow frame, and drag
+/// over the first, from its fourth cell to its fifteenth.
+fn selected_hover(h: &mut TestHarness, glyph: &str) {
+    let lines = vec![
+        format!("a{glyph}b of a {glyph}name"),
+        format!("{glyph}b says {glyph}that{glyph} it ends{glyph} here, past a {glyph}narrow frame"),
+    ];
+    let footer = vec![(format!("g{glyph}"), "docs"), ("x".into(), "close")];
+    hover(h, lines, footer);
+
+    let text = h.stoat.pending_hover.as_ref().expect("a hover").inner;
+    for (kind, x) in [
+        (MouseEventKind::Down(MouseButton::Left), 3),
+        (MouseEventKind::Drag(MouseButton::Left), 14),
+        (MouseEventKind::Up(MouseButton::Left), 14),
+    ] {
+        h.stoat.update(mouse_event(kind, text.x + x, text.y));
+    }
 }
 
 /// Seed `/repo` with three commits by one author under branches and a tag, the
@@ -682,10 +925,20 @@ fn blame_file(h: &mut TestHarness, glyph: &str) {
     h.settle();
 }
 
-/// Bind `keys` in an editor pane, and no other key.
-fn bind(h: &mut TestHarness, keys: &str) {
-    let (config, errors) =
-        stoat_config::parse(&format!("on key {{ pane == editor {{ {keys} }} }}"));
+/// Open a database that holds the table `table`, its name with its columns, and
+/// what the statements after them write.
+fn open_database(h: &mut TestHarness, table: &str) {
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+    let path = h.write_file("a.duckdb", "");
+    let sql = format!("CREATE TABLE {table}");
+    h.fake_duck.seed(&path, &sql).expect("the database seeds");
+    h.open_file(&path);
+    h.settle();
+}
+
+/// Bind `keys` while `place` holds, and no other key.
+fn bind(h: &mut TestHarness, place: &str, keys: &str) {
+    let (config, errors) = stoat_config::parse(&format!("on key {{ {place} {{ {keys} }} }}"));
     assert!(errors.is_empty(), "the keymap should parse: {errors:?}");
     h.stoat.keymap = Keymap::compile(&config.expect("a config"));
     h.stoat.hints_cache = None;
@@ -777,6 +1030,21 @@ fn painted_rows(h: &mut TestHarness, width: u16) -> (Vec<Vec<Cell>>, Vec<Range<u
             .collect(),
         h.stoat.surface.tab_bar_spans.clone(),
     )
+}
+
+/// The runs over the status bar that hold `glyph`, each at its row and column in
+/// sixteenths, with an `x` for the glyph.
+fn glyph_runs(h: &TestHarness, glyph: &str) -> Vec<(i16, i16, String)> {
+    let bar = 29 * 16;
+    decode_stream(&h.stoat.surface.apc_scene.all_bytes())
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::TextRun(run) if run.row < bar && run.text.contains(glyph) => {
+                Some((run.row, run.col, run.text.replace(glyph, "x")))
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 /// The text is the widest line of its popup, so the right border stands behind

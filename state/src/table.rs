@@ -7654,8 +7654,8 @@ fn guess(doc: &Doc) -> Option<String> {
 /// Where `previews` holds, a record or a list measures its [`shape::preview`],
 /// as a grid that [`TableState::previews`] shows it.
 ///
-/// A name and a cell text count a wide char as two cells, as the cell grid
-/// draws it.
+/// A name, a tag, and a cell text count a wide char as two cells, as the cell
+/// grid draws it.
 pub fn column_widths(
     columns: &[Column],
     rows: &[Row],
@@ -7666,7 +7666,7 @@ pub fn column_widths(
     widths_by(columns, rows, chips, tags, previews, cell_text::text_width)
 }
 
-/// [`column_widths`] with each name and cell text taking the width
+/// [`column_widths`] with each name, tag, and cell text taking the width
 /// `width_of` gives it.
 ///
 /// The pixel grid passes a char count, since it places one char an advance.
@@ -7691,7 +7691,7 @@ fn widths_by(
                 .unwrap_or(0);
             let header = width_of(&column.name)
                 + header_marks(chips, &column.name).cells()
-                + tag.map_or(0, |tag| 1 + tag.chars().count());
+                + tag.map_or(0, |tag| 1 + width_of(tag));
             u16::try_from(header.max(widest))
                 .unwrap_or(u16::MAX)
                 .clamp(MIN_WIDTH, MAX_WIDTH)
@@ -10511,6 +10511,16 @@ mod tests {
             ],
             [[3, 3, 4], [3, 3, 40], [6, 3, 4]],
         );
+    }
+
+    /// A wide glyph of a tag takes two cells of its column's header.
+    #[test]
+    fn a_wide_tag_counts_its_cells() {
+        let rows = csv_rows("id\n1\n");
+        let columns = shape::columns(&rows);
+        let tag = Some("STRUCT(\u{65e5})");
+
+        assert_eq!(column_widths(&columns, &rows, &[], &[tag], false), [13]);
     }
 
     /// A string in a column of numbers counts its quotes in the column's width,

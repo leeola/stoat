@@ -214,9 +214,9 @@ pub fn render_job_glance(
             }
         }
         let capacity = usize::from(rect.width.saturating_sub(2));
-        let title = glance_title(&cmd.command, word, &time, capacity);
+        let title = glance_title(&cmd.command, word, &time, capacity, text::clip_to_cols);
         text::write_str(buf, rect.x + 1, rect.y, &title, tinted(scope::UI_TEXT));
-        let output = cut(&output, capacity);
+        let output = cut(&output, capacity, text::clip_to_cols);
         text::write_str(
             buf,
             rect.x + 1,
@@ -275,10 +275,10 @@ pub fn render_job_glance(
     .draw_components(rect, scene);
 
     let capacity = layout.capacity;
-    let title = glance_title(&cmd.command, word, &time, capacity);
+    let title = glance_title(&cmd.command, word, &time, capacity, text::clip_to_width);
     layout.nudge(0, scene);
     caption_run(layout.col, 0, &title, colors.title, scale).render(rect, buf, scene);
-    let output = cut(&output, capacity);
+    let output = cut(&output, capacity, text::clip_to_width);
     layout.nudge(1, scene);
     caption_run(layout.col, 16, &output, colors.output, scale).render(rect, buf, scene);
 
@@ -317,14 +317,20 @@ fn glance_colors(theme: &Theme) -> Option<GlanceColors> {
 }
 
 /// The first line of the Glance, the Cmd's `line`, U+00B7, the `word` of its
-/// state, and its `time`, in `capacity` characters at most.
+/// state, and its `time`, in `capacity` columns at most, as `clip` counts them.
 ///
 /// A line with no room cuts its end with U+2026 and keeps the state and the
 /// time whole.
-fn glance_title(line: &str, word: &str, time: &str, capacity: usize) -> String {
+fn glance_title(
+    line: &str,
+    word: &str,
+    time: &str,
+    capacity: usize,
+    clip: fn(&str, usize) -> &str,
+) -> String {
     let tail = format!(" \u{b7} {word} {time}");
     let room = capacity.saturating_sub(tail.chars().count());
-    format!("{}{tail}", cut(line, room))
+    format!("{}{tail}", cut(line, room, clip))
 }
 
 /// The key pairs of the last line of the Glance, as a key and the action that
@@ -376,14 +382,16 @@ fn newest_line(cmd: &Cmd) -> String {
         .unwrap_or_default()
 }
 
-/// `text` in `room` characters at most, its end cut with U+2026 when it has
-/// no room.
-fn cut(text: &str, room: usize) -> String {
-    if text.chars().count() <= room {
+/// `text` in `room` columns at most, its end cut with U+2026 when it has no
+/// room.
+///
+/// `clip` gives the part of a text that a count of columns holds. A run steps
+/// one column for each char, and cells take the width of each glyph.
+fn cut(text: &str, room: usize, clip: fn(&str, usize) -> &str) -> String {
+    if clip(text, room).len() == text.len() {
         return text.to_owned();
     }
-    let kept: String = text.chars().take(room.saturating_sub(1)).collect();
-    format!("{kept}\u{2026}")
+    format!("{}\u{2026}", clip(text, room.saturating_sub(1)))
 }
 
 /// A run of `text` at `col` sixteenths in and `row` sixteenths down the
@@ -455,17 +463,31 @@ fn cell_edges(band: bool) -> [Edge; 4] {
 #[cfg(test)]
 mod tests {
     use super::{glance_keys, glance_title};
+    use crate::render::text::{clip_to_cols, clip_to_width};
     use stoat_state::test_fixture::render_job_glance::M1;
 
     /// A first line with no room cuts the Cmd's line and keeps the state and
-    /// the time whole.
+    /// the time whole. In cells a wide glyph takes two of its columns, and one
+    /// that does not fit whole is cut.
     #[test]
     fn a_long_line_keeps_its_state_and_time() {
-        let line = "x".repeat(60);
+        let title = |line: &str, clip| glance_title(line, "running", "0:22", 42, clip);
+        let cut = |line: &str| format!("{line}\u{2026} \u{b7} running 0:22");
+        let glyphs = |count| "\u{65e5}".repeat(count);
 
         assert_eq!(
-            glance_title(&line, "running", "0:22", 42),
-            format!("{}\u{2026} \u{b7} running 0:22", "x".repeat(26)),
+            [
+                title(&"x".repeat(60), clip_to_cols),
+                title(&glyphs(60), clip_to_width),
+                title(&glyphs(60), clip_to_cols),
+                title(&format!("x{}", glyphs(60)), clip_to_cols),
+            ],
+            [
+                cut(&"x".repeat(26)),
+                cut(&glyphs(26)),
+                cut(&glyphs(13)),
+                cut(&format!("x{}", glyphs(12))),
+            ],
         );
     }
 

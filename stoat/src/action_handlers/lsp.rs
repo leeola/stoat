@@ -2626,4 +2626,20 @@ mod tests {
             "an empty body measures zero rather than panicking"
         );
     }
+
+    /// The widest line in chars is not the widest in cells, where a wide glyph
+    /// takes two and a mark none.
+    #[test]
+    fn a_popup_measures_its_lines_in_chars_and_in_cells() {
+        use crate::{editor_state::EditorId, lsp::hover::HoverPopup};
+
+        let span = |text: &str| (text.to_string(), Style::default());
+        let lines = vec![
+            vec![span("e\u{301}e\u{301}"), span("e\u{301}")],
+            vec![span("\u{65e5}"), span("\u{672c}")],
+        ];
+
+        let popup = HoverPopup::new(lines, 0, EditorId::default());
+        assert_eq!((popup.max_line_width, popup.max_line_cells), (6, 4));
+    }
 }

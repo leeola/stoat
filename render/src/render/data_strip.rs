@@ -28,6 +28,7 @@ use crate::render::{
     paint::{dim_rgb, style_rgb},
     pane,
     pixel_rows::{self, PixelBar, Placer, RowMetrics, row_metrics_of},
+    text::text_width,
 };
 use ratatui::{
     buffer::Buffer,
@@ -743,7 +744,11 @@ fn structured_pixels(
             Some((.., None)) => {},
             None => {
                 let rule = advance(count(GAP));
-                let (units, span) = kept_units(strip, styles, advance, rule, gap, room);
+                // A piece's spans draw as one stretch of runs, whose end rounds
+                // the advance of all their chars at once.
+                let piece_width =
+                    |piece: &Piece<'_>| advance(piece.iter().map(|(text, _)| count(text)).sum());
+                let (units, span) = kept_units(strip, styles, piece_width, rule, gap, room);
                 let mut x = width - pad - span;
                 for (nth, unit) in units.iter().enumerate() {
                     if nth > 0 {
@@ -753,7 +758,7 @@ fn structured_pixels(
                     }
                     for piece in unit {
                         pixel_rows::emit_spans(piece, col(x), scale, line, inks.muted, buf, scene);
-                        x += piece_width(piece, advance) + gap;
+                        x += piece_width(piece) + gap;
                     }
                 }
             },
@@ -861,18 +866,18 @@ fn structured_cells(
     theme: &Theme,
     buf: &mut Buffer,
 ) -> Vec<(TableLayout, u32, u32)> {
-    let chars = |text: &str| text.chars().count() as u32;
+    let cells = |text: &str| text_width(text) as u32;
     let label = strip.format.label();
-    let lit = chars(SWITCH[0].0) + 2;
-    let switch_x = 1 + chars(label) + 1 + chars(VIEW) + 1;
+    let lit = cells(SWITCH[0].0) + 2;
+    let switch_x = 1 + cells(label) + 1 + cells(VIEW) + 1;
     let switch_end = switch_x
         + lit
         + SWITCH[1..]
             .iter()
-            .map(|(word, _)| 1 + chars(word))
+            .map(|(word, _)| 1 + cells(word))
             .sum::<u32>();
     let left_end = match strip.read_only {
-        true => switch_end + 1 + chars(READ_ONLY),
+        true => switch_end + 1 + cells(READ_ONLY),
         false => switch_end,
     };
     let width = u32::from(area.width);
@@ -884,7 +889,7 @@ fn structured_cells(
     let y = area.y;
 
     buf.set_string(at(1), y, label, theme.get(scope::UI_DATA_STRIP_FORMAT));
-    buf.set_string(at(1 + chars(label) + 1), y, VIEW, muted);
+    buf.set_string(at(1 + cells(label) + 1), y, VIEW, muted);
     let lit_style = theme.get(scope::UI_DATA_STRIP_VIEW_LIT);
     buf.set_style(Rect::new(at(switch_x), y, lit as u16, 1), lit_style);
     buf.set_string(at(switch_x + 1), y, SWITCH[0].0, lit_style);
@@ -892,7 +897,7 @@ fn structured_cells(
     let mut x = switch_x + lit;
     for (word, shows) in &SWITCH[1..] {
         buf.set_string(at(x + 1), y, word, theme.get(scope::UI_DATA_STRIP_VIEW));
-        let end = x + 1 + chars(word);
+        let end = x + 1 + cells(word);
         if let Some(layout) = shows {
             hits.push((*layout, 16 * x, 16 * (end + 1)));
         }
@@ -908,12 +913,11 @@ fn structured_cells(
         error: theme.get(scope::UI_DIAGNOSTIC_ERROR),
         warning: theme.get(scope::UI_DIAGNOSTIC_WARNING),
     };
-    let measure = |count: usize| count as u32;
     let room = width.saturating_sub(left_end + 2);
     match strip.view {
         Some((lines, bytes)) => {
             let sizes = size_words(lines, bytes);
-            let view = ViewMeasure::of(&sizes, measure, 2, 1);
+            let view = ViewMeasure::of(&sizes, |count| count as u32, 2, 1);
             let Some(kept) = view.kept(room) else {
                 return hits;
             };
@@ -931,25 +935,25 @@ fn structured_cells(
                 x += view.rule + 1;
                 for (text, style) in view_hints(styles) {
                     buf.set_string(at(x), y, text, style);
-                    x += chars(text);
+                    x += cells(text);
                 }
             }
         },
         None => {
-            let (units, span) = kept_units(strip, styles, measure, chars(GAP), 1, room);
+            let piece_cells = |piece: &Piece<'_>| piece.iter().map(|(text, _)| cells(text)).sum();
+            let (units, span) = kept_units(strip, styles, piece_cells, cells(GAP), 1, room);
             let mut x = width - 1 - span;
             for (nth, unit) in units.iter().enumerate() {
                 if nth > 0 {
                     buf.set_string(at(x), y, GAP, theme.get(scope::UI_DATA_STRIP_GAP));
-                    x += chars(GAP) + 1;
+                    x += cells(GAP) + 1;
                 }
                 for piece in unit {
-                    let mut span_x = x;
                     for (text, style) in piece {
-                        buf.set_string(at(span_x), y, text, *style);
-                        span_x += chars(text);
+                        buf.set_string(at(x), y, text, *style);
+                        x += cells(text);
                     }
-                    x += piece_width(piece, measure) + 1;
+                    x += 1;
                 }
             }
         },
@@ -979,25 +983,22 @@ fn view_hints(styles: TailStyles) -> [(&'static str, Style); 4] {
 /// The units of `strip`'s tail that a row keeps in `room`, left to right, and
 /// the width they take.
 ///
-/// `measure` gives the width of a run of chars, `rule` the width of a rule,
-/// and `gap` the room between two pieces of a unit and each side of a rule. A
-/// tail too wide for `room` drops whole units from its left, as [`kept_tail`]
-/// does. Where even its last unit does not fit, the row keeps the unit of
+/// `piece_width` gives the width of a piece, `rule` the width of a rule, and
+/// `gap` the room between two pieces of a unit and each side of a rule. A tail
+/// too wide for `room` drops whole units from its left, as [`kept_tail`] does.
+/// Where even its last unit does not fit, the row keeps the unit of
 /// [`narrow_unit`] alone if that fits, and no unit otherwise.
 fn kept_units(
     strip: &StructuredStrip,
     styles: TailStyles,
-    measure: impl Fn(usize) -> u32 + Copy,
+    piece_width: impl Fn(&Piece<'_>) -> u32,
     rule: u32,
     gap: u32,
     room: u32,
 ) -> (Vec<Unit<'_>>, u32) {
     let width = |unit: &Unit<'_>| {
         let gaps = unit.len().saturating_sub(1) as u32 * gap;
-        unit.iter()
-            .map(|piece| piece_width(piece, measure))
-            .sum::<u32>()
-            + gaps
+        unit.iter().map(&piece_width).sum::<u32>() + gaps
     };
     let mut units = tail_units(strip, styles);
     let widths: Vec<u32> = units.iter().map(width).collect();
@@ -1009,14 +1010,6 @@ fn kept_units(
         .map(|unit| (width(&unit), unit))
         .filter(|&(span, _)| span <= room)
         .map_or((Vec::new(), 0), |(span, unit)| (vec![unit], span))
-}
-
-/// The width of `piece`, where `measure` gives the width of a run of chars.
-///
-/// A piece's spans draw as one stretch of runs, whose end rounds the advance
-/// of all their chars at once.
-fn piece_width(piece: &[(Cow<'_, str>, Style)], measure: impl Fn(usize) -> u32) -> u32 {
-    measure(piece.iter().map(|(text, _)| text.chars().count()).sum())
 }
 
 /// The units at the right end of a Structured strip `strip`, left to right,
@@ -1224,6 +1217,25 @@ mod tests {
                     107
                 ),
                 padded(LEFT, &shape, 106),
+            ],
+        );
+    }
+
+    /// A wide glyph of a struct's name takes two cells of the tail.
+    #[test]
+    fn a_wide_shape_counts_its_cells() {
+        let facts = || parsed(0, 0, "struct \u{65e5}T");
+        let shape = format!("struct \u{65e5} T \u{2502} {HINT_ROW}");
+
+        assert_eq!(
+            [104, 103].map(|width| row_text(&structured_row(width, facts(), false))),
+            [
+                padded(
+                    LEFT,
+                    &format!("parsed \u{b7} 0 errors \u{2502} {shape}"),
+                    104
+                ),
+                padded(LEFT, &shape, 103),
             ],
         );
     }

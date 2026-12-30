@@ -3,7 +3,7 @@ use crate::render::{
     cmd_line::{self, CmdLine, CmdStatus},
     paint::{palette_index, style_rgb},
     pixel_rows::{self, ROW_PAD, RowMetrics},
-    text::{write_str, write_str_clipped},
+    text::{text_width, write_str_clipped},
 };
 use ratatui::{
     buffer::Buffer,
@@ -420,14 +420,8 @@ pub fn render_run_pane(
                 },
                 OutputLine::Row(row) => paint_body_row(buf, body, row, theme),
                 OutputLine::Error(msg) => {
-                    let display: String = msg.chars().take(usize::from(body.width)).collect();
-                    write_str(
-                        buf,
-                        body.x,
-                        y,
-                        &display,
-                        theme.get(stoat_state::theme::scope::UI_ERROR),
-                    );
+                    let style = theme.get(stoat_state::theme::scope::UI_ERROR);
+                    write_str_clipped(buf, body.x, y, msg, style, body.right());
                 },
             }
         }
@@ -1184,7 +1178,7 @@ pub(super) fn paint_body_row(
             ..Style::default()
         };
         write_str_clipped(buf, x, area.y, text, style, end);
-        x = x.saturating_add(u16::try_from(text.chars().count()).unwrap_or(u16::MAX));
+        x = x.saturating_add(u16::try_from(text_width(text)).unwrap_or(u16::MAX));
     }
 }
 

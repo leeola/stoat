@@ -1065,7 +1065,7 @@ fn write_note(line: &MessageLine, row: Rect, theme: &Theme, buf: &mut Buffer) {
 /// [`SCAN_BAR_CELLS`] in `ui.table.scan`'s background, and the share read of them
 /// in its foreground.
 fn write_head_end(pieces: &[Piece], row: Rect, theme: &Theme, buf: &mut Buffer) -> u16 {
-    let width = |text: &str| u16::try_from(text.chars().count()).unwrap_or(u16::MAX);
+    let width = |text: &str| u16::try_from(cell_text::text_width(text)).unwrap_or(u16::MAX);
     let floor = row.x.saturating_add(1);
     let mut end = row.right().saturating_sub(1);
     let mut start = row.right();
@@ -1381,12 +1381,12 @@ pub(crate) fn fader_by(theme: &Theme, fade: f32) -> impl Fn([u8; 3]) -> [u8; 3] 
 
 #[cfg(test)]
 mod tests {
-    use super::{derived_words, provenance_runs, scan_bars};
-    use ratatui::layout::Rect;
+    use super::{Piece, derived_words, provenance_runs, scan_bars, write_head_end};
+    use ratatui::{buffer::Buffer, layout::Rect};
     use stoat_state::{
         picker::RowMetrics,
         table::{DerivedFacts, TableBox},
-        theme::Theme,
+        theme::{Theme, scope},
     };
 
     /// The bars of a scan bar are its whole and, once some of the file is read, the share
@@ -1424,6 +1424,23 @@ mod tests {
                 vec![320]
             ],
         );
+    }
+
+    /// A reason that quotes a wide glyph of the file ends one cell inside the
+    /// row, with the piece after it a cell apart.
+    #[test]
+    fn a_wide_reason_ends_the_row_at_the_same_cell() {
+        let piece = |text: &'static str| Piece {
+            runs: vec![(text.into(), scope::UI_TEXT), ("!".into(), scope::UI_TEXT)],
+            ..Piece::default()
+        };
+        let row = Rect::new(0, 0, 12, 1);
+        let mut buf = Buffer::empty(row);
+        let pieces = [piece("\u{65e5}b"), piece("c")];
+        let start = write_head_end(&pieces, row, &Theme::empty(), &mut buf);
+
+        let shown: String = (0..12).map(|x| buf[(x, 0)].symbol()).collect();
+        assert_eq!((shown.as_str(), start), ("    \u{65e5} b! c! ", 4));
     }
 
     /// The note over a mutation gives the reason of the step it follows, and

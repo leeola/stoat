@@ -1,7 +1,11 @@
 use super::walkthrough::{card_style, sketch_corner_radius};
 use crate::{
     apc_emit,
-    render::{TypeScale, cursor_popup, pane::OverlayRise},
+    render::{
+        TypeScale, cursor_popup,
+        pane::OverlayRise,
+        text::{char_width, text_width},
+    },
 };
 use ratatui::{
     buffer::Buffer,
@@ -153,6 +157,7 @@ pub(crate) fn render_hover(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcS
 
     let modal_style = stoat.theme.get(stoat_state::theme::scope::UI_MODAL_HINTS);
     let run_bg = crate::render::modal_fill(&stoat.theme, modal_style);
+    let rich = run_colors(stoat);
     let body_scale = stoat.theme.type_scale(TypeRole::Ui);
     let anchor = host_anchor(stoat, popup_area);
     let rise =
@@ -238,18 +243,8 @@ pub(crate) fn render_hover(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcS
     }
 
     // A span's style is a delta over the body base, so a plain span takes the
-    // body's text color. The rich arm needs that color and the background in
-    // RGB to compose one TextRun per span at the popover text scale. Without
-    // them it paints cells.
+    // body's text color.
     let body = body_style(&stoat.theme, modal_style);
-    let body_fg = crate::render::paint::style_rgb(body.fg);
-    // A run paints its backing above the frame's fill, so the backing must match
-    // that fill. A modal's panel fills with `run_bg`, and a card fills with its
-    // own color. Any other color shows as a band behind each line.
-    let run_bg = match frame_kind {
-        HoverFrame::Sketch { fill, .. } => Some(fill),
-        HoverFrame::Modal => run_bg,
-    };
     let sel_rgb = crate::render::paint::style_rgb(
         stoat.theme.get(stoat_state::theme::scope::UI_SELECTION).bg,
     );
@@ -263,22 +258,18 @@ pub(crate) fn render_hover(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcS
     let popup = stoat.pending_hover.as_ref().expect("layout placed a popup");
     // Clipped where it is painted rather than gathered first, so the visible
     // text stays borrowed from the popup for a repaint that only reads it.
-    let visible = || {
+    let visible = |columns: fn(char) -> usize| {
         popup
             .lines
             .iter()
             .skip(scroll)
             .take(inner.height as usize)
-            .map(|line| clip_line(line, inner.width as usize))
+            .map(move |line| clip_line(line, inner.width as usize, columns))
     };
 
-    let rich = match (scene.live(), body_fg, run_bg) {
-        (true, Some(body_fg), Some(run_bg)) => Some((body_fg, run_bg)),
-        _ => None,
-    };
     match rich {
         Some((body_fg, run_bg)) => {
-            for (row_idx, line) in visible().enumerate() {
+            for (row_idx, line) in visible(|_| 1).enumerate() {
                 let row = inner.y + row_idx as u16;
                 let selection = sel_rgb.and_then(|rgb| {
                     hover_line_selection(popup, scroll + row_idx).map(|(c0, c1)| (c0, c1, rgb))
@@ -356,7 +347,7 @@ pub(crate) fn render_hover(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcS
             }
         },
         None => {
-            for (row_idx, line) in visible().enumerate() {
+            for (row_idx, line) in visible(char_width).enumerate() {
                 let row = inner.y + row_idx as u16;
                 let mut x = inner.x;
                 for (text, style) in line {
@@ -390,6 +381,36 @@ pub(crate) fn render_hover(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcS
         run.last_parts.runs.extend(card_runs);
     }
     true
+}
+
+/// The text color and the ground that the body of `stoat`'s hover draws its
+/// runs in, or `None` where it draws in cells.
+///
+/// A terminal other than stoatty draws no run, and neither does a theme whose
+/// colors have no RGB value. A run steps one column for each char, and cells
+/// take the width of each glyph, so the box, the cut of a line and the char
+/// under a pointer all go by this.
+///
+/// A run paints its ground above the frame's fill, so the ground is that fill,
+/// the modal's own or a card's. Any other color shows as a band behind each
+/// line.
+fn run_colors(stoat: &Stoat) -> Option<([u8; 3], [u8; 3])> {
+    if !stoat.stoatty {
+        return None;
+    }
+    let theme = &stoat.theme;
+    let modal_style = theme.get(stoat_state::theme::scope::UI_MODAL_HINTS);
+    let ground = match stoat.pending_hover.as_ref()?.frame {
+        HoverFrame::Sketch { fill, .. } => Some(fill),
+        HoverFrame::Modal => crate::render::modal_fill(theme, modal_style),
+    };
+    crate::render::paint::style_rgb(body_style(theme, modal_style).fg).zip(ground)
+}
+
+/// The scale in 256ths of a cell that the body of `stoat`'s hover draws its
+/// runs at, or `None` where it draws in cells, as [`hover_hit_test`] takes it.
+pub fn run_scale(stoat: &Stoat) -> Option<u16> {
+    run_colors(stoat).map(|_| stoat.theme.type_scale(TypeRole::Ui))
 }
 
 /// Paint a hover footer's goto keys across `row` on the raised surface.
@@ -513,9 +534,9 @@ fn hover_line_selection(popup: &HoverPopup, line: usize) -> Option<(usize, usize
 /// Restyle the selected cells of the grid-rendered body with the selection
 /// background, a per-row post-pass over the painted text.
 ///
-/// Grid cells map to characters 1:1, so the selected column range on each
-/// visible line is [`hover_line_selection`]. No-op when the theme carries no
-/// selection background.
+/// Each visible line's cells are the ones under the characters that
+/// [`hover_line_selection`] answers. No-op when the theme carries no selection
+/// background.
 fn highlight_grid_selection(
     buf: &mut Buffer,
     popup: &HoverPopup,
@@ -531,21 +552,35 @@ fn highlight_grid_selection(
         let Some((c0, c1)) = hover_line_selection(popup, line) else {
             continue;
         };
-        let x0 = inner.x + (c0 as u16).min(inner.width);
-        let x1 = inner.x + (c1 as u16).min(inner.width);
+        let cell = |chars| {
+            let cells: usize = line_chars(popup, line).take(chars).map(char_width).sum();
+            inner.x + (cells as u16).min(inner.width)
+        };
         let y = inner.y + row_idx;
-        for x in x0..x1 {
+        for x in cell(c0)..cell(c1) {
             buf[(x, y)].set_bg(bg);
         }
     }
 }
 
+/// The characters of content `line`, none for a line past the body.
+fn line_chars(popup: &HoverPopup, line: usize) -> impl Iterator<Item = char> {
+    let spans = popup.lines.get(line).into_iter().flatten();
+    spans.flat_map(|(text, _)| text.chars())
+}
+
 /// Map a screen pointer over the hover body to a `(content line, char column)`
 /// position, clamped to the popup interior and the target line's length.
 ///
-/// Replays [`render_hover`]'s scroll clamp to resolve the line, and inverts
-/// `scale`, the 256ths of a cell the body draws at, to resolve the column.
-pub fn hover_hit_test(popup: &HoverPopup, col: u16, row: u16, scale: u16) -> (usize, usize) {
+/// Replays [`render_hover`]'s scroll clamp to resolve the line. The column
+/// inverts `scale`, as [`run_scale`] answers it, and a body in cells answers the
+/// character whose glyph covers the pointer's cell.
+pub fn hover_hit_test(
+    popup: &HoverPopup,
+    col: u16,
+    row: u16,
+    scale: Option<u16>,
+) -> (usize, usize) {
     let inner = popup.inner;
     let clamped_col = col.clamp(inner.x, inner.x + inner.width.saturating_sub(1));
     let clamped_row = row.clamp(inner.y, inner.y + inner.height.saturating_sub(1));
@@ -560,7 +595,16 @@ pub fn hover_hit_test(popup: &HoverPopup, col: u16, row: u16, scale: u16) -> (us
     let line = (scroll + (clamped_row - inner.y) as usize).min(popup.lines.len().saturating_sub(1));
 
     let cell = (clamped_col - inner.x) as usize;
-    let char_col = (cell * 256 + 128) / scale as usize;
+    let char_col = match scale {
+        Some(scale) => (cell * 256 + 128) / scale as usize,
+        None => line_chars(popup, line)
+            .scan(0, |end, ch| {
+                *end += char_width(ch);
+                Some(*end)
+            })
+            .take_while(|&end| end <= cell)
+            .count(),
+    };
     let max_col = popup.lines.get(line).map(|l| line_width(l)).unwrap_or(0);
     (line, char_col.min(max_col))
 }
@@ -650,13 +694,14 @@ pub fn hover_popup_layout(stoat: &mut Stoat) -> Option<(Rect, Rect)> {
     // as capping each line and taking the widest. A footer counts as one more
     // line.
     let popup = stoat.pending_hover.as_ref()?;
-    let footer_width: usize = footer_pieces(&popup.footer)
-        .map(|(text, _)| text.chars().count())
+    let (body_width, columns): (usize, fn(&str) -> usize) = match run_colors(stoat) {
+        Some(_) => (popup.max_line_width, |text| text.chars().count()),
+        None => (popup.max_line_cells, text_width),
+    };
+    let footer_width = footer_pieces(&popup.footer)
+        .map(|(text, _)| columns(text))
         .sum();
-    let content_width = popup
-        .max_line_width
-        .max(footer_width)
-        .min(interior_width as usize) as u16;
+    let content_width = body_width.max(footer_width).min(interior_width as usize) as u16;
     let content_rows = popup.lines.len() + usize::from(!popup.footer.is_empty());
 
     let popup_width = (content_width + 2).clamp(3, frame.width.clamp(3, MAX_WIDTH));
@@ -821,33 +866,39 @@ fn char_to_byte(s: &str, char_idx: usize) -> usize {
         .unwrap_or(s.len())
 }
 
-/// The spans of `line` that fit in `width` characters, borrowed from it.
+/// The spans of `line` that fit in `width` columns, as `columns` counts a
+/// character's, borrowed from it.
 ///
 /// The span crossing the limit is sliced at a character boundary and the ones
 /// past it are dropped. Nothing is copied, which is what lets a hover repaint
 /// without rebuilding the text it is showing.
-fn clip_line(line: &[(String, Style)], width: usize) -> impl Iterator<Item = (&str, Style)> {
-    let mut used = 0;
+fn clip_line(
+    line: &[(String, Style)],
+    width: usize,
+    columns: fn(char) -> usize,
+) -> impl Iterator<Item = (&str, Style)> {
+    let mut room = width;
     line.iter().map_while(move |(text, style)| {
-        if used >= width {
+        if room == 0 {
             return None;
         }
 
-        let remaining = width - used;
-        let chars = text.chars().count();
-        if chars <= remaining {
-            used += chars;
-            return Some((text.as_str(), *style));
-        }
-
         // Byte offset of the character that would overshoot, which is where the
-        // span is cut. Taking `remaining` characters instead would collect them
-        // into a string of their own.
-        let end = text
+        // span is cut. Collecting the characters that fit instead would copy
+        // them into a string of their own.
+        let cut = text
             .char_indices()
-            .nth(remaining)
-            .map_or(text.len(), |(idx, _)| idx);
-        used = width;
+            .find(|&(_, ch)| match room.checked_sub(columns(ch)) {
+                Some(rest) => {
+                    room = rest;
+                    false
+                },
+                None => true,
+            });
+        let Some((end, _)) = cut else {
+            return Some((text.as_str(), *style));
+        };
+        room = 0;
         Some((&text[..end], *style))
     })
 }
@@ -876,7 +927,7 @@ fn truncate_line(line: &[(String, Style)], width: usize) -> Vec<(String, Style)>
 
 #[cfg(test)]
 mod tests {
-    use super::{HoverFrame, HoverPopup, clip_line, render_hover_page};
+    use super::{HoverFrame, HoverPopup, clip_line, hover_hit_test, render_hover_page};
     use ratatui::{
         layout::Rect,
         style::{Color, Style},
@@ -896,7 +947,7 @@ mod tests {
     }
 
     fn clipped(spans: &[&str], width: usize) -> Vec<String> {
-        clip_line(&line(spans), width)
+        clip_line(&line(spans), width, |_| 1)
             .map(|(text, _)| text.to_owned())
             .collect()
     }
@@ -948,7 +999,7 @@ mod tests {
     #[test]
     fn styles_ride_along_with_the_spans_they_came_from() {
         let spans = line(&["ab", "cdef"]);
-        let styles: Vec<Option<Color>> = clip_line(&spans, 4).map(|(_, s)| s.fg).collect();
+        let styles: Vec<Option<Color>> = clip_line(&spans, 4, |_| 1).map(|(_, s)| s.fg).collect();
         assert_eq!(
             styles,
             [Some(Color::Red), Some(Color::Blue)],
@@ -1083,9 +1134,24 @@ mod tests {
             height: 3,
         };
         for cell in 0..40u16 {
-            let (line, col) = crate::render::hover::hover_hit_test(&popup, cell, 0, 232);
+            let (line, col) = hover_hit_test(&popup, cell, 0, Some(232));
             assert_eq!(line, 0);
             assert_eq!(col, (cell as usize * 256 + 128) / 232);
         }
+    }
+
+    /// Both cells of a wide glyph hit its char, and a mark takes no cell of its
+    /// own.
+    #[test]
+    fn a_cell_of_a_hover_hits_the_char_drawn_there() {
+        let mut popup = HoverPopup::new(
+            vec![line(&["a\u{65e5}", "e\u{301}b"])],
+            0,
+            EditorId::default(),
+        );
+        popup.inner = Rect::new(2, 1, 8, 1);
+
+        let hits = [2, 3, 4, 5, 6, 7].map(|col| hover_hit_test(&popup, col, 1, None).1);
+        assert_eq!(hits, [0, 1, 1, 2, 4, 5]);
     }
 }

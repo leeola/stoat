@@ -15,7 +15,7 @@ use crate::render::{
     },
     command_palette,
     editor::ResolvedChrome,
-    paint::style_rgb,
+    paint::{paint_matches, style_rgb},
     picker::{self, FILTER_PROMPT, FilterHeader, Footer},
     pixel_rows::{self, PixelBar, Placer, ROW_GAP, ROW_PAD, RowMetrics, row_metrics_of},
     text::{write_str, write_str_clipped},
@@ -466,12 +466,8 @@ pub fn render_job_list(
 
         write_str_clipped(buf, columns.line, y, &entry.line, base, columns.line_end);
         let indices = list.row_indices(i, &mut derived, &mut matching);
-        let shown = usize::from(columns.line_end.saturating_sub(columns.line));
-        for j in (0..entry.line.chars().count().min(shown)).map(|j| j as u32) {
-            if indices.binary_search(&j).is_ok() {
-                buf[(columns.line + j as u16, y)].set_style(match_style);
-            }
-        }
+        let span = (columns.line, y, columns.line_end);
+        paint_matches(buf, span, &entry.line, 0, indices, match_style);
 
         let word = state.word();
         let detail = match (state, cmd.progress()) {

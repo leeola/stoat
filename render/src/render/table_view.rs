@@ -1457,7 +1457,7 @@ fn paint_catalog(
     }
 
     let inner = area.width.saturating_sub(2);
-    let lines = foot_lines(&catalog.hints, usize::from(inner));
+    let lines = foot_lines(&catalog.hints, usize::from(inner), text::text_width);
     let rows = u16::try_from(catalog.rows.len()).unwrap_or(u16::MAX);
     let foot = u16::try_from(lines.len())
         .unwrap_or(u16::MAX)
@@ -1473,7 +1473,7 @@ fn paint_catalog(
         for (text, key) in line {
             let style = fg_only(colors.foot_text(*key));
             text::write_str_clipped(buf, x, y, text, style, end.saturating_sub(1));
-            x = x.saturating_add(cell_count(text));
+            x = x.saturating_add(text_cells(text));
         }
     }
 }
@@ -1583,6 +1583,7 @@ fn paint_catalog_px(
     let lines = foot_lines(
         &catalog.hints,
         pixel_rows::chars_within(room(foot_col), small),
+        |text| text.chars().count(),
     );
     let rule_top = y + m.px(CATALOG_FOOT_MARGIN_PX);
     let first = rule_top + m.px(1) + m.px(CATALOG_FOOT_PAD_PX);
@@ -1633,12 +1634,17 @@ fn paint_catalog_px(
 }
 
 /// The lines of a catalog panel's foot, each a list of texts with whether the
-/// text is a key, wrapped by whole hint at `room` chars.
+/// text is a key, wrapped by whole hint at `room` columns, as `columns` counts
+/// a text's.
 ///
 /// Each hint reads its key, a space, and its label, and the hints join with
 /// ` · `. A line that breaks keeps the ` ·` after its last hint, and a hint
 /// wider than `room` stands on a line of its own.
-fn foot_lines(hints: &[(String, String)], room: usize) -> Vec<Vec<(String, bool)>> {
+fn foot_lines(
+    hints: &[(String, String)],
+    room: usize,
+    columns: fn(&str) -> usize,
+) -> Vec<Vec<(String, bool)>> {
     let mut lines: Vec<Vec<(String, bool)>> = Vec::new();
     let mut width = 0;
     for (index, (key, label)) in hints.iter().enumerate() {
@@ -1646,18 +1652,18 @@ fn foot_lines(hints: &[(String, String)], room: usize) -> Vec<Vec<(String, bool)
             true => format!(" {label} \u{b7}"),
             false => format!(" {label}"),
         };
-        let chars = key.chars().count() + words.chars().count();
+        let hint = columns(key) + columns(&words);
         match lines.last_mut() {
-            Some(line) if width + 1 + chars <= room => {
+            Some(line) if width + 1 + hint <= room => {
                 if let Some((last, _)) = line.last_mut() {
                     last.push(' ');
                 }
                 line.extend([(key.clone(), true), (words, false)]);
-                width += 1 + chars;
+                width += 1 + hint;
             },
             _ => {
                 lines.push(vec![(key.clone(), true), (words, false)]);
-                width = chars;
+                width = hint;
             },
         }
     }
@@ -4739,14 +4745,15 @@ fn paint_tree(
         if let Some(tag) = root.tag {
             write_tag(buf, (path_at, body.y), &label, path_room, tag, theme);
         }
+        let bg = paint::style_rgb(surface);
         chrome::text(
             buf,
             at(1),
             body.y,
             ends[1],
-            &fitted(&root.kind, room(1)),
+            &fitter(styles.kind, bg, scene)(&root.kind, room(1)),
             styles.kind,
-            paint::style_rgb(surface),
+            bg,
             scale,
             scene,
         );
@@ -4781,15 +4788,15 @@ fn paint_tree(
         if let Some(tag) = row.tag {
             write_tag(buf, (path_at, y), &label, path_room, tag, theme);
         }
-        let kind = fitted(&row.kind, room(1));
+        let bg = paint::style_rgb(bg);
         chrome::text(
             buf,
             at(1),
             y,
             ends[1],
-            &kind,
+            &fitter(styles.kind, bg, scene)(&row.kind, room(1)),
             styles.kind,
-            paint::style_rgb(bg),
+            bg,
             scale,
             scene,
         );
@@ -4817,9 +4824,9 @@ fn paint_tree(
             TreeRoot::Record | TreeRoot::Stream => Some((x.saturating_add(2), body.right())),
         };
         if let (Some(note), Some((start, end))) = (&row.note, place) {
-            let note = fitted(note, usize::from(end.saturating_sub(start)));
+            let fit = fitter(styles.format_note, bg, scene);
+            let note = fit(note, usize::from(end.saturating_sub(start)));
             if !note.is_empty() {
-                let bg = paint::style_rgb(bg);
                 chrome::text(
                     buf,
                     start,
@@ -4833,6 +4840,15 @@ fn paint_tree(
                 );
             }
         }
+    }
+}
+
+/// How a text that [`chrome::text`] draws in `style` over `bg` is cut to its
+/// room, by the chars that a run steps by or by the cells of its glyphs.
+fn fitter(style: Style, bg: Option<[u8; 3]>, scene: &ApcScene) -> fn(&str, usize) -> Cow<'_, str> {
+    match chrome::run_colors(style, bg, scene) {
+        Some(_) => fitted,
+        None => paint::fitted_cells,
     }
 }
 
@@ -5614,7 +5630,7 @@ fn paint_strip_end(
     };
     let shown = fitting_notes(&notes, alone - left);
     let notes = notes_text(&notes, shown);
-    let at = alone - cell_count(&notes);
+    let at = alone - text_cells(&notes);
 
     chrome::vline(buf, line, y, 1, rule, scene);
     let (count_style, notes_style) = count_styles(theme);
@@ -5622,7 +5638,7 @@ fn paint_strip_end(
     text::write_str(buf, at, y, &count, count_style);
     text::write_str(buf, after, y, &notes, notes_style);
     let muted = theme.get(scope::UI_TEXT_MUTED);
-    text::write_str(buf, after + cell_count(&notes), y, &time, muted);
+    text::write_str(buf, after + text_cells(&notes), y, &time, muted);
     (at, start, entries, shown)
 }
 
@@ -5633,7 +5649,7 @@ fn paint_strip_end(
 fn fitting_notes(notes: &[String], room: u16) -> Option<usize> {
     (0..=notes.len())
         .rev()
-        .find(|&shown| cell_count(&notes_text(notes, Some(shown))) <= room)
+        .find(|&shown| text_cells(&notes_text(notes, Some(shown))) <= room)
 }
 
 /// The words after a chip strip's row count, the first `shown` of `notes` and a
@@ -6528,9 +6544,14 @@ fn paint_header(
             true => marks.cells(),
             false => 0,
         };
+        let tag_bg = paint::style_rgb(style.bg);
+        let tag_columns: fn(&str) -> usize = match chrome::run_colors(tag_style, tag_bg, scene) {
+            Some(_) => |tag| tag.chars().count(),
+            None => text::text_width,
+        };
         let tag = table::type_tag(state, column)
-            .filter(|tag| name_cells + mark_cells + 1 + tag.chars().count() <= room);
-        let label_cells = name_cells + mark_cells + tag.map_or(0, |tag| 1 + tag.chars().count());
+            .filter(|tag| name_cells + mark_cells + 1 + tag_columns(tag) <= room);
+        let label_cells = name_cells + mark_cells + tag.map_or(0, |tag| 1 + tag_columns(tag));
 
         let at = aligned(placed, column, label_cells, previews);
         paint::write_cells(&name, at..placed.end, header.y, style, buf);
@@ -6565,9 +6586,8 @@ fn paint_header(
         }
         if let Some(tag) = tag {
             let tag_x = x + 1;
-            let bg = paint::style_rgb(style.bg);
             chrome::text(
-                buf, tag_x, header.y, placed.end, tag, tag_style, bg, scale, scene,
+                buf, tag_x, header.y, placed.end, tag, tag_style, tag_bg, scale, scene,
             );
         }
     }
@@ -6707,7 +6727,7 @@ mod tests {
         ROW_NUMBER_PAD_PX, TREE_CLOSED, TreeStyles, caret_window, fitted, foot_lines, frame_edges,
         placed_px, shown_chars, value_pieces, write_lead_number,
     };
-    use crate::render::paint;
+    use crate::render::{paint, text::text_width};
     use ratatui::{layout::Rect, style::Style};
     use std::borrow::Cow;
     use stoat_state::{
@@ -6724,7 +6744,7 @@ mod tests {
     use stoat_widgets::text_run;
     use stoatty_protocol::command::Edge;
 
-    /// A catalog foot wraps by whole hint. At 30 chars the three hints fill
+    /// A catalog foot wraps by whole hint. At 30 columns the three hints fill
     /// one line, at 29 the third breaks to a line of its own, and the line
     /// before the break keeps the ` ·` after its last hint. A hint wider than
     /// the room stands on a line of its own.
@@ -6742,9 +6762,9 @@ mod tests {
 
         assert_eq!(
             [
-                foot_lines(&hints, 30),
-                foot_lines(&hints, 29),
-                foot_lines(&hints, 4),
+                foot_lines(&hints, 30, text_width),
+                foot_lines(&hints, 29, text_width),
+                foot_lines(&hints, 4, text_width),
             ],
             [
                 vec![line(&[
@@ -6766,6 +6786,20 @@ mod tests {
                 ],
             ],
         );
+    }
+
+    /// A key of a wide glyph takes two columns of a foot in cells, and one of a
+    /// foot in runs.
+    #[test]
+    fn a_wide_key_wraps_a_foot_by_its_measure() {
+        let hints = [("\u{65e5}", "grid"), ("Ret", "open")]
+            .map(|(key, label)| (key.to_string(), label.to_string()));
+        let counts = [18, 17, 16].map(|room| {
+            let lines = |columns: fn(&str) -> usize| foot_lines(&hints, room, columns).len();
+            [lines(text_width), lines(|text| text.chars().count())]
+        });
+
+        assert_eq!(counts, [[1, 1], [2, 1], [2, 2]]);
     }
 
     /// A pixel table's ring stands at the board's margins inside the Island at

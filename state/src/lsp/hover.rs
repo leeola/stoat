@@ -12,6 +12,7 @@
 use crate::{
     app,
     app::{Stoat, UpdateEffect},
+    cell_text,
     editor_state::EditorId,
     host::LanguageServerFeature,
     keymap_state::StoatKeymapState,
@@ -143,6 +144,12 @@ pub struct HoverPopup {
     /// there would walk every span of every line for a body that cannot have
     /// changed since the last frame asked.
     pub max_line_width: usize,
+    /// Cells of the widest of [`Self::lines`], where a wide glyph takes two,
+    /// measured with [`Self::max_line_width`].
+    ///
+    /// A body that draws as text runs steps by characters, and one that draws
+    /// in cells takes these.
+    pub max_line_cells: usize,
     /// Whether an incidental key press leaves this popup up.
     ///
     /// A hover is dismissed by the next thing the reader does, which is what
@@ -167,9 +174,10 @@ impl HoverPopup {
     /// stamp before anything paints.
     ///
     /// The measurement is why this exists rather than a struct literal.
-    /// [`Self::max_line_width`] has to agree with [`Self::lines`], and a caller
-    /// free to set both can silently disagree, which mis-sizes the box without
-    /// failing anything. The fields a render stamps later start empty.
+    /// [`Self::max_line_width`] and [`Self::max_line_cells`] have to agree with
+    /// [`Self::lines`], and a caller free to set them all can silently disagree,
+    /// which mis-sizes the box without failing anything. The fields a render
+    /// stamps later start empty.
     pub fn new(
         lines: Vec<Vec<(String, Style)>>,
         anchor_offset: usize,
@@ -177,6 +185,7 @@ impl HoverPopup {
     ) -> Self {
         Self {
             max_line_width: lines.iter().map(|line| line_width(line)).max().unwrap_or(0),
+            max_line_cells: lines.iter().map(|line| line_cells(line)).max().unwrap_or(0),
             lines,
             footer: Vec::new(),
             anchor_offset,
@@ -490,6 +499,13 @@ pub fn hover_selected_text(popup: &HoverPopup) -> String {
 /// Total character width of a styled line, summed across its spans.
 pub fn line_width(line: &[(String, Style)]) -> usize {
     line.iter().map(|(text, _)| text.chars().count()).sum()
+}
+
+/// The cells of a styled line, summed across its spans.
+fn line_cells(line: &[(String, Style)]) -> usize {
+    line.iter()
+        .map(|(text, _)| cell_text::text_width(text))
+        .sum()
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-use crate::render::text::write_str;
+use crate::render::text::{write_str, write_str_clipped};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -101,12 +101,17 @@ pub(crate) fn render_quit_all_confirm(
 
     let entries_top = inner.y + PROMPT_ROWS;
     let rows = inner.height.saturating_sub(PROMPT_ROWS) as usize;
-    let max_display = (inner.width as usize).saturating_sub(3);
     for (i, entry) in entries.iter().take(rows).enumerate() {
         let row = entries_top + i as u16;
-        let trimmed: String = entry.display.chars().take(max_display).collect();
         write_str(buf, inner.x, row, " * ", row_style);
-        write_str(buf, inner.x + 3, row, &trimmed, row_style);
+        write_str_clipped(
+            buf,
+            inner.x + 3,
+            row,
+            &entry.display,
+            row_style,
+            inner.right(),
+        );
     }
 }
 
