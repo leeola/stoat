@@ -27,6 +27,7 @@ use stoat::{
     review_walk::{ReturnRef, ReviewWalk, WalkStash},
     test_fixture::{render_completion::make_item, seed},
     test_harness::TestHarness,
+    workspace::diff::WorktreeBase,
 };
 use stoat_action::{
     Conflict, DiffPair, Hover, NewTab, OpenCodeSearch, OpenFileFinder, OpenHelp,
@@ -377,6 +378,100 @@ const PLATES: [Surface; 7] = [
     }),
 ];
 
+/// The screens over a repository, with a glyph in each name, path and message
+/// that the repository gives them.
+const GIT: [Surface; 9] = [
+    ("the commits", |h, glyph| {
+        commit_history(h, glyph);
+        h.fake_git()
+            .add_repo("/repo")
+            .commit_with_parent_message("s1", "c1", &format!("fix: {glyph}s"), &[])
+            .branch(&format!("{glyph}side"), "s1")
+            .set_head("c3")
+            .merge_commit("m1", "s1", &[])
+            .branch(&format!("a{glyph}b"), "m1");
+        h.open_commits("/repo");
+        h.type_keys("j");
+        h.settle();
+    }),
+    ("the steps of a rebase", |h, glyph| {
+        commit_history(h, glyph);
+        h.open_commits("/repo");
+        for key in ["G", "i"] {
+            h.type_keys(key);
+        }
+    }),
+    ("the files of a stopped rebase", |h, glyph| {
+        commit_history(h, glyph);
+        h.fake_git().add_repo("/repo").simulate_conflict_at("c3");
+        h.open_commits("/repo");
+        for key in ["G", "i", "Enter"] {
+            h.type_keys(key);
+        }
+        h.settle();
+    }),
+    ("the message of a commit", |h, glyph| {
+        commit_history(h, glyph);
+        change_files(h, glyph);
+        h.type_text(":git commit");
+        h.type_keys("enter");
+        h.settle();
+    }),
+    ("the status of a merge", |h, glyph| {
+        commit_history(h, glyph);
+        change_files(h, glyph);
+        h.fake_git()
+            .add_repo("/repo")
+            .merge_in_progress(
+                "f00dfeed",
+                Some(&format!("{glyph}topic")),
+                &format!("Merge {glyph}topic into {glyph}b"),
+            )
+            .conflicted_file(
+                format!("src/{glyph}dir/of_a{glyph}/the_{glyph}side_of_it{glyph}.txt"),
+                Some("base\n"),
+                Some("ours\n"),
+                Some("theirs\n"),
+            );
+        h.type_text(":git status");
+        h.type_keys("enter");
+        h.settle();
+    }),
+    ("the commit behind a line", |h, glyph| {
+        blame_file(h, glyph);
+        h.type_keys("j enter");
+        h.settle();
+    }),
+    ("the card of a line", |h, glyph| {
+        blame_file(h, glyph);
+        h.type_keys("j K");
+        h.settle();
+    }),
+    ("the question before a checkout", |h, glyph| {
+        blame_file(h, glyph);
+        change_files(h, glyph);
+        h.type_keys("j c");
+        h.settle();
+    }),
+    ("the changes of a moved file", |h, glyph| {
+        let moved = format!("the_{glyph}name{glyph}.txt");
+        h.stage_rename_scenario(
+            "/repo",
+            &format!("the_{glyph}dir/of_a{glyph}/former_{glyph}name.txt"),
+            &moved,
+            "one\n",
+            "ONE\n",
+        );
+        h.fake_git().add_repo("/repo").similarity(&moved, 94);
+        h.stoat
+            .active_workspace_mut()
+            .set_worktree_base(WorktreeBase::Head);
+        h.open_file(&Path::new("/repo").join(&moved));
+        h.cover_with_diff_changes(false);
+        h.settle();
+    }),
+];
+
 /// Every bar places and cuts its texts by their cells, and a press on a tab
 /// meets the cells the tab draws in.
 #[test]
@@ -395,6 +490,13 @@ fn the_lists_lay_out_a_wide_glyph_as_two_narrow_ones() {
 #[test]
 fn the_plates_lay_out_a_wide_glyph_as_two_narrow_ones() {
     assert_same_cells(&PLATES, 40..=130);
+}
+
+/// The screens over a repository place, cut and wrap its names, its paths and
+/// its messages by their cells.
+#[test]
+fn the_git_screens_lay_out_a_wide_glyph_as_two_narrow_ones() {
+    assert_same_cells(&GIT, 60..=130);
 }
 
 /// The help ends a wide key where it ends a narrow one, in its list and in the
@@ -453,6 +555,61 @@ fn the_lists_color_the_chars_that_match() {
         ]
         .map(|(list, texts)| (list, texts.to_owned()))
     );
+}
+
+/// Seed `/repo` with three commits by one author under branches and a tag, the
+/// last on HEAD's branch, over a file with a long path.
+fn commit_history(h: &mut TestHarness, glyph: &str) {
+    let path = format!("src/{glyph}dir/of_a{glyph}/the_{glyph}name_of_it{glyph}.txt");
+    let message = |kind: &str| {
+        format!(
+            "{kind}: {glyph}b of a {glyph}name{glyph} over it\n\nThe {glyph}body of it{glyph} \
+             and more words{glyph} of the {glyph}value, which wraps in all{glyph} four of the \
+             {glyph}rows that a header has and past{glyph} their end with a few more{glyph} words \
+             of the {glyph}same kind, so its last row is cut{glyph} and ends in an ellipsis."
+        )
+    };
+    let mut repo = h.fake_git().add_repo("/repo").with_fs(h.fake_fs());
+    repo.commit_with_message("c1", &message("feat"), &[(&path, "a\n")])
+        .commit_with_parent_message("c2", "c1", &message("fix"), &[(&path, "a\nb\n")])
+        .commit_with_parent_message("c3", "c2", &message("docs"), &[(&path, "a\nb\nc\n")])
+        .branch(&format!("a{glyph}b"), "c3")
+        .branch(&format!("{glyph}topic"), "c2")
+        .remote_branch(&format!("origin/{glyph}b"), "c2")
+        .tag(&format!("v{glyph}1"), "c1")
+        .set_head_branch(&format!("a{glyph}b"))
+        .upstream(&format!("origin/a{glyph}b"), 2, 1);
+    for (sha, time) in [("c1", 1), ("c2", 2), ("c3", 3)] {
+        repo.authored(sha, &format!("A{glyph}n Lee{glyph}"), 1_700_000_000 + time);
+    }
+    h.stoat.active_workspace_mut().git_root = "/repo".into();
+}
+
+/// Leave a file staged, one changed and one untracked in `/repo`, each under a
+/// long path.
+fn change_files(h: &TestHarness, glyph: &str) {
+    let path = |name: &str| format!("lib/{glyph}dir/of_a{glyph}/the_{glyph}{name}_of_it{glyph}.rs");
+    let staged = path("staged");
+    h.fake_git()
+        .add_repo("/repo")
+        .with_fs(h.fake_fs())
+        .head_file(&staged, "a\n")
+        .index_file(&staged, "b\n")
+        .staged_file(&staged, "b\n")
+        .lines(&staged, 12, 3)
+        .modified(path("edited"), "a\n", "b\n")
+        .lines(path("edited"), 1, 40)
+        .untracked(path("loose"));
+}
+
+/// Open the last commit's file of [`commit_history`] with the Blame Column on.
+fn blame_file(h: &mut TestHarness, glyph: &str) {
+    commit_history(h, glyph);
+    let path = format!("/repo/src/{glyph}dir/of_a{glyph}/the_{glyph}name_of_it{glyph}.txt");
+    h.fake_fs().insert_file(&path, "a\nb\nc\n");
+    h.open_file(Path::new(&path));
+    h.type_keys("space h a");
+    h.settle();
 }
 
 /// Bind `keys` in an editor pane, and no other key.

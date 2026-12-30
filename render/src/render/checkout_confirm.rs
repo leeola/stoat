@@ -158,7 +158,7 @@ pub(super) fn paint_cells(buf: &mut Buffer, x: u16, y: u16, end: u16, parts: &[(
     let mut col = x;
     for (part, style) in parts {
         text::write_str_clipped(buf, col, y, part, *style, end);
-        col = col.saturating_add(part.chars().count() as u16);
+        col = col.saturating_add(text::text_width(part) as u16);
     }
 }
 

@@ -15,7 +15,7 @@ use crate::render::{
     editor::{fit_diff_view, render_editor_with_overlay, screen_cell, split_minimap_strip},
     paint::style_rgb,
     review,
-    text::{text_width, write_str, write_str_clipped},
+    text::{clip_to_last_cols, text_width, write_str, write_str_clipped},
     undercurl::UndercurlBatch,
 };
 use ratatui::{
@@ -1366,13 +1366,18 @@ fn write_header_cells(
         .sum();
     let mut x = i32::from(divider - 1) - i32::from(total);
     for (text, style, gap) in pieces {
-        x += i32::from(gap);
-        let skip = (i32::from(row.x) - x).max(0) as usize;
-        let shown: String = text.chars().skip(skip).collect();
+        x += i32::from(gap) + text_width(text) as i32;
+        let room = (x - i32::from(row.x)).max(0) as usize;
+        let shown = clip_to_last_cols(text, room);
         if !shown.is_empty() {
-            write_str(buf, (x + skip as i32) as u16, row.y, &shown, style);
+            write_str(
+                buf,
+                x as u16 - text_width(shown) as u16,
+                row.y,
+                shown,
+                style,
+            );
         }
-        x += text_width(text) as i32;
     }
 }
 
@@ -1589,6 +1594,45 @@ mod tests {
             [
                 format!("{:>28}   src/lib.rs", LIB_LEFT),
                 format!(" src/lib.rs {LIB_LEFT}"),
+            ],
+        );
+    }
+
+    /// A left half wider than its room loses the glyphs left of the row's edge,
+    /// and a wide glyph that crosses the edge goes whole.
+    #[test]
+    fn a_left_half_loses_the_wide_glyph_that_crosses_the_edge() {
+        let plain = |text: &str| (text.to_string(), Style::default());
+        let left = HeaderLeft {
+            from: vec![plain("\u{65e5}\u{672c}\u{8a9e}b")],
+            tag: plain("mov"),
+            counts: vec![plain("+1")],
+        };
+        let at = |divider: u16| {
+            let row = Rect::new(0, 0, 20, 1);
+            let mut buf = Buffer::empty(row);
+            let divider = Some(divider);
+            let theme = Theme::empty();
+            paint_header_at(
+                &mut buf,
+                row,
+                divider,
+                &[],
+                None,
+                &left,
+                None,
+                &theme,
+                None,
+                true,
+            );
+            row_text(&buf)
+        };
+        assert_eq!(
+            [15, 14, 13].map(at),
+            [
+                "\u{65e5} \u{672c} \u{8a9e} b mov +1",
+                " \u{672c} \u{8a9e} b mov +1",
+                "\u{672c} \u{8a9e} b mov +1",
             ],
         );
     }

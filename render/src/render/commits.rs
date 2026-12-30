@@ -7,7 +7,10 @@ use crate::render::{
     review::{
         DiffColumns, DiffDials, DiffLayout, paint_base_row, paint_marked_row, resolve_blend_bg,
     },
-    text::{clip_to_width, truncate_to_cols, wrap_text, write_cell, write_str, write_str_clipped},
+    text::{
+        char_width, clip_to_cols, text_width, truncate_to_cols, wrap_text, write_cell, write_str,
+        write_str_clipped,
+    },
 };
 use ratatui::{
     buffer::Buffer,
@@ -316,7 +319,7 @@ fn render_graph_header(
     let live = scene.live();
     let mut x = x0 + "graph".len() as u16 + 1;
     for (lane, name) in legend_tips(state) {
-        let width = 1 + name.chars().count() as u16;
+        let width = 1 + text_width(name) as u16;
         if x.saturating_add(width) > end_x {
             break;
         }
@@ -538,7 +541,7 @@ struct RefBadge<'a> {
 
 impl RefBadge<'_> {
     fn cols(&self) -> usize {
-        self.prefix.chars().count() + self.name.chars().count()
+        self.prefix.chars().count() + text_width(self.name)
     }
 }
 
@@ -755,15 +758,11 @@ fn initials(name: &str) -> String {
         .collect()
 }
 
-/// Write `text` so its last char sits in the column before `end`, cut to its
-/// first `width` chars.
+/// Write `text` so its last cell is the one before `end`, cut to its first
+/// `width` cells.
 fn write_right(buf: &mut Buffer, end: u16, y: u16, width: u16, text: &str, style: Style) {
-    let cut = text
-        .char_indices()
-        .nth(width as usize)
-        .map_or(text.len(), |(byte, _)| byte);
-    let text = &text[..cut];
-    let cols = text.chars().count() as u16;
+    let text = clip_to_cols(text, width as usize);
+    let cols = text_width(text) as u16;
     write_str(buf, end.saturating_sub(cols), y, text, style);
 }
 
@@ -969,7 +968,7 @@ fn paint_commit_meta(
         (age.as_str(), meta),
     ] {
         write_str_clipped(buf, x, row.y, text, style, end_x);
-        x = x.saturating_add(text.chars().count() as u16 + META_GAP);
+        x = x.saturating_add(text_width(text) as u16 + META_GAP);
     }
     if commit.parents.is_empty() {
         return;
@@ -992,7 +991,7 @@ fn paint_commit_meta(
             Some(branch) => format!("{} \u{b7} {short} {branch}", index + 1),
             None => format!("{} \u{b7} {short}", index + 1),
         };
-        let width = chip.chars().count() as u16 + 2;
+        let width = text_width(&chip) as u16 + 2;
         if x.saturating_add(width) > end_x {
             break;
         }
@@ -1023,7 +1022,7 @@ fn body_rows(body: &str, width: usize) -> Vec<String> {
 
     rows.truncate(BODY_ROWS);
     if let Some(last) = rows.last_mut() {
-        let kept = clip_to_width(last, width.saturating_sub(1)).trim_end();
+        let kept = clip_to_cols(last, width.saturating_sub(1)).trim_end();
         *last = format!("{kept}\u{2026}");
     }
     rows
@@ -1191,7 +1190,7 @@ struct FileColumns {
 }
 
 impl FileColumns {
-    /// The chars a path's first line holds, from past its kind letter's gap to
+    /// The cells a path's first line holds, from past its kind letter's gap to
     /// the added count's gap, or to the row's end with no counts.
     fn path_room(&self) -> usize {
         usize::from(self.path_end.saturating_sub(self.x0 + 2))
@@ -1257,11 +1256,11 @@ fn file_columns(changes: &[CommitFileChange], area: Rect, live: bool) -> FileCol
 
 /// Write `change`'s path, as the table shows it under `workspace_root`, into
 /// `label`, and into `starts` the char each of its lines starts at with `room`
-/// chars on the first, answering the chars of its directory through its last
+/// cells on the first, answering the chars of its directory through its last
 /// `/`.
 ///
 /// A later line holds [`WRAP_INDENT`](crate::render::picker::WRAP_INDENT)
-/// chars fewer, as [`label_lines`](crate::render::picker::label_lines) breaks a
+/// cells fewer, as [`label_lines`](crate::render::picker::label_lines) breaks a
 /// path. A longer path in a room under [`MIN_PATH_COLUMNS`] shows as its file's
 /// name, cut to the room, so the row keeps one line rather than a line for
 /// every few chars.
@@ -1277,11 +1276,11 @@ fn file_path_lines(
         &change.rel_path,
         workspace_root,
     ));
-    if room < usize::from(MIN_PATH_COLUMNS) && label.chars().count() > room {
+    if room < usize::from(MIN_PATH_COLUMNS) && text_width(label) > room {
         let name = label.rfind('/').map_or(0, |at| at + 1);
         *label = fitted_cells(&label[name..], room).into_owned();
     }
-    crate::render::picker::label_lines(label, true, room, |_| 1, starts);
+    crate::render::picker::label_lines(label, true, room, char_width, starts);
     label
         .rfind('/')
         .map_or(0, |at| label[..=at].chars().count())
@@ -1462,7 +1461,7 @@ fn render_preview_label(
         .sum::<usize>()
         + HINT_SEPARATOR.chars().count() * (PREVIEW_HINTS.len() - 1);
     let hints_x = end_x.saturating_sub(hints_cols as u16);
-    if hints_x <= path_x + path.chars().count() as u16 {
+    if hints_x <= path_x + text_width(path) as u16 {
         return;
     }
 
@@ -1850,7 +1849,7 @@ pub fn preview_row_count(doc: &DiffDocument, width: u16) -> usize {
 ///
 /// The suffix stands whole after the path's first line, so that line holds the
 /// width the suffix leaves, and a later line
-/// [`WRAP_INDENT`](crate::render::picker::WRAP_INDENT) chars fewer, as
+/// [`WRAP_INDENT`](crate::render::picker::WRAP_INDENT) cells fewer, as
 /// [`label_lines`](crate::render::picker::label_lines) breaks a path. A label
 /// whose suffix leaves no room shows no path, on one line.
 fn chunk_label<'a>(
@@ -1871,7 +1870,7 @@ fn chunk_label<'a>(
         0 => "",
         _ => file.rel_path.as_str(),
     };
-    crate::render::picker::label_lines(path, true, room, |_| 1, starts);
+    crate::render::picker::label_lines(path, true, room, char_width, starts);
     path
 }
 
@@ -2173,10 +2172,7 @@ pub fn render_commit_preview(
                     label_styles,
                 );
                 if line == 0 {
-                    let first = starts
-                        .get(1)
-                        .copied()
-                        .unwrap_or_else(|| path.chars().count());
+                    let first = crate::render::picker::first_line_width(path, &starts);
                     let x = area
                         .x
                         .saturating_add(u16::try_from(first).unwrap_or(u16::MAX));
@@ -2300,12 +2296,13 @@ pub fn render_commit_preview(
 #[cfg(test)]
 mod tests {
     use super::{
-        BadgeRow, BadgeStyles, LANE_BAR_WIDTH, MIN_DETAIL_COLUMNS, MIN_LIST_COLUMNS, PreviewDials,
-        PreviewFile, RefBadge, RefKind, SideColors, TEXT_INSET, body_rows, clamped_line_scroll,
-        commit_list_width, file_at_line, file_columns, file_path_lines, file_to_review, initials,
-        paint_badges, paint_commit_meta, paint_commit_rows, paint_row_side, preview_files,
-        preview_row_count, render_commit_detail_pane, render_commit_files, render_commit_preview,
-        render_file_preview, render_preview_label, row_badges, stat_share,
+        BadgeRow, BadgeStyles, INITIALS_COLUMNS, LANE_BAR_WIDTH, MIN_DETAIL_COLUMNS,
+        MIN_LIST_COLUMNS, PreviewDials, PreviewFile, RefBadge, RefKind, SideColors, TEXT_INSET,
+        body_rows, clamped_line_scroll, commit_list_width, file_at_line, file_columns,
+        file_path_lines, file_to_review, initials, paint_badges, paint_commit_meta,
+        paint_commit_rows, paint_row_side, preview_files, preview_row_count,
+        render_commit_detail_pane, render_commit_files, render_commit_preview, render_file_preview,
+        render_preview_label, row_badges, stat_share, write_right,
     };
     use crate::render::{
         paint::{dim_rgb, luma, style_rgb},
@@ -2556,6 +2553,26 @@ mod tests {
                 ],
                 [gray(0x11), gray(0x11), gray(0x33), gray(0x11)],
             ),
+        );
+    }
+
+    /// A chunk label breaks its path by the cells of its glyphs, and its place
+    /// starts behind the last glyph of the first line.
+    #[test]
+    fn a_wide_chunk_label_breaks_its_path_by_its_cells() {
+        let path = "\u{65e5}\u{672c}/\u{65e5}\u{672c}\u{8a9e}x.rs";
+        let doc = doc_of(&[(path, "a\n", "b\n")]);
+        let area = Rect::new(0, 0, 27, 6);
+        let mut buf = Buffer::empty(area);
+        let mut scene = stoat_widgets::ApcScene::new();
+        let dials = PreviewDials::shipped();
+        render_commit_preview(&doc, &Theme::empty(), area, 0, dials, &mut buf, &mut scene);
+        assert_eq!(
+            [0, 1].map(|y| row_text_at(&buf, y)),
+            [
+                "\u{65e5} \u{672c} / --- 1/1 ---".to_string(),
+                format!("  {WRAP_MARK} \u{65e5} \u{672c} \u{8a9e} x.rs"),
+            ],
         );
     }
 
@@ -2824,10 +2841,17 @@ mod tests {
             [
                 body_rows("one two\nthree", 9),
                 body_rows("a b c d e f g h i j", 3),
+                body_rows(&["\u{65e5}\u{672c}"; 5].join(" "), 4),
             ],
             [
                 vec!["one two", "three"],
                 vec!["a b", "c d", "e f", "g\u{2026}"],
+                vec![
+                    "\u{65e5}\u{672c}",
+                    "\u{65e5}\u{672c}",
+                    "\u{65e5}\u{672c}",
+                    "\u{65e5}\u{2026}",
+                ],
             ],
         );
     }
@@ -3149,20 +3173,27 @@ mod tests {
 
     /// A path breaks after a `/`, with the chars of its directory answered for
     /// its muted head. A table with no room for a path shows none, on one line.
+    /// A name of four chars in seven cells is cut to a room of five.
     #[test]
     fn a_file_path_breaks_after_a_slash_and_shows_none_without_room() {
-        let lines = |room: usize| {
-            let file = change("stoat/src/render/commits.rs", 3, 1);
+        let lines = |path: &str, room: usize| {
+            let file = change(path, 3, 1);
             let (mut label, mut starts) = (String::new(), Vec::new());
             let split = file_path_lines(&file, Path::new("/repo"), room, &mut label, &mut starts);
             (label, starts, split)
         };
 
+        let path = "stoat/src/render/commits.rs";
         assert_eq!(
-            [lines(22), lines(0)],
             [
-                ("stoat/src/render/commits.rs".to_string(), vec![0, 17], 17),
+                lines(path, 22),
+                lines(path, 0),
+                lines("\u{65e5}\u{672c}\u{8a9e}a", 5),
+            ],
+            [
+                (path.to_string(), vec![0, 17], 17),
                 (String::new(), vec![0], 0),
+                ("\u{65e5}\u{672c}\u{2026}".to_string(), vec![0], 0),
             ],
         );
     }
@@ -3179,20 +3210,28 @@ mod tests {
 
     #[test]
     fn the_label_drops_its_keys_where_they_would_cover_the_path() {
-        let label = |width: u16| {
+        let label = |path: &str, width: u16| {
             let mut buf = Buffer::empty(Rect::new(0, 0, width, 1));
             let row = Rect::new(0, 0, width, 1);
-            render_preview_label(Some("src/a.rs"), &Theme::empty(), row, &mut buf);
+            render_preview_label(Some(path), &Theme::empty(), row, &mut buf);
             row_text(&buf)
         };
+        let wide = "src/\u{65e5}\u{672c}.rs";
         assert_eq!(
-            [label(50), label(30)],
+            [
+                label("src/a.rs", 50),
+                label("src/a.rs", 30),
+                label(wide, 49),
+                label(wide, 48),
+            ],
             [
                 format!(
                     "{:<21}C-d/C-u scroll \u{b7} Enter review",
                     "preview src/a.rs"
                 ),
                 "preview src/a.rs".to_string(),
+                "preview src/\u{65e5} \u{672c} .rs C-d/C-u scroll \u{b7} Enter review".to_string(),
+                "preview src/\u{65e5} \u{672c} .rs".to_string(),
             ],
         );
     }
@@ -3736,6 +3775,24 @@ mod tests {
             ]
             .map(initials),
             ["AL", "GH", "LE", "X", "", "\u{c9}Z"],
+        );
+    }
+
+    /// The author column takes the two cells before its end, so a wide initial
+    /// stands in it alone.
+    #[test]
+    fn a_wide_initial_fills_the_author_column_alone() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 6, 2));
+        for (y, name) in [
+            (0, "\u{5c71}\u{7530} \u{592a}\u{90ce}"),
+            (1, "Ada Lovelace"),
+        ] {
+            let text = initials(name);
+            write_right(&mut buf, 5, y, INITIALS_COLUMNS, &text, Style::default());
+        }
+        assert_eq!(
+            [0, 1].map(|y| row_text_at(&buf, y)),
+            ["   \u{5c71}", "   AL"],
         );
     }
 

@@ -271,8 +271,8 @@ pub struct TrayLayout {
     pub file_rows: u16,
     /// The commits that draw, a window over [`TrayModel::recent`].
     pub commits: Range<usize>,
-    /// How many chars a file row's path has room for between its tag and its
-    /// counts.
+    /// The room that a file row has for its path between its tag and its
+    /// counts, in chars where the path draws as a run, and in cells otherwise.
     pub path_chars: usize,
     /// The tray in px, or `None` in cells.
     pub pixels: Option<TrayPixels>,
@@ -535,6 +535,7 @@ impl PixelColumn<'_> {
         let subject = cut_spans(
             &subject_spans(commit, first, self.inks),
             pixel_rows::chars_within(room, ui),
+            |_| 1,
         );
         let text = self.inks.text;
         pixel_rows::emit_spans(&subject, subject_col, ui, line, text, buf, scene);
@@ -773,16 +774,22 @@ pub fn tray_layout(model: &TrayModel, area: Rect, look: TrayLook) -> Option<Tray
             .unwrap_or(0),
         }),
     };
-    let path_chars = match &island {
-        None => cell_path_chars((area.width / 2).saturating_sub(1)),
+    let (path_chars, columns): (_, fn(char) -> usize) = match &island {
+        None => (
+            cell_path_chars((area.width / 2).saturating_sub(1)),
+            text::char_width,
+        ),
         Some(p) => {
             let (left, right) = files_column(p);
-            pixel_row_columns(&p.metrics, left, right, p.scales).chars
+            (
+                pixel_row_columns(&p.metrics, left, right, p.scales).chars,
+                |_| 1,
+            )
         },
     };
 
     let fit = u32::try_from(fit).unwrap_or(0);
-    let window = file_window(model, path_chars, fit);
+    let window = file_window(model, path_chars, columns, fit);
     let file_rows = window.heights.iter().sum::<u32>().min(fit);
     let least = want.min(usize::try_from((room - section).div_euclid(cell)).unwrap_or(0));
     let columns = (fixed + i64::from(file_rows) * cell).max(section + least as i64 * cell);
@@ -810,18 +817,24 @@ pub fn tray_layout(model: &TrayModel, area: Rect, look: TrayLook) -> Option<Tray
 }
 
 /// The window of `model`'s files in `fit` rows around the selected file,
-/// each file taking the rows its path wraps to at `path_chars`.
+/// each file taking the rows its path wraps to at `path_chars`, as
+/// [`path_lines`] breaks it.
 ///
 /// The window holds whole files. A file after the selected one joins only
 /// when all its rows fit, and a selected file taller than `fit` stands alone.
-fn file_window(model: &TrayModel, path_chars: usize, fit: u32) -> ListWindow {
+fn file_window(
+    model: &TrayModel,
+    path_chars: usize,
+    columns: fn(char) -> usize,
+    fit: u32,
+) -> ListWindow {
     let mut starts = Vec::new();
     let heights: Vec<u32> = model
         .staged
         .iter()
         .chain(&model.left_out)
         .map(|file| {
-            path_lines(file, path_chars, &mut starts);
+            path_lines(file, path_chars, columns, &mut starts);
             u32::try_from(starts.len()).unwrap_or(u32::MAX)
         })
         .collect();
@@ -1043,7 +1056,7 @@ fn pixel_files(
         column.head(section.title, &meta_spans(&section, inks), y, buf, scene);
         y += m.px(HEAD_PX);
         for (index, file) in section.rows(&layout.files) {
-            path_lines(file, layout.path_chars, &mut starts);
+            path_lines(file, layout.path_chars, |_| 1, &mut starts);
             let rows = u32::try_from(starts.len()).unwrap_or(u32::MAX).min(budget);
             budget -= rows;
 
@@ -1255,7 +1268,7 @@ fn cell_files(
         cell_head(section.title, &meta_spans(&section, inks), row, inks, buf);
         row.y += 1;
         for (index, file) in section.rows(&layout.files) {
-            path_lines(file, layout.path_chars, &mut starts);
+            path_lines(file, layout.path_chars, text::char_width, &mut starts);
             let rows = u16::try_from(starts.len()).unwrap_or(u16::MAX).min(budget);
             budget -= rows;
 
@@ -1430,7 +1443,7 @@ fn cell_commit_row(commit: &TrayCommit, first: bool, row: Rect, inks: &Inks<'_>,
         .saturating_sub(1)
         .saturating_sub(cell_count(&commit.age));
     let fit = usize::from(age_x.saturating_sub(1).saturating_sub(subject_x));
-    let subject = cut_spans(&subject_spans(commit, first, inks), fit);
+    let subject = cut_spans(&subject_spans(commit, first, inks), fit, text::char_width);
     write_spans(&subject, subject_x, row, surface, buf);
     let age = [(commit.age.as_str(), in_color(inks.age))];
     write_spans(&age, age_x, row, surface, buf);
@@ -1454,9 +1467,9 @@ fn write_spans<S: AsRef<str>>(
     x
 }
 
-/// The cells `text` covers, one a char.
+/// The cells `text` covers.
 fn cell_count(text: &str) -> u16 {
-    u16::try_from(text.chars().count()).unwrap_or(u16::MAX)
+    u16::try_from(text::text_width(text)).unwrap_or(u16::MAX)
 }
 
 /// An RGB triple as a cell color.
@@ -1548,21 +1561,35 @@ fn key_spans<'a>(key: &'a str, word: &'a str, inks: &Inks<'_>) -> [(&'a str, Sty
     ]
 }
 
-/// `spans` cut to `fit` chars in all, the last kept char replaced by U+2026
-/// where any char is cut.
-fn cut_spans(spans: &[(String, Style)], fit: usize) -> Vec<(String, Style)> {
-    if span_chars(spans) <= fit {
+/// `spans` cut to `fit` columns in all, as `columns` counts a char's, ending in
+/// U+2026 where any char is cut.
+fn cut_spans(
+    spans: &[(String, Style)],
+    fit: usize,
+    columns: impl Fn(char) -> usize,
+) -> Vec<(String, Style)> {
+    let whole: usize = spans
+        .iter()
+        .flat_map(|(text, _)| text.chars())
+        .map(&columns)
+        .sum();
+    if whole <= fit {
         return spans.to_vec();
     }
+
     let mut kept = Vec::new();
-    let mut left = fit.saturating_sub(1);
+    let mut left = Some(fit.saturating_sub(1));
     for (text, style) in spans {
-        if left == 0 {
-            break;
+        let part: String = text
+            .chars()
+            .take_while(|&ch| {
+                left = left.and_then(|left| left.checked_sub(columns(ch)));
+                left.is_some()
+            })
+            .collect();
+        if !part.is_empty() {
+            kept.push((part, *style));
         }
-        let part: String = text.chars().take(left).collect();
-        left -= part.chars().count();
-        kept.push((part, *style));
     }
     if fit > 0 {
         match kept.last_mut() {
@@ -1579,13 +1606,19 @@ fn path_label(file: &TrayFile) -> String {
 }
 
 /// Break `file`'s path into the lines a file row shows it on, at `path_chars`
-/// chars a first line, and write the char each line starts at into `starts`.
+/// columns a first line, as `columns` counts a char's, and write the char each
+/// line starts at into `starts`.
 ///
 /// The path breaks as the finder's does. A later line holds
-/// [`picker::WRAP_INDENT`] chars fewer, and a name longer than a line breaks
+/// [`picker::WRAP_INDENT`] columns fewer, and a name longer than a line breaks
 /// at the line's last cell.
-fn path_lines(file: &TrayFile, path_chars: usize, starts: &mut Vec<usize>) {
-    picker::label_lines(&path_label(file), true, path_chars, |_| 1, starts);
+fn path_lines(
+    file: &TrayFile,
+    path_chars: usize,
+    columns: impl Fn(char) -> usize,
+    starts: &mut Vec<usize>,
+) {
+    picker::label_lines(&path_label(file), true, path_chars, columns, starts);
 }
 
 /// The chars `chars` of `file`'s path as the spans a row draws them in, the
@@ -1844,7 +1877,7 @@ mod tests {
         TrayUpstream, count, cut_spans, files_label, model_of, path_lines, recent_meta, tray_file,
         tray_layout,
     };
-    use crate::render::pixel_rows::RowMetrics;
+    use crate::render::{pixel_rows::RowMetrics, text::char_width};
     use ratatui::{
         layout::Rect,
         style::{Color, Style},
@@ -2412,6 +2445,28 @@ mod tests {
         );
     }
 
+    /// A run steps one cell for each char, so a path of 38 chars keeps its line
+    /// in px. In cells its 34 wide glyphs take two each, and it breaks.
+    #[test]
+    fn a_wide_path_wraps_by_its_chars_in_px_and_by_its_glyphs_in_cells() {
+        let glyphs = |count: usize| "\u{65e5}".repeat(count);
+        let mut context = board(NOW);
+        context.staged.push(file(
+            &format!("{}/{}.rs", glyphs(18), glyphs(16)),
+            KindTag::New,
+            26,
+            0,
+        ));
+        let tray = model(&context);
+        let px = TrayLook::Pixels {
+            metrics: M1,
+            reach: [2, -1, 6, -1],
+            scales: SCALES,
+        };
+        let rows = |look| tray_layout(&tray, ISLAND, look).map(|layout| layout.file_rows);
+        assert_eq!([rows(px), rows(TrayLook::Cells)], [Some(7), Some(8)]);
+    }
+
     /// A 17 row pane has room for four file rows, and the window holds whole
     /// files around the selected one, the two-row fifth file counting two. An
     /// 18 row pane has room for five, but the two-row file after the fourth
@@ -2629,7 +2684,7 @@ mod tests {
         ));
         let starts = |path_chars| {
             let mut starts = Vec::new();
-            path_lines(&path, path_chars, &mut starts);
+            path_lines(&path, path_chars, char_width, &mut starts);
             starts
         };
 
@@ -2642,6 +2697,7 @@ mod tests {
     /// A subject that fits stays whole. One char over, it keeps a char less
     /// than its room and an ellipsis in the style of the last kept span. A
     /// room of one holds the ellipsis alone, and a room of none holds nothing.
+    /// In cells a glyph that does not fit whole is cut.
     #[test]
     fn a_subject_cuts_to_its_room_ending_in_an_ellipsis() {
         let (prefix, rest) = (Style::new().fg(Color::Red), Style::new().fg(Color::Blue));
@@ -2652,8 +2708,13 @@ mod tests {
         ];
         let span = |text: &str, style| (text.to_string(), style);
 
+        let wide = [span("\u{65e5}\u{672c}", prefix), span("b", rest)];
         assert_eq!(
-            [14, 13, 11, 1, 0].map(|fit| cut_spans(&spans, fit)),
+            [5, 4].map(|fit| cut_spans(&wide, fit, char_width)),
+            [wide.to_vec(), vec![span("\u{65e5}\u{2026}", prefix)]],
+        );
+        assert_eq!(
+            [14, 13, 11, 1, 0].map(|fit| cut_spans(&spans, fit, |_| 1)),
             [
                 spans.to_vec(),
                 vec![

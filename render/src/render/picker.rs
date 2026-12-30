@@ -2237,7 +2237,7 @@ pub(crate) fn label_lines(
 
 /// The cells that `label`'s first line takes, where [`label_lines`] put the
 /// lines at the chars in `starts`.
-fn first_line_width(label: &str, starts: &[usize]) -> usize {
+pub(crate) fn first_line_width(label: &str, starts: &[usize]) -> usize {
     let end = starts
         .get(1)
         .map_or(label.len(), |&next| char_byte(label, next));

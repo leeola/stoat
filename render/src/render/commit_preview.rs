@@ -224,7 +224,7 @@ fn paint_origin_label(
     let style = theme.get(scope::UI_BORDER_FOCUSED);
     let last = row.right() - 1;
     let Some(color) = paint::style_rgb(style.fg).filter(|_| scene.live()) else {
-        let width = text.chars().count() as u16;
+        let width = text::text_width(&text) as u16;
         text::write_str(buf, last.saturating_sub(width), row.y, &text, style);
         return;
     };

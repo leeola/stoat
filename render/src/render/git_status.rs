@@ -31,7 +31,7 @@ use crate::render::{
     paint::{dim_rgb, style_rgb},
     pane::{MINIMAP_LINES_PER_CELL, MINIMAP_MAX_COLUMNS, MINIMAP_THUMB_RADIUS},
     picker::{self, FOOTER_ROWS, Footer, PathStyles, PlateHeader},
-    text::{write_str, write_str_clipped},
+    text::{char_width, text_width, write_str, write_str_clipped},
     workspace_picker,
 };
 use ratatui::{
@@ -649,7 +649,7 @@ fn list_rows(model: Option<&GitStatusModel>, width: u16) -> u16 {
 /// chars of its directory through its last `/`.
 ///
 /// The first line holds the room the row's tail leaves, and a later line
-/// [`picker::WRAP_INDENT`] chars fewer, as [`picker::label_lines`] breaks a
+/// [`picker::WRAP_INDENT`] cells fewer, as [`picker::label_lines`] breaks a
 /// path.
 fn row_path(
     file: &FileRow,
@@ -663,7 +663,7 @@ fn row_path(
     let rel = file.path.strip_prefix(root).unwrap_or(&file.path);
     label.clear();
     label.push_str(&rel.to_string_lossy());
-    picker::label_lines(label, true, room, |_| 1, starts);
+    picker::label_lines(label, true, room, char_width, starts);
     label
         .rfind('/')
         .map_or(0, |at| label[..=at].chars().count())
@@ -723,12 +723,15 @@ fn restyle_suffix(
             0 => x,
             _ => x + picker::WRAP_INDENT,
         };
-        for at in from.max(start)..end {
-            let col = text_x.saturating_add(u16::try_from(at - start).unwrap_or(u16::MAX));
-            if let Some(cell) = buf.cell_mut(Position::new(col, row)) {
+        let mut col = text_x;
+        for (at, ch) in (start..end).zip(label.chars().skip(start)) {
+            if at >= from
+                && let Some(cell) = buf.cell_mut(Position::new(col, row))
+            {
                 cell.fg = style.fg.unwrap_or(cell.fg);
                 cell.modifier.remove(Modifier::BOLD);
             }
+            col = col.saturating_add(char_width(ch) as u16);
         }
     }
 }
@@ -1102,7 +1105,7 @@ impl Painter<'_> {
         }
         let cell = col.div_ceil(16);
         write_str(self.buf, row.x + cell, row.y, text, style);
-        (cell + char_count(text)) * 16
+        (cell + text_width(text) as u16) * 16
     }
 
     /// Write `text` at the Caption scale so it ends [`PAD`] short of `row`'s
