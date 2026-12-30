@@ -194,8 +194,8 @@ pub(crate) fn render_conflict(
             if y >= max_y {
                 break;
             }
-            // A conflict row (both sides changed the ancestor line) tints with
-            // the conflict header so the divergence stands out across columns.
+            // A conflict row tints with the conflict header so the divergence
+            // stands out across columns.
             let base_style = if row.conflict {
                 header_style
             } else {
