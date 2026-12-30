@@ -331,7 +331,8 @@ fn place_lines(rows: &mut [MergeRow], side: Side) {
 
         // An unchanged line between the two changes keeps them apart.
         let change = change_around(rows, start..end, other);
-        if change.len() > end - start {
+        let is_changed = |row: &MergeRow| changes_line(row, other);
+        if rows[change.clone()].iter().any(is_changed) {
             end = change.end;
             mark_whole(&mut rows[change]);
         }
@@ -1992,6 +1993,7 @@ mod tests {
                 "t:|  a: 1|n: 5|z: 3",
                 "a: 1|n: 5|z: 3",
             ],
+            ["h|  a|z", "h|    a|z", "h|  a|n||  m|z", "h|    a|n||  m|z"],
             ["a||z", "  a||z", "a|||n|z", "  a|||n|z"],
             ["a|b|z", "  a|  b|z", "a||b|z", "  a||  b|z"],
             ["a|b|z", "  a|  b|n|z", "a|b|n|z", "  a|  b|n|z"],
@@ -2033,6 +2035,16 @@ mod tests {
                 assert_eq!(picks, sides);
             }
         }
+    }
+
+    /// A merge asks about a line that both sides indent alike and one of them rewrites,
+    /// even with a blank line between it and the rest of the block.
+    #[test]
+    fn indent_stays_conflict_on_an_edited_line_behind_a_blank_one() {
+        let texts = ["a||b|z", "  a||  b|z", "a||  B|z"];
+        let picks =
+            both_orders(texts, &language("x.yaml")).map(|(_, merged)| taken(&merged, Side::Ours));
+        assert_eq!(picks, ["  a||  b|z", "  a||  B|z"].map(lines));
     }
 
     /// The merges of two sides in both orders, each with the texts of its sides.
