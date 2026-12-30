@@ -35,8 +35,8 @@ pub struct MergeRow {
     /// Set on the lines of a change that conflicts as a whole, and on the rows of
     /// [`line_up`] in conflict. A chunk with such a row never resolves by itself. It
     /// can hold one half of the change and another chunk the rest, a line of theirs
-    /// beside an ancestor line that the line does not stand for, or a line that
-    /// [`place_lines`] finds no place for.
+    /// beside an ancestor line that the line does not stand for, or a line whose place
+    /// is open, see [`contest_moves`] and [`place_lines`].
     whole: bool,
     /// The line that one side adds at this row, at the indentation of the block
     /// around it that the other side indents anew.
@@ -62,6 +62,10 @@ pub struct MergeRow {
 /// conflict too, because it would fall out of the block at its own indentation.
 /// The change of the other side conflicts as a whole where nothing tells whether
 /// the line belongs to the block.
+///
+/// Both sides can indent a line alike and still put it under different lines. Their
+/// changes around it then conflict as a whole, because the line can have only one
+/// of the two places.
 pub fn build_merge_rows(
     ancestor: &str,
     ours: &str,
@@ -111,6 +115,7 @@ pub fn build_merge_rows(
 
     line_up_shared_changes(&mut rows);
     line_up_distant_changes(&mut rows);
+    contest_moves(&mut rows);
     place_lines(&mut rows, Side::Ours);
     place_lines(&mut rows, Side::Theirs);
 
@@ -292,6 +297,61 @@ fn rows_in_common(rows: &[MergeRow]) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// Put the changes in conflict that indent an ancestor line alike, but under
+/// different lines.
+///
+/// A line is under the nearest one above that stands further to the left. One side can
+/// put a line under the one above it, and the other side under one that it adds between
+/// them. Or both have it under one line, and only one of them moves that line too.
+///
+/// The line itself then reads the same in both. Only the lines above tell that the two
+/// changes are not one.
+fn contest_moves(rows: &mut [MergeRow]) {
+    let apart: Vec<usize> = {
+        let ours = parents(rows, Side::Ours);
+        let theirs = parents(rows, Side::Theirs);
+        let is_apart = |&at: &usize| is_indented_alike(&rows[at]) && ours[at] != theirs[at];
+        (0..rows.len()).filter(is_apart).collect()
+    };
+
+    for side in [Side::Ours, Side::Theirs] {
+        let mut end = 0;
+        for &at in &apart {
+            if at >= end {
+                let change = change_around(rows, at..at + 1, side);
+                end = change.end;
+                mark_whole(&mut rows[change]);
+            }
+        }
+    }
+}
+
+/// Whether both sides indent the ancestor line of `row` anew and alike.
+fn is_indented_alike(row: &MergeRow) -> bool {
+    let from = indent(base_line(row));
+    let to = indent(side_line(row, Side::Ours));
+
+    from.is_some() && to != from && to == indent(side_line(row, Side::Theirs))
+}
+
+/// The row and the indentation of the line that each line of `side` is under.
+fn parents(rows: &[MergeRow], side: Side) -> Vec<Option<(usize, usize)>> {
+    let mut above: Vec<(usize, usize)> = Vec::new();
+    rows.iter()
+        .enumerate()
+        .map(|(at, row)| {
+            let width = indent(side_line(row, side))?.len();
+            while above.last().is_some_and(|&(_, indent)| indent >= width) {
+                above.pop();
+            }
+
+            let parent = above.last().copied();
+            above.push((at, width));
+            parent
+        })
+        .collect()
+}
+
 /// Let the lines that `side` adds to a block go along with it where the other side
 /// indents the block anew.
 ///
@@ -304,7 +364,7 @@ fn rows_in_common(rows: &[MergeRow]) -> Vec<(usize, usize)> {
 /// is none of its lines and stays as it is.
 fn place_lines(rows: &mut [MergeRow], side: Side) {
     let other = side.other();
-    let is_placed = |row: &MergeRow| is_added_by(row, side) || is_indented_alike(row);
+    let is_placed = |row: &MergeRow| is_added_by(row, side) || is_rewritten_once(row);
 
     let mut end = 0;
     while let Some(skipped) = rows[end..].iter().position(is_placed) {
@@ -354,14 +414,10 @@ fn is_added_by(row: &MergeRow, side: Side) -> bool {
 /// Whether both sides indent the ancestor line of `row` alike and one of them
 /// rewrites it too.
 ///
-/// Each can have a reason of its own for that indentation, such as one condition
-/// around the line and another one around the block.
-fn is_indented_alike(row: &MergeRow) -> bool {
-    let is_rewritten_once = only_indents(row, Side::Ours) != only_indents(row, Side::Theirs);
-    let ours = indent(side_line(row, Side::Ours));
-    let theirs = indent(side_line(row, Side::Theirs));
-
-    is_rewritten_once && ours == theirs && ours != indent(base_line(row))
+/// The diff pairs lines without a match by their order. So the rewritten line can be
+/// another one than the ancestor's, with an indentation of its own.
+fn is_rewritten_once(row: &MergeRow) -> bool {
+    is_indented_alike(row) && only_indents(row, Side::Ours) != only_indents(row, Side::Theirs)
 }
 
 /// How the lines that the other side has at `placed` shift with the block around them
@@ -391,7 +447,7 @@ fn shift_around(rows: &[MergeRow], placed: Range<usize>, side: Side) -> Option<S
     let (_, shift) = above().next()?;
     let (_, shift_below) = below().next()?;
     let is_inside = may_belong(least, above()) || may_belong(least, below());
-    let is_added = !rows[placed].iter().any(is_indented_alike);
+    let is_added = !rows[placed].iter().any(is_rewritten_once);
     shift.filter(|_| shift == shift_below && is_inside && is_added)
 }
 
@@ -1975,8 +2031,8 @@ mod tests {
     }
 
     /// A line is merged where it stands if it is outside of the block that the other
-    /// side indents anew, if both sides add it, and if the lines beside it stay on
-    /// the other side.
+    /// side indents anew, if the lines beside it stay on the other side, and if both
+    /// sides add it, put it under the same line, or do not move it.
     #[test]
     fn a_line_beside_a_block_that_the_other_side_indents_stays() {
         let yaml = language("x.yaml");
@@ -1998,6 +2054,27 @@ mod tests {
             ["a|b|z", "  a|  b|z", "a||b|z", "  a||  b|z"],
             ["a|b|z", "  a|  b|n|z", "a|b|n|z", "  a|  b|n|z"],
             ["\t  a|z", "\t  a|Z", "\t    a|\t  n|z", "\t    a|\t  n|Z"],
+            [
+                "t|a|b|c|z",
+                "t|  a|  b|  c|z",
+                "t|  a|  b|c|z",
+                "t|  a|  b|  c|z",
+            ],
+            [
+                "t:|a: 1|b: 2|z: 3",
+                "t:|  a: 1|  b: 2|z: 3",
+                "t:|  a: 1|  n: 5|  b: 2|z: 3",
+                "t:|  a: 1|  n: 5|  b: 2|z: 3",
+            ],
+            [
+                "a||b||c|z",
+                "  a||  b||  c|z",
+                "a||  b||c|z",
+                "  a||  b||  c|z",
+            ],
+            ["a|b|z", "  a|  b|  n|z", "a|b|  n|z", "  a|  b|  n|z"],
+            ["a||z", "  a|  n|z", "a|  n|z", "  a|  n|z"],
+            ["h|  a|z", "h|w|  a|z", "h|  a|Z", "h|w|  a|Z"],
         ] {
             for (_, merged) in both_orders([ancestor, indents, adds], &yaml) {
                 assert_eq!(merged.initial_center_text(), (lines(center), Vec::new()));
@@ -2005,8 +2082,9 @@ mod tests {
         }
     }
 
-    /// A merge asks where nothing tells the indentation of a line. A pick of a side
-    /// then gives the text of that side.
+    /// A merge asks where nothing tells the indentation of a line, and where the two
+    /// sides put it under different lines. A pick of a side then gives the text of
+    /// that side.
     #[test]
     fn indent_stays_conflict_where_the_place_of_a_line_is_open() {
         let yaml = language("x.yaml");
@@ -2029,6 +2107,19 @@ mod tests {
             ["a|b|z", "  a|  b|z", "a|\tn|b|z"],
             ["\t  a|\t  b|z", "\ta|\tb|z", "\t  a|  n|\t  b|z"],
             ["\t\ta|\t\tb|z", "\ta|\tb|z", "\t\ta| n|\t\tb|z"],
+            ["  a|b|c", "    a|  b|  c", "  a|  B|c"],
+            ["a:|b: 1|z: 2", "a:|  b: 1|z: 2", "a:|w:|  b: 1|z: 2"],
+            [
+                "a:|b: 2|c: 3|z: 4",
+                "t:|  a:|  b: 2|  c: 3|z: 4",
+                "a:|  b: 2|c: 3|z: 4",
+            ],
+            [
+                "h:|  n: 1|z: 3",
+                "w:|  h:|    n: 1|z: 3",
+                "h:|    n: 1|z: 3",
+            ],
+            ["a|b|c|z", "  a|  B|  c|z", "a|  B|c|z"],
         ] {
             for (sides, merged) in both_orders(texts, &yaml) {
                 let picks = [Side::Ours, Side::Theirs].map(|side| taken(&merged, side));
@@ -2040,11 +2131,18 @@ mod tests {
     /// A merge asks about a line that both sides indent alike and one of them rewrites,
     /// even with a blank line between it and the rest of the block.
     #[test]
-    fn indent_stays_conflict_on_an_edited_line_behind_a_blank_one() {
-        let texts = ["a||b|z", "  a||  b|z", "a||  B|z"];
-        let picks =
-            both_orders(texts, &language("x.yaml")).map(|(_, merged)| taken(&merged, Side::Ours));
-        assert_eq!(picks, ["  a||  b|z", "  a||  B|z"].map(lines));
+    fn indent_stays_conflict_on_an_edited_line_beside_a_blank_one() {
+        let yaml = language("x.yaml");
+        for (texts, picks) in [
+            (
+                ["a||b|z", "  a||  b|z", "a||  B|z"],
+                ["  a||  b|z", "  a||  B|z"],
+            ),
+            (["a||b", "  a||  b", "  A||b"], ["  a||  b", "  A||  b"]),
+        ] {
+            let taken = both_orders(texts, &yaml).map(|(_, merged)| taken(&merged, Side::Ours));
+            assert_eq!(taken, picks.map(lines));
+        }
     }
 
     /// The merges of two sides in both orders, each with the texts of its sides.
