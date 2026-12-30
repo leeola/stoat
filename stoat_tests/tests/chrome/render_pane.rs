@@ -2134,6 +2134,33 @@ fn the_search_prompt_shows_a_long_search_around_its_caret() {
     );
 }
 
+/// The prompts of the shell ops and of the selection filter show what is typed in the
+/// status row, each behind its label.
+#[test]
+fn the_shell_and_filter_prompts_show_their_text() {
+    let prompts = [
+        ("|", "pipe:"),
+        ("alt-|", "pipe-to:"),
+        ("!", "insert-output:"),
+        ("alt-!", "append-output:"),
+        ("$", "keep-pipe:"),
+        ("alt-k", "keep:"),
+        ("alt-K", "remove:"),
+    ];
+    let shown = prompts.map(|(key, _)| {
+        let mut h = stoat::test_harness::TestHarness::with_size(30, 6);
+        h.seed_focused_buffer("abc def");
+        h.type_keys(key);
+        h.type_text("wc -l");
+        h.snapshot();
+
+        let row = (5..30).map(|x| h.rendered_buffer()[(x, 5)].symbol());
+        let row: String = row.collect();
+        row.split("  ").next().unwrap_or_default().to_owned()
+    });
+    assert_eq!(shown, prompts.map(|(_, label)| format!("{label}wc -l")));
+}
+
 /// A prompt that opens over an insert-mode pane moves the terminal cursor
 /// off the pane and leaves the mode as it was. With no background pass, no
 /// preview runs either, so the terminal cursor is the one thing the next

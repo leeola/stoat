@@ -1141,10 +1141,9 @@ impl ActiveModal {
     /// worth drawing beneath it.
     ///
     /// False only for the transient text inputs, which never claim the editor
-    /// area as a box. Search and SplitSelection draw in the focused pane's
-    /// status bar, Rename draws a popup beside the cursor, TableName draws one
-    /// over the catalog panel, and only FilterSelections and ShellInput do not
-    /// paint.
+    /// area as a box. Rename draws a popup beside the cursor, TableName draws
+    /// one over the catalog panel, and the others draw in the focused pane's
+    /// status bar.
     pub fn hides_minimap(self) -> bool {
         !matches!(
             self,
@@ -1170,10 +1169,9 @@ impl ActiveModal {
 
     /// Whether the frame paints this modal as its own centered box.
     ///
-    /// False for the transient text inputs. Search and SplitSelection render in
-    /// the focused pane's status bar, Rename in the popup section beside the
-    /// cursor, and TableName in the same section over the catalog panel, while
-    /// only FilterSelections and ShellInput do not paint. All of them leave the
+    /// False for the transient text inputs. Rename renders in the popup section
+    /// beside the cursor, TableName in the same section over the catalog panel,
+    /// and the others in the focused pane's status bar. All of them leave the
     /// frame free to paint the key-hints box over the editor behind them.
     pub fn paints_own_box(self) -> bool {
         !matches!(

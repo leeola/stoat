@@ -541,9 +541,9 @@ pub struct FrameCtx<'a> {
     /// focused buffer's path and paints a compact severity badge when
     /// any diagnostics are present.
     pub diagnostics: &'a stoat_state::diagnostics::DiagnosticSet,
-    /// The open search or regex prompt, painted over the focused pane's
-    /// status-bar left segments so the user reads the pattern as they type it.
-    /// `None` whenever neither input is open.
+    /// The open search, regex, selection filter or shell prompt, painted over
+    /// the focused pane's status-bar left segments so the user reads the text as
+    /// they type it. `None` whenever no such input is open.
     pub status_prompt: Option<&'a StatusPrompt>,
     /// The editor the terminal draws the primary cursor over this frame, which
     /// is the focused editor while no modal input holds focus. A pane whose
@@ -2962,12 +2962,10 @@ pub fn frame(
                 }
             }
         },
-        // The transient text inputs paint no centered box. Search paints in the
-        // focused pane's status bar, Rename and TableName in the popup section
-        // further down, and SplitSelection, FilterSelections and ShellInput do
-        // not paint yet.
-        // All of them leave the box to the key-hints branch below, which lists
-        // the input's own keys.
+        // The transient text inputs paint no centered box. Rename and TableName
+        // paint in the popup section further down, and the others in the focused
+        // pane's status bar. All of them leave the box to the key-hints branch
+        // below, which lists the input's own keys.
         Some(
             ActiveModal::Rename
             | ActiveModal::TableName

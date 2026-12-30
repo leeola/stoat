@@ -2,9 +2,8 @@
 //! outlives them, and the compilers that turn a typed pattern into a regex.
 //!
 //! `Stoat` holds each open prompt's input state, and the status bar paints the
-//! open search or regex prompt through [`prompt_display`]. The last search
-//! keeps its direction and its compiled pattern, so `n` and `N` repeat it
-//! without a rebuild.
+//! open prompt through [`prompt_display`]. The last search keeps its direction
+//! and its compiled pattern, so `n` and `N` repeat it without a rebuild.
 //!
 //! The search prompt, the regex select and split prompts, the selection
 //! filter, and the code search all compile through one smart-case rule, so
@@ -94,7 +93,7 @@ impl LastSearch {
     }
 }
 
-/// The open search or regex prompt as the status bar paints it.
+/// The open prompt as the status bar paints it.
 ///
 /// The prompt is the only thing on screen that shows the typed text, so it
 /// carries the caret position as well as the text. A snapshot rather than a
@@ -102,8 +101,8 @@ impl LastSearch {
 /// workspace and the frame holds that borrow for the whole paint.
 pub struct StatusPrompt {
     /// What the prompt is for, painted ahead of the text. A search shows `/`
-    /// or `?` for its direction, and the regex modal shows `select:` or
-    /// `split:` for its kind.
+    /// or `?` for its direction, and every other prompt shows a word and a
+    /// colon, such as `select:`, `keep:` or `pipe:`.
     pub label: &'static str,
     /// The text typed so far.
     pub text: String,
@@ -300,29 +299,14 @@ pub struct ShellInputState {
     pub action: ShellAction,
 }
 
-/// The open search or regex prompt, or `None` when neither input is open.
+/// The open search, regex, selection filter or shell prompt, or `None` when no
+/// such input is open.
 ///
 /// Takes `&mut Stoat` because resolving the caret snapshots the input editor's
 /// display map, so the frame must call it before it borrows the workspace.
 pub fn prompt_display(stoat: &mut Stoat) -> Option<StatusPrompt> {
     let (label, editor_id, text) = {
-        let (label, input) = match &stoat.search_input {
-            Some(state) => {
-                let label = match state.direction {
-                    SearchDirection::Forward => "/",
-                    SearchDirection::Reverse => "?",
-                };
-                (label, &state.input)
-            },
-            None => {
-                let state = stoat.split_selection_input.as_ref()?;
-                let label = match state.kind {
-                    RegexSelectKind::Select => "select:",
-                    RegexSelectKind::Split => "split:",
-                };
-                (label, &state.input)
-            },
-        };
+        let (label, input) = open_prompt(stoat)?;
         (label, input.editor_id, input.text(stoat.active_workspace()))
     };
 
@@ -340,6 +324,38 @@ pub fn prompt_display(stoat: &mut Stoat) -> Option<StatusPrompt> {
         text,
         cursor,
     })
+}
+
+/// The label and the input of the prompt that [`prompt_display`] shows.
+fn open_prompt(stoat: &Stoat) -> Option<(&'static str, &InputView)> {
+    if let Some(state) = &stoat.search_input {
+        let label = match state.direction {
+            SearchDirection::Forward => "/",
+            SearchDirection::Reverse => "?",
+        };
+        return Some((label, &state.input));
+    }
+    if let Some(state) = &stoat.split_selection_input {
+        let label = match state.kind {
+            RegexSelectKind::Select => "select:",
+            RegexSelectKind::Split => "split:",
+        };
+        return Some((label, &state.input));
+    }
+    if let Some(state) = &stoat.filter_selections_input {
+        let label = if state.remove { "remove:" } else { "keep:" };
+        return Some((label, &state.input));
+    }
+
+    let state = stoat.shell_input.as_ref()?;
+    let label = match state.action {
+        ShellAction::Pipe => "pipe:",
+        ShellAction::PipeTo => "pipe-to:",
+        ShellAction::InsertOutput => "insert-output:",
+        ShellAction::AppendOutput => "append-output:",
+        ShellAction::KeepPipe => "keep-pipe:",
+    };
+    Some((label, &state.input))
 }
 
 /// The smart-case setting, defaulting to enabled.
