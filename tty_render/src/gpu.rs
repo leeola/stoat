@@ -1623,10 +1623,11 @@ impl PoolComposite<'_> {
     /// A pool at a cell of its own is a terminal pane's or a scaled pool's, and
     /// neither holds a delegated cursor.
     fn cursor_cell(&self, cursor: Option<[f32; 2]>) -> Option<(usize, usize)> {
+        let [left, top] = self.origin_cells;
         match self.cell {
             PoolCell::Live => pool_cursor_cell(
                 cursor,
-                self.origin_cells,
+                [left, top + self.shift_rows],
                 self.grid.rows(),
                 self.grid.cols(),
             ),
@@ -1676,20 +1677,21 @@ fn pool_origin(origin: [f32; 2], live: CellMetrics, pool: CellMetrics) -> [f32; 
 /// the pool's own rows and columns, or `None` when the block sits outside the
 /// pool.
 ///
-/// The origin is rounded because a region eased within a cell carries the
-/// fraction in the globals shift, as `TextCompositeSlot::baked_origin`
-/// describes.
+/// `corner` is where the composite draws the pool's first cell. An inset or a
+/// glide puts it between two cells of the screen, and the block over a line of
+/// the pool with it. Only the distance between the two is near a whole number,
+/// so that is what rounds.
 fn pool_cursor_cell(
     cursor: Option<[f32; 2]>,
-    origin_cells: [f32; 2],
+    corner: [f32; 2],
     rows: usize,
     cols: usize,
 ) -> Option<(usize, usize)> {
-    let (row, col) = text::cursor_cell(cursor)?;
-    let left = origin_cells[0].round() as usize;
-    let top = origin_cells[1].round() as usize;
-    let inside = row >= top && row - top < rows && col >= left && col - left < cols;
-    inside.then(|| (row - top, col - left))
+    let [x, y] = cursor?;
+    let [left, top] = corner;
+    let [col, row] = [x - left, y - top].map(f32::round);
+    let inside = (0.0..rows as f32).contains(&row) && (0.0..cols as f32).contains(&col);
+    inside.then_some((row as usize, col as usize))
 }
 
 /// The framebuffer pixels of the cursor block's `corners`, given in cells, as
@@ -4895,11 +4897,21 @@ mod tests {
                 cell(None),
                 cell(Some([5.6, 2.4])),
                 cell(Some([1.0, 2.0])),
+                cell(Some([12.0, 2.0])),
+                cell(Some([5.0, 0.0])),
                 cell(Some([5.0, 5.0])),
             ],
-            [None, Some((1, 4)), None, None],
-            "hidden, inside, left of the pool, and below it",
+            [None, Some((1, 4)), None, None, None, None],
+            "hidden, inside, left of the pool, right of it, above it, and below it",
         );
+    }
+
+    /// A composite's shift is snapped to whole pixels and the block over its lines
+    /// is not, so the two can stand on either side of half a row.
+    #[test]
+    fn pool_cursor_cell_rounds_the_distance_from_the_corner() {
+        let cell = |top, row| pool_cursor_cell(Some([5.0, row]), [2.0, top], 4, 10);
+        assert_eq!([cell(1.5, 2.47), cell(1.47, 2.5)], [Some((1, 3)); 2]);
     }
 
     /// A pool at its own font size is a terminal pane's, and a pool at a scale is

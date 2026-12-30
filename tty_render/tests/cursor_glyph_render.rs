@@ -229,6 +229,27 @@ fn a_pool_under_the_cursor_draws_its_glyph_over_the_block() {
     );
 }
 
+/// A pool under an inset or at rest inside a row draws its lines between the
+/// rows of the screen. The block over a line stands there too, and shows the
+/// glyph of that line.
+#[test]
+fn a_block_between_two_rows_draws_the_glyph_of_the_line_it_covers() {
+    let mut scene = Scene::new();
+    let pool = scene.glyphs();
+
+    let covered = [(0.0, -0.25), (0.0, -0.75), (0.5, -0.25)].map(|(inset, shift_rows)| {
+        let row = 1.0 + inset + shift_rows;
+        let pools = [PoolComposite {
+            origin_cells: [0.0, inset],
+            shift_rows,
+            ..whole_pool(0, &pool, true)
+        }];
+        let drawn = scene.pooled([1.0, row], Some(block([1.0, row])), &pools);
+        at(&drawn, 1.5, row + 0.5)
+    });
+    assert_eq!(covered, [rgb(CELL); 3]);
+}
+
 /// Of two pools under the cursor, the glyph comes from the one drawn on top. A
 /// non-occludable pool draws over an occludable one whatever slots they hold.
 #[test]
