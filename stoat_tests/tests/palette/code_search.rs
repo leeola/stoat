@@ -5,6 +5,7 @@ use stoat::{
     EventLoop,
     code_search::{SearchMatch, SearchMode, ast, ast::AstLang},
     debounce::{CODE_SEARCH_AST_DEBOUNCE, CODE_SEARCH_DEBOUNCE},
+    display_map::DisplayPoint,
     picker::PreviewSource,
     render::modal_surfaces,
     test_harness::{TestHarness, editor, large_text},
@@ -733,6 +734,35 @@ fn a_paged_preview_returns_to_the_match() {
             (true, 500, true),
         ],
     );
+}
+
+/// Line 49 has 200,000 chars, which take many rows in the preview. A match below
+/// it stands in the row where any match stands, in a text whose rows are laid
+/// out at once, in one that the pool lays out, and near the end of a text.
+#[test]
+fn the_preview_shows_a_match_below_a_huge_line() {
+    let shown = [(60, "^50$"), (1000, "^50$"), (1000, "^995$")].map(|(lines, query)| {
+        let text: String = (1..=lines)
+            .map(|line| match line {
+                49 => format!("{}\n", "x".repeat(200_000)),
+                _ => format!("{line}\n"),
+            })
+            .collect();
+        let mut h = open_over(&[("huge.txt", &text)]);
+        h.resize(120, 30);
+        run_query(&mut h, query);
+        h.snapshot();
+        h.settle();
+
+        let at = preview_rows(&h) / 3;
+        let editor = modal_surfaces::modal_preview_editor(&h.stoat).expect("a preview pane");
+        let editor = &mut h.stoat.active_workspace_mut().editors[editor];
+        let row = DisplayPoint::new(editor.scroll_row + at, 0);
+        let point = editor.display_map.snapshot().display_to_buffer(row);
+        point.map(|point| point.row + 1)
+    });
+
+    assert_eq!(shown, [Some(50), Some(50), Some(995)]);
 }
 
 /// A pick in a large file waits for its text, and a pick in one that can no

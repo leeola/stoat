@@ -3,6 +3,7 @@ use crate::{
     buffer::BufferId,
     buffer_lifecycle::OPEN_SYNC_MAX_BYTES,
     editor_state::{EditorId, EditorState, ScrollGlide},
+    editor_view,
     file_content::GZIP_MAGIC,
     fuzzy,
     host::FsHost,
@@ -2278,6 +2279,7 @@ impl Preview {
             editor.scroll_frac = 0.0;
             editor.scroll_offset = scroll_row as f32;
             editor.scroll_glide = ScrollGlide::None;
+            editor_view::hold_line(editor, line.min(last_row), (rows / 3) as u32);
         }
     }
 
@@ -2445,6 +2447,7 @@ fn replace_preview_text(ws: &mut Workspace, editor_id: EditorId, buffer_id: Buff
         editor.scroll_row = 0;
         editor.scroll_offset = 0.0;
         editor.scroll_glide = ScrollGlide::None;
+        editor.fit_hold = None;
     }
 }
 

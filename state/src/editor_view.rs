@@ -1356,9 +1356,28 @@ fn hold_at(editor: &mut EditorState, anchor: Option<Anchor>, screen_row: u32) ->
         keeps_top: editor.scroll_row == 0,
         wrap_width: editor.display_map.snapshot().wrap_width(),
         rows: editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS),
+        floats: false,
         rested: Some(view_rest(editor)),
         landing: None,
     }
+}
+
+/// Hold the 0-based `line` of `editor`'s text on `screen_row` over the next
+/// paint, and over the ones after it until the rewrap that it starts has landed.
+///
+/// The rows of a long text are counted on the pool, and a line that takes
+/// several of them moves every line below it. A scroll of the reader ends the
+/// hold.
+pub(crate) fn hold_line(editor: &mut EditorState, line: u32, screen_row: u32) {
+    let anchor = {
+        let buffer = editor.display_map.buffer_snapshot();
+        let offset = buffer.rope().point_to_offset(Point::new(line, 0));
+        buffer.anchor_at(offset, Bias::Right)
+    };
+    editor.fit_hold = Some(ViewHold {
+        floats: true,
+        ..hold_at(editor, Some(anchor), screen_row)
+    });
 }
 
 fn view_rest(editor: &EditorState) -> ViewRest {
@@ -1499,7 +1518,8 @@ fn hold_target(editor: &mut EditorState, hold: &mut ViewHold, scrolloff: u32) ->
 ///
 /// At the wrap width that the hold was read at, and in no fewer rows, the row
 /// takes its screen row, even with blank rows under the last line. In any other
-/// size the scroll stops where a jump to the last line stops.
+/// size the scroll stops where a jump to the last line stops, unless the hold has
+/// [`ViewHold::floats`].
 ///
 /// In a diff view it always stops there, because [`clamp_scroll_to_display`]
 /// goes over every scroll of one. A hold that it moved would count as moved by
@@ -1520,7 +1540,8 @@ fn held_scroll(
     let line_count = snapshot.line_count();
 
     let lower = viewport < hold.rows;
-    if !lower && !diff_view && snapshot.wrap_width() == hold.wrap_width {
+    let same_size = !lower && !diff_view && snapshot.wrap_width() == hold.wrap_width;
+    if hold.floats || same_size {
         return scroll.min(line_count.saturating_sub(1));
     }
 

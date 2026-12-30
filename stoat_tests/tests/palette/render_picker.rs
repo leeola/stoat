@@ -6,7 +6,7 @@ use ratatui::{
 use std::{path::PathBuf, sync::Arc};
 use stoat::{
     input_view::{InputView, SubmitTarget},
-    picker::{PreviewSource, ScaledPreview},
+    picker::{Preview, PreviewSource, ScaledPreview},
     render::{
         editor::resolve_chrome,
         picker::{
@@ -401,6 +401,67 @@ fn a_preview_marks_its_target_row() {
         ),
     );
     assert_eq!(unmarked, (vec![], vec![], vec![muted; 6]));
+}
+
+/// The first paints of a preview keep a line near the end of its text on the row
+/// that the sync aimed it at, with blank rows below the text.
+#[test]
+fn the_first_paints_keep_a_line_near_the_end_on_its_row() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let text: String = (1..=1000).map(|n| format!("line {n}\n")).collect();
+    h.fake_fs().insert_file("/repo/a.txt", text.as_bytes());
+
+    let stoat = &mut h.stoat;
+    let (fs, languages) = (&*stoat.fs_host, &stoat.language_registry);
+    let ws = &mut stoat.workspaces[stoat.active_workspace];
+    let mut preview = Preview::new(ws, stoat.executor.clone());
+    let source = PreviewSource::File("/repo/a.txt".into());
+    preview.sync_at_line(ws, fs, languages, source, 994, 24);
+
+    let shown = [(); 2].map(|()| {
+        let rows = painted_rows(&mut h, &mut preview);
+        rows.iter().position(|row| row.contains("line 995"))
+    });
+    assert_eq!(shown, [Some(8); 2]);
+}
+
+/// A preview that gets another text ahead of its paint shows that one from the
+/// top. The line it was opened for is gone with its text.
+#[test]
+fn a_preview_shows_another_text_from_its_top() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let lines: String = (1..=1000).map(|n| format!("line {n}\n")).collect();
+    let huge = format!("{}\n{lines}", "x".repeat(5_000));
+    h.fake_fs().insert_file("/repo/huge.txt", huge.as_bytes());
+    h.fake_fs().insert_file("/repo/lines.txt", lines.as_bytes());
+
+    let stoat = &mut h.stoat;
+    let (fs, languages) = (&*stoat.fs_host, &stoat.language_registry);
+    let ws = &mut stoat.workspaces[stoat.active_workspace];
+    let mut preview = Preview::new(ws, stoat.executor.clone());
+    let [huge, lines] =
+        ["/repo/huge.txt", "/repo/lines.txt"].map(|path| PreviewSource::File(path.into()));
+    preview.sync_at_line(ws, fs, languages, huge, 4, 24);
+    preview.sync(ws, fs, languages, lines);
+
+    assert_eq!(painted_rows(&mut h, &mut preview)[0].trim(), "line 1");
+}
+
+/// The rows of text that a paint of `preview` puts into 40 columns and 24 rows.
+///
+/// The rewrap that the paint starts has landed by the time this returns.
+fn painted_rows(h: &mut stoat::test_harness::TestHarness, preview: &mut Preview) -> Vec<String> {
+    let theme = h.stoat.theme.clone();
+    let (chrome, area) = (resolve_chrome(&theme), Rect::new(0, 0, 40, 24));
+    let mut buf = Buffer::empty(area);
+    let mut scene = stoat_widgets::ApcScene::new();
+    let ws = h.stoat.active_workspace_mut();
+    render_picker_preview(preview, area, &theme, &chrome, ws, &mut buf, &mut scene);
+    h.run_until_parked();
+
+    (0..area.height)
+        .map(|y| (0..area.width).map(|x| buf[(x, y)].symbol()).collect())
+        .collect()
 }
 
 /// Paint a finder's live grid preview of a 10-line file into six rows,

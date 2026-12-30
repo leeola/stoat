@@ -87,6 +87,13 @@ pub struct ViewHold {
     /// The screen row can lie past the end of a lower view, which then shows
     /// the text above its bottom margin.
     pub(crate) rows: u32,
+    /// Whether the text keeps its row in a view of any size, even with blank
+    /// rows under the last line.
+    ///
+    /// A preview has it, because the first paint is what gives the preview its
+    /// size. No session saves a preview.
+    #[serde(skip)]
+    pub(crate) floats: bool,
     /// The view as the last paint left it, `None` before the first one.
     ///
     /// A session leaves it out, because it counts the rewraps of one run.
@@ -391,7 +398,9 @@ pub struct EditorState {
     /// [`settle_fit_hold`](editor_view::settle_fit_hold).
     ///
     /// A restored editor starts with the place that the session saved for it. A
-    /// prompt that is left gives the place that the view had as it opened.
+    /// prompt that is left gives the place that the view had as it opened. A
+    /// preview starts with the line that it is opened for, per
+    /// [`hold_line`](editor_view::hold_line).
     pub(crate) fit_hold: Option<ViewHold>,
     /// The texts that the view showed since the reader last moved it, for the
     /// paint after an edit from elsewhere. The last one is what it shows.
