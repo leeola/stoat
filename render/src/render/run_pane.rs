@@ -32,6 +32,11 @@ use unicode_width::UnicodeWidthChar;
 /// command history recalled, which names the keys and the rule of the walk.
 pub const RECALL_NOTE: &str = "\u{2191} history \u{b7} keyword match";
 
+/// The sixteenths of a cell from the top of a row of output down to the line
+/// under its underlined text, which clears the baseline at any cell height as
+/// the terminal's own underline does.
+const UNDERLINE_TOP: i16 = 13;
+
 /// One part of the status that ends a Run Block's header, such as its mark or
 /// its runtime.
 pub struct StatusPart {
@@ -263,7 +268,8 @@ impl CellInk {
 pub(super) struct CellColors {
     /// The color of output that the program left uncolored, `ui.text.dim`.
     pub(super) dim: [u8; 3],
-    /// The Island's surface, which the text of a selected cell draws in.
+    /// The Island's surface, which the text of a selected cell draws in, and of
+    /// a reversed cell with no background.
     pub(super) surface: [u8; 3],
 }
 
@@ -630,16 +636,24 @@ fn body_room(b: &RunBox) -> u16 {
 /// in the selection, as a bar under its runs. A color draws as the RGB it names
 /// or under an ink of the palette entry it names, and a cell with no color
 /// draws in `colors.dim`. A selected cell draws its bar in its text color and
-/// its run in `colors.surface`, as a reversed cell draws in cells.
+/// its run in `colors.surface`.
+///
+/// A reversed cell draws its bar in its text color and its run in its
+/// background, or in `colors.surface` where it has none. A selection leaves it
+/// as it is, because the cells of a selection are reversed too. Each stretch of
+/// underlined cells whose text has one color draws a line 1 px high in it,
+/// between the bars and the runs.
 ///
 /// A row holds only the cells written to it, and a selection also covers the
 /// columns past them. A cell takes its advance at `at.scale`, so a row's runs
 /// stand on its grid columns. A wide char ends its run, so the blank cell after
-/// it, its covered half, starts no run of its own.
+/// it, its covered half, starts no run of its own. The bars and the lines take
+/// that half as a part of the char, because the grid writes it as a plain blank
+/// and drops it where it ends a finished row.
 ///
-/// The runs and the bars end after the columns that fit the room of `at`. A
-/// wide char with room for its first column alone draws no glyph, as it would
-/// draw past the room.
+/// The runs, the bars, and the lines end after the columns that fit the room of
+/// `at`. A wide char with room for its first column alone draws no glyph, as it
+/// would draw past the room.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_pixel_grid_row(
     grid: &VtermGrid,
@@ -654,16 +668,27 @@ pub(super) fn paint_pixel_grid_row(
     let row = grid.row(row_idx);
     let fits = at.cells();
     let width = usize::from(grid.width()).min(fits);
-    let cols = match selection {
-        Some(_) => width,
-        None => row.len().min(width),
-    };
     let unwritten = StyledCell::default();
     let cell = |col: usize| row.get(col).unwrap_or(&unwritten);
+    let is_wide = |col: usize| UnicodeWidthChar::width(cell(col).ch) == Some(2);
+    let cols = match selection {
+        Some(_) => width,
+        None => {
+            let covered = row.len().checked_sub(1).is_some_and(is_wide);
+            (row.len() + usize::from(covered)).min(width)
+        },
+    };
+
     let row_u16 = u16::try_from(row_idx).unwrap_or(u16::MAX);
     let selected = |col: usize| {
         let col = u16::try_from(col).unwrap_or(u16::MAX);
         selection.is_some_and(|sel| sel.contains(col, row_u16))
+    };
+    let reversed = |col: usize| cell(col).modifiers.contains(Modifier::REVERSED);
+    let text_ink = |col: usize| match (reversed(col), selected(col)) {
+        (true, _) => CellInk::under(cell(col).bg).unwrap_or(CellInk::Rgb(colors.surface)),
+        (false, true) => CellInk::Rgb(colors.surface),
+        (false, false) => CellInk::of(cell(col).fg, colors.dim),
     };
     let x16 = |col: usize| {
         let x = at
@@ -672,41 +697,54 @@ pub(super) fn paint_pixel_grid_row(
         i16::try_from(x).unwrap_or(i16::MAX)
     };
 
-    let bar_of = |col: usize| match selected(col) {
-        true => Some(CellInk::of(cell(col).fg, colors.dim)),
-        false => CellInk::under(cell(col).bg),
+    let char_start = |col: usize| match col.checked_sub(1) {
+        Some(before) if cell(col).ch == ' ' && is_wide(before) => before,
+        _ => col,
     };
-    let mut col = 0;
-    while col < cols {
-        let Some(ink) = bar_of(col) else {
-            col += 1;
-            continue;
-        };
-        let start = col;
-        while col < cols && bar_of(col) == Some(ink) {
-            col += 1;
+    let bar_ink = |col: usize| {
+        let col = char_start(col);
+        match selected(col) || reversed(col) {
+            true => Some(CellInk::of(cell(col).fg, colors.dim)),
+            false => CellInk::under(cell(col).bg),
         }
-        let color = ink.apply(colors.dim, pen, scene);
-        Bar {
-            x: x16(start),
-            y: 0,
-            width: x16(col).abs_diff(x16(start)),
-            height: at.height,
-            color,
-            radius: 0,
-            corners: 0,
+    };
+    let line_ink = |col: usize| {
+        let col = char_start(col);
+        let underlined = cell(col).modifiers.contains(Modifier::UNDERLINED);
+        underlined.then(|| text_ink(col))
+    };
+
+    let mut draw_stretches = |ink_of: &dyn Fn(usize) -> Option<CellInk>, y: i16, height: u16| {
+        let mut col = 0;
+        while col < cols {
+            let Some(ink) = ink_of(col) else {
+                col += 1;
+                continue;
+            };
+            let start = col;
+            while col < cols && ink_of(col) == Some(ink) {
+                col += 1;
+            }
+            let color = ink.apply(colors.dim, pen, scene);
+            Bar {
+                x: x16(start),
+                y,
+                width: x16(col).abs_diff(x16(start)),
+                height,
+                color,
+                radius: 0,
+                corners: 0,
+            }
+            .render(at.anchor, buf, scene);
         }
-        .render(at.anchor, buf, scene);
-    }
+    };
+    draw_stretches(&bar_ink, 0, at.height);
+    draw_stretches(&line_ink, UNDERLINE_TOP, 1);
 
     let face = |col: usize| {
         let modifiers = cell(col).modifiers;
-        let text = match selected(col) {
-            true => CellInk::Rgb(colors.surface),
-            false => CellInk::of(cell(col).fg, colors.dim),
-        };
         let bold = modifiers.contains(Modifier::BOLD);
-        (text, bold, modifiers.contains(Modifier::ITALIC))
+        (text_ink(col), bold, modifiers.contains(Modifier::ITALIC))
     };
     let mut text = String::new();
     let mut col = 0;
@@ -717,7 +755,7 @@ pub(super) fn paint_pixel_grid_row(
         text.clear();
         while col < cols && face(col) == style {
             let ch = cell(col).ch;
-            let wide = UnicodeWidthChar::width(ch) == Some(2);
+            let wide = is_wide(col);
             col += 1;
             if (ch == ' ' && first.is_none()) || (wide && col == fits) {
                 continue;

@@ -812,9 +812,172 @@ fn a_cell_background_and_a_selection_draw_a_bar_one_body_line_high() {
     );
 }
 
+/// What the body of a block that printed `output` draws, as [`body_paint`]
+/// tells it, with the columns `selected` of its first row in the selection.
+fn output_paint(output: &str, selected: Option<(u16, u16)>) -> Vec<String> {
+    let mut h = stacked(&[("ls", output.as_bytes(), Some(0))]);
+    for block in h.stoat.active_workspace_mut().cmds.values_mut() {
+        block.selection = selected.map(|(first, last)| GridSelection {
+            anchor: (first, 0),
+            head: (last, 0),
+        });
+    }
+    let (_, scene) = pixel_painted(&mut h, false);
+    body_paint(&placed(&scene))
+}
+
+/// A reversed cell draws its bar in its text color, and its run in its
+/// background or in the surface's color. It draws the same in a selection.
+#[test]
+fn a_reversed_cell_swaps_its_two_colors() {
+    let cases: [(&str, &[&str]); 3] = [
+        (
+            "\x1b[7mab",
+            &["bar 18 32 15 [4, 4, 4]", "run ab 18 [2, 2, 2]"],
+        ),
+        (
+            "\x1b[7;41mab",
+            &[
+                "bar 18 32 15 [4, 4, 4]",
+                "ink Some(1)",
+                "run ab 18 [4, 4, 4]",
+            ],
+        ),
+        (
+            "\x1b[7;38;2;1;2;3;48;2;5;6;7mab",
+            &["bar 18 32 15 [1, 2, 3]", "run ab 18 [5, 6, 7]"],
+        ),
+    ];
+    for (output, want) in cases {
+        for selected in [None, Some((0, 1))] {
+            assert_eq!(output_paint(output, selected), want, "{output:?}");
+        }
+    }
+}
+
+/// Underlined cells draw a line under each stretch of one text color, over
+/// the bar of their background and under their run. A blank is underlined
+/// too, and a reversed cell in the color that its text draws in.
+#[test]
+fn underlined_output_draws_a_line_in_the_color_of_its_text() {
+    let cases: [(&str, &[&str]); 3] = [
+        (
+            "\x1b[4ma b\x1b[31mcd\x1b[0me",
+            &[
+                "bar 18 48 1 [4, 4, 4]",
+                "ink Some(1)",
+                "bar 66 32 1 [4, 4, 4]",
+                "ink None",
+                "run a b 18 [4, 4, 4]",
+                "ink Some(1)",
+                "run cd 66 [4, 4, 4]",
+                "ink None",
+                "run e 98 [4, 4, 4]",
+            ],
+        ),
+        (
+            "\x1b[4;48;2;5;6;7mab",
+            &[
+                "bar 18 32 15 [5, 6, 7]",
+                "bar 18 32 1 [4, 4, 4]",
+                "run ab 18 [4, 4, 4]",
+            ],
+        ),
+        (
+            "\x1b[4;7mab",
+            &[
+                "bar 18 32 15 [4, 4, 4]",
+                "bar 18 32 1 [2, 2, 2]",
+                "run ab 18 [2, 2, 2]",
+            ],
+        ),
+    ];
+    for (output, want) in cases {
+        assert_eq!(output_paint(output, None), want, "{output:?}");
+    }
+}
+
+/// An underline stands 13 sixteenths of a cell under the top of its row, which
+/// is 2 px over the foot of a body line 17 px high.
+#[test]
+fn an_underline_stands_near_the_foot_of_its_line() {
+    let mut h = stacked(&[("ls", b"\x1b[4mab\r\n", Some(0))]);
+    let (_, scene) = pixel_painted(&mut h, false);
+    assert_eq!(
+        bars_under(&placed(&scene), [12, 15]),
+        [(18, 128 + 13, 32, 1, PIXEL_DIM)],
+    );
+}
+
+/// The bar of a background, the line of an underline, and the bar of a
+/// selection take both columns of a wide char, amid a row and at the end of a
+/// finished one. A selection of its second column alone does not take it.
+#[test]
+fn the_bars_of_a_wide_char_cover_both_of_its_columns() {
+    let draws = |output: &str, selected: Option<(u16, u16)>, want: &[&str]| {
+        assert_eq!(
+            output_paint(output, selected),
+            want,
+            "{output:?} {selected:?}"
+        );
+    };
+
+    draws(
+        "\x1b[48;2;5;6;7m\u{5b57}\u{5b57}b",
+        None,
+        &[
+            "bar 18 80 15 [5, 6, 7]",
+            "run \u{5b57} 18 [4, 4, 4]",
+            "run \u{5b57} 50 [4, 4, 4]",
+            "run b 82 [4, 4, 4]",
+        ],
+    );
+    draws(
+        "\x1b[48;2;5;6;7m\u{5b57}\r\n",
+        None,
+        &["bar 18 32 15 [5, 6, 7]", "run \u{5b57} 18 [4, 4, 4]"],
+    );
+    draws(
+        "\x1b[4m\u{5b57}\r\n",
+        None,
+        &["bar 18 32 1 [4, 4, 4]", "run \u{5b57} 18 [4, 4, 4]"],
+    );
+    draws(
+        "\x1b[38;2;5;6;7m\u{5b57}\r\n",
+        Some((0, 0)),
+        &["bar 18 32 15 [5, 6, 7]", "run \u{5b57} 18 [2, 2, 2]"],
+    );
+    draws(
+        "\x1b[38;2;5;6;7m\u{5b57}\r\n",
+        Some((1, 1)),
+        &["run \u{5b57} 18 [5, 6, 7]"],
+    );
+    draws(
+        "\x1b[38;2;5;6;7m\u{5b57}\r\n",
+        Some((0, 2)),
+        &[
+            "bar 18 32 15 [5, 6, 7]",
+            "bar 50 16 15 [4, 4, 4]",
+            "run \u{5b57} 18 [2, 2, 2]",
+        ],
+    );
+}
+
+/// A char that the program writes over the second half of a wide one draws on
+/// its own background.
+#[test]
+fn a_char_over_half_of_a_wide_one_keeps_its_background() {
+    let bars: Vec<String> = output_paint("\u{5b57}\x08\x1b[48;2;1;2;3mx", None)
+        .into_iter()
+        .filter(|drawn| drawn.starts_with("bar"))
+        .collect();
+    assert_eq!(bars, ["bar 34 16 15 [1, 2, 3]"]);
+}
+
 /// A Cmd's grid keeps the width it started with. In a pane that got narrower,
 /// its rows end after the chars that the body line holds, with their
-/// background and their selection, and a row that fits draws whole.
+/// background, their underline, and their selection, and a row that fits draws
+/// whole.
 #[test]
 fn the_rows_of_a_grid_end_at_the_right_of_a_narrower_pane() {
     let rows = |lead: &str, rest: &str, selected: bool| {
@@ -831,11 +994,17 @@ fn the_rows_of_a_grid_end_at_the_right_of_a_narrower_pane() {
     };
 
     let plain = format!("run {LETTERS} 18 [4, 4, 4]");
+    let swapped = vec![
+        "bar 18 416 15 [4, 4, 4]".to_owned(),
+        format!("run {LETTERS} 18 [2, 2, 2]"),
+    ];
     assert_eq!(
         [
             rows("", "", false),
             rows("", "0123456789", false),
             rows("\x1b[41m", "0123456789", false),
+            rows("\x1b[4m", "0123456789", false),
+            rows("\x1b[7m", "0123456789", false),
             rows("", "0123456789", true),
         ],
         [
@@ -845,19 +1014,19 @@ fn the_rows_of_a_grid_end_at_the_right_of_a_narrower_pane() {
                 "ink Some(1)".to_owned(),
                 "bar 18 416 15 [4, 4, 4]".to_owned(),
                 "ink None".to_owned(),
-                plain,
+                plain.clone(),
             ],
-            vec![
-                "bar 18 416 15 [4, 4, 4]".to_owned(),
-                format!("run {LETTERS} 18 [2, 2, 2]"),
-            ],
+            vec!["bar 18 416 1 [4, 4, 4]".to_owned(), plain],
+            swapped.clone(),
+            swapped,
         ],
     );
 }
 
 /// A wide char draws over two columns. One that has room for its first alone
 /// leaves that column to its background. One that has room for both draws at
-/// the end of a line too, where the grid keeps no cell for the second.
+/// the end of a line too, where the grid keeps no cell for the second, and its
+/// background takes both.
 #[test]
 fn a_wide_char_with_no_room_for_its_second_half_draws_no_glyph() {
     let paint = |lead: &str, letters: usize| {
@@ -866,16 +1035,21 @@ fn a_wide_char_with_no_room_for_its_second_half_draws_no_glyph() {
         let (_, scene) = pixel_painted_in(&mut h, NARROW_AREA, false);
         body_paint(&placed(&scene))
     };
+    let on_red = |text: &str| {
+        vec![
+            "ink Some(1)".to_owned(),
+            "bar 18 416 15 [4, 4, 4]".to_owned(),
+            "ink None".to_owned(),
+            format!("run {text} 18 [4, 4, 4]"),
+        ]
+    };
+    let whole = format!("{}\u{5b57}", &LETTERS[..24]);
     assert_eq!(
-        [paint("", 24), paint("\x1b[41m", 25)],
+        [paint("", 24), paint("\x1b[41m", 24), paint("\x1b[41m", 25)],
         [
-            vec![format!("run {}\u{5b57} 18 [4, 4, 4]", &LETTERS[..24])],
-            vec![
-                "ink Some(1)".to_owned(),
-                "bar 18 416 15 [4, 4, 4]".to_owned(),
-                "ink None".to_owned(),
-                format!("run {} 18 [4, 4, 4]", &LETTERS[..25]),
-            ],
+            vec![format!("run {whole} 18 [4, 4, 4]")],
+            on_red(&whole),
+            on_red(&LETTERS[..25]),
         ],
     );
 }
