@@ -341,6 +341,15 @@ impl MultiBufferSnapshot {
         self.buffer_snapshot.version
     }
 
+    /// The undo step that the text stands at.
+    ///
+    /// The number comes back when an undo or a redo returns to the step, while
+    /// [`Self::version`] only grows. The text of a step still changes until its
+    /// undo group is sealed.
+    pub fn revision(&self) -> usize {
+        self.buffer_snapshot.revision
+    }
+
     /// The buffer an [`Anchor`] must name to resolve here, since resolving a
     /// foreign one answers with an offset rather than an error.
     pub fn buffer_id(&self) -> BufferId {
@@ -884,6 +893,38 @@ mod tests {
         let snapshot = multi.snapshot();
         let lines: Vec<_> = snapshot.lines().collect();
         assert_eq!(lines, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn an_undo_and_a_redo_bring_the_revision_of_their_text_back() {
+        let buffer = create_test_buffer("a");
+        let multi = MultiBuffer::singleton(buffer.clone());
+        let steps: [fn(&mut TextBuffer); 6] = [
+            |buffer| buffer.edit(1..1, "b"),
+            |buffer| buffer.edit(2..2, "c"),
+            |buffer| drop(buffer.undo()),
+            |buffer| drop(buffer.undo()),
+            |buffer| drop(buffer.redo()),
+            |buffer| buffer.edit(2..2, "d"),
+        ];
+
+        let texts = steps.map(|step| {
+            step(&mut buffer.write().expect("buffer lock"));
+            let snapshot = multi.snapshot();
+            (snapshot.text().to_owned(), snapshot.revision())
+        });
+        assert_eq!(
+            texts,
+            [
+                ("ab", 2),
+                ("abc", 3),
+                ("ab", 2),
+                ("a", 1),
+                ("ab", 2),
+                ("abd", 4)
+            ]
+            .map(|(text, revision)| (text.to_owned(), revision)),
+        );
     }
 
     #[test]

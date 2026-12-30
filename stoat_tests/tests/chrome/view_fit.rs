@@ -1469,6 +1469,11 @@ fn an_undo_elsewhere_brings_a_view_back_as_it_was() {
             left_after_steps("", [CUT, "space a h 2 0 k space a l", "u"]),
             left_after_steps("2 5 g g z z", ["g g 1 0 x d", "", "u"]),
             left_after_steps("", [&and_back, LOW_AND_HIGH, "g g x d u"]),
+            left_after_steps("", ["g g x d P", LOW_AND_HIGH, "g g x d u"]),
+            left_after_steps(
+                "g g 1 9 1 x d g e 2 0 k",
+                ["g e 9 k 1 0 x d", "g g x d", "u"],
+            ),
         ],
         [
             [(114, 36), (114, 36), (164, 36)],
@@ -1478,12 +1483,15 @@ fn an_undo_elsewhere_brings_a_view_back_as_it_was() {
             [(114, 36), (114, 16), (114, 16)],
             [(11, 14), (11, 14), (6, 19)],
             [(164, 36), (184, 16), (184, 16)],
+            [(164, 36), (184, 16), (184, 16)],
+            [(262, 18), (255, 25), (262, 18)],
         ]
         .map(|steps| steps.map(|(line, row)| (Some(line), Some(row)))),
         "the focus passes through, a selection reaches into the removed lines, \
          more lines come at the end, another undo and another edit come first, the \
-         reader goes on from there, lines above a view near the top go, and the \
-         window changes its height behind the undo",
+         reader goes on from there, lines above a view near the top go, the window \
+         changes its height behind the undo and behind a paste of what was cut, and \
+         a line number has a digit less over blank rows under the last line",
     );
 }
 
@@ -1493,20 +1501,97 @@ fn an_undo_elsewhere_brings_a_view_back_as_it_was() {
 #[test]
 fn each_undo_elsewhere_brings_a_view_back_by_one_edit() {
     let many = format!("5 0 g g {}", "x d ".repeat(101));
+    let from_the_top = format!("{CUT} {}", "g g x d ".repeat(100));
+    let and_motions = format!("{CUT} {}", "k ".repeat(101));
     assert_eq!(
         [
             left_after_steps("", ["x d x d x d", "u", "u"]),
             left_after_steps("", [CUT, "% d u", "u"]),
             left_after_steps("5 0 g g z z", [&many, "", "1 0 1 u"]),
+            left_after_steps("", [&from_the_top, "", "1 0 1 u"]),
+            left_after_steps("", ["g g x d", &and_motions, "u"]),
         ],
         [
             [(164, 36), (164, 36), (164, 36)],
             [(114, 36), (114, 36), (164, 36)],
             [(31, 19), (31, 19), (31, 19)],
+            [(114, 36), (114, 36), (164, 36)],
+            [(164, 36), (115, 36), (164, 36)],
         ]
         .map(|steps| steps.map(|(line, row)| (Some(line), Some(row)))),
-        "the lines of the cursor one by one, all that was left, and a hundred and \
-         one lines",
+        "the lines of the cursor one by one, all that was left, a hundred and one \
+         lines, a hundred lines from the top behind a cut of the view, and such a \
+         cut with a hundred and one motions behind it",
+    );
+}
+
+/// Two edits can cancel each other out by hand, as a cut and a paste do. The view
+/// goes back with the text, so such pairs do not move it bit by bit.
+#[test]
+fn a_text_that_is_back_by_hand_brings_a_view_back() {
+    let there_and_back = |left: &str, there: &str, back: &str| {
+        let twice = format!("{there} {back} {there} {back}");
+        left_after_steps(left, [there, back, &twice])
+    };
+    let copies = "x y 3 p 2 0 0 g g";
+    let copy_below = "1 0 0 g g x y 2 5 0 g g p 2 0 0 g g";
+    let at = |line, row| (Some(line), Some(row));
+    assert_eq!(
+        [
+            there_and_back("", "2 0 0 g g x d", "P"),
+            there_and_back("", "1 9 8 g g 5 x d", "P"),
+            there_and_back("", "% d", "P"),
+            there_and_back(
+                copy_below,
+                "g g ~ ~ 1 0 0 g g x d 2 5 0 g g p",
+                "d 1 0 0 g g P",
+            ),
+            there_and_back("x", "2 0 0 g g o z escape", "x d"),
+            there_and_back(copies, "2 0 3 g g x d", "2 0 0 g g P"),
+            there_and_back(copies, "2 0 0 g g x y P", "d"),
+        ],
+        [
+            [at(164, 36); 3],
+            [at(164, 34); 3],
+            [(None, Some(0)), (Some(164), None), (Some(164), None)],
+            [at(197, 3); 3],
+            [at(164, 37), at(164, 36), at(164, 36)],
+            [at(167, 33), at(167, 34), at(167, 36)],
+            [at(168, 33), at(167, 33), at(167, 33)],
+        ],
+        "the line of the cursor, the lines around it and the whole text cut and \
+         pasted, a line above the view taken below a copy of it, a line opened \
+         below a selected one, and among copies of one line the last taken to the \
+         top, and another one put there and removed",
+    );
+}
+
+/// A range loses its rows when an edit replaces their text. That text can come
+/// back by hand while the view shows other rows, so such a view goes on from where
+/// it stands. An undo brings the rows back as well.
+#[test]
+fn a_text_that_is_back_by_hand_leaves_a_view_of_ranges_alone() {
+    let mut h = halves(&short_lines());
+    h.type_keys("space a h");
+    h.show_line_ranges(&[(0..60, None), (197..240, None)], None);
+    h.type_keys("space a l");
+    fit(&mut h);
+
+    let steps = ["", "% ~ ~", "u u", "g g ~ ~"].map(|keys| {
+        h.type_keys(keys);
+        fit(&mut h);
+        places(&mut h)[0]
+    });
+    assert_eq!(
+        steps,
+        [
+            (Some(27), Some(36)),
+            (Some(164), None),
+            (Some(27), Some(36)),
+            (Some(27), Some(36)),
+        ],
+        "at first, over the letters of the whole text in the other case and back, \
+         over the undo of that, and over the first letter there and back"
     );
 }
 
@@ -1518,7 +1603,7 @@ fn a_view_on_the_empty_last_row_follows_the_line_above_it() {
         [
             left_after_steps("g e j", ["g g x d", "2 0 0 g g 2 0 0 x d", "u"]),
             left_after_steps("g e j", ["2 9 0 g g 2 0 x d", "g g x d", "u u"]),
-            left_after_steps("", ["% d P", "", "% d i l i n e space 7 enter escape"]),
+            left_after_steps("", ["% d 2 P", "", "% d i l i n e space 7 enter escape"]),
         ],
         [
             [(262, 39), (165, 36), (262, 39)],
@@ -1653,11 +1738,11 @@ fn keys_ahead_of_the_paint_find_the_text_of_a_view_on_its_rows() {
             (164, 31),
             (164, 31),
             (165, 30),
-            (165, 35)
+            (164, 36)
         ]
         .map(|(line, row)| (Some(line), Some(row))),
         "an edit elsewhere, a scroll and a motion after it, a motion ahead of it, \
-         both twice, and the line of the cursor taken and put back above the next",
+         both twice, and the line of the cursor taken and put back",
     );
 }
 
@@ -1804,6 +1889,41 @@ fn an_edit_of_a_language_server_leaves_the_text_of_each_view_on_its_rows() {
         [303, 303, 303, 297].map(|lines| (places.clone(), lines)),
         "an import in the accepted item, one beside a placeholder, one that the \
          server adds, and a format that indents the line of the cursor",
+    );
+}
+
+/// A server's edit puts a cursor whose text it removes behind that text, and the
+/// undo leaves the cursor there. The view goes back to its text without it.
+#[test]
+fn the_undo_of_a_server_edit_brings_a_view_back_without_its_cursor() {
+    let undone_at = |text: &str, columns: u16| {
+        let mut h = halves(text);
+        h.type_keys("space a h z z space a l");
+        serve_edits(&h);
+        let edits = vec![edit_lines(196, 201, "")];
+        h.fake_lsp().set_formatting("/test/long.txt", edits);
+
+        h.hold_blocking();
+        h.resize(columns, 41);
+        h.snapshot();
+        dispatch(&mut h.stoat, &Format);
+        h.run_until_parked();
+        h.snapshot();
+        h.type_keys("u");
+
+        h.run_held_blocking();
+        h.run_until_parked();
+        fit(&mut h);
+        places(&mut h)[0]
+    };
+    assert_eq!(
+        [
+            undone_at(&short_lines(), 150),
+            undone_at(&long_lines(), 130)
+        ],
+        [(181, 21), (196, 29)].map(|(line, row)| (Some(line), Some(row))),
+        "line 200 should be on row 19 again with the cursor two lines below it, \
+         also when the lines wrap to a narrower window",
     );
 }
 

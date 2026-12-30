@@ -12,8 +12,9 @@ use crate::{
     editor_state::{
         EditorState, PendingLanding, ScrollGlide, TextSeat, ViewHold, ViewLanding, ViewRest,
     },
+    multi_buffer::MultiBufferSnapshot,
 };
-use std::{ops::Range, sync::Arc};
+use std::{mem, ops::Range};
 use stoat_buffer::text_drift::TextDrift;
 use stoat_text::{Anchor, Bias, Point, Rope, SelectionGoal, cursor_offset};
 
@@ -22,10 +23,10 @@ use stoat_text::{Anchor, Bias, Point, Rope, SelectionGoal, cursor_offset};
 /// without running a render pass).
 pub const DEFAULT_VIEWPORT_ROWS: u32 = 20;
 
-/// How many notes [`TextSeat::lost_notes`] gives at most.
+/// How many undo steps a view keeps a note of its place for.
 ///
-/// Each keeps the text that it was taken of.
-const MAX_LOST_NOTES: usize = 100;
+/// Each note keeps the text that it was taken of.
+const MAX_TEXT_NOTES: usize = 100;
 
 /// Scrolls `editor` by `count` display rows, down when `down` and up
 /// otherwise, clamping `scroll_row` so the last document row stays in view.
@@ -788,7 +789,7 @@ fn land_view(editor: &mut EditorState, landing: ViewLanding) -> ViewHold {
 /// or two, so the rows ahead of it do not count. That paint holds what
 /// [`EditorState::diff_seat`] has from before the switch.
 ///
-/// After an edit from elsewhere the paint goes by [`EditorState::text_seat`].
+/// After an edit from elsewhere the paint goes by [`EditorState::text_seats`].
 ///
 /// See also:
 /// - [`apply_held_screen_row`], which puts the text back after the fit.
@@ -818,21 +819,35 @@ pub fn hold_over_fit(editor: &mut EditorState, scrolloff: u32) {
 /// Call it after each paint of a pane, and after an input, which can move the
 /// view. A diff view takes no note, because it follows [`keep_cursor_line`] over
 /// an edit.
+///
+/// The notes of other undo steps stay for as long as the reader leaves the view
+/// where it is.
 pub fn note_text(editor: &mut EditorState, scrolloff: u32) {
-    let lost = lost_note(editor);
+    let stands = standing_note(editor).is_some();
 
-    // The read asks for the place of the view, which this note answers first.
-    editor.text_seat = None;
-    if !editor.diff_view {
-        editor.text_seat = read_text(editor, lost, scrolloff);
+    // The read asks for the place of the view, which the noted text answers first.
+    let mut notes = mem::take(&mut editor.text_seats);
+    if editor.diff_view {
+        return;
     }
+    let Some(seat) = read_text(editor, scrolloff) else {
+        return;
+    };
+
+    if !stands {
+        notes.clear();
+    }
+    notes.retain(|note| note.revision != seat.revision);
+    if notes.len() == MAX_TEXT_NOTES {
+        // The first one stays, because the undo of all the edits goes back to it.
+        notes.remove(1);
+    }
+    notes.push(seat);
+    editor.text_seats = notes;
 }
 
-fn read_text(
-    editor: &mut EditorState,
-    lost: Option<Arc<TextSeat>>,
-    scrolloff: u32,
-) -> Option<TextSeat> {
+/// The text that `editor`'s view shows and where it stands.
+fn read_text(editor: &mut EditorState, scrolloff: u32) -> Option<TextSeat> {
     let hold = settled_seat(editor)?;
     let first = first_line_seat(editor)?;
     let buffer = editor.display_map.buffer_snapshot();
@@ -844,44 +859,14 @@ fn read_text(
     Some(TextSeat {
         text: buffer.rope().clone(),
         version: buffer.version(),
+        revision: buffer.revision(),
         lines: [line(hold), line(first)],
         hold: ViewHold {
             rested: Some(view_rest(editor)),
             ..hold
         },
         scrolloff,
-        lost,
     })
-}
-
-/// The [`TextSeat::lost`] of the next note, or `None` for a view that the reader
-/// moved.
-///
-/// An edit that takes the noted text off its row adds that note. An edit that
-/// leaves the text there adds none, because its undo leaves it there too.
-///
-/// Of [`MAX_LOST_NOTES`] only the oldest stays, because the undo of all the edits
-/// goes back to that one.
-fn lost_note(editor: &mut EditorState) -> Option<Arc<TextSeat>> {
-    let noted = editor.text_seat.clone();
-    let noted = noted.filter(|seat| rests(editor, &seat.hold))?;
-    let Some((mut seat, drift)) = edited_note(editor) else {
-        return noted.lost;
-    };
-
-    let snapshot = editor.display_map.snapshot();
-    let rope = snapshot.buffer_snapshot().rope();
-    let [(offset, screen_row), _] = seat.lines;
-    let row = later_point(&seat.text, &drift, rope, offset)
-        .map(|point| snapshot.buffer_to_display(point).row);
-    if row == Some(editor.scroll_row + screen_row) {
-        return seat.lost;
-    }
-
-    if seat.lost_notes().count() == MAX_LOST_NOTES {
-        seat.lost = seat.lost_notes().last().cloned();
-    }
-    Some(Arc::new(seat))
 }
 
 /// Put the text of `editor`'s view back on its row after an edit from elsewhere.
@@ -892,6 +877,10 @@ fn lost_note(editor: &mut EditorState) -> Option<Arc<TextSeat>> {
 /// A rewrap that runs lands by the same hold, because the edit can have removed
 /// the text of an earlier one. A jump that waits for the rewrap still lands again
 /// over the rows it brings.
+///
+/// The hold also waits for the next paint when it was read at another wrap width.
+/// An undo that changes the digits of the line count returns to such a place, and
+/// the paint brings its width back.
 pub(crate) fn hold_over_edit(editor: &mut EditorState, scrolloff: u32) {
     let Some(hold) = edit_hold(editor) else {
         return;
@@ -901,29 +890,29 @@ pub(crate) fn hold_over_edit(editor: &mut EditorState, scrolloff: u32) {
         .and_then(|hold| standing_landing(editor, &hold));
 
     let held = apply_view_hold(editor, hold, scrolloff);
+    let refits = editor.display_map.snapshot().wrap_width() != hold.wrap_width;
     editor.fit_hold = held
         .map(|held| ViewHold { landing, ..held })
-        .filter(|_| editor.display_map.rewrap_pending());
+        .filter(|_| refits || editor.display_map.rewrap_pending());
 }
 
 /// Run `act`, which moves the view or the selections of `editor` without an input
 /// of the reader.
 ///
-/// [`EditorState::text_seat`] then counts as before, so the paint after an edit
-/// from elsewhere still goes by it.
+/// The last of [`EditorState::text_seats`] then counts as before, so the paint
+/// after an edit from elsewhere still goes by it.
 pub(crate) fn keep_note<T>(editor: &mut EditorState, act: impl FnOnce(&mut EditorState) -> T) -> T {
-    let noted = editor.text_seat.as_ref();
-    let rested = noted.is_some_and(|seat| rests(editor, &seat.hold));
+    let rested = standing_note(editor).is_some();
     let answer = act(editor);
 
     let rest = view_rest(editor);
-    if rested && let Some(seat) = &mut editor.text_seat {
+    if rested && let Some(seat) = editor.text_seats.last_mut() {
         seat.hold.rested = Some(rest);
     }
     answer
 }
 
-/// The hold that puts the text of [`EditorState::text_seat`] back on its row in
+/// The hold that puts the text of [`EditorState::text_seats`] back on its row in
 /// the edited text of `editor`, or `None` where [`edited_note`] finds no edit.
 ///
 /// A line that the edits removed leaves its place to the first line of the view.
@@ -983,26 +972,61 @@ fn edit_hold(editor: &mut EditorState) -> Option<ViewHold> {
     }
 }
 
-/// The note of `editor`'s text and how that text moved since. With the text of
-/// one of [`TextSeat::lost_notes`] back, that note is the one.
+/// The note that `editor`'s edited text goes by, and how the text moved since.
 ///
-/// `None` when no edit came after the note, and for a view whose scroll or cursor
-/// the reader moved.
+/// A text that is back, by an undo or by hand, brings the view back to where it
+/// last stood over that text. So edits that cancel each other out cannot move the
+/// view a bit further each time. Over any other text the last note counts.
+///
+/// `None` when no edit came after the last note, and for a view whose scroll or
+/// cursor the reader moved.
 fn edited_note(editor: &EditorState) -> Option<(TextSeat, TextDrift)> {
     let buffer = editor.display_map.buffer_snapshot();
-    let noted = editor
-        .text_seat
-        .as_ref()
-        .filter(|seat| seat.version != buffer.version() && rests(editor, &seat.hold))?;
-    let is_back = |lost: &&TextSeat| {
-        lost.text.len() == buffer.rope().len() && buffer.edits_since(lost.version).is_empty()
-    };
-    let mut lost = noted.lost_notes().map(Arc::as_ref);
-    let seat = lost.find(is_back).unwrap_or(noted);
+    let last = standing_note(editor).filter(|seat| seat.version != buffer.version())?;
+
+    let mut notes = editor.text_seats.iter().rev();
+    if let Some(seat) = notes.find(|seat| is_back(editor, &buffer, seat)) {
+        return Some((seat.clone(), TextDrift::default()));
+    }
+
+    let edits = buffer.edits_since(last.version);
+    let drift = TextDrift::between(edits, &last.text, buffer.rope());
+    Some((last.clone(), drift))
+}
+
+/// Whether the text of `seat` is back in `buffer`, the text of `editor`.
+///
+/// A view of ranges counts an undo alone. A range can lose rows to an edit, and
+/// only the undo puts them back, so the view can have shown other rows of the same
+/// text.
+fn is_back(editor: &EditorState, buffer: &MultiBufferSnapshot, seat: &TextSeat) -> bool {
+    let rope = buffer.rope();
+    if seat.text.summary() != rope.summary() {
+        return false;
+    }
 
     let edits = buffer.edits_since(seat.version);
-    let drift = TextDrift::between(edits, &seat.text, buffer.rope());
-    Some((seat.clone(), drift))
+    if !edits.is_empty() && editor.display_map.shows_ranges() {
+        return false;
+    }
+
+    // Behind an edit that ends at the same offset in both texts, they are equal up to
+    // the next edit.
+    let mut groups = edits
+        .edits()
+        .split_inclusive(|edit| edit.old.end == edit.new.end);
+    groups.all(|group| {
+        let span = group[0].new.start..group[group.len() - 1].new.end;
+        let was = seat.text.bytes_in_range(span.clone());
+        was.eq(rope.bytes_in_range(span))
+    })
+}
+
+/// The last of [`EditorState::text_seats`], or `None` once the reader moved the
+/// scroll or the cursor of `editor`.
+fn standing_note(editor: &EditorState) -> Option<&TextSeat> {
+    let last = editor.text_seats.last();
+    last.filter(|seat| rests(editor, &seat.hold))
 }
 
 /// Where `offset` of the text `before` stands in the text `after` that `drift`

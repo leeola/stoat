@@ -6786,7 +6786,7 @@ impl Stoat {
             && let Some(editor) = ws.editors.get_mut(id)
             && editor.display_map.buffer_snapshot().version() != version
         {
-            editor.text_seat = None;
+            editor.text_seats.clear();
         }
 
         let ws = self.active_workspace_mut();

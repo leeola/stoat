@@ -75,9 +75,6 @@ pub struct TextBuffer {
     /// Independent of [`Self::ops`], which records every edit and undo for
     /// replay.
     revisions: Vec<UndoGroup>,
-    /// Which revision the buffer's text currently reflects. Undo moves it to
-    /// the parent and redo to the last child.
-    current: usize,
     /// Count of leading [`Self::edit_history`] groups that seeded the buffer's
     /// initial content rather than being user edits. [`Self::undo`] refuses to
     /// pop below this floor, so undoing a freshly loaded file is a no-op instead
@@ -233,7 +230,8 @@ pub struct BufferHistory {
     /// replay's singleton groups then stand.
     #[serde(default)]
     pub(crate) revisions: Vec<UndoGroup>,
-    /// Persisted [`TextBuffer::current`], the revision the text reflects.
+    /// Persisted [`TextBufferSnapshot::revision`], the revision the text
+    /// reflects.
     #[serde(default)]
     pub(crate) current: usize,
     /// Whether [`Self::ops`] is a compacted seed rather than the buffer's own
@@ -356,6 +354,9 @@ pub struct TextBufferSnapshot {
     /// The version that the last [`TextBuffer::reset`] over another text gave the
     /// buffer, or 0 when there was none.
     reset_at: u64,
+    /// The revision of [`TextBuffer::revisions`] that the text reflects. Undo
+    /// moves it to the parent and redo to the last child.
+    pub(crate) revision: usize,
     /// Which buffer's fragment tree this snapshot is, so a caller holding an
     /// [`Anchor`] can tell whether it names a position here at all. Resolving a
     /// foreign anchor yields an offset rather than an error.
@@ -390,6 +391,7 @@ impl TextBuffer {
                 undo_map: UndoMap::new(),
                 version: 0,
                 reset_at: 0,
+                revision: 0,
                 buffer_id,
             },
             dirty: false,
@@ -409,7 +411,6 @@ impl TextBuffer {
                 parent: 0,
                 last_child: None,
             }],
-            current: 0,
             undo_floor: 0,
             open_group: false,
             open_group_started: false,
@@ -1108,7 +1109,7 @@ impl TextBuffer {
     /// group by then, so the newest group is the one the edit belongs to.
     fn stamp_last_edit(&mut self, end: usize) {
         let anchor = self.anchor_at(end, Bias::Right);
-        self.revisions[self.current].last_edit = Some(anchor);
+        self.revisions[self.snapshot.revision].last_edit = Some(anchor);
     }
 
     /// Where the newest edit of the current revision finished, or `None` when
@@ -1130,7 +1131,7 @@ impl TextBuffer {
 
     fn record_edit(&mut self, timestamp: u64) {
         if self.open_group && self.open_group_started {
-            self.revisions[self.current].edits.push(timestamp);
+            self.revisions[self.snapshot.revision].edits.push(timestamp);
             return;
         }
 
@@ -1155,11 +1156,11 @@ impl TextBuffer {
             selections_before,
             selections_after: Arc::from([]),
             last_edit: None,
-            parent: self.current,
+            parent: self.snapshot.revision,
             last_child: None,
         });
-        self.revisions[self.current].last_child = Some(new);
-        self.current = new;
+        self.revisions[self.snapshot.revision].last_child = Some(new);
+        self.snapshot.revision = new;
     }
 
     /// The current revision and its ancestors, the root excluded.
@@ -1167,7 +1168,7 @@ impl TextBuffer {
     /// The root holds no edits of its own, so a walk looking for edits has
     /// nothing to find there.
     fn walk_up(&self) -> impl Iterator<Item = usize> {
-        let mut at = self.current;
+        let mut at = self.snapshot.revision;
         std::iter::from_fn(move || {
             if at == 0 {
                 return None;
@@ -1183,7 +1184,7 @@ impl TextBuffer {
     /// The stack this replaced measured the same thing with its length, so the
     /// floor and the depth still compare.
     fn depth(&self) -> usize {
-        self.depth_of(self.current)
+        self.depth_of(self.snapshot.revision)
     }
 
     /// Number of revisions between the root and `rev`.
@@ -1263,7 +1264,7 @@ impl TextBuffer {
         self.open_group_before = Arc::from([]);
         if self.open_group_started {
             self.open_group_started = false;
-            self.revisions[self.current].selections_after = selections_after;
+            self.revisions[self.snapshot.revision].selections_after = selections_after;
         }
     }
 
@@ -1454,10 +1455,10 @@ impl TextBuffer {
         if self.depth() <= self.undo_floor {
             return None;
         }
-        let group = &self.revisions[self.current];
+        let group = &self.revisions[self.snapshot.revision];
         let edits: Vec<u64> = group.edits.iter().rev().copied().collect();
         let selections = group.selections_before.clone();
-        self.current = group.parent;
+        self.snapshot.revision = group.parent;
         self.apply_undo_toggles(edits);
         self.recompute_dirty();
         Some(selections)
@@ -1474,11 +1475,11 @@ impl TextBuffer {
         // reasoned about separately.
         self.seal_group(Arc::from([]));
 
-        let child = self.revisions[self.current].last_child?;
+        let child = self.revisions[self.snapshot.revision].last_child?;
         let group = &self.revisions[child];
         let edits = group.edits.clone();
         let selections = group.selections_after.clone();
-        self.current = child;
+        self.snapshot.revision = child;
         self.apply_undo_toggles(edits);
         self.recompute_dirty();
         Some(selections)
@@ -1497,10 +1498,12 @@ impl TextBuffer {
     /// below [`Self::undo_floor`] for the same reason, and this walk answers to
     /// it too.
     pub fn earlier(&mut self) -> Option<Arc<[Selection<Anchor>]>> {
-        if self.current == 0 || self.depth_of(self.current - 1) < self.undo_floor {
+        if self.snapshot.revision == 0
+            || self.depth_of(self.snapshot.revision - 1) < self.undo_floor
+        {
             return None;
         }
-        self.jump_to(self.current - 1)
+        self.jump_to(self.snapshot.revision - 1)
     }
 
     /// Move to the revision made just after the current one.
@@ -1508,10 +1511,10 @@ impl TextBuffer {
     /// The counterpart of [`Self::earlier`], and `None` once the newest
     /// revision is the one in hand.
     pub fn later(&mut self) -> Option<Arc<[Selection<Anchor>]>> {
-        if self.current + 1 >= self.revisions.len() {
+        if self.snapshot.revision + 1 >= self.revisions.len() {
             return None;
         }
-        self.jump_to(self.current + 1)
+        self.jump_to(self.snapshot.revision + 1)
     }
 
     /// Take the buffer to revision `to`, through the revision both share.
@@ -1527,16 +1530,16 @@ impl TextBuffer {
         );
         self.seal_group(Arc::from([]));
 
-        let meet = self.common_ancestor(self.current, to);
+        let meet = self.common_ancestor(self.snapshot.revision, to);
         let mut toggles: Vec<u64> = Vec::new();
-        for rev in self.path_to(self.current, meet) {
+        for rev in self.path_to(self.snapshot.revision, meet) {
             toggles.extend(self.revisions[rev].edits.iter().rev().copied());
         }
         for rev in self.path_to(to, meet).into_iter().rev() {
             toggles.extend(self.revisions[rev].edits.iter().copied());
         }
 
-        self.current = to;
+        self.snapshot.revision = to;
         self.apply_undo_toggles(toggles);
         self.recompute_dirty();
         Some(self.revisions[to].selections_after.clone())
@@ -1597,13 +1600,14 @@ impl TextBuffer {
 
         for _ in 0..edits.len() {
             let moved = match redoing {
-                true => self.revisions[self.current].last_child,
-                false => (self.current != 0).then(|| self.revisions[self.current].parent),
+                true => self.revisions[self.snapshot.revision].last_child,
+                false => (self.snapshot.revision != 0)
+                    .then(|| self.revisions[self.snapshot.revision].parent),
             };
             let Some(to) = moved else {
                 break;
             };
-            self.current = to;
+            self.snapshot.revision = to;
         }
 
         self.apply_undo_toggles(edits.to_vec());
@@ -1853,7 +1857,7 @@ impl TextBuffer {
             saved_marker: self.saved_marker,
             undo_floor: self.undo_floor,
             revisions: self.revisions.clone(),
-            current: self.current,
+            current: self.snapshot.revision,
             compacted: false,
             seed: self.seed_text.clone(),
             seed_on_disk: false,
@@ -1924,7 +1928,7 @@ impl TextBuffer {
         // this tree.
         if buf.revisions_fit(&history.revisions, history.current) {
             buf.revisions = history.revisions.clone();
-            buf.current = history.current;
+            buf.snapshot.revision = history.current;
         } else if !history.revisions.is_empty() {
             tracing::warn!(
                 target: "stoat::buffer",
