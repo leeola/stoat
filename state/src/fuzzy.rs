@@ -755,6 +755,38 @@ mod tests {
         );
     }
 
+    /// A backslash makes a space part of the word. In front of any other char, and
+    /// at the end, it is a char of the word itself.
+    #[test]
+    fn a_backslash_in_a_non_ascii_word_escapes_only_a_space() {
+        let files = ["\u{65e5} x", "\u{65e5}\\x", "\u{65e5}\\", "\u{65e5}x"];
+
+        assert_eq!(
+            ["\u{65e5}\\ x", "\u{65e5}\\x", "\u{65e5}\\"].map(|query| kept(query, &files)),
+            [
+                vec!["\u{65e5} x"],
+                vec!["\u{65e5}\\x"],
+                vec!["\u{65e5}\\x", "\u{65e5}\\"],
+            ],
+        );
+    }
+
+    /// Of two places of a word, the one behind a space scores higher, whether the
+    /// text is ASCII or not.
+    #[test]
+    fn a_word_is_placed_in_a_non_ascii_text_as_in_an_ascii_one() {
+        let placed = |text: &str| {
+            ["M", "'Ma"].map(|query| {
+                let ranked = match_and_rank(query, [((), text)]).expect("a query");
+                (ranked[0].matched_indices.clone(), ranked[0].score)
+            })
+        };
+
+        let non_ascii = placed("\u{44f}Ma Ma");
+        assert_eq!(non_ascii, placed("xMa Ma"));
+        assert_eq!(non_ascii.map(|(place, _)| place), [vec![4], vec![4, 5]]);
+    }
+
     #[test]
     fn match_and_rank_with_no_query_returns_none() {
         let items = vec![(0usize, "foo.rs")];
