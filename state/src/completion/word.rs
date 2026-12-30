@@ -9,7 +9,7 @@ use crate::{
     completion::{CompletionContext, CompletionItem, CompletionSource, anchor_range},
 };
 use std::collections::BTreeSet;
-use stoat_text::{Point, char_is_word};
+use stoat_text::{Point, char_is_mark, char_is_word};
 
 /// Unique matches one fetch keeps before it stops walking the buffer.
 ///
@@ -33,7 +33,8 @@ const WORD_LOOKUP_ROWS: u32 = 5_000;
 
 /// Collect every word-shaped token within [`WORD_LOOKUP_ROWS`] of the cursor
 /// whose label starts with `ctx.prefix`. Skips the prefix itself (no point
-/// suggesting what is already typed) and dedupes repeats.
+/// suggesting what is already typed) and dedupes repeats. A combining mark is
+/// part of the token of the letter in front of it.
 ///
 /// Returns at most [`MAX_MATCHES`], stopping the walk once it has them.
 ///
@@ -64,7 +65,7 @@ pub fn fetch(ctx: &CompletionContext<'_>, buffer: &TextBufferSnapshot) -> Vec<Co
     let mut walked = start;
     for ch in rope.chars_at(start) {
         walked += ch.len_utf8();
-        if char_is_word(ch) {
+        if char_is_word(ch) || (!current.is_empty() && char_is_mark(ch)) {
             current.push(ch);
             continue;
         }
@@ -194,6 +195,13 @@ mod tests {
         assert_eq!(labels(&items_underscore), vec!["_foo"]);
         let items_bar = fetch(&ctx("bar"), &buffer);
         assert_eq!(labels(&items_bar), vec!["bar_baz"]);
+    }
+
+    #[test]
+    fn combining_mark_is_part_of_the_token_it_follows() {
+        let buffer = snapshot("cafe\u{301}society \u{301}cafes");
+        let items = fetch(&ctx("cafe"), &buffer);
+        assert_eq!(labels(&items), ["cafes", "cafe\u{301}society"]);
     }
 
     #[test]

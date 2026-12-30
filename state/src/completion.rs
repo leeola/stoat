@@ -20,7 +20,7 @@ pub mod word;
 use crate::buffer::TextBufferSnapshot;
 use ratatui::layout::Rect;
 use std::{ops::Range, sync::Arc};
-use stoat_text::{Anchor, Bias};
+use stoat_text::{Anchor, Bias, char_is_mark, char_is_word};
 
 /// Identifies which subsystem produced a completion item; consumed
 /// by the dispatch entry to decide whether the source applies in
@@ -420,8 +420,8 @@ fn is_path_like(ctx: &CompletionContext<'_>) -> bool {
 
 /// Identifier-like prefix detection. Matches non-empty prefixes
 /// that start with an alphabetic character or `_` and continue with
-/// alphanumerics or `_`. Slashed prefixes are rejected -- those
-/// route through the Path source instead.
+/// alphanumerics, `_`, or combining marks. Slashed prefixes are
+/// rejected -- those route through the Path source instead.
 fn is_identifier_like(ctx: &CompletionContext<'_>) -> bool {
     let mut chars = ctx.prefix.chars();
     let Some(first) = chars.next() else {
@@ -430,7 +430,7 @@ fn is_identifier_like(ctx: &CompletionContext<'_>) -> bool {
     if !(first.is_alphabetic() || first == '_') {
         return false;
     }
-    chars.all(|c| c.is_alphanumeric() || c == '_')
+    chars.all(|c| char_is_word(c) || char_is_mark(c))
 }
 
 #[cfg(test)]
@@ -501,6 +501,11 @@ mod tests {
     #[test]
     fn identifier_like_accepts_alphanumeric() {
         assert!(is_identifier_like(&ctx("foo_baz9", "foo_baz9")));
+    }
+
+    #[test]
+    fn identifier_like_accepts_combining_marks() {
+        assert!(is_identifier_like(&ctx("cafe\u{301}s", "cafe\u{301}s")));
     }
 
     #[test]

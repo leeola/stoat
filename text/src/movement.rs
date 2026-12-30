@@ -76,6 +76,20 @@ pub fn char_is_word(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
 }
 
+/// Whether `ch` is a combining mark, which belongs to the character in front of
+/// it.
+///
+/// [`char_is_word`] is `false` for an accent that is a mark of its own, so a
+/// reader that wants a word whole takes the marks behind its letters as well.
+pub fn char_is_mark(ch: char) -> bool {
+    matches!(
+        get_general_category(ch),
+        GeneralCategory::NonspacingMark
+            | GeneralCategory::SpacingMark
+            | GeneralCategory::EnclosingMark
+    )
+}
+
 /// Whether the short-word (`w`/`b`/`e`) motions break between `a` and `b`,
 /// which is wherever their classes differ.
 fn is_word_boundary(a: char, b: char) -> bool {
@@ -672,6 +686,16 @@ mod tests {
     fn a_combining_mark_is_its_own_category() {
         assert_eq!(categorize_char('e'), CharCategory::Word);
         assert_eq!(categorize_char('\u{301}'), CharCategory::Unknown);
+    }
+
+    #[test]
+    fn a_mark_is_told_from_a_letter_and_a_symbol() {
+        // A mark of each of the three categories, a letter that has its accent
+        // in it, and an accent that stands on its own.
+        assert_eq!(
+            ['\u{301}', '\u{a9c0}', '\u{20dd}', '\u{e9}', '\u{b4}'].map(char_is_mark),
+            [true, true, true, false, false],
+        );
     }
 
     #[test]

@@ -49,7 +49,7 @@ use std::{
     time::Duration,
 };
 use stoat_scheduler::Task;
-use stoat_text::{Point, Rope};
+use stoat_text::{Point, Rope, char_is_mark};
 
 /// Quiet window from the most recent keystroke before a completion
 /// request is dispatched. Each new keystroke replaces the in-flight
@@ -90,7 +90,8 @@ impl ContextOwned {
 /// Compute the cursor's completion context from a rope plus byte
 /// offset. Walks back from the cursor through identifier-or-path
 /// characters (alphanumeric, `_`, `/`, `.`, `-`, `~`) to determine
-/// the prefix and its byte range.
+/// the prefix and its byte range. A combining mark goes with the
+/// character in front of it.
 ///
 /// [`CompletionContext::text_before_cursor`] is the prefix plus the one
 /// character preceding it, not the whole line. That character is what a
@@ -116,12 +117,13 @@ pub(crate) fn compute_context(rope: &Rope, cursor_offset: usize) -> ContextOwned
             break;
         }
         window_start -= ch.len_utf8();
-        if !is_word_or_path_char(ch) {
+        if is_word_or_path_char(ch) {
+            prefix_start = window_start;
+        } else if !char_is_mark(ch) {
             // Kept by the window so a trigger character is readable, but not
             // by the prefix, which is what it terminates.
             break;
         }
-        prefix_start = window_start;
     }
 
     ContextOwned {
@@ -1529,6 +1531,25 @@ mod tests {
         let ctx = compute_context(&r, r.len());
         assert_eq!(ctx.prefix, "résumé");
         assert_eq!(ctx.prefix_range, 0..r.len());
+    }
+
+    #[test]
+    fn a_combining_mark_goes_with_the_character_in_front_of_it() {
+        let context = |text: &str| {
+            let ctx = compute_context(&rope(text), text.len());
+            (ctx.prefix, ctx.text_before_cursor)
+        };
+
+        assert_eq!(
+            context("(e\u{301}/a\u{301}"),
+            ("e\u{301}/a\u{301}".into(), "(e\u{301}/a\u{301}".into()),
+            "a mark on a prefix character should stay in the prefix"
+        );
+        assert_eq!(
+            context("x(\u{301}foo"),
+            ("foo".into(), "(\u{301}foo".into()),
+            "a mark on any other character should end the prefix with it"
+        );
     }
 
     #[test]

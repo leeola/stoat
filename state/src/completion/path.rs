@@ -270,7 +270,7 @@ mod tests {
 
     #[test]
     fn a_folder_with_a_name_past_ascii_lists_its_own_entries() {
-        for folder in ["ビデオ", "caf\u{e9}"] {
+        for folder in ["ビデオ", "caf\u{e9}", "cafe\u{301}"] {
             let fs = FakeFs::new();
             fs.insert_file(format!("/ws/docs/{folder}/etwas.txt"), b"");
 
@@ -285,7 +285,11 @@ mod tests {
 
     #[test]
     fn a_name_past_ascii_is_offered_from_its_first_letters() {
-        for (typed, name) in [("ビデ", "ビデオ.txt"), ("caf\u{e9}", "caf\u{e9}.txt")] {
+        for (typed, name) in [
+            ("ビデ", "ビデオ.txt"),
+            ("caf\u{e9}", "caf\u{e9}.txt"),
+            ("cafe\u{301}", "cafe\u{301}.txt"),
+        ] {
             let fs = FakeFs::new();
             fs.insert_file("/ws/docs/cat.txt", b"");
             fs.insert_file(format!("/ws/docs/{name}"), b"");

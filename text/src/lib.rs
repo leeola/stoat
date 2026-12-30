@@ -28,10 +28,10 @@ pub use indent::{IndentStyle, detect_indent_style};
 pub use line_ending::LineEnding;
 pub use locator::Locator;
 pub use movement::{
-    CharCategory, categorize_char, char_is_word, integer_increment, next_long_word_end_range,
-    next_long_word_start_range, next_word_end, next_word_end_range, next_word_start_range,
-    prev_long_word_end_range, prev_long_word_start_range, prev_word_end_range, prev_word_start,
-    prev_word_start_range,
+    CharCategory, categorize_char, char_is_mark, char_is_word, integer_increment,
+    next_long_word_end_range, next_long_word_start_range, next_word_end, next_word_end_range,
+    next_word_start_range, prev_long_word_end_range, prev_long_word_start_range,
+    prev_word_end_range, prev_word_start, prev_word_start_range,
 };
 pub use offset_utf16::OffsetUtf16;
 pub use point::{Point, PointUtf16};
