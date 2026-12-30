@@ -3923,32 +3923,35 @@ fn wheel_glide_keeps_cursor_planted_then_a_mid_glide_key_clamps_it() {
     );
 }
 
+/// Which of a hundred lines `keys` delete and where they leave the cursor, once
+/// the glide has ended. They come right behind the wheel's `notches`, over a
+/// cursor on `row`.
+fn glided(row: u32, notches: &[bool], keys: &str) -> (Vec<usize>, Point) {
+    let mut h = stoat::test_harness::TestHarness::with_size(40, 12);
+    let body: String = (1..=100).map(|i| format!("line {i}\n")).collect();
+    let path = h.write_file("long.rs", &body);
+    h.open_file(&path);
+
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    editor.viewport_rows = Some(10);
+    place_cursor(editor, row, 0);
+    editor_view::ensure_cursor_in_view(editor, 3);
+    for &down in notches {
+        editor_view::wheel_scroll(editor, down);
+    }
+    h.type_keys(keys);
+    while h.stoat.tick_scroll_anim(0.016) {}
+
+    let text = h.focused_buffer_text();
+    let deleted = (1..=100).filter(|i| !text.lines().any(|line| line == format!("line {i}")));
+    (deleted.collect(), focused_cursor_point(&mut h.stoat))
+}
+
 /// A wheel glide that ends at the top of the file leaves the cursor on the
 /// first lines, where a key typed during the glide put it or where it was. The
 /// next keys of the glide find it there too.
 #[test]
 fn a_wheel_glide_to_the_top_leaves_the_cursor_on_the_first_lines() {
-    let glided = |row: u32, notches: &[bool], keys: &str| {
-        let mut h = stoat::test_harness::TestHarness::with_size(40, 12);
-        let body: String = (1..=100).map(|i| format!("line {i}\n")).collect();
-        let path = h.write_file("long.rs", &body);
-        h.open_file(&path);
-
-        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
-        editor.viewport_rows = Some(10);
-        place_cursor(editor, row, 0);
-        editor.scroll_row = row.saturating_sub(5);
-        for &down in notches {
-            editor_view::wheel_scroll(editor, down);
-        }
-        h.type_keys(keys);
-        while h.stoat.tick_scroll_anim(0.016) {}
-
-        let text = h.focused_buffer_text();
-        let first: Vec<_> = text.lines().take(3).map(str::to_string).collect();
-        (first.join(", "), focused_cursor_point(&mut h.stoat))
-    };
-
     let up = [false; 10];
     assert_eq!(
         [
@@ -3956,12 +3959,22 @@ fn a_wheel_glide_to_the_top_leaves_the_cursor_on_the_first_lines() {
             glided(25, &up, "2 g g 4 x d"),
             glided(0, &[true, false], ""),
         ],
+        [(vec![], 0), (vec![2, 3, 4, 5], 1), (vec![], 0)]
+            .map(|(deleted, row)| (deleted, Point::new(row, 0))),
+    );
+}
+
+#[test]
+fn a_wheel_glide_to_the_end_leaves_the_cursor_on_the_last_lines() {
+    let down = [true; 40];
+    assert_eq!(
         [
-            ("line 1, line 2, line 3", 0),
-            ("line 1, line 6, line 7", 1),
-            ("line 1, line 2, line 3", 0),
-        ]
-        .map(|(first, row)| (first.to_string(), Point::new(row, 0))),
+            glided(60, &down, "g e"),
+            glided(60, &down, "g e x d"),
+            glided(99, &[false, true], ""),
+        ],
+        [(vec![], 99), (vec![100], 99), (vec![], 99)]
+            .map(|(deleted, row)| (deleted, Point::new(row, 0))),
     );
 }
 

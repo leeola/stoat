@@ -1066,6 +1066,20 @@ fn open_hundred_lines(h: &mut TestHarness) {
     h.open_file(&path);
 }
 
+/// Where the clamp puts a cursor on each of `rows` in a view of ten rows that
+/// rests at `scroll` over a hundred lines, or `None` for one that stays.
+fn clamped<const N: usize>(rows: [u32; N], scroll: (u32, f32)) -> [Option<Point>; N] {
+    rows.map(|row| {
+        let mut h = TestHarness::with_size(40, 12);
+        open_hundred_lines(&mut h);
+        let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+        editor.viewport_rows = Some(10);
+        place_cursor(editor, row, 5);
+        (editor.scroll_row, editor.scroll_frac) = scroll;
+        clamp_cursor_to_view(editor, 3).then(|| focused_cursor_point(&mut h.stoat))
+    })
+}
+
 #[test]
 fn clamp_cursor_to_view_pulls_above_band_cursor_to_the_top() {
     let mut h = TestHarness::with_size(40, 12);
@@ -1117,27 +1131,55 @@ fn clamp_cursor_to_view_is_a_noop_inside_the_band() {
 /// bottom.
 #[test]
 fn clamp_cursor_to_view_keeps_no_upper_margin_at_the_top() {
-    let clamped = |scroll_row: u32, scroll_frac: f32| {
-        [0, 1, 2, 3, 50].map(|row| {
-            let mut h = TestHarness::with_size(40, 12);
-            open_hundred_lines(&mut h);
-            let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
-            editor.viewport_rows = Some(10);
-            place_cursor(editor, row, 5);
-            (editor.scroll_row, editor.scroll_frac) = (scroll_row, scroll_frac);
-            clamp_cursor_to_view(editor, 3).then(|| focused_cursor_point(&mut h.stoat))
-        })
-    };
-
+    let rows = [0, 1, 2, 3, 50];
     let pulled = |row: u32| Some(Point::new(row, 5));
     assert_eq!(
-        [clamped(0, 0.0), clamped(0, 0.5), clamped(1, 0.0)],
+        [(0, 0.0), (0, 0.5), (1, 0.0)].map(|scroll| clamped(rows, scroll)),
         [
             [None, None, None, None, pulled(6)],
             [pulled(3), pulled(3), pulled(3), None, pulled(6)],
             [pulled(4), pulled(4), pulled(4), pulled(4), pulled(7)],
         ],
     );
+}
+
+/// No row stands below a view on its last page, so the cursor needs no margin
+/// there and stays on any of the last rows, as it does in a view past that
+/// page. A view that rests one row further up, or a part of one, keeps the
+/// margin. Each keeps the one at its top.
+///
+/// Row 100 is the empty one behind the last newline.
+#[test]
+fn clamp_cursor_to_view_keeps_no_lower_margin_on_the_last_page() {
+    let rows = [50, 98, 99, 100];
+    let pulled = |row: u32| Some(Point::new(row, 5));
+    let pulled_empty = |row: u32| Some(Point::new(row, 0));
+    assert_eq!(
+        [(91, 0.0), (92, 0.0), (90, 0.5), (90, 0.0)].map(|scroll| clamped(rows, scroll)),
+        [
+            [pulled(94), None, None, None],
+            [pulled(95), None, None, None],
+            [pulled(93), pulled(96), pulled(96), pulled_empty(96)],
+            [pulled(93), pulled(96), pulled(96), pulled_empty(96)],
+        ],
+    );
+}
+
+/// Three removed lines make 24 display rows out of 21 buffer rows, so the last
+/// page of ten rows starts at row 14.
+#[test]
+fn clamp_cursor_to_view_counts_removed_lines_into_the_last_page() {
+    let mut h = TestHarness::with_size(40, 12);
+    open_with_deleted_block(&mut h);
+    let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+
+    let landed = [14, 13].map(|scroll_row| {
+        place_cursor(editor, 19, 0);
+        editor.scroll_row = scroll_row;
+        clamp_cursor_to_view(editor, 3);
+        cursor_display_row(editor)
+    });
+    assert_eq!(landed, [22, 19]);
 }
 
 #[test]

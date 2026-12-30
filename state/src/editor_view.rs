@@ -1578,8 +1578,9 @@ fn cursor_anchor(editor: &EditorState) -> Anchor {
 /// later cursor motion has no stranded view to snap back. Self-gates to a no-op
 /// when the primary cursor already sits inside the band.
 ///
-/// No row stands above a view at the top of its text, so the band there starts
-/// at the view's first row and a cursor on the first lines stays.
+/// No row stands above a view at the top of its text, and none below one on its
+/// last page. The band there reaches that edge of the view, so a cursor on the
+/// first or the last lines stays.
 ///
 /// Every selection shifts by the primary cursor's band-correction delta, the way
 /// a count `j`/`k` moves them together, preserving each goal column and clipping
@@ -1602,7 +1603,11 @@ pub fn clamp_cursor_to_view(editor: &mut EditorState, scrolloff: u32) -> bool {
         true => 0,
         false => scrolloff.min(viewport.saturating_sub(1) / 2),
     };
-    let bottom = scrolloff.min(viewport / 2);
+    let on_last_page = editor.scroll_row >= max_scroll_row(snapshot.line_count(), viewport);
+    let bottom = match on_last_page {
+        true => 0,
+        false => scrolloff.min(viewport / 2),
+    };
     let max_row = snapshot.max_point().row;
 
     let band_top = editor.scroll_row + top;
