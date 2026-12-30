@@ -50,7 +50,7 @@ use stoat_action::{
     ToggleLspStatus,
 };
 use stoat_config::{LineNumbers, TabBarMode, WrapMode};
-use stoatty_protocol::command::{Command, decode_stream};
+use stoatty_protocol::command::{Command, decode_stream, text_run};
 
 /// What a surface shows, and what opens it with a glyph in its names and its
 /// messages.
@@ -532,7 +532,7 @@ const GIT: [Surface; 9] = [
 
 /// The runs of a pane, the box of a Job, the question before a quit, and a
 /// hover, with a glyph in each command, each line of its output, and each name.
-const MESSAGES: [Surface; 5] = [
+const MESSAGES: [Surface; 6] = [
     ("the runs of a pane", |h, glyph| {
         h.open_run();
         let build = h.submit_run("cargo build");
@@ -566,6 +566,13 @@ const MESSAGES: [Surface; 5] = [
     ("the keys of a hover", |h, glyph| {
         let footer = vec![(format!("{glyph}g{glyph} of a{glyph}"), "docs")];
         hover(h, vec!["a".into()], footer);
+    }),
+    ("a problem under the cursor", |h, glyph| {
+        let message = format!(
+            "{glyph}b says {glyph}that{glyph} it ends{glyph} here\n\
+             {glyph}and that the {glyph}rest of the line{glyph} goes on past{glyph} its box{glyph}"
+        );
+        problem(h, &format!("{glyph}lint{glyph}"), &message);
     }),
 ];
 
@@ -728,9 +735,9 @@ fn the_git_screens_lay_out_a_wide_glyph_as_two_narrow_ones() {
     assert_same_runs(&GIT);
 }
 
-/// The runs, the box of a Job, the question before a quit, and a hover place
-/// and cut their lines by their cells, and a selection in a hover covers the
-/// cells the pointer passed.
+/// The runs, the box of a Job, the question before a quit, a hover, and the
+/// popover of a diagnostic place and cut their lines by their cells, and a
+/// selection in a hover covers the cells the pointer passed.
 #[test]
 fn the_messages_lay_out_a_wide_glyph_as_two_narrow_ones() {
     assert_same_cells(&MESSAGES, 40..=130);
@@ -918,6 +925,18 @@ fn selected_hover(h: &mut TestHarness, glyph: &str) {
     ] {
         h.stoat.update(mouse_event(kind, text.x + x, text.y));
     }
+}
+
+/// Open a file with a problem of `name` and `message` under the cursor, which
+/// its popover shows.
+fn problem(h: &mut TestHarness, name: &str, message: &str) {
+    let path = open_seeded(h, "a.rs", "fn a() {}\n");
+    let word = lsp_types::Range::new(Position::new(0, 0), Position::new(0, 2));
+    let problem = Diagnostic {
+        source: Some(name.to_owned()),
+        ..Diagnostic::new_simple(word, message.to_owned())
+    };
+    h.seed_diagnostics(path, vec![problem]);
 }
 
 /// Seed `/repo` with three commits by one author under branches and a tag, the
@@ -1147,11 +1166,27 @@ fn assert_same_runs(surfaces: &[Surface]) {
 }
 
 /// The commands of `h`'s frame at `width`, with a wide glyph read as the two
-/// narrow ones that take its cells.
+/// narrow ones that take its cells, and each span of a popover over the chars
+/// it then covers.
 fn painted_commands(h: &mut TestHarness, width: u16) -> Vec<Command> {
     h.resize(width, 30);
     h.rendered_buffer();
     let mut commands = decode_stream(&h.stoat.surface.apc_scene.all_bytes());
+    for command in &mut commands {
+        if let Command::Popover(popover) = command {
+            for span in &mut popover.spans {
+                let line = popover.content.lines().nth(usize::from(span.line));
+                let line = line.expect("a line under each span");
+                let read = |chars: u16| {
+                    let before = line.chars().take(usize::from(chars));
+                    before.map(text_run::char_cells).sum::<usize>() as u16
+                };
+                let end = read(span.start + span.len);
+                span.start = read(span.start);
+                span.len = end - span.start;
+            }
+        }
+    }
     for text in commands.iter_mut().flat_map(texts) {
         *text = text.replace(WIDE, NARROW);
     }
@@ -1163,6 +1198,7 @@ fn texts(command: &mut Command) -> Vec<&mut String> {
     match command {
         Command::TextRun(run) => vec![&mut run.text],
         Command::TextRuns(batch) => batch.runs.iter_mut().map(|(_, _, text)| text).collect(),
+        Command::Popover(popover) => vec![&mut popover.content],
         _ => Vec::new(),
     }
 }

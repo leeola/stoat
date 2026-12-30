@@ -316,9 +316,15 @@
 /// hole. The frame is the same, so a program sends a run to any terminal and
 /// measures it with [`command::text_run::run_cells`].
 ///
+/// Version 50 steps the content of a `popover` by the cells of each char, as
+/// version 49 steps a run. A span still counts chars. A terminal that predates
+/// it steps one scaled cell per char, so a wide glyph covers the char behind it.
+/// The frame is the same, so a program sends a popover to any terminal and sizes
+/// its box by [`command::text_run::run_cells`] of its longest line.
+///
 /// Zero is reserved for a peer whose handshake carries no version at all, which
 /// is every build from before the field existed.
-pub const PROTOCOL_VERSION: u32 = 49;
+pub const PROTOCOL_VERSION: u32 = 50;
 
 /// The first [`PROTOCOL_VERSION`] whose terminal reads the `text_runs` and
 /// `bars` batches.
@@ -481,6 +487,6 @@ pub mod detect;
 pub mod frame;
 pub mod iterm;
 pub mod kitty;
-mod plain;
+pub mod plain;
 pub mod stream;
 pub mod window_ipc;

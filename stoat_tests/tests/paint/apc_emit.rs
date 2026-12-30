@@ -2136,6 +2136,57 @@ fn a_control_char_in_a_diagnostic_message_draws_as_its_picture() {
     );
 }
 
+/// The popover is as wide as the cells of its widest line, and a line is cut
+/// where its cells reach the popover's width. A span counts chars, so the
+/// severity word starts as many chars into its line as stand before it.
+#[test]
+fn the_diagnostic_popover_measures_its_text_in_cells() {
+    let shown = |source: &str, message: &str| {
+        let (popover, _) = warning_popover(
+            None,
+            lsp_types::Diagnostic {
+                source: Some(source.into()),
+                message: message.into(),
+                ..Default::default()
+            },
+        );
+        let spans = popover.spans.iter().map(|span| (span.start, span.len));
+        (popover.content, spans.collect::<Vec<_>>(), popover.width)
+    };
+
+    let wide = |count: usize| "\u{65e5}".repeat(count);
+    assert_eq!(
+        [
+            shown("\u{65e5}x", "e\u{301}"),
+            shown("e\u{301}x", &wide(6)),
+            shown("x", &wide(40)),
+            shown(&wide(40), "x"),
+        ],
+        [
+            (
+                "  \u{65e5}x  warning\n  e\u{301}".to_owned(),
+                vec![(2, 2), (6, 7)],
+                16,
+            ),
+            (
+                format!("  e\u{301}x   warning\n  {}", wide(6)),
+                vec![(2, 3), (8, 7)],
+                16,
+            ),
+            (
+                format!("  x{:48}warning\n  {}", "", wide(28)),
+                vec![(2, 1), (51, 7)],
+                60,
+            ),
+            (
+                format!("  {}  warning\n  x", wide(23)),
+                vec![(2, 23), (27, 7)],
+                59,
+            ),
+        ],
+    );
+}
+
 /// A theme without `ui.popover` keeps the box a shade darker than the editor
 /// with a border in the severity color. A line past the popover's width clips
 /// there, and a diagnostic with no source or code heads with its severity

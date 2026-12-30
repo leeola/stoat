@@ -9,7 +9,7 @@ use crate::render::{
         self, BufferNumbering, DIFF_TWO_COLUMN_MIN, DiffColumns, DiffDials, DiffLayout,
         render_diff_view,
     },
-    text::clip_to_cols,
+    text::{clip_to_cols, text_width},
     undercurl::{UndercurlBatch, UnderlineKind},
 };
 use lsp_types::DiagnosticSeverity;
@@ -118,7 +118,7 @@ const MIN_COLUMN_DIGITS: u16 = 3;
 /// design draws with, three cells cover that distance.
 pub(crate) const EOL_MESSAGE_GAP: u32 = 3;
 
-/// Characters a diagnostic popover line holds before it clips.
+/// Cells a diagnostic popover line takes before it clips.
 const POPOVER_COLUMNS: usize = 56;
 
 /// Narrowest pane, in columns, that still reserves a minimap strip.
@@ -3785,14 +3785,6 @@ fn icon_kind(sev: DiagnosticSeverity) -> IconKind {
     }
 }
 
-/// The `&str` prefix of `s` up to `max` characters, respecting UTF-8 boundaries.
-fn clip_chars(s: &str, max: usize) -> &str {
-    match s.char_indices().nth(max) {
-        Some((byte, _)) => &s[..byte],
-        None => s,
-    }
-}
-
 /// The colors a diagnostic popover draws in.
 struct PopoverColors {
     fill: [u8; 3],
@@ -3811,7 +3803,7 @@ struct PopoverColors {
 /// A header row names the diagnostic by [`popover_title`] in the severity
 /// color at bold weight, with the severity word at its right in the muted
 /// color. The first four message lines follow in the text color. Every line
-/// clips at [`POPOVER_COLUMNS`] characters.
+/// clips at [`POPOVER_COLUMNS`] cells.
 ///
 /// The box is sized to fit and placed by [`popover_rect_avoiding`] so it never
 /// covers `cursor_cell`. A message with no text, or a popover with nowhere to
@@ -3831,7 +3823,7 @@ fn render_diagnostic_popover(
         .message
         .lines()
         .take(4)
-        .map(|l| clip_chars(l, POPOVER_COLUMNS))
+        .map(|l| clip_to_cols(l, POPOVER_COLUMNS))
         .collect();
     if lines.iter().all(|l| l.is_empty()) {
         return false;
@@ -3841,35 +3833,37 @@ fn render_diagnostic_popover(
     let word = severity_word(sev);
     // Two blank cells at least keep the name off the severity word.
     let title = popover_title(diag);
-    let title = clip_chars(&title, POPOVER_COLUMNS.saturating_sub(word.len() + 2));
-    let title_len = title.chars().count();
+    let title = clip_to_cols(&title, POPOVER_COLUMNS.saturating_sub(word.len() + 2));
+    let title_cells = text_width(title);
     let longest = lines
         .iter()
-        .map(|l| l.chars().count())
-        .chain([title_len + 2 + word.len()])
+        .map(|l| text_width(l))
+        .chain([title_cells + 2 + word.len()])
         .max()
         .unwrap_or(0);
 
     // Prefix each line with the icon cell and a one-cell gap. The box is still
     // sized from the unprefixed longest line, so w and h stay unchanged and the
     // icon cell falls inside the one-cell content inset.
-    let gap = longest - title_len - word.len();
+    let gap = longest - title_cells - word.len();
     let mut content = format!("  {title}{:gap$}{word}", "");
     for line in &lines {
         content.push_str("\n  ");
         content.push_str(line);
     }
+    // A span counts chars, which are not the cells that size the box.
+    let title_chars = title.chars().count();
     let spans = [
         PopoverSpan {
             line: 0,
             start: 2,
-            len: title_len as u16,
+            len: title_chars as u16,
             fg: colors.severity,
             bold: true,
         },
         PopoverSpan {
             line: 0,
-            start: (2 + longest - word.len()) as u16,
+            start: (2 + title_chars + gap) as u16,
             len: word.len() as u16,
             fg: colors.muted,
             bold: false,
@@ -5755,13 +5749,6 @@ mod tests {
                 "",
             ],
         );
-    }
-
-    #[test]
-    fn clip_chars_respects_utf8_boundaries() {
-        assert_eq!(super::clip_chars("hello", 3), "hel");
-        assert_eq!(super::clip_chars("hi", 5), "hi");
-        assert_eq!(super::clip_chars("café", 3), "caf");
     }
 
     #[test]

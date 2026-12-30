@@ -6,7 +6,11 @@ use ratatui::{
     symbols::border,
     widgets::StatefulWidget,
 };
-use stoatty_protocol::command::{self, PopoverChrome, PopoverCommand, PopoverSpan};
+use std::ops::Range;
+use stoatty_protocol::{
+    command::{self, PopoverChrome, PopoverCommand, PopoverSpan, text_run},
+    plain,
+};
 
 /// A floating popover box drawn above the grid.
 ///
@@ -29,7 +33,11 @@ use stoatty_protocol::command::{self, PopoverChrome, PopoverCommand, PopoverSpan
 ///
 /// `bold` shapes the content at bold weight in both the rich rendering and the
 /// cell fallback. `spans` give runs of the content a color and weight of their
-/// own in both too. The fallback counts each character as one cell.
+/// own in both too.
+///
+/// A line of the content steps by the cells of each character in both forms, as
+/// [`text_run::run_cells`] counts them, and the caller sizes the area by the
+/// same count. A span counts characters.
 pub struct Popover<'a> {
     pub fill: [u8; 3],
     pub border: [u8; 3],
@@ -117,11 +125,11 @@ impl Popover<'_> {
             return;
         }
         if framed {
-            let width = (area.width - 2) as usize;
             let rows = self.content.lines().take((area.height - 2) as usize);
             for (row, line) in rows.enumerate() {
                 let y = area.y + 1 + row as u16;
-                buf.set_stringn(area.x + 1, y, line, width, content_style);
+                let columns = area.x + 1..area.right() - 1;
+                write_line(buf, columns, y, line, content_style);
             }
             self.recolor_spans(area, buf, fill);
         }
@@ -133,33 +141,56 @@ impl Popover<'_> {
         let lines = self.content.lines().count().min(usize::from(area.height)) as u16;
         let top = area.y + (area.height - lines) / 2;
         for (row, line) in self.content.lines().take(usize::from(lines)).enumerate() {
-            let chars = line.chars().count().min(usize::from(area.width)) as u16;
-            let x = area.x + (area.width - chars) / 2;
-            let room = usize::from(area.right() - x);
-            buf.set_stringn(x, top + row as u16, line, room, style);
+            let taken = text_run::run_cells(line).min(usize::from(area.width)) as u16;
+            let x = area.x + (area.width - taken) / 2;
+            write_line(buf, x..area.right(), top + row as u16, line, style);
         }
     }
 
-    /// Restyle the fallback cells each span covers, inside the box's border.
+    /// Restyle the fallback cells of the characters each span covers, inside
+    /// the box's border.
     fn recolor_spans(&self, area: Rect, buf: &mut Buffer, fill: Color) {
         let inner = Rect::new(area.x + 1, area.y + 1, area.width - 2, area.height - 2);
         for span in self.spans {
+            let mut shown = self.content.lines().take(usize::from(inner.height));
+            let Some(line) = shown.nth(usize::from(span.line)) else {
+                continue;
+            };
+
             let style = Style::default().fg(cells::rgb(span.fg)).bg(fill);
             let style = match span.bold {
                 true => style.add_modifier(Modifier::BOLD),
                 false => style.remove_modifier(Modifier::BOLD),
             };
 
-            let y = u32::from(inner.y) + u32::from(span.line);
-            let start = u32::from(inner.x) + u32::from(span.start);
-            let end = (start + u32::from(span.len)).min(u32::from(inner.right()));
-            if y >= u32::from(inner.bottom()) {
-                continue;
-            }
-            for x in start..end {
-                buf[(x as u16, y as u16)].set_style(style);
+            let column = |chars: usize| {
+                let before = line.chars().take(chars).map(text_run::char_cells);
+                before.sum::<usize>().min(usize::from(inner.width)) as u16
+            };
+            let start = usize::from(span.start);
+            for x in column(start)..column(start + usize::from(span.len)) {
+                buf[(inner.x + x, inner.y + span.line)].set_style(style);
             }
         }
+    }
+}
+
+/// Write `line` over the blank cells `xs` of row `y` in `style`, each character
+/// at the cell the rich content draws it from.
+///
+/// A mark joins the character before it, a control character draws as the
+/// picture it streams as, and a character without room for all of its cells
+/// ends the line. ratatui's own writer gives an emoji with a variation selector
+/// a second cell and leaves a control character out, so it would move the text
+/// behind them.
+fn write_line(buf: &mut Buffer, xs: Range<u16>, y: u16, line: &str, style: Style) {
+    let shown: String = line.chars().map(plain::picture).collect();
+    for (cell, cluster) in text_run::run_clusters(&shown) {
+        let x = usize::from(xs.start) + cell;
+        if x + text_run::run_cells(cluster) > usize::from(xs.end) {
+            return;
+        }
+        cells::put(buf, x as u16, y, cluster, style);
     }
 }
 
@@ -413,5 +444,85 @@ mod tests {
             ],
         );
         assert_eq!(rows(2, 1), ["4 "]);
+    }
+
+    /// A line of the cell box steps by the cells of each character, as the rich
+    /// content does. A mark joins its character, a control character draws as its
+    /// picture, and a wide character with one cell of room left ends the line. A
+    /// span colors the cells of its own characters, and one on a line past the
+    /// box colors nothing.
+    #[test]
+    fn the_fallback_steps_by_the_cells_of_each_character() {
+        let area = Rect::new(0, 0, 11, 4);
+        let mut buf = Buffer::empty(area);
+        let spans = [(0, 3, 4), (2, 0, 1)].map(|(line, start, len)| PopoverSpan {
+            line,
+            start,
+            len,
+            fg: [9, 8, 7],
+            bold: true,
+        });
+        let content = "\u{65e5}e\u{301}\u{2764}\u{fe0f}\u{1b}bcd\n12345678\u{65e5}x\nyz";
+        Popover {
+            spans: &spans,
+            ..plain(content)
+        }
+        .draw_fallback(area, &mut buf);
+
+        assert_eq!(
+            [row(&buf, 1), row(&buf, 2)],
+            [
+                "\u{2502}\u{65e5} e\u{301}\u{2764}\u{fe0f}\u{241b}bcd \u{2502}",
+                "\u{2502}12345678 \u{2502}",
+            ],
+        );
+        let colored = area
+            .positions()
+            .filter(|&at| buf[at].fg == Color::Rgb(9, 8, 7));
+        assert_eq!(
+            colored.map(|at| (at.x, at.y)).collect::<Vec<_>>(),
+            [(4, 1), (5, 1), (6, 1)],
+            "the first span should color the heart, the picture and the b",
+        );
+    }
+
+    /// A centred line has its middle where the cells of its characters have it.
+    #[test]
+    fn a_centered_fallback_counts_the_cells_of_a_wide_character() {
+        let rows = ["\u{65e5}", "ab", "e\u{301}"].map(|content| {
+            let area = Rect::new(0, 0, 7, 3);
+            let mut buf = Buffer::empty(area);
+            Popover {
+                center: true,
+                ..plain(content)
+            }
+            .draw_fallback(area, &mut buf);
+            row(&buf, 1)
+        });
+
+        assert_eq!(
+            rows,
+            [
+                "\u{2502} \u{65e5}   \u{2502}",
+                "\u{2502} ab  \u{2502}",
+                "\u{2502}  e\u{301}  \u{2502}",
+            ],
+        );
+    }
+
+    /// A popover of `content` at the size of the grid, all in one color.
+    fn plain(content: &str) -> Popover<'_> {
+        Popover {
+            fill: [1, 2, 3],
+            border: [4, 5, 6],
+            content_fg: [7, 8, 9],
+            scale: 1,
+            offset: [0, 0],
+            bold: false,
+            chrome: PopoverChrome::CARD,
+            center: false,
+            content,
+            spans: &[],
+        }
     }
 }

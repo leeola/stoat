@@ -1,7 +1,7 @@
 use super::{
     DIM_FRACTION_BITS, FOLLOW_SHIFT, GlyphSource, GridBuild, KIND_COLOR, KIND_MASK,
-    OVERLAY_RING_PX, OverlayContent, PendingGlyph, RectInstance, RowRotation, RowShaping,
-    STYLE_DOTTED, STYLE_STRAIGHT, STYLE_STRIKE, TextGlobals, TextInstance, TextPass,
+    OVERLAY_RING_PX, OverlayCluster, OverlayContent, PendingGlyph, RectInstance, RowRotation,
+    RowShaping, STYLE_DOTTED, STYLE_STRAIGHT, STYLE_STRIKE, TextGlobals, TextInstance, TextPass,
     UnderlineInstance, build_underline_row, build_underline_row_into, cell_box, cell_box_rect,
     cell_glyph_scale, cell_rect_scissor, cursor_cell, fill_cell_box, fit_glyph_box, follow_slot,
     font, glyph_origin, grid_build, inset_scissor, is_cell_fill, overlay_center_px,
@@ -746,7 +746,7 @@ fn overlay_content_cells_clip_to_box_width() {
 
     // Inset one cell to (6, 3), and the 3-wide box holds one char after the
     // inset trims a cell from each side.
-    assert_eq!(content_cells(&overlay, 1).0, [(6, 3, 'H')]);
+    assert_eq!(content_cells(&overlay, 1).0, [(6, 3, "H")]);
 }
 
 #[test]
@@ -773,7 +773,52 @@ fn overlay_content_cells_space_and_clip_by_scale() {
     // holds two chars once the inset trims a cell from each side.
     assert_eq!(
         content_cells(&overlay, 2).0,
-        [(5, 3, 'a'), (7, 3, 'b'), (5, 5, 'e'), (7, 5, 'f')]
+        [(5, 3, "a"), (7, 3, "b"), (5, 5, "e"), (7, 5, "f")]
+    );
+}
+
+/// A line steps by the cells of each char, as a text run does. A wide char
+/// takes two, and a mark stays with its char. The line ends at a wide char that
+/// has one cell of room left, and nothing behind it fills that cell.
+#[test]
+fn overlay_content_cells_step_by_the_cells_of_each_char() {
+    let overlay = |content: &str| Overlay {
+        width: 7,
+        ..chrome_overlay(content)
+    };
+    let fits = overlay("a\u{65e5}e\u{301}b");
+    let cut = overlay("abcd\u{65e5}e");
+    let marked = overlay("abcde\u{301}\u{fe0f}f");
+    let doubled = Overlay {
+        width: 12,
+        scale: 2,
+        ..chrome_overlay("a\u{65e5}bc\u{65e5}")
+    };
+
+    assert_eq!(
+        [
+            content_cells(&fits, 1).0,
+            content_cells(&cut, 1).0,
+            content_cells(&marked, 1).0,
+            content_cells(&doubled, 2).0,
+        ],
+        [
+            vec![
+                (1, 1, "a"),
+                (2, 1, "\u{65e5}"),
+                (4, 1, "e\u{301}"),
+                (5, 1, "b"),
+            ],
+            vec![(1, 1, "a"), (2, 1, "b"), (3, 1, "c"), (4, 1, "d")],
+            vec![
+                (1, 1, "a"),
+                (2, 1, "b"),
+                (3, 1, "c"),
+                (4, 1, "d"),
+                (5, 1, "e\u{301}\u{fe0f}"),
+            ],
+            vec![(1, 1, "a"), (3, 1, "\u{65e5}"), (7, 1, "b"), (9, 1, "c")],
+        ],
     );
 }
 
@@ -800,7 +845,7 @@ fn overlay_content_cells_emit_all_lines_clipped_to_width() {
     // 3-wide box holds one char per line, and all three lines still emit
     // since the scissor clips vertical overflow rather than the box height.
     let (cells, starts) = content_cells(&overlay, 1);
-    assert_eq!(cells, [(6, 3, 'a'), (6, 4, 'e'), (6, 5, 'X')]);
+    assert_eq!(cells, [(6, 3, "a"), (6, 4, "e"), (6, 5, "X")]);
 
     // One start per line plus the trailing end, so a line range slices the
     // cells directly.
@@ -832,7 +877,13 @@ fn overlay_content_cells_refill_the_buffers_they_are_given() {
     overlay_content_cells(&overlay("ab\ncd\nef"), 1, &mut cells, &mut starts);
     overlay_content_cells(&overlay("xy"), 1, &mut cells, &mut starts);
 
-    assert_eq!(cells, [(6, 3, 'x'), (7, 3, 'y')], "only the second overlay");
+    let [x, y] = [0, 1].map(|index| OverlayCluster {
+        col: 6 + index,
+        row: 3,
+        index,
+        bytes: index..index + 1,
+    });
+    assert_eq!(cells, [x, y], "only the second overlay");
     assert_eq!(starts, [0, 2], "one line, so one start and the end");
 }
 
@@ -877,7 +928,31 @@ fn centered_content_starts_at_the_box_corner() {
             content_cells(&overlay, 6).0,
             overlay_center_px(&overlay, ERMINE_CELL)
         ),
-        (vec![(3, 2, '4')], [13.0, 0.0]),
+        (vec![(3, 2, "4")], [13.0, 0.0]),
+    );
+}
+
+/// The middle of a box is that of the cells that the content takes, so a wide
+/// char centres as two narrow ones and a mark counts for nothing. A line longer
+/// than the box counts the cells that fit.
+#[test]
+fn centered_content_counts_the_cells_of_its_chars() {
+    let shift = |content: &str| {
+        let overlay = Overlay {
+            scale: 2,
+            content: content.to_owned(),
+            ..digit_overlay(true)
+        };
+        overlay_center_px(&overlay, ERMINE_CELL)
+    };
+
+    assert_eq!(
+        [
+            shift("\u{65e5}"),
+            shift("\u{65e5}e\u{301}"),
+            shift("\u{65e5}\u{65e5}\u{65e5}"),
+        ],
+        [[22.0, 36.0], [13.0, 36.0], [4.0, 36.0]],
     );
 }
 
@@ -892,7 +967,7 @@ fn uncentered_content_keeps_its_inset() {
             content_cells(&overlay, 6).0,
             overlay_center_px(&overlay, ERMINE_CELL)
         ),
-        (vec![(4, 3, '4')], [0.0; 2]),
+        (vec![(4, 3, "4")], [0.0; 2]),
     );
 }
 
@@ -1022,11 +1097,19 @@ fn bg_shader_is_valid_wgsl() {
         .expect("validate bg.wgsl");
 }
 
-/// [`overlay_content_cells`] into fresh buffers, as (cells, line starts).
-fn content_cells(overlay: &Overlay, scale: usize) -> (Vec<(usize, usize, char)>, Vec<u32>) {
+/// [`overlay_content_cells`] into fresh buffers, as (cells, line starts), each
+/// cell with the text that it draws.
+fn content_cells(overlay: &Overlay, scale: usize) -> (Vec<(usize, usize, &str)>, Vec<u32>) {
     let (mut cells, mut starts) = (Vec::new(), Vec::new());
     overlay_content_cells(overlay, scale, &mut cells, &mut starts);
-    (cells, starts)
+
+    let lines = overlay.content.lines().zip(starts.windows(2));
+    let drawn = lines.flat_map(|(line, bounds)| {
+        cells[bounds[0] as usize..bounds[1] as usize]
+            .iter()
+            .map(|cell| (cell.col, cell.row, &line[cell.bytes.clone()]))
+    });
+    (drawn.collect(), starts)
 }
 
 /// A text pass on the headless device.
@@ -3356,6 +3439,79 @@ fn a_popover_span_colors_and_weights_its_run() {
         ],
         "the span holds to its run of the first line",
     );
+}
+
+/// A span counts chars, so behind a wide char it holds to the chars it was
+/// given for. A mark takes the color and the weight of the char it stands over.
+/// A wide char is marked as one, by which the image of an emoji is fitted into
+/// its two cells.
+#[test]
+fn a_popover_span_counts_the_chars_before_it() {
+    let (device, queue, mut pass) = bundled_text_pass();
+    let gold = Rgb::new(232, 189, 106);
+    let mut grid = Grid::new(3, 12);
+    grid.set_overlays(vec![Overlay {
+        spans: vec![OverlaySpan {
+            line: 0,
+            start: 3,
+            len: 3,
+            fg: gold,
+            bold: true,
+        }],
+        ..chrome_overlay("e\u{301}\u{65e5}X\u{305}bc")
+    }]);
+
+    let groups = pass.rasterize_overlays(&device, &queue, &grid);
+    let drawn: Vec<_> = (groups[0].glyphs.iter())
+        .map(|glyph| (glyph.col, glyph.fg, glyph.wide))
+        .collect();
+    let white = Rgb::new(255, 255, 255);
+    assert_eq!(
+        drawn,
+        [
+            (1, white, false),
+            (2, white, true),
+            (4, gold, false),
+            (4, gold, false),
+            (5, gold, false),
+            (6, white, false),
+        ],
+    );
+}
+
+/// A line of a popover draws as a text run of the same text does, so a wide
+/// char keeps clear of the next one and a mark stands over its char.
+#[test]
+fn a_popover_line_draws_as_a_run_of_its_text() {
+    let (device, queue, mut pass) = bundled_text_pass();
+    let text = "aX\u{305}\u{65e5}e\u{301}\u{2764}\u{fe0f}\u{1f980}b";
+    let run = TextRun {
+        col: 16,
+        row: 16,
+        ..chrome_run(text)
+    };
+    let grid = chrome_grid(vec![run], vec![chrome_overlay(text)]);
+
+    let groups = pass.rasterize_overlays(&device, &queue, &grid);
+    let mut line = Vec::new();
+    pass.build_text_instances_into(
+        &device,
+        &queue,
+        &groups[0].glyphs,
+        RowRotation::unrotated(),
+        [0.0; 2],
+        CellLifts::default(),
+        &mut line,
+    );
+
+    let run = pass.build_text_run_instances(&device, &queue, &grid, [0.0; 2], 0);
+    let row = pass.face.metrics.height;
+    let places = |glyphs: &[TextInstance], top: f32| -> Vec<_> {
+        (glyphs.iter())
+            .map(|glyph| (glyph.pos[0], glyph.pos[1] + top, glyph.dim))
+            .collect()
+    };
+    assert_eq!(places(&line, row), places(&run, 0.0));
 }
 
 fn chrome_overlay(content: &str) -> Overlay {

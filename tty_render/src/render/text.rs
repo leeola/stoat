@@ -20,7 +20,7 @@ use crate::{
 use bytemuck::{Pod, Zeroable};
 use cosmic_text::{CacheKey, Family, Font, FontSystem, SwashCache, fontdb::Database};
 use rustc_hash::FxHashMap;
-use std::{borrow::Cow, iter, mem, ops::Range, sync::Arc};
+use std::{borrow::Cow, mem, ops::Range, sync::Arc};
 use stoatty_protocol::command::text_run;
 use stoatty_term::{
     grid::{
@@ -730,7 +730,7 @@ pub struct TextPass {
     overlay_windows: Vec<Range<usize>>,
     /// Reused buffers for the content walk in [`Self::rasterize_overlays`], which runs
     /// per popovers epoch over every line of every overlay.
-    overlay_cell_scratch: Vec<(usize, usize, char)>,
+    overlay_cell_scratch: Vec<OverlayCluster>,
     overlay_cell_line_scratch: Vec<u32>,
     /// The overlay instances before the per-frame anchor and scroll shift,
     /// embedding the atlas UVs. Reused while [`Self::last_popovers`] and
@@ -3141,7 +3141,7 @@ impl TextPass {
             false => Cow::Borrowed(text),
         };
 
-        for (cell, cluster) in run_clusters(&text) {
+        for (cell, cluster) in text_run::run_clusters(&text) {
             let mut chars = cluster.chars();
             let alone = chars
                 .next()
@@ -4509,6 +4509,7 @@ impl TextPass {
         let mut groups = Vec::with_capacity(grid.overlays().len());
         let mut cells = mem::take(&mut self.overlay_cell_scratch);
         let mut cell_lines = mem::take(&mut self.overlay_cell_line_scratch);
+        let mut shaped = mem::take(&mut self.run_glyph_scratch);
 
         for overlay in grid.overlays() {
             let scale = overlay.scale.max(1);
@@ -4519,11 +4520,11 @@ impl TextPass {
             // The cell index a line starts at is not the glyph index it starts at,
             // since blanks and off-grid cells shape to nothing. So the line index is
             // rebuilt against the glyphs as they are pushed.
-            for (line_index, line) in cell_lines.windows(2).enumerate() {
+            let lines = overlay.content.lines().zip(cell_lines.windows(2));
+            for (line_index, (text, bounds)) in lines.enumerate() {
                 content.starts.push(content.glyphs.len() as u32);
 
-                let line_cells = &cells[line[0] as usize..line[1] as usize];
-                for (index, &(col, row, ch)) in line_cells.iter().enumerate() {
+                for cluster in &cells[bounds[0] as usize..bounds[1] as usize] {
                     // No bound on the row. Content lines are laid out at
                     // increasing rows below the box's top, so a box holding more
                     // lines than the screen has rows puts its later ones past
@@ -4531,38 +4532,39 @@ impl TextPass {
                     // back up. Culling them here would leave a scrolled box
                     // drawing nothing. The column is bounded, since nothing
                     // slides a box sideways.
-                    if col >= grid.cols() || ch == ' ' {
+                    if cluster.col >= grid.cols() {
                         continue;
                     }
 
-                    let span = overlay.span_at(line_index, index);
+                    let span = overlay.span_at(line_index, cluster.index);
                     let style = font::FaceStyle {
                         bold: span.map_or(overlay.bold, |span| span.bold),
                         italic: false,
                     };
-                    let Some(key) = self.glyph_key(ch, f32::from(scale), style) else {
-                        continue;
-                    };
+                    let text = &text[cluster.bytes.clone()];
+                    self.shape_text_run(text, f32::from(scale), style, &mut shaped);
 
-                    if let Some(info) = self.atlas.get_or_insert(
-                        device,
-                        queue,
-                        &mut self.font_system,
-                        &mut self.swash_cache,
-                        key,
-                    ) {
-                        content.glyphs.push(PendingGlyph {
-                            row,
-                            col,
-                            source: GlyphSource::Font(key),
-                            fg: span.map_or(overlay.content_fg, |span| span.fg),
-                            scale: f32::from(scale),
-                            cell_fill: false,
-                            wide: false,
-                            offset: [0, 0],
-                            info,
-                            resolved_epoch: self.atlas.content_epoch(),
-                        });
+                    for (_, glyph) in shaped.drain(..) {
+                        if let Some(info) = self.atlas.get_or_insert(
+                            device,
+                            queue,
+                            &mut self.font_system,
+                            &mut self.swash_cache,
+                            glyph.key,
+                        ) {
+                            content.glyphs.push(PendingGlyph {
+                                row: cluster.row,
+                                col: cluster.col,
+                                source: GlyphSource::Font(glyph.key),
+                                fg: span.map_or(overlay.content_fg, |span| span.fg),
+                                scale: f32::from(scale),
+                                cell_fill: false,
+                                wide: text_run::run_cells(text) > 1,
+                                offset: glyph.offset,
+                                info,
+                                resolved_epoch: self.atlas.content_epoch(),
+                            });
+                        }
                     }
                 }
             }
@@ -4573,6 +4575,7 @@ impl TextPass {
 
         self.overlay_cell_scratch = cells;
         self.overlay_cell_line_scratch = cell_lines;
+        self.run_glyph_scratch = shaped;
         groups
     }
 
@@ -4666,6 +4669,19 @@ struct RowShaping<'a> {
 enum GlyphSource {
     Font(CacheKey),
     Procedural { cp: u32, width: u32, height: u32 },
+}
+
+/// A char of an overlay's content, with the marks over it, at the cell that it
+/// draws from.
+#[derive(PartialEq, Debug)]
+struct OverlayCluster {
+    col: usize,
+    row: usize,
+    /// The chars before it in its content line, by which [`Overlay::span_at`]
+    /// finds its span.
+    index: usize,
+    /// Its bytes in that line.
+    bytes: Range<usize>,
 }
 
 /// One overlay's shaped glyphs, indexed by the content line they came from.
@@ -5416,29 +5432,6 @@ fn cell_box(
     ([left, top], [right - left, bottom - top])
 }
 
-/// The clusters of `text`, each a char with the marks over it, with the cells
-/// of the text before it.
-///
-/// A mark that starts the text is a cluster of its own, since the char it draws
-/// over stands in the run before.
-fn run_clusters(text: &str) -> impl Iterator<Item = (usize, &str)> {
-    let mut rest = text;
-    let mut cells = 0;
-    iter::from_fn(move || {
-        let mut chars = rest.char_indices();
-        chars.next()?;
-        let end = chars
-            .find(|&(_, ch)| text_run::char_cells(ch) > 0)
-            .map_or(rest.len(), |(at, _)| at);
-
-        let (cluster, tail) = rest.split_at(end);
-        rest = tail;
-        let cell = cells;
-        cells += text_run::run_cells(cluster);
-        Some((cell, cluster))
-    })
-}
-
 /// Screen position of a glyph of a fractional, vertically-centered text run
 /// whose char has `cell` cells of the run before it, in physical pixels.
 ///
@@ -5657,20 +5650,23 @@ fn cursor_cell_glyphs_into(
     );
 }
 
-/// The `(col, row, char)` cells an overlay's content occupies, laid out at
+/// The chars of an overlay's content at the cells they draw from, laid out at
 /// `scale` times the cell size.
 ///
 /// Content is laid out line by line down the box from its top-left. The
 /// content is inset one cell from the box edge, matching the cell fallback,
 /// so it does not jam against the border. A `\n`-separated line starts a new
-/// row, its characters running rightward from that inset left edge. Each glyph
-/// occupies a `scale` by `scale` cell block, so chars advance `scale` columns
-/// and lines advance `scale` rows, and a line fits `(width - 2) / scale` chars
-/// before the box clips it.
+/// row, its characters running rightward from that inset left edge.
+///
+/// A line steps by the cells of each char, as a text run does, and each of
+/// those is a block of `scale` by `scale` grid cells. So a wide char advances
+/// two blocks, and a mark none, since it draws over the char before it. A line
+/// fits `(width - 2) / scale` blocks, and it ends at the first char that the
+/// box has no room for.
 ///
 /// A centred overlay starts at the box's own top-left with no inset, and a
-/// line fits `width / scale` chars. [`overlay_center_px`] then shifts the
-/// block to the middle of the box by pixel.
+/// line fits `width / scale` blocks. [`overlay_center_px`] then shifts the
+/// content to the middle of the box by pixel.
 ///
 /// Every line is emitted, including those past the box height, so they come
 /// into view as the content scrolls. The overlay-text draw scissors to the box
@@ -5682,7 +5678,7 @@ fn cursor_cell_glyphs_into(
 fn overlay_content_cells(
     overlay: &Overlay,
     scale: usize,
-    cells: &mut Vec<(usize, usize, char)>,
+    cells: &mut Vec<OverlayCluster>,
     line_starts: &mut Vec<u32>,
 ) {
     cells.clear();
@@ -5703,12 +5699,23 @@ fn overlay_content_cells(
 
     for (row, line) in overlay.content.lines().enumerate() {
         line_starts.push(cells.len() as u32);
-        cells.extend(
-            line.chars()
-                .take(cols)
-                .enumerate()
-                .map(|(col, ch)| (left + col * scale, top + row * scale, ch)),
-        );
+
+        let (mut index, mut start) = (0, 0);
+        for (cell, cluster) in text_run::run_clusters(line) {
+            if cell + text_run::run_cells(cluster) > cols {
+                break;
+            }
+
+            let end = start + cluster.len();
+            cells.push(OverlayCluster {
+                col: left + cell * scale,
+                row: top + row * scale,
+                index,
+                bytes: start..end,
+            });
+            index += cluster.chars().count();
+            start = end;
+        }
     }
 
     line_starts.push(cells.len() as u32);
@@ -5784,7 +5791,7 @@ fn overlay_offset(popover: &Overlay, row_anchor: RowAnchor, cell_h: f32) -> [f32
 /// The pixel shift that puts a centred overlay's content block in the middle
 /// of its box, `[0.0; 2]` for an overlay that insets its content.
 ///
-/// The block is the longest content line, capped at the chars a box row
+/// The block is the longest content line, capped at the cells a box row
 /// holds, by the line count, at the overlay's scale. Half the spare room on
 /// each axis is the shift, floored to a whole pixel. A block larger than the
 /// box on an axis takes no shift there, so it starts at the box's edge and the
@@ -5800,7 +5807,7 @@ fn overlay_center_px(overlay: &Overlay, metrics: CellMetrics) -> [f32; 2] {
     let cols = overlay
         .content
         .lines()
-        .map(|line| line.chars().count().min(fits))
+        .map(|line| text_run::run_cells(line).min(fits))
         .max()
         .unwrap_or(0) as i32;
     let rows = overlay.content.lines().count() as i32;

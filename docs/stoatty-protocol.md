@@ -390,6 +390,12 @@ terminal below version 49 steps one scaled cell per char, so a wide glyph covers
 the char behind it. The frames are the same, so a program sends a run to any
 terminal.
 
+From protocol version 50, a line of a `popover`'s content steps by the cells of
+each char in the same way. A span still counts chars. Size the box by `run_cells`
+of the longest line. A terminal below version 50 steps one scaled cell per char,
+so a wide glyph covers the char behind it. The frames are the same, so a program
+sends a popover to any terminal.
+
 `ident` travels the other way, terminal to program, and arrives as input bytes
 on stdin. `decode` never yields it; use `decode_ident_reply`.
 

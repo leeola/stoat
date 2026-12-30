@@ -32,7 +32,7 @@ pub(crate) fn picture_tail(out: &mut Vec<u8>, start: usize, kept: Option<char>) 
 /// control has none, so it takes U+FFFD. The cell writers draw with the same
 /// mapping, `stoat_kit::shape::picture`. Kit depends on nothing in the editor
 /// and this crate on nothing else in the workspace, so each holds a copy.
-pub(crate) fn picture(c: char) -> char {
+pub fn picture(c: char) -> char {
     match c {
         '\0'..='\u{1f}' => char::from_u32(0x2400 + u32::from(c)).unwrap_or('\u{fffd}'),
         '\u{7f}' => '\u{2421}',

@@ -6,7 +6,10 @@
 //! rows, which is how a gutter draws small line numbers.
 
 use crate::{frame, plain};
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    iter,
+};
 use unicode_width::UnicodeWidthChar;
 
 /// The bit of a run's flags byte that draws its glyphs in the bold face.
@@ -158,6 +161,29 @@ pub fn encode_text_run_scope<S>(
 /// - [`char_cells`] for what each char adds.
 pub fn run_cells(text: &str) -> usize {
     text.chars().map(char_cells).sum()
+}
+
+/// The clusters of a run of `text`, each a char with the marks over it, with
+/// the cells of the run before it.
+///
+/// A mark that starts the text is a cluster of its own, since the char it draws
+/// over stands in the run before.
+pub fn run_clusters(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut rest = text;
+    let mut cells = 0;
+    iter::from_fn(move || {
+        let mut chars = rest.char_indices();
+        chars.next()?;
+        let end = chars
+            .find(|&(_, ch)| char_cells(ch) > 0)
+            .map_or(rest.len(), |(at, _)| at);
+
+        let (cluster, tail) = rest.split_at(end);
+        rest = tail;
+        let cell = cells;
+        cells += run_cells(cluster);
+        Some((cell, cluster))
+    })
 }
 
 /// The cells that `ch` takes in a run, which are the cells that it takes in the

@@ -15,6 +15,10 @@ use crate::{frame, plain};
 /// `scale` times the cell size, clipped to the box. It starts one cell in from
 /// the box's top-left, or sits centred in the box when `center` is set.
 ///
+/// A line steps by the cells of each char, as a text run does, so a program
+/// sizes the box by [`run_cells`](super::text_run::run_cells) of its longest
+/// line.
+///
 /// The content is generic over its container so an emitter re-declaring a
 /// popover every frame can hand a borrowed slice, while a decoded command owns
 /// its copy. It defaults to the owned form, so a holder that is not encoding

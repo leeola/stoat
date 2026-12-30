@@ -7,6 +7,7 @@
 //! cell-fallback layout on top of the rendered buffer.
 
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
+use stoat_widgets::popover::Popover;
 use stoatty_protocol::command::{Command, IconKind, PopoverCommand};
 
 /// Draw each decoded component's cell-fallback layout onto `buf`, in `cmds`
@@ -43,11 +44,7 @@ pub fn composite_scene(buf: &mut Buffer, cmds: &[Command]) {
             Command::Border(c) => {
                 draw_box(buf, c.left, c.top, c.width, c.height, rgb(c.color), above);
             },
-            Command::Popover(c) => {
-                fill_interior(buf, c.left, c.top, c.width, c.height, rgb(c.fill), above);
-                draw_box(buf, c.left, c.top, c.width, c.height, rgb(c.border), above);
-                write_popover_content(buf, c, above);
-            },
+            Command::Popover(c) => draw_popover(buf, c, above),
             // A thin occluding bar is the edge of a frame drawn over a row's
             // content, such as the top of a split diff's base frame. It covers
             // the row's top pixels and none of its text, so the row's cells keep
@@ -96,27 +93,27 @@ pub fn composite_scene(buf: &mut Buffer, cmds: &[Command]) {
     }
 }
 
-/// Write the content of popover `c` as its cell fallback lays it out.
-///
-/// The content starts one cell in from the box's corner. A popover that
-/// centers its content puts each line in the middle of the box instead, with
-/// no inset, as the terminal centers the scaled block.
-fn write_popover_content(buf: &mut Buffer, c: &PopoverCommand, above: &[(usize, Rect)]) {
-    let fg = rgb(c.content_fg);
-    if !c.center {
-        for (i, ch) in c.content.chars().enumerate() {
-            set_cell(buf, c.left + 1 + i as u16, c.top + 1, ch, fg, None, above);
-        }
-        return;
+/// Draw popover `c` with the cell fallback of its widget.
+fn draw_popover(buf: &mut Buffer, c: &PopoverCommand, above: &[(usize, Rect)]) {
+    let area = Rect::new(c.left, c.top, c.width, c.height);
+    let mut drawn = Buffer::empty(area);
+    Popover {
+        fill: c.fill,
+        border: c.border,
+        content_fg: c.content_fg,
+        scale: c.scale,
+        offset: c.offset,
+        bold: c.bold,
+        chrome: c.chrome,
+        center: c.center,
+        content: &c.content,
+        spans: &c.spans,
     }
+    .draw_fallback(area, &mut drawn);
 
-    let lines = c.content.lines().count().min(usize::from(c.height)) as u16;
-    let top = c.top + (c.height - lines) / 2;
-    for (row, line) in c.content.lines().take(usize::from(lines)).enumerate() {
-        let chars = line.chars().count().min(usize::from(c.width)) as u16;
-        let left = c.left + (c.width - chars) / 2;
-        for (i, ch) in line.chars().take(usize::from(chars)).enumerate() {
-            set_cell(buf, left + i as u16, top + row as u16, ch, fg, None, above);
+    for at in area.intersection(buf.area).positions() {
+        if !owned_above(at.x, at.y, above) {
+            buf[at] = drawn[at].clone();
         }
     }
 }
@@ -277,10 +274,17 @@ fn fill_interior(
 mod tests {
     use super::composite_scene;
     use crate::{action_handlers::dispatch, event_loop::EventLoop};
-    use ratatui::{buffer::Buffer, layout::Rect, style::Color};
+    use ratatui::{
+        buffer::{Buffer, Cell},
+        layout::Rect,
+        style::Color,
+    };
     use stoatty_protocol::{
         NUDGE_PROTOCOL,
-        command::{BorderStyle, Command, Edge, PanelCommand, PanelShadow},
+        command::{
+            BorderCommand, BorderStyle, Command, Edge, PanelCommand, PanelShadow, PopoverChrome,
+            PopoverCommand,
+        },
     };
 
     /// The compositor replays every component over the finished main pass, so
@@ -366,6 +370,52 @@ mod tests {
             cells,
             [(1, 0), (2, 0), (3, 0), (1, 2)],
             "the chip's row whole, and the bordered box's middle cell alone"
+        );
+    }
+
+    /// A popover hides the cells under it, and it stops at a box painted after
+    /// it. Each line of its content takes a row of its box, and a wide char
+    /// takes two cells of that row.
+    #[test]
+    fn a_popover_sets_its_lines_in_the_rows_of_its_box() {
+        let popover = Command::Popover(PopoverCommand {
+            top: 1,
+            left: 1,
+            width: 7,
+            height: 4,
+            fill: [1, 2, 3],
+            border: [4, 5, 6],
+            content_fg: [7, 8, 9],
+            scale: 1,
+            offset: [0, 0],
+            bold: false,
+            chrome: PopoverChrome::CARD,
+            center: false,
+            content: "abcdef\n\u{65e5}gh".to_owned(),
+            spans: Vec::new(),
+        });
+        let border = Command::Border(BorderCommand {
+            top: 3,
+            left: 5,
+            width: 4,
+            height: 3,
+            style: BorderStyle::Light,
+            color: [4, 5, 6],
+        });
+
+        let mut buf = Buffer::filled(Rect::new(0, 0, 9, 6), Cell::new("."));
+        composite_scene(&mut buf, &[popover, border]);
+
+        assert_eq!(
+            rows(&buf),
+            [
+                ".........",
+                ".┌─────┐.",
+                ".│abcde│.",
+                ".│\u{65e5} g┌──┐",
+                ".└───│..│",
+                ".....└──┘",
+            ],
         );
     }
 
