@@ -2530,7 +2530,7 @@ fn update_key(stoat: &mut Stoat, key: KeyEvent) -> UpdateEffect {
     if let Some(editor) = focused_editor_mut(stoat)
         && editor.scroll_glide == ScrollGlide::Wheel
     {
-        editor_view::clamp_cursor_to_view(editor, scrolloff);
+        editor_view::rehome_cursor(editor, scrolloff);
     }
 
     stoat.view_returned = false;

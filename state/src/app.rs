@@ -4917,7 +4917,8 @@ impl Stoat {
     /// A wheel glide keeps the cursor anchored to its origin line while it moves
     /// fast. Once the glide slows below a velocity threshold the cursor re-homes
     /// into the scrolloff band mid-flight, repeating as a slow crawl drifts the
-    /// viewport, so it comes into frame before the glide settles.
+    /// viewport, so it comes into frame before the glide settles. A cursor that a
+    /// key or the pointer has placed since the last wheel report stays.
     pub fn tick_scroll_anim(&mut self, dt: f32) -> bool {
         const PAGE_EASE: f32 = 0.35;
         // Slow enough that >=10Hz wheel report trains overlap into continuous
@@ -4963,17 +4964,17 @@ impl Stoat {
             // A wheel glide defers its cursor follow to the settle, so when it
             // just cleared, clamp the anchored cursor into the landing band.
             if was == ScrollGlide::Wheel && editor.scroll_glide == ScrollGlide::None {
-                editor_view::clamp_cursor_to_view(editor, scrolloff);
+                editor_view::rehome_cursor(editor, scrolloff);
             }
             // While the glide is still in flight but has slowed below the re-home
             // velocity, land the cursor in the band now rather than at the settle.
-            // clamp_cursor_to_view no-ops inside the band, so this re-homes about
-            // once per notch as the viewport drifts on.
+            // Each report defers one follow, so this re-homes once per notch as the
+            // viewport drifts on.
             if was == ScrollGlide::Wheel
                 && editor.scroll_glide == ScrollGlide::Wheel
                 && closed / dt.max(1e-6) <= WHEEL_REHOME_MAX_VELOCITY
             {
-                editor_view::clamp_cursor_to_view(editor, scrolloff);
+                editor_view::rehome_cursor(editor, scrolloff);
             }
             animating |= editor.scroll_glide != ScrollGlide::None;
         }

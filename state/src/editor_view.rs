@@ -70,7 +70,8 @@ pub fn wheel_scroll(editor: &mut EditorState, down: bool) {
 /// `scroll_offset` up to it, so steady wheel input yields steady speed. The
 /// selection stays anchored to its buffer line while the glide moves fast,
 /// sliding out of view with the content. Once the glide slows below its re-home
-/// velocity the cursor lands in the scrolloff band, ahead of the settle.
+/// velocity [`rehome_cursor`] lands the cursor in the scrolloff band, ahead of
+/// the settle.
 ///
 /// Fractional travel lands a fractional target: the whole part goes to
 /// `scroll_row` and the remainder to `scroll_frac`, so the rest can sit between
@@ -97,6 +98,21 @@ pub fn wheel_scroll_by(editor: &mut EditorState, lines: f32) {
     editor.scroll_row = target.floor() as u32;
     editor.scroll_frac = target.fract();
     editor.scroll_glide = ScrollGlide::Wheel;
+    editor.follow_deferred = true;
+}
+
+/// Bring the cursor along with the last wheel move, if it still has to follow.
+///
+/// Each move takes the cursor along once, through [`clamp_cursor_to_view`]. A
+/// cursor that a key or the pointer has placed since stays where it is, also in
+/// the scroll margin.
+///
+/// Call it for a wheel glide only. Whatever takes the view over from the wheel
+/// leaves [`EditorState::follow_deferred`] set.
+pub fn rehome_cursor(editor: &mut EditorState, scrolloff: u32) {
+    if mem::take(&mut editor.follow_deferred) {
+        clamp_cursor_to_view(editor, scrolloff);
+    }
 }
 
 /// Largest `scroll_row` (a display row) that keeps the last display row in

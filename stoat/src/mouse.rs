@@ -2752,6 +2752,7 @@ fn place_cursor_at_click(
     let snapshot = editor.display_map.snapshot();
     let buf_snap = snapshot.buffer_snapshot();
     editor.selections.set_block_cursor(offset, buf_snap);
+    editor.follow_deferred = false;
     editor.confine_selections(None);
     editor.leave_hidden_runs(None, false);
     Some((editor.buffer_id, offset))
@@ -2816,6 +2817,7 @@ fn handle_editor_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, r
             let editor = ws.editors.get_mut(editor_id).expect("editor exists");
             let carets = editor.caret_snapshot();
             let moved = extend_drag_head(editor, offset);
+            editor.follow_deferred = false;
             editor.confine_selections(None);
             editor.leave_hidden_runs(carets.as_ref(), false);
             moved

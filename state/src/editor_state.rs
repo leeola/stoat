@@ -304,6 +304,17 @@ pub struct EditorState {
     /// offset while a glide is active so it reaches the terminal. Transient, not
     /// persisted.
     pub scroll_glide: ScrollGlide,
+    /// Whether the cursor still has to follow the last wheel move into the view.
+    ///
+    /// A wheel glide leaves the cursor on its line until it slows, and
+    /// [`editor_view::rehome_cursor`] then brings it along once. A press or a drag
+    /// in the meantime puts the cursor into the view itself and clears this, so
+    /// the rest of the glide leaves it under the pointer.
+    ///
+    /// Counts for a [`ScrollGlide::Wheel`] only. A jump or a press on the minimap
+    /// takes the view over from the wheel and leaves this set. Transient, not
+    /// persisted.
+    pub follow_deferred: bool,
     /// The cursor's line that the pooled relative-number gutters last counted
     /// from.
     ///
@@ -847,6 +858,7 @@ impl EditorState {
             scroll_frac: 0.0,
             scroll_offset: 0.0,
             scroll_glide: ScrollGlide::None,
+            follow_deferred: false,
             pool_current_line: None,
             pool_cursor_line: None,
             pool_swap: false,

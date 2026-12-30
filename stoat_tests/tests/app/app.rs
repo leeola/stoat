@@ -3923,22 +3923,35 @@ fn wheel_glide_keeps_cursor_planted_then_a_mid_glide_key_clamps_it() {
     );
 }
 
-/// Which of a hundred lines `keys` delete and where they leave the cursor, once
-/// the glide has ended. They come right behind the wheel's `notches`, over a
-/// cursor on `row`.
-fn glided(row: u32, notches: &[bool], keys: &str) -> (Vec<usize>, Point) {
+/// A painted pane of eleven rows over a hundred lines with the cursor on `row`,
+/// and the rect of its text.
+fn over_a_hundred_lines(row: u32) -> (stoat::test_harness::TestHarness, Rect) {
     let mut h = stoat::test_harness::TestHarness::with_size(40, 12);
     let body: String = (1..=100).map(|i| format!("line {i}\n")).collect();
     let path = h.write_file("long.rs", &body);
     h.open_file(&path);
+    h.snapshot();
 
     let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
-    editor.viewport_rows = Some(10);
     place_cursor(editor, row, 0);
     editor_view::ensure_cursor_in_view(editor, 3);
-    for &down in notches {
-        editor_view::wheel_scroll(editor, down);
+    let text = editor.text_rect.expect("a painted text rect");
+    (h, text)
+}
+
+fn turn_wheel(stoat: &mut Stoat, travel: &[f32]) {
+    let editor = app::focused_editor_mut(stoat).expect("focused editor");
+    for &lines in travel {
+        editor_view::wheel_scroll_by(editor, lines);
     }
+}
+
+/// Which of a hundred lines `keys` delete and where they leave the cursor, once
+/// the glide has ended. They come right behind the wheel's `travel`, over a
+/// cursor on `row`.
+fn glided(row: u32, travel: &[f32], keys: &str) -> (Vec<usize>, Point) {
+    let (mut h, _) = over_a_hundred_lines(row);
+    turn_wheel(&mut h.stoat, travel);
     h.type_keys(keys);
     while h.stoat.tick_scroll_anim(0.016) {}
 
@@ -3952,12 +3965,12 @@ fn glided(row: u32, notches: &[bool], keys: &str) -> (Vec<usize>, Point) {
 /// next keys of the glide find it there too.
 #[test]
 fn a_wheel_glide_to_the_top_leaves_the_cursor_on_the_first_lines() {
-    let up = [false; 10];
+    let up = [-1.0; 10];
     assert_eq!(
         [
             glided(25, &up, "g g"),
             glided(25, &up, "2 g g 4 x d"),
-            glided(0, &[true, false], ""),
+            glided(0, &[1.0, -1.0], ""),
         ],
         [(vec![], 0), (vec![2, 3, 4, 5], 1), (vec![], 0)]
             .map(|(deleted, row)| (deleted, Point::new(row, 0))),
@@ -3966,16 +3979,92 @@ fn a_wheel_glide_to_the_top_leaves_the_cursor_on_the_first_lines() {
 
 #[test]
 fn a_wheel_glide_to_the_end_leaves_the_cursor_on_the_last_lines() {
-    let down = [true; 40];
+    let down = [1.0; 40];
     assert_eq!(
         [
             glided(60, &down, "g e"),
             glided(60, &down, "g e x d"),
-            glided(99, &[false, true], ""),
+            glided(99, &[-1.0, 1.0], ""),
         ],
         [(vec![], 99), (vec![100], 99), (vec![], 99)]
             .map(|(deleted, row)| (deleted, Point::new(row, 0))),
     );
+}
+
+/// The view ends a part of a row below the top and keeps its scroll margin. The
+/// wheel owes the cursor one follow into it, which the first key takes, so the
+/// next key finds the cursor where that one put it.
+#[test]
+fn the_keys_of_a_wheel_glide_act_where_the_last_one_put_the_cursor() {
+    let near_the_top = [-10.0, 0.2];
+    assert_eq!(
+        [
+            glided(25, &near_the_top, "g g x d"),
+            glided(25, &near_the_top, "2 g g 4 x d"),
+        ],
+        [(vec![1], 0), (vec![2, 3, 4, 5], 1)].map(|(deleted, row)| (deleted, Point::new(row, 0))),
+    );
+}
+
+/// A press puts the cursor on its line in the scroll margin too. The wheel
+/// owes a new follow once it turns again.
+#[test]
+fn a_press_during_a_wheel_glide_keeps_the_cursor_on_its_line() {
+    let pressed = |travel: f32, rows: [u16; 3], after: &[f32]| {
+        rows.map(|row| {
+            let (mut h, text) = over_a_hundred_lines(50);
+            turn_wheel(&mut h.stoat, &[travel]);
+            let press = MouseEventKind::Down(MouseButton::Left);
+            h.stoat.update(mouse_event(press, text.x, text.y + row));
+            turn_wheel(&mut h.stoat, after);
+            while h.stoat.tick_scroll_anim(0.016) {}
+            focused_cursor_point(&mut h.stoat).row
+        })
+    };
+
+    assert_eq!(
+        [
+            pressed(4.0, [0, 1, 2], &[]),
+            pressed(-4.0, [8, 9, 10], &[]),
+            pressed(4.0, [0, 1, 2], &[1.0]),
+        ],
+        [[55, 56, 57], [39, 40, 41], [61; 3]],
+    );
+}
+
+/// A held drag goes on over the lines that the wheel brings in. The pointer's
+/// next move puts the end of the selection under it, and the release copies
+/// everything from the press on.
+#[test]
+fn a_drag_during_a_wheel_glide_keeps_its_selection() {
+    let (mut h, text) = over_a_hundred_lines(50);
+    let left = |kind: fn(MouseButton) -> MouseEventKind, col: u16, row: u16| {
+        mouse_event(kind(MouseButton::Left), text.x + col, text.y + row)
+    };
+
+    h.stoat.update(left(MouseEventKind::Down, 0, 4));
+    h.stoat.update(left(MouseEventKind::Drag, 4, 10));
+    turn_wheel(&mut h.stoat, &[1.0]);
+    h.stoat.update(left(MouseEventKind::Drag, 4, 10));
+    while h.stoat.tick_scroll_anim(0.016) {}
+    h.stoat.update(left(MouseEventKind::Up, 4, 10));
+
+    let whole: String = (48..57).map(|i| format!("line {i}\n")).collect();
+    assert_eq!(h.fake_clipboard().writes(), [whole + "line"]);
+}
+
+/// A press on the minimap takes the view over from the wheel and leaves the
+/// cursor, so the next key acts from the cursor's own line.
+#[test]
+fn a_minimap_press_during_a_wheel_glide_leaves_the_cursor() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    open_with_minimap_strip(&mut h);
+
+    turn_wheel(&mut h.stoat, &[1.0]);
+    let press = MouseEventKind::Down(MouseButton::Left);
+    h.stoat.update(mouse_event(press, 74, 5));
+    h.type_keys("j");
+    assert_eq!(focused_cursor_point(&mut h.stoat), Point::new(1, 0));
 }
 
 #[test]
