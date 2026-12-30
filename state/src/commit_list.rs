@@ -87,13 +87,15 @@ pub struct CommitListState {
     /// completion.
     pub requested_preview: Option<String>,
     /// First preview line shown in the detail pane, counted over every changed
-    /// file's lines end to end as a unified diff shows them.
+    /// file's lines end to end as a unified diff shows them. A file without a
+    /// changed line of text, such as a moved file or an image, counts as one.
     ///
-    /// The file that holds the line is the file the preview shows, and the one
-    /// `Enter` opens. Clamped by the render, where the diff's line count and
-    /// the pane's height are both known. Reset to zero whenever the selection
-    /// moves, because the offset belongs to the diff under it rather than to
-    /// the pane.
+    /// The file that holds the line is the file the preview shows, and `Enter`
+    /// opens the first file from there on that has a changed line of text.
+    ///
+    /// Clamped by the render, where the diff's line count and the pane's height
+    /// are both known. Reset to zero whenever the selection moves, because the
+    /// offset belongs to the diff under it rather than to the pane.
     pub preview_scroll: usize,
     /// The input mode while the list's pane is focused, which the keymap's
     /// `mode == normal` guard on the commits bindings reads.

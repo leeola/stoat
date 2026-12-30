@@ -7,7 +7,6 @@ use crate::{
     app::{Stoat, UpdateEffect},
     buffer::BufferId,
     buffer_registry::OpenOrigin,
-    commit_list::Preview,
     diff_map::{hunk_base_lines, line_starts},
     display_map::DisplaySnapshot,
     editor_state::EditorId,
@@ -71,8 +70,8 @@ pub(super) fn emit_review_error_badge(stoat: &mut Stoat, label: &str, detail: Op
 /// Walk the commits view's selected commit, landing on the file its preview
 /// shows.
 ///
-/// A preview still loading names no file, so the walk lands on the commit's
-/// first changed file, as it does for a commit with no preview at all.
+/// While the preview still loads, and for a commit without a changed line of
+/// text, the walk lands on the commit's first changed file.
 pub(super) fn commits_open_review(stoat: &mut Stoat) -> UpdateEffect {
     let Some((workdir, commit, open)) =
         stoat
@@ -80,13 +79,7 @@ pub(super) fn commits_open_review(stoat: &mut Stoat) -> UpdateEffect {
             .focused_commits()
             .and_then(|state| {
                 let commit = state.commits.get(state.selected)?;
-                let open = match state.preview_sessions.get(&commit.sha) {
-                    Preview::Built(document) => {
-                        commits::previewed_file(document, state.preview_scroll)
-                            .map(std::path::PathBuf::from)
-                    },
-                    Preview::Empty | Preview::Unbuilt => None,
-                };
+                let open = commits::file_to_review(state).map(Path::to_path_buf);
                 Some((state.workdir.clone(), commit.clone(), open))
             })
     else {

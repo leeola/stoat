@@ -797,6 +797,7 @@ fn render_commit_detail_pane(
         return;
     }
     let changes = state.summaries.get(&sha);
+    let listed = changes.map_or(&[][..], Vec::as_slice);
     let table = Rect::new(area.x, files_y, area.width, end_y - files_y);
     let files_rows = changes.map_or(1, |changes| {
         files_table_rows(changes, workspace_root, table, scene.live())
@@ -809,26 +810,23 @@ fn render_commit_detail_pane(
         end_y.saturating_sub(label_y + 1),
     );
 
-    let preview = match state.preview_sessions.get(&sha) {
-        Preview::Built(document) => Some(Some(Arc::clone(document))),
-        Preview::Empty => Some(None),
-        Preview::Unbuilt => None,
+    let (built, document) = match state.preview_sessions.get(&sha) {
+        Preview::Built(document) => (true, Some(Arc::clone(document))),
+        Preview::Empty => (true, None),
+        Preview::Unbuilt => (false, None),
     };
-    if let Some(Some(document)) = &preview {
+    let files = built.then(|| preview_files(listed, document.as_deref()));
+    if let Some(files) = &files {
         // Clamped here, where the diff's line count and the pane's height
         // are both known. Written back so the wheel and the keys step from
         // the offset actually painted rather than past the last page.
         state.preview_scroll =
-            clamped_line_scroll(document, state.preview_scroll, preview_area.height);
+            clamped_line_scroll(files, state.preview_scroll, preview_area.height);
     }
-    let shown = match &preview {
-        Some(Some(document)) => file_at_line(document, state.preview_scroll),
-        _ => None,
-    };
-    let current = match (&preview, shown) {
-        (Some(Some(document)), Some((file, _))) => Some(document.files[file].rel_path.as_str()),
-        _ => None,
-    };
+    let shown = files
+        .as_deref()
+        .and_then(|files| file_at_line(files, state.preview_scroll));
+    let current = shown.map(|(file, _)| file);
 
     let files_area = Rect::new(area.x, files_y, area.width, files_rows);
     match changes {
@@ -848,13 +846,16 @@ fn render_commit_detail_pane(
         return;
     }
     let label = Rect::new(text_area.x, label_y, text_area.width, 1);
-    render_preview_label(current, theme, label, buf);
+    let path = current.map(|file| listed[file].rel_path.to_string_lossy());
+    render_preview_label(path.as_deref(), theme, label, buf);
     if preview_area.height == 0 {
         return;
     }
-    match preview {
-        Some(Some(document)) => {
-            if let Some((file, skip)) = shown {
+    let message = match (files, shown) {
+        (None, _) => "loading preview...",
+        (Some(_), None) => "no changes",
+        (Some(files), Some((file, skip))) => match (document, files[file].diff) {
+            (Some(document), Some(file)) => {
                 render_file_preview(
                     &document,
                     file,
@@ -865,11 +866,12 @@ fn render_commit_detail_pane(
                     buf,
                     scene,
                 );
-            }
+                return;
+            },
+            _ => "no lines to show",
         },
-        Some(None) => write_message(buf, text_area, preview_area.y, "no changes", dim),
-        None => write_message(buf, text_area, preview_area.y, "loading preview...", dim),
-    }
+    };
+    write_message(buf, text_area, preview_area.y, message, dim);
 }
 
 /// Paint the header of `commit`, a commit of `state`'s list, into `area`, and
@@ -1029,7 +1031,7 @@ fn body_rows(body: &str, width: usize) -> Vec<String> {
 /// edge to edge down every line.
 fn render_commit_files(
     changes: &[CommitFileChange],
-    current: Option<&str>,
+    current: Option<usize>,
     workspace_root: &Path,
     theme: &stoat_state::theme::Theme,
     area: Rect,
@@ -1076,13 +1078,13 @@ fn render_commit_files(
     let room = columns.path_room();
     let (mut label, mut starts) = (String::new(), Vec::new());
     let mut y = area.y + 1;
-    for change in changes {
+    for (file, change) in changes.iter().enumerate() {
         if y >= area.bottom() {
             break;
         }
         let split = file_path_lines(change, workspace_root, room, &mut label, &mut starts);
         let lines = u16::try_from(starts.len()).unwrap_or(u16::MAX);
-        if current.is_some_and(|path| Path::new(path) == change.rel_path) {
+        if current == Some(file) {
             for row in y..y.saturating_add(lines).min(area.bottom()) {
                 for col in area.x..area.x + area.width {
                     buf[(col, row)].set_style(current_style);
@@ -1622,39 +1624,91 @@ fn file_lines(doc: &DiffDocument, file: usize) -> impl Iterator<Item = (LineKind
         })
 }
 
-/// The file of `doc` that holds line `line` of the commits view's preview,
-/// and the line's place within that file, or `None` past the last line.
+/// A file of a commit as the commits view's preview steps through them.
+struct PreviewFile {
+    /// The file's index in the commit's diff, `None` for one that the diff
+    /// holds no line of.
+    diff: Option<usize>,
+    /// The lines of the preview's scroll offset that stand on the file, at
+    /// least one.
+    lines: usize,
+}
+
+/// Every one of `changes` as the commits view's preview steps through them,
+/// where `doc` is the commit's diff.
 ///
-/// The preview counts every file's [`file_lines`] end to end, so its one
-/// scroll offset names both the file the files table marks and the line the
-/// preview starts on.
-fn file_at_line(doc: &DiffDocument, line: usize) -> Option<(usize, usize)> {
+/// The diff holds no line of a moved file or an image. Such a file takes one
+/// line here, so an offset stands on every file of the commit.
+fn preview_files(changes: &[CommitFileChange], doc: Option<&DiffDocument>) -> Vec<PreviewFile> {
+    // The diff lists its files in the order of `changes`, so a change is either
+    // the next one of them or not in the diff.
+    let mut diffs = doc
+        .into_iter()
+        .flat_map(|doc| (0..doc.files.len()).map(move |file| (doc, file)))
+        .peekable();
+
+    changes
+        .iter()
+        .map(|change| {
+            let path = change.rel_path.to_string_lossy();
+            let diff = diffs.next_if(|&(doc, file)| path == doc.files[file].rel_path);
+            let lines = diff.map_or(0, |(doc, file)| file_lines(doc, file).count());
+            PreviewFile {
+                diff: diff.filter(|_| lines > 0).map(|(_, file)| file),
+                lines: lines.max(1),
+            }
+        })
+        .collect()
+}
+
+/// The index of the one of `files` that holds line `line` of the commits
+/// view's preview, and the line's place within that file, or `None` past the
+/// last line.
+///
+/// The preview counts every file's lines end to end, so its one scroll offset
+/// names both the file the files table marks and the line the preview starts
+/// on.
+fn file_at_line(files: &[PreviewFile], line: usize) -> Option<(usize, usize)> {
     let mut start = 0;
-    (0..doc.files.len()).find_map(|file| {
-        let lines = file_lines(doc, file).count();
-        let found = (line < start + lines).then(|| (file, line - start));
-        start += lines;
+    files.iter().enumerate().find_map(|(index, file)| {
+        let found = (line < start + file.lines).then(|| (index, line - start));
+        start += file.lines;
         found
     })
 }
 
-/// The repo-relative path of the file the commits view's preview of `doc`
-/// shows at scroll offset `scroll`, or `None` past its last line.
-pub fn previewed_file(doc: &DiffDocument, scroll: usize) -> Option<&str> {
-    file_at_line(doc, scroll).map(|(file, _)| doc.files[file].rel_path.as_str())
+/// The repo-relative path of the file that a review of `state`'s selected
+/// commit opens on, the one that the commits view's preview shows.
+///
+/// A file with no line to show gives way to the next one that has a line, or
+/// to the last of them when none follows. `None` while the preview builds, and
+/// for a commit without a line to show.
+pub fn file_to_review(state: &CommitListState) -> Option<&Path> {
+    let sha = state.selected_sha()?;
+    let Preview::Built(doc) = state.preview_sessions.get(sha) else {
+        return None;
+    };
+    let changes = state.summaries.get(sha)?;
+
+    let files = preview_files(changes, Some(doc));
+    let (shown, _) = file_at_line(&files, state.preview_scroll)?;
+    let has_lines = |&file: &usize| files[file].diff.is_some();
+    let file = (shown..files.len())
+        .find(has_lines)
+        .or_else(|| (0..shown).rfind(has_lines))?;
+    Some(&changes[file].rel_path)
 }
 
-/// `scroll` held to the lines of `doc` that a commits view preview `height`
+/// `scroll` held to the lines of `files` that a commits view preview `height`
 /// rows tall reaches.
 ///
 /// The preview shows one file at a time, so the offset stops at the later of
-/// two lines. The first line of the last file that holds any keeps a short
-/// last file reachable. The line that fills the last page stops a long one on
-/// a full page.
-fn clamped_line_scroll(doc: &DiffDocument, scroll: usize, height: u16) -> usize {
-    let mut counts = (0..doc.files.len()).map(|file| file_lines(doc, file).count());
-    let total: usize = counts.clone().sum();
-    let last = counts.rfind(|&lines| lines > 0).unwrap_or(0);
+/// two lines. The first line of the last file keeps a short last file
+/// reachable. The line that fills the last page stops a long one on a full
+/// page.
+fn clamped_line_scroll(files: &[PreviewFile], scroll: usize, height: u16) -> usize {
+    let total: usize = files.iter().map(|file| file.lines).sum();
+    let last = files.last().map_or(0, |file| file.lines);
     scroll.min((total - last).max(total.saturating_sub(usize::from(height))))
 }
 
@@ -2135,11 +2189,11 @@ pub fn render_commit_preview(
 mod tests {
     use super::{
         BadgeRow, BadgeStyles, LANE_BAR_WIDTH, MIN_DETAIL_COLUMNS, MIN_LIST_COLUMNS, PreviewDials,
-        RefBadge, RefKind, SideColors, TEXT_INSET, body_rows, clamped_line_scroll,
-        commit_list_width, file_at_line, file_columns, file_path_lines, initials, paint_badges,
-        paint_commit_meta, paint_commit_rows, paint_row_side, preview_row_count,
-        render_commit_detail_pane, render_commit_files, render_commit_preview, render_file_preview,
-        render_preview_label, row_badges, stat_share,
+        PreviewFile, RefBadge, RefKind, SideColors, TEXT_INSET, body_rows, clamped_line_scroll,
+        commit_list_width, file_at_line, file_columns, file_path_lines, file_to_review, initials,
+        paint_badges, paint_commit_meta, paint_commit_rows, paint_row_side, preview_files,
+        preview_row_count, render_commit_detail_pane, render_commit_files, render_commit_preview,
+        render_file_preview, render_preview_label, row_badges, stat_share,
     };
     use crate::render::{
         paint::{dim_rgb, luma, style_rgb},
@@ -2154,7 +2208,9 @@ mod tests {
     };
     use std::{
         collections::HashMap,
+        ffi::OsStr,
         iter,
+        os::unix::ffi::OsStrExt,
         path::{Path, PathBuf},
         sync::Arc,
     };
@@ -2697,7 +2753,7 @@ mod tests {
             let mut scene = stoat_widgets::ApcScene::new();
             render_commit_files(
                 &changes,
-                Some("stoat/src/render/commits.rs"),
+                Some(0),
                 Path::new("/repo"),
                 &theme,
                 Rect::new(0, 0, 40, height),
@@ -3053,6 +3109,12 @@ mod tests {
         doc
     }
 
+    /// The files of a commit over the document that [`doc_of`] makes of `files`.
+    fn files_of(files: &[(&str, &str, &str)]) -> Vec<PreviewFile> {
+        let changes: Vec<_> = files.iter().map(|(name, ..)| change(name, 1, 0)).collect();
+        preview_files(&changes, Some(&doc_of(files)))
+    }
+
     /// `n` lines a file adds whole, each its own text.
     fn added_lines(n: usize) -> String {
         (0..n).map(|i| format!("line {i}\n")).collect()
@@ -3062,10 +3124,10 @@ mod tests {
     /// offset names a file and the line the preview starts on within it.
     #[test]
     fn each_preview_line_belongs_to_the_file_that_holds_it() {
-        let doc = doc_of(&[("a.rs", "x\n", "y\nz\n"), ("b.rs", "x\n", "y\nz\n")]);
+        let files = files_of(&[("a.rs", "x\n", "y\nz\n"), ("b.rs", "x\n", "y\nz\n")]);
 
         assert_eq!(
-            [0, 2, 3, 5, 6].map(|line| file_at_line(&doc, line)),
+            [0, 2, 3, 5, 6].map(|line| file_at_line(&files, line)),
             [Some((0, 0)), Some((0, 2)), Some((1, 0)), Some((1, 2)), None],
         );
     }
@@ -3075,8 +3137,8 @@ mod tests {
     #[test]
     fn the_preview_scroll_stops_on_the_last_file_s_top_or_its_last_page() {
         let (three, twenty) = (added_lines(3), added_lines(20));
-        let short = doc_of(&[("a.rs", "", &three), ("b.rs", "", &three)]);
-        let long = doc_of(&[("a.rs", "", &three), ("b.rs", "", &twenty)]);
+        let short = files_of(&[("a.rs", "", &three), ("b.rs", "", &three)]);
+        let long = files_of(&[("a.rs", "", &three), ("b.rs", "", &twenty)]);
 
         assert_eq!(
             [
@@ -3086,6 +3148,96 @@ mod tests {
             ],
             [3, 13, 5],
         );
+    }
+
+    /// The preview stands on every file of the commit in turn. One that the
+    /// commit's diff holds no line of, such as a moved file or an image, says so,
+    /// and a review opens on the next file that has a line.
+    #[test]
+    fn a_file_with_no_line_to_show_has_its_turn_in_the_preview() {
+        let mut state = one_commit();
+        let files = ["a.rs", "b.png", "c.rs", "d.rs"].map(|path| change(path, 1, 0));
+        state.summaries.insert("c".into(), files.into());
+        let shown = |state: &mut CommitListState, scroll: usize| {
+            let rows = detail_rows(state, scroll, 12);
+            let marked = rows.iter().position(|row| row.starts_with('>'));
+            let [table, label, line] = [marked.expect("a marked row"), 9, 10].map(|y| &rows[y]);
+            let opens = file_to_review(state).map_or("-".into(), Path::to_string_lossy);
+            format!("{table}, {label}, {line}, opens {opens}")
+        };
+        let row = |path: &str, line: &str, opens: &str| {
+            format!("> M {path} +1 \u{2212}0, preview {path}, {line}, opens {opens}")
+        };
+        let none = "no lines to show";
+
+        let doc = doc_of(&[
+            ("a.rs", "", "one\ntwo\n"),
+            ("c.rs", "", "three\n"),
+            ("d.rs", "same\n", "same\n"),
+        ]);
+        state.preview_sessions.insert("c".into(), Arc::new(doc));
+        assert_eq!(
+            [0, 1, 2, 3, 4, 100].map(|scroll| shown(&mut state, scroll)),
+            [
+                row("a.rs", "\u{258e}1 one", "a.rs"),
+                row("a.rs", "\u{258e}2 two", "a.rs"),
+                row("b.png", none, "c.rs"),
+                row("c.rs", "\u{258e}1 three", "c.rs"),
+                row("d.rs", none, "c.rs"),
+                row("d.rs", none, "c.rs"),
+            ],
+        );
+
+        state.preview_sessions.insert_empty("c".into());
+        assert_eq!(
+            [0, 1, 100].map(|scroll| shown(&mut state, scroll)),
+            ["a.rs", "b.png", "d.rs"].map(|path| row(path, none, "-")),
+            "a commit without a line to show should step through its files"
+        );
+    }
+
+    /// The diff spells a name that is not UTF-8 with a replacement char. Its
+    /// file still pairs with its change, so the files after it keep their lines.
+    #[test]
+    fn a_name_that_is_not_utf_8_keeps_its_lines_in_the_preview() {
+        let doc = doc_of(&[("\u{fffd}.rs", "", "1\n2\n"), ("z.rs", "", "3\n")]);
+        let odd = CommitFileChange {
+            rel_path: PathBuf::from(OsStr::from_bytes(b"\xff.rs")),
+            ..change("", 2, 0)
+        };
+
+        let files = preview_files(&[odd, change("z.rs", 1, 0)], Some(&doc));
+        let pairs: Vec<_> = files.iter().map(|file| (file.diff, file.lines)).collect();
+        assert_eq!(pairs, [(Some(0), 2), (Some(1), 1)]);
+    }
+
+    /// The rows of a detail pane 40 by `height` cells over `state`, its preview
+    /// at `scroll`, as words, with a `>` before the row of the previewed file.
+    fn detail_rows(state: &mut CommitListState, scroll: usize, height: u16) -> Vec<String> {
+        state.preview_scroll = scroll;
+        let area = Rect::new(0, 0, 40, height);
+        let mut buf = Buffer::empty(area);
+        render_commit_detail_pane(
+            state,
+            Path::new("/repo"),
+            &chip_theme(r##"ui.list.current = { bg: "#123456" };"##),
+            area,
+            PreviewDials::shipped(),
+            &mut buf,
+            &mut stoat_widgets::ApcScene::new(),
+        );
+
+        (0..height)
+            .map(|y| {
+                let text = row_text_at(&buf, y);
+                let current = buf[(0, y)].bg == Color::Rgb(0x12, 0x34, 0x56);
+                let words = current.then_some(">").into_iter();
+                words
+                    .chain(text.split_whitespace())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect()
     }
 
     /// A file's preview reads as a unified diff in one column. A changed run
