@@ -432,6 +432,59 @@ fn review_opens_the_file_the_preview_shows() {
     );
 }
 
+/// The half-page keys bring every file of a commit into its files table on the
+/// way down and on the way up, also in a run of files with no line to show.
+#[test]
+fn the_half_page_keys_bring_every_file_into_the_table() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    h.resize(120, 30);
+    let text = "line\n".repeat(20);
+    let paths: Vec<String> = (10..70).map(|n| format!("{n}.rs")).collect();
+    let files: Vec<(&str, &str)> = (0..)
+        .zip(&paths)
+        .map(|(n, path)| (&**path, if n % 30 < 2 { &*text } else { "" }))
+        .collect();
+    h.seed_linear_history("/repo", &[("a1b2c3d4", "one", &files)]);
+    h.open_commits("/repo");
+
+    let mut walk = |key: &str| {
+        let mut shown = std::collections::BTreeSet::new();
+        for _ in 0..30 {
+            h.snapshot();
+            let screen = h.rendered_text();
+            let rows = screen
+                .lines()
+                .filter_map(|row| row.split_once("\u{2502} A "));
+            shown.extend(rows.filter_map(|(_, file)| Some(file.split_once(' ')?.0.to_string())));
+            h.type_keys(key);
+        }
+        shown.into_iter().collect::<Vec<_>>()
+    };
+    let (down, up) = (walk("C-d"), walk("C-u"));
+
+    assert_eq!((&down, &up), (&paths, &paths));
+}
+
+/// Each of the half-page keys takes the step that the pane has room for on its
+/// side of the previewed file.
+#[test]
+fn a_half_page_key_stops_on_the_first_file_outside_the_table() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    h.resize(120, 12);
+    let paths: Vec<String> = (10..50).map(|n| format!("{n}.rs")).collect();
+    let files: Vec<(&str, &str)> = paths.iter().map(|path| (&**path, "")).collect();
+    h.seed_linear_history("/repo", &[("a1b2c3d4", "one", &files)]);
+    h.open_commits("/repo");
+
+    let offsets = ["C-d", "C-d", "C-u"].map(|key| {
+        h.snapshot();
+        h.type_keys(key);
+        let state = h.stoat.active_workspace().focused_commits();
+        state.expect("the commits view stays open").preview_scroll
+    });
+    assert_eq!(offsets, [4, 7, 5]);
+}
+
 #[test]
 fn a_new_tab_shows_its_own_editor_beside_an_open_list() {
     let mut h = stoat::test_harness::TestHarness::default();

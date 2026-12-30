@@ -97,6 +97,12 @@ pub struct CommitListState {
     /// are both known. Reset to zero whenever the selection moves, because the
     /// offset belongs to the diff under it rather than to the pane.
     pub preview_scroll: usize,
+    /// Lines that the half-page keys step [`Self::preview_scroll`] by, up and
+    /// down, as the most recent render measured them.
+    ///
+    /// The render knows which lines and files the detail pane shows, and a step
+    /// passes none of them unseen. Zero until the first paint.
+    pub half_page: [u16; 2],
     /// The input mode while the list's pane is focused, which the keymap's
     /// `mode == normal` guard on the commits bindings reads.
     ///
@@ -328,6 +334,7 @@ impl CommitListState {
             pending_preview: None,
             requested_preview: None,
             preview_scroll: 0,
+            half_page: [0; 2],
             mode: "normal".to_string(),
             covered: None,
             pending_selection: None,

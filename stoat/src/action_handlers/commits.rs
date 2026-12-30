@@ -285,17 +285,20 @@ pub(crate) fn commits_detail_scroll(stoat: &mut Stoat, rows: i32) -> UpdateEffec
 }
 
 /// Step the detail pane by half its height, the way every list modal's
-/// preview steps under the same keys.
+/// preview steps under the same keys, or by the fewer lines that the render
+/// measured to pass no line or file unseen.
 ///
-/// The pane's height comes from the same rect the pointer hit-tests, so a key
-/// step and a wheel notch read one geometry.
+/// A pane too narrow for the detail takes no step.
 pub(super) fn commits_detail_half_page(stoat: &mut Stoat, dir: i32) -> UpdateEffect {
     let ws = stoat.active_workspace();
     let pane = ws.panes.pane(ws.panes.focus()).area;
-    let Some(rect) = crate::render::commits::commits_detail_rect(pane, stoat.commits_split) else {
+    let detail = crate::render::commits::commits_detail_rect(pane, stoat.commits_split);
+    let (Some(state), Some(_)) = (ws.focused_commits(), detail) else {
         return UpdateEffect::None;
     };
-    commits_detail_scroll(stoat, (rect.height as i32 / 2).max(1) * dir)
+
+    let [up, down] = state.half_page.map(i32::from);
+    commits_detail_scroll(stoat, if dir > 0 { down } else { -up })
 }
 
 pub(super) fn commits_refresh(stoat: &mut Stoat) -> UpdateEffect {

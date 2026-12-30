@@ -784,6 +784,8 @@ fn render_commit_detail_pane(
     scene: &mut stoat_widgets::ApcScene,
 ) {
     let dim = theme.get(stoat_state::theme::scope::VCS_COMMIT_METADATA);
+    let half = (area.height / 2).max(1);
+    state.half_page = [half; 2];
     let Some(commit) = state.commits.get(state.selected) else {
         write_message(buf, area, area.y, "no selection", dim);
         return;
@@ -837,15 +839,21 @@ fn render_commit_detail_pane(
 
     let files_area = Rect::new(area.x, files_y, area.width, files_rows);
     match changes {
-        Some(changes) => render_commit_files(
-            changes,
-            current,
-            workspace_root,
-            theme,
-            files_area,
-            buf,
-            &mut *scene,
-        ),
+        Some(changes) => {
+            let listed = render_commit_files(
+                changes,
+                current,
+                workspace_root,
+                theme,
+                files_area,
+                buf,
+                &mut *scene,
+            );
+            if let Some(files) = &files {
+                let (scroll, rows) = (state.preview_scroll, preview_area.height);
+                state.half_page = half_page_steps(files, listed, scroll, half, rows);
+            }
+        },
         None => write_message(buf, text_area, files_y, "loading summary...", dim),
     }
 
@@ -1038,6 +1046,7 @@ fn body_rows(body: &str, width: usize) -> Vec<String> {
 /// edge to edge down every line.
 ///
 /// Of more files than `area` has rows for, the ones around `current` show.
+/// Returns the files that show whole, with `current` also where it is cut.
 fn render_commit_files(
     changes: &[CommitFileChange],
     current: Option<usize>,
@@ -1046,10 +1055,10 @@ fn render_commit_files(
     area: Rect,
     buf: &mut Buffer,
     scene: &mut stoat_widgets::ApcScene,
-) {
+) -> std::ops::Range<usize> {
     use stoat_state::theme::scope as s;
     if area.height == 0 || area.width <= 2 * TEXT_INSET {
-        return;
+        return 0..0;
     }
     let columns = file_columns(changes, area, scene.live());
     let (x0, end_x) = (columns.x0, columns.end_x);
@@ -1090,6 +1099,7 @@ fn render_commit_files(
     let first = current.map_or(0, |current| {
         first_shown_file(changes, current, workspace_root, room, area.height - 1)
     });
+    let mut whole = first..first;
     for (file, change) in changes.iter().enumerate().skip(first) {
         if y >= area.bottom() {
             break;
@@ -1138,7 +1148,11 @@ fn render_commit_files(
             stat_bar(cells, change, largest, theme, buf, &mut *scene);
         }
         y = y.saturating_add(lines);
+        if y <= area.bottom() || current == Some(file) {
+            whole.end = file + 1;
+        }
     }
+    whole
 }
 
 /// The letter that marks a file's kind of change, and the diff scope it paints
@@ -1742,6 +1756,36 @@ fn file_at_line(files: &[PreviewFile], line: usize) -> Option<(usize, usize)> {
 /// The lines of the longest of `files`.
 fn longest_file(files: &[PreviewFile]) -> usize {
     files.iter().map(|file| file.lines).max().unwrap_or(0)
+}
+
+/// The lines that the half-page keys step the commits view's preview by, up and
+/// down, from line `scroll` of `files`.
+///
+/// A step is `half`, half of the detail pane, or less so that it passes nothing
+/// unseen. Over files longer than the `rows` of the preview it takes no more
+/// lines than those. It ends at the latest on the first file beyond `listed`,
+/// the files that the files table shows.
+fn half_page_steps(
+    files: &[PreviewFile],
+    listed: std::ops::Range<usize>,
+    scroll: usize,
+    half: u16,
+    rows: u16,
+) -> [u16; 2] {
+    let step = match rows > 0 && longest_file(files) > usize::from(rows) {
+        true => half.min(rows),
+        false => half,
+    };
+    let start = |file: usize| files[..file].iter().map(|file| file.lines).sum::<usize>();
+    let up = match listed.start {
+        0 => usize::MAX,
+        first => (scroll + 1).saturating_sub(start(first)),
+    };
+    let down = match listed.end == files.len() {
+        true => usize::MAX,
+        false => start(listed.end).saturating_sub(scroll),
+    };
+    [up, down].map(|lines| step.min(u16::try_from(lines).unwrap_or(u16::MAX)).max(1))
 }
 
 /// The repo-relative path of the file that a review of `state`'s selected
@@ -3319,6 +3363,40 @@ mod tests {
                 ),
                 ("19 >20 21".into(), 3),
                 ("18 19 >20 21 22 23".into(), 0),
+            ],
+        );
+    }
+
+    /// A half-page key steps by half of the detail pane, and by no more than the
+    /// preview's rows over files with more lines. It stops on the first file that
+    /// the table does not show whole, up as down.
+    #[test]
+    fn a_half_page_step_passes_nothing_unseen() {
+        let steps = |names: &[String], lines: usize, previewed: usize, height: u16| {
+            let mut state = commit_of(names, lines);
+            detail_rows(&mut state, previewed * lines.max(1), height);
+            state.half_page
+        };
+        let long: Vec<String> = (0..40).map(long_path).collect();
+
+        assert_eq!(
+            [
+                steps(&short_names(3), 100, 0, 30),
+                steps(&short_names(40), 4, 20, 26),
+                steps(&short_names(40), 100, 20, 26),
+                steps(&short_names(60), 0, 30, 26),
+                steps(&short_names(40), 0, 20, 10),
+                steps(&long, 0, 20, 26),
+                steps(&long, 100, 20, 6),
+            ],
+            [
+                [15, 15],
+                [13, 13],
+                [10, 10],
+                [10, 10],
+                [3, 4],
+                [3, 4],
+                [1, 3]
             ],
         );
     }

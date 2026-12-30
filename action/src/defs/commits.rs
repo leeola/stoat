@@ -76,7 +76,8 @@ define_action!(
     "CommitsDetailDown",
     ActionKind::CommitsDetailDown,
     "scroll the commit diff down half a pane",
-    "Advance the commits screen's diff preview by half the detail pane's height.",
+    "Advance the commits screen's diff preview by half the detail pane's \
+     height, or by less to pass no line or file unseen.",
     ActionPriority::Rare
 );
 
@@ -86,7 +87,8 @@ define_action!(
     "CommitsDetailUp",
     ActionKind::CommitsDetailUp,
     "scroll the commit diff up half a pane",
-    "Retreat the commits screen's diff preview by half the detail pane's height.",
+    "Retreat the commits screen's diff preview by half the detail pane's \
+     height, or by less to pass no line or file unseen.",
     ActionPriority::Rare
 );
 
