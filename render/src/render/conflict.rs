@@ -2,7 +2,7 @@ use crate::render::{
     FrameCtx,
     paint::{render_empty_num, render_side_num, render_side_text},
     picker::{PathStyles, WRAP_INDENT},
-    text::{truncate_to_cols, write_str},
+    text::{truncate_to_cols, write_str, write_str_clipped},
 };
 use ratatui::{buffer::Buffer, layout::Rect, style::Style};
 use std::path::Path;
@@ -179,7 +179,7 @@ pub(crate) fn render_conflict(
 
         if y < max_y {
             write_str(buf, ours_x, y, "ours", ours_style);
-            write_str(buf, base_x, y, "ancestor", dim);
+            write_str_clipped(buf, base_x, y, "ancestor", dim, theirs_x - 1);
             write_str(buf, theirs_x, y, "theirs", theirs_style);
             y += 1;
         }

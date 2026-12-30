@@ -1,6 +1,6 @@
 use crate::render::{
     FrameCtx,
-    text::{truncate_to_cols, write_str},
+    text::{truncate_to_cols, write_str, write_str_clipped},
 };
 use ratatui::{buffer::Buffer, layout::Rect};
 use stoat_state::{host::RebaseTodoOp, pane::Pane, rebase::RebaseState};
@@ -93,12 +93,13 @@ pub(crate) fn render_rebase(
             if is_selected { sel_style } else { op_style },
         );
         let sha_x = inner.x + label.len() as u16 + 1;
-        write_str(
+        write_str_clipped(
             buf,
             sha_x,
             y,
             &entry.commit.short_sha,
             if is_selected { sel_style } else { sha_style },
+            inner.right(),
         );
         let summary_x = sha_x + entry.commit.short_sha.len() as u16 + 1;
         let remaining = (inner.x + inner.width).saturating_sub(summary_x);

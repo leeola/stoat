@@ -5,7 +5,7 @@ use ratatui::{
     layout::{Position as CellPosition, Rect},
     style::{Color, Modifier},
 };
-use std::path::PathBuf;
+use std::{mem, path::PathBuf};
 use stoat::{
     EventLoop, Stoat,
     action_handlers::dispatch,
@@ -17,6 +17,7 @@ use stoat::{
     display_map::GutterNumbering,
     merge_view::Side,
     multi_buffer::ShownRange,
+    pane::View,
     render::{
         BlankedBuffer, blank_buffer, review,
         review::{DiffColumns, DiffDials, DiffLayout},
@@ -4722,20 +4723,58 @@ fn a_pane_of_one_column_paints() {
 /// to widths that hold no line number.
 #[test]
 fn a_narrow_pane_leaves_its_neighbors_cells() {
-    let views: [(&str, OpenView); 2] = [("commits", open_history), ("tree", open_tree)];
+    let views: [(&str, OpenView); 5] = [
+        ("commits", open_history),
+        ("tree", open_tree),
+        ("rebase", open_rebase),
+        ("reword", open_reword),
+        ("changes", open_no_changes),
+    ];
     for (view, open) in NUMBERED_VIEWS.into_iter().chain(views) {
         for left in [true, false] {
             let mut h = narrow_pane(open, left);
+            h.stoat.screen_hints_hidden = true;
             for width in 2..=12 {
                 move_divider(&mut h, if left { width } else { 59 - width });
+                let strays = [cells_changed_beside(&mut h), cells_painted_over(&mut h)];
                 assert_eq!(
-                    (focused_area(&h).width, cells_changed_beside(&mut h)),
-                    (width, Vec::new()),
+                    (focused_area(&h).width, strays),
+                    (width, [const { Vec::new() }; 2]),
                     "{view}, left: {left}"
                 );
             }
         }
     }
+}
+
+/// A text that a narrow pane cannot hold shows up to the pane's last column,
+/// and a head of a rebase conflict up to a blank before the next one.
+#[test]
+fn a_narrow_pane_cuts_the_texts_of_its_screen_at_its_edge() {
+    let text = |open: OpenView, width: u16, row: u16| {
+        let mut h = narrow_pane(open, true);
+        h.stoat.screen_hints_hidden = true;
+        move_divider(&mut h, width);
+        let buf = h.stoat.render();
+        row_text(&buf, focused_area(&h).y + row, width)
+    };
+
+    assert_eq!(
+        [
+            text(open_rebase, 12, 0),
+            text(open_reword, 12, 0),
+            text(open_reword, 12, 1),
+            text(open_no_changes, 8, 0),
+            text(open_rebase_conflict, 30, 5),
+        ],
+        [
+            "pick   c2c2c",
+            "reword commi",
+            "i insert   h",
+            "no chang",
+            "          \u{2502}ours  ances theirs ",
+        ],
+    );
 }
 
 /// The number of a view's second line and the two status bars of a changed one
@@ -4934,8 +4973,49 @@ fn open_table(h: &mut stoat::test_harness::TestHarness) {
 
 /// Open the commits view on a history that ends on the screen.
 fn open_history(h: &mut stoat::test_harness::TestHarness) {
-    h.seed_linear_history("/history", &[("c1", "one", &[("a.rs", "1\n")])]);
+    h.seed_linear_history(
+        "/history",
+        &[
+            ("c1c1c1c1", "one", &[("a.rs", "1\n")]),
+            ("c2c2c2c2", "two", &[("a.rs", "2\n")]),
+            ("c3c3c3c3", "three", &[("a.rs", "3\n")]),
+        ],
+    );
     h.open_commits("/history");
+}
+
+/// Open the plan of a rebase over [`open_history`].
+fn open_rebase(h: &mut stoat::test_harness::TestHarness) {
+    open_history(h);
+    h.type_keys("G i");
+    assert_eq!(h.stoat.current_view(), Some("rebase"));
+}
+
+/// Open the message of a commit that [`open_rebase`] stops at.
+fn open_reword(h: &mut stoat::test_harness::TestHarness) {
+    open_rebase(h);
+    h.type_keys("r enter");
+    h.settle();
+    assert_eq!(h.stoat.current_view(), Some("reword"));
+}
+
+/// Open the conflict that the plan of [`open_rebase`] stops at.
+fn open_rebase_conflict(h: &mut stoat::test_harness::TestHarness) {
+    open_rebase(h);
+    h.fake_git()
+        .add_repo("/history")
+        .simulate_conflict_at("c3c3c3c3");
+    h.type_keys("enter");
+    h.settle();
+    assert_eq!(h.stoat.current_view(), Some("rebase_conflict"));
+}
+
+/// Open the changes view of a repo with no change.
+fn open_no_changes(h: &mut stoat::test_harness::TestHarness) {
+    let git_root = h.stoat.active_workspace().git_root.clone();
+    h.fake_git().add_repo(git_root);
+    h.cover_with_diff_changes(false);
+    h.settle();
 }
 
 fn open_long_table(h: &mut stoat::test_harness::TestHarness) {
@@ -5164,6 +5244,30 @@ fn move_divider(h: &mut stoat::test_harness::TestHarness, column: u16) {
 fn focused_area(h: &stoat::test_harness::TestHarness) -> Rect {
     let panes = &h.stoat.active_workspace().panes;
     panes.pane(panes.focus()).area
+}
+
+/// The cells beside the focused pane that differ from a window in which that
+/// pane is empty.
+///
+/// A paint after the other panes shows here, which [`cells_changed_beside`]
+/// finds in both of its frames.
+fn cells_painted_over(h: &mut stoat::test_harness::TestHarness) -> Vec<CellPosition> {
+    let painted = h.stoat.render();
+    let ws = h.stoat.active_workspace_mut();
+    let focus = ws.panes.focus();
+    let empty = View::Label(String::new());
+    let view = mem::replace(&mut ws.panes.pane_mut(focus).view, empty);
+    let rebase = (ws.rebase.take(), ws.rebase_active.take());
+    let bare = h.stoat.render();
+
+    let ws = h.stoat.active_workspace_mut();
+    ws.panes.pane_mut(focus).view = view;
+    (ws.rebase, ws.rebase_active) = rebase;
+    let (window, pane) = (ws.panes.area(), ws.panes.pane(focus).area);
+    window
+        .positions()
+        .filter(|&at| !pane.contains(at) && painted[at] != bare[at])
+        .collect()
 }
 
 /// Repaint only the focused pane over the held cells of its two neighbors, and

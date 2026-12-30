@@ -1,7 +1,7 @@
 use crate::render::{
     FrameCtx,
     editor::render_editor,
-    text::{truncate_to_cols, write_str},
+    text::{truncate_to_cols, write_str, write_str_clipped},
 };
 use ratatui::{buffer::Buffer, layout::Rect, style::Modifier};
 use stoat_state::{editor_state::EditorState, pane::Pane};
@@ -37,19 +37,20 @@ pub(crate) fn render_reword(
     let body_style = theme.get(stoat_state::theme::scope::UI_TEXT);
 
     let short = cherry_picked_commit.chars().take(7).collect::<String>();
-    write_str(
+    write_str_clipped(
         buf,
         inner.x,
         inner.y,
         &format!("reword {short} [{current_mode}]"),
         header_style,
+        inner.right(),
     );
     let help = if current_mode == "insert" {
         "Escape normal   Ctrl-s save   (empty message aborts)"
     } else {
         "i insert   h/j/k/l move   Ctrl-s save   Escape abort"
     };
-    write_str(buf, inner.x, inner.y + 1, help, dim);
+    write_str_clipped(buf, inner.x, inner.y + 1, help, dim, inner.right());
     write_str(
         buf,
         inner.x,

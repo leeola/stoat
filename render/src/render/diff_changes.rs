@@ -189,12 +189,13 @@ pub(crate) fn render_diff_changes(
             true => "building changes...",
             false => "no changes",
         };
-        write_str(
+        write_str_clipped(
             buf,
             inner.x,
             inner.y,
             text,
             frame.theme.get(scope::UI_TEXT_MUTED),
+            inner.right(),
         );
         return;
     }
