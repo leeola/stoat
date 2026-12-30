@@ -577,6 +577,9 @@ pub(super) struct ShapeScratch {
 /// column it begins at. A ligature glyph maps to the column of its first
 /// character. Each glyph is keyed at subpixel bin zero, since the grid draws it
 /// at an integer cell origin.
+///
+/// The place that the shaper gives a glyph is left out, so a char with marks
+/// over it shapes by [`shape_cluster`].
 pub(super) fn shape_run(
     scratch: &mut ShapeScratch,
     font_system: &mut FontSystem,
@@ -893,8 +896,9 @@ pub(super) const CLUSTER_CACHE_CAP: usize = 4096;
 /// Shaped glyphs of chars with marks over them, found by the scale, the style,
 /// and the text.
 ///
-/// A run shapes again on every rebuild. A plain char then costs one lookup,
-/// and without this cache a char with a mark costs a shaping buffer.
+/// A text run and a row of the grid shape again on every rebuild. A plain char
+/// then costs one lookup, and without this cache a char with a mark costs a
+/// shaping buffer.
 ///
 /// Past [`CLUSTER_CACHE_CAP`] clusters the cache empties, so a stream of
 /// distinct ones cannot grow it. What the screen still shows then shapes once

@@ -500,7 +500,8 @@ struct SizedFace {
     /// matching [`Self::shape_cache`]'s family-blind invariant. Bounded,
     /// evicting the runs nothing has asked for lately once it is full.
     run_shape_cache: RunShapeCache,
-    /// Shaped glyphs of each char of a text run that has marks over it.
+    /// Shaped glyphs of each char that has marks over it, in a cell of a grid or
+    /// in a text run.
     cluster_cache: font::ClusterCache,
 }
 
@@ -521,6 +522,25 @@ impl SizedFace {
             run_shape_cache: RunShapeCache::default(),
             cluster_cache: font::ClusterCache::default(),
         }
+    }
+
+    /// The glyphs of `cluster`, a char and the marks over it, at `scale` in
+    /// `style`.
+    ///
+    /// `family` has to be the family of the pass, since the cache does not key
+    /// on it and the cells and the text runs share what it holds.
+    fn cluster_glyphs(
+        &mut self,
+        font_system: &mut FontSystem,
+        family: Family<'_>,
+        cluster: &str,
+        scale: f32,
+        style: font::FaceStyle,
+    ) -> &[font::ClusterGlyph] {
+        let font_size = self.metrics.font_size * scale;
+        self.cluster_cache.glyphs(scale, style, cluster, |scratch| {
+            font::shape_cluster(scratch, font_system, cluster, font_size, family, style)
+        })
     }
 }
 
@@ -2767,10 +2787,12 @@ impl TextPass {
                     cell_box_rect(glyph.row, glyph.col, glyph.scale, self.face.metrics, origin)
                 },
                 GlyphSource::Font(_) => {
+                    let [left, top] = info.placement;
+                    let [dx, dy] = glyph.offset;
                     let pos = glyph_origin(
                         glyph.col,
                         glyph.row,
-                        info.placement,
+                        [left + dx, top - dy],
                         self.face.baseline * glyph.scale,
                         self.face.metrics,
                         origin,
@@ -3132,22 +3154,13 @@ impl TextPass {
                     glyphs.extend(key.map(|key| (cell, font::ClusterGlyph::at_pen(key))));
                 },
                 None => {
-                    let font_system = &mut self.font_system;
-                    let font_size = self.face.metrics.font_size * scale;
-                    let family = font::shape_family(self.family.as_deref());
-                    let shaped = self
-                        .face
-                        .cluster_cache
-                        .glyphs(scale, style, cluster, |scratch| {
-                            font::shape_cluster(
-                                scratch,
-                                font_system,
-                                cluster,
-                                font_size,
-                                family,
-                                style,
-                            )
-                        });
+                    let shaped = self.face.cluster_glyphs(
+                        &mut self.font_system,
+                        font::shape_family(self.family.as_deref()),
+                        cluster,
+                        scale,
+                        style,
+                    );
                     glyphs.extend(shaped.iter().map(|&glyph| (cell, glyph)));
                 },
             }
@@ -4218,9 +4231,9 @@ impl TextPass {
     /// The per-row body of [`Self::rasterize_visible`]: same-style primary-covered
     /// runs shape together so ligatures form, while scaled glyphs, characters the
     /// primary font lacks, and the cursor cell shape on their own. A cell with
-    /// combining marks shapes alone too, as one run with its marks. `shaping`
-    /// carries the primary family, its coverage test, and the cursor cell,
-    /// resolved once by the caller.
+    /// combining marks shapes alone too, as one cluster with its marks.
+    /// `shaping` carries the primary family, its coverage test, and the cursor
+    /// cell, resolved once by the caller.
     fn rasterize_row(
         &mut self,
         device: &Device,
@@ -4242,28 +4255,24 @@ impl TextPass {
                 continue;
             };
 
-            // One run lets the font compose a precomposed glyph where it has
-            // one. Every glyph the run gives lands on this cell's column.
+            // One cluster lets the font compose a precomposed glyph where it has
+            // one. Every glyph the cluster gives belongs to this cell's column,
+            // so a mark of its own needs its offset to stand over the character.
             if scale == 1 && cell.marks != MarkId::NONE {
                 run_text.clear();
                 run_text.push(cell.ch);
                 run_text.extend(cell.marks.chars().iter());
 
-                let font_system = &mut self.font_system;
-                let metrics = self.face.metrics;
-                let primary = shaping.primary;
-                let style = cell_style(&cell);
-                let shaped = font::shape_run_cached(
-                    &mut self.face.run_shape_cache,
-                    style,
+                let shaped = self.face.cluster_glyphs(
+                    &mut self.font_system,
+                    shaping.primary,
                     &run_text,
-                    |scratch| {
-                        font::shape_run(scratch, font_system, &run_text, metrics, primary, style)
-                    },
+                    1.0,
+                    cell_style(&cell),
                 );
 
                 let (fg, _) = cell.draw_colors();
-                for &(_, key) in shaped {
+                for &font::ClusterGlyph { key, offset } in shaped {
                     if let Some(info) = self.atlas.get_or_insert(
                         device,
                         queue,
@@ -4279,6 +4288,7 @@ impl TextPass {
                             scale: 1.0,
                             cell_fill: false,
                             wide: cell.flags.contains(Flags::WIDE),
+                            offset,
                             info,
                             resolved_epoch: self.atlas.content_epoch(),
                         });
@@ -4407,6 +4417,7 @@ impl TextPass {
                         // A text run lays out its own glyphs rather than
                         // placing them on cells, so none claims a cell box.
                         wide: false,
+                        offset: [0, 0],
                         info,
                         resolved_epoch: self.atlas.content_epoch(),
                     });
@@ -4453,6 +4464,7 @@ impl TextPass {
                 cell_fill: false,
                 // A procedural separator is drawn to the cell box already.
                 wide: false,
+                offset: [0, 0],
                 info,
                 resolved_epoch: self.atlas.content_epoch(),
             });
@@ -4474,6 +4486,7 @@ impl TextPass {
             scale,
             cell_fill: is_cell_fill(cell.ch),
             wide: cell.flags.contains(Flags::WIDE),
+            offset: [0, 0],
             info,
             resolved_epoch: self.atlas.content_epoch(),
         })
@@ -4546,6 +4559,7 @@ impl TextPass {
                             scale: f32::from(scale),
                             cell_fill: false,
                             wide: false,
+                            offset: [0, 0],
                             info,
                             resolved_epoch: self.atlas.content_epoch(),
                         });
@@ -4711,6 +4725,13 @@ struct PendingGlyph {
     /// fitted into the box it actually occupies rather than drawn from one
     /// cell's origin at its own extent.
     wide: bool,
+    /// Whole pixels the glyph draws right of its cell's pen and down from its
+    /// baseline.
+    ///
+    /// A mark that the font did not compose with its character is a glyph of its
+    /// own, and only this puts it over the character. Any other glyph draws at
+    /// the pen.
+    offset: [i32; 2],
     /// Where the glyph landed in the atlas when it was rasterized, so building its
     /// instance needs no second lookup.
     ///

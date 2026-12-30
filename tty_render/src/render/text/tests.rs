@@ -1477,23 +1477,55 @@ fn a_mark_in_a_run_shapes_with_its_char() {
 #[test]
 fn a_mark_in_a_run_stands_in_the_cell_of_its_char() {
     let mut pass = bundled_text_pass();
-    let mut place = |text: &str| {
-        let (glyphs, _) = draw_run(&mut pass, text);
-        let [before, base, mark] = glyphs[..] else {
-            panic!("{text:?} should draw 3 glyphs, not {}", glyphs.len());
-        };
-        let size = |glyph: &TextInstance| glyph.dim.map(|side| f32::from(side) / 8.0);
-        let center = |glyph: &TextInstance| glyph.pos[0] + size(glyph)[0] / 2.0;
-        let step = base.pos[0] - before.pos[0];
+    let mut place = |text: &str| mark_place(&draw_run(&mut pass, text).0);
+    assert_eq!(
+        [place("aX\u{305}"), place("ab\u{301}"), place("aX\u{20e3}")],
+        [(true, true), (true, true), (true, false)],
+    );
+}
 
-        let inside = (center(&mark) - center(&base)).abs() < step / 4.0;
-        let above = mark.pos[1] + size(&mark)[1] <= base.pos[1] + 1.0;
-        (inside, above)
+/// A cell of the grid places a mark as a run does. A second mark over a pair
+/// that the font composes stands over the same char.
+#[test]
+fn a_mark_in_a_cell_stands_over_its_char() {
+    let (device, queue, mut pass) = bundled_text_pass();
+    let mut place = |ch: char, marks: &[char]| {
+        let mut grid = Grid::new(1, 2);
+        grid.get_mut(0, 0).ch = 'a';
+        let cell = grid.get_mut(0, 1);
+        (cell.ch, cell.marks) = (ch, MarkId::intern(marks));
+
+        let pending = rasterized_row(&device, &queue, &mut pass, &grid, 0);
+        let lifts = CellLifts::default();
+        mark_place(&built_row(&device, &queue, &mut pass, &pending, lifts))
     };
     assert_eq!(
-        [place("aX\u{305}"), place("aX\u{20e3}")],
-        [(true, true), (true, false)],
+        [
+            place('X', &['\u{305}']),
+            place('b', &['\u{301}']),
+            place('a', &['\u{301}', '\u{323}']),
+            place('X', &['\u{20e3}']),
+        ],
+        [(true, true), (true, true), (true, true), (true, false)],
     );
+}
+
+/// Whether the mark of `glyphs` stands inside the cell of its char, and whether
+/// it stands above the char.
+///
+/// `glyphs` are those of a char in the cell before, of the char, and of the
+/// mark.
+fn mark_place(glyphs: &[TextInstance]) -> (bool, bool) {
+    let [before, base, mark] = glyphs else {
+        panic!("a marked char should draw 3 glyphs, not {}", glyphs.len());
+    };
+    let size = |glyph: &TextInstance| glyph.dim.map(|side| f32::from(side) / 8.0);
+    let center = |glyph: &TextInstance| glyph.pos[0] + size(glyph)[0] / 2.0;
+    let step = base.pos[0] - before.pos[0];
+
+    let inside = (center(mark) - center(base)).abs() < step / 4.0;
+    let above = mark.pos[1] + size(mark)[1] <= base.pos[1] + 0.5;
+    (inside, above)
 }
 
 /// A cluster shapes once for each scale and each style that a run draws it in.
@@ -2072,6 +2104,7 @@ fn a_built_glyph_decodes_to_its_atlas_rect_and_color() {
         scale: 1.0,
         cell_fill: false,
         wide: false,
+        offset: [0, 0],
         info,
         resolved_epoch: pass.atlas.content_epoch(),
     }];
@@ -2951,6 +2984,7 @@ fn overlay_content_slices_a_range_of_lines() {
         scale: 1.0,
         cell_fill: false,
         wide: false,
+        offset: [0, 0],
         info: GlyphInfo {
             kind: AtlasKind::Mask,
             uv: [0.0; 4],
