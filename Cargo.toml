@@ -36,6 +36,7 @@ members = [
   "tty_render",
   "bin/stoatty",
 ]
+exclude = ["vendor/nucleo-matcher"]
 
 [workspace.package]
 edition = "2024"
@@ -137,6 +138,11 @@ image = { version = "0.25", default-features = false, features = [
 flate2 = "1"
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
 duckdb = { version = "=1.10505.0", default-features = false }
+
+# The crate that matches the query of each list, taken from source so that a
+# fault in it can be repaired.
+[patch.crates-io]
+nucleo-matcher = { path = "vendor/nucleo-matcher" }
 
 # Enable a small amount of optimization in the dev profile.
 [profile.dev]
