@@ -233,6 +233,9 @@ fn sync_code_search_preview(stoat: &mut Stoat) {
                 Some(id) => PreviewSource::Buffer(id),
                 None => PreviewSource::File(path.to_path_buf()),
             };
+            if !finder.preview_needs_sync(&source, line, rows) {
+                return;
+            }
             finder.preview.sync_at_line(
                 ws,
                 fs_host,
@@ -242,7 +245,7 @@ fn sync_code_search_preview(stoat: &mut Stoat) {
                 rows,
             );
         },
-        None => finder.preview.clear(ws),
+        None => finder.clear_preview(ws),
     }
 }
 

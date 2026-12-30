@@ -3,7 +3,7 @@ use crate::{
     app::Stoat,
     host::FsHost,
     input_view::{InputView, SubmitTarget},
-    picker::Preview,
+    picker::{Preview, PreviewSource},
     workspace::Workspace,
 };
 use ast_grep_core::Pattern;
@@ -85,6 +85,13 @@ pub struct CodeSearchFinder {
     /// Rows the preview pane rendered last, driving where a match line sits
     /// in it. `None` until the first render lays the pane out.
     pub preview_rows: Option<usize>,
+    /// Selection, source, line, and pane height the preview pane was last
+    /// scrolled for, or `None` while no match is selected.
+    ///
+    /// The selection belongs in it because several matches can share a line,
+    /// and the source because a file that opens under the search shows its
+    /// buffer.
+    preview_for: Option<(usize, PreviewSource, u32, usize)>,
     /// Parses the AST scan reuses while this modal is open, shared with the
     /// scan task. Held here so closing the finder drops a workspace's worth of
     /// syntax trees rather than leaving them for the process's lifetime.
@@ -145,6 +152,7 @@ impl CodeSearchFinder {
             invalid_pattern: false,
             viewport_rows: None,
             preview_rows: None,
+            preview_for: None,
             parse_cache: Arc::new(std::array::from_fn(|_| {
                 Mutex::new(ast::AstParseCache::new(ast::PARSE_CACHE_SHARD_CAP))
             })),
@@ -176,6 +184,28 @@ impl CodeSearchFinder {
 
     pub fn selected_match(&self) -> Option<&SearchMatch> {
         self.matches.get(self.selected)
+    }
+
+    /// Whether the preview pane has to scroll to the selected match, on `line`
+    /// of `source` in a pane `rows` tall, and record that it did.
+    ///
+    /// True once per match, source, and pane height, so a pane that the reader
+    /// pages away from its match stays there while the run loop turns and more
+    /// matches stream in.
+    pub fn preview_needs_sync(&mut self, source: &PreviewSource, line: u32, rows: usize) -> bool {
+        let key = Some((self.selected, source.clone(), line, rows));
+        if self.preview_for == key {
+            return false;
+        }
+        self.preview_for = key;
+        true
+    }
+
+    /// Blank the preview pane, and have the next match scroll it even when it
+    /// is the match that the pane showed last.
+    pub fn clear_preview(&mut self, ws: &mut Workspace) {
+        self.preview_for = None;
+        self.preview.clear(ws);
     }
 
     /// Append a streamed batch, leaving the selection where it is so results

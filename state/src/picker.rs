@@ -1941,7 +1941,7 @@ impl PathPicker {
 /// `File` reads the path from disk. `Buffer` reads a live, possibly modified
 /// in-memory buffer, so the preview reflects unsaved edits rather than the
 /// backing file.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PreviewSource {
     File(PathBuf),
     /// The directory's immediate children, listed. A directory has no content

@@ -1,10 +1,11 @@
 use ast_grep_core::Pattern;
-use crossterm::event::Event;
+use crossterm::event::{Event, KeyModifiers, MouseEvent, MouseEventKind};
 use std::path::{Path, PathBuf};
 use stoat::{
     EventLoop,
     code_search::{SearchMatch, SearchMode, ast, ast::AstLang},
     debounce::{CODE_SEARCH_AST_DEBOUNCE, CODE_SEARCH_DEBOUNCE},
+    picker::PreviewSource,
     render::modal_surfaces,
     test_harness::{TestHarness, editor, large_text},
 };
@@ -579,6 +580,126 @@ fn the_preview_shows_a_match_far_down_a_closed_file() {
     assert_eq!(
         panes,
         [around(10_000), around(60_000), past, around(60_000)]
+    );
+}
+
+/// The first match of `needle` in a file of 1,000 lines, shown in the preview.
+/// Line 500 holds two matches, and line 700 one.
+fn open_over_long_file() -> TestHarness {
+    let text: String = (1..=1000)
+        .map(|line| match line {
+            500 => "needle needle\n".to_owned(),
+            700 => "needle\n".to_owned(),
+            _ => format!("{line}\n"),
+        })
+        .collect();
+    let mut h = open_over(&[("long.txt", &text)]);
+    h.resize(120, 30);
+    run_query(&mut h, "needle");
+    h.snapshot();
+    h.settle();
+    h
+}
+
+fn preview_rows(h: &TestHarness) -> u32 {
+    modal_surfaces::modal_preview_rows(&h.stoat).expect("a preview pane") as u32
+}
+
+/// The 1-based line in the row of the preview where a match stands.
+fn line_in_match_row(h: &TestHarness) -> u32 {
+    let editor = modal_surfaces::modal_preview_editor(&h.stoat).expect("a preview pane");
+    h.stoat.active_workspace().editors[editor].scroll_row + preview_rows(h) / 3 + 1
+}
+
+/// The page keys move the preview by half its rows and the wheel moves it by
+/// three. It stays there while the run loop turns and while more matches land.
+#[test]
+fn the_preview_pages_and_stays_where_it_was_left() {
+    let mut h = open_over_long_file();
+    let half = preview_rows(&h) / 2;
+    let pane = modal_surfaces::boxed_modal_surfaces(&h.stoat)
+        .and_then(|surfaces| surfaces.preview)
+        .expect("a preview pane");
+
+    let mut lines = vec![line_in_match_row(&h)];
+    for key in ["ctrl-d", "ctrl-d", "ctrl-u"] {
+        h.type_keys(key);
+        h.snapshot();
+        lines.push(line_in_match_row(&h));
+    }
+
+    h.stoat.update(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: pane.x + 2,
+        row: pane.y + 2,
+        modifiers: KeyModifiers::NONE,
+    }));
+    h.snapshot();
+    lines.push(line_in_match_row(&h));
+
+    let finder = h.stoat.code_search.as_mut().expect("code search open");
+    finder.push_matches(finder.matches.clone());
+    h.snapshot();
+    lines.push(line_in_match_row(&h));
+
+    let wheeled = 500 + half + 3;
+    assert_eq!(
+        lines,
+        [
+            500,
+            500 + half,
+            500 + 2 * half,
+            500 + half,
+            wheeled,
+            wheeled
+        ]
+    );
+}
+
+/// A preview that was paged away from its match returns to the match that a
+/// step selects, on another line and on the same one. A list that shrinks under
+/// the selection, a resize, another query with the same first match, and an
+/// open of the file return it too.
+#[test]
+fn a_paged_preview_returns_to_the_match() {
+    let acts: [fn(&mut TestHarness); 6] = [
+        |h| h.type_keys("down"),
+        |h| h.type_keys("down down"),
+        |h| {
+            let finder = h.stoat.code_search.as_mut().expect("code search open");
+            finder.matches.drain(..2);
+        },
+        |h| h.resize(120, 40),
+        |h| {
+            h.type_keys("backspace");
+            h.advance_clock(CODE_SEARCH_DEBOUNCE);
+        },
+        |h| h.open_file(Path::new("/repo/long.txt")),
+    ];
+
+    let shown = acts.map(|act| {
+        let mut h = open_over_long_file();
+        h.type_keys("ctrl-d");
+        let paged = line_in_match_row(&h) != 500;
+
+        act(&mut h);
+        h.snapshot();
+        h.settle();
+        let finder = h.stoat.code_search.as_ref().expect("code search open");
+        let of_buffer = matches!(finder.preview.source(), Some(PreviewSource::Buffer(_)));
+        (paged, line_in_match_row(&h), of_buffer)
+    });
+
+    assert_eq!(
+        shown,
+        [
+            (true, 500, false),
+            (true, 700, false),
+            (true, 700, false),
+            (true, 500, false),
+            (true, 500, false),
+            (true, 500, true),
+        ],
     );
 }
 
