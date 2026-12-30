@@ -1948,7 +1948,8 @@ fn paint_cell_edit(
 /// on its row.
 ///
 /// The editor paints as a hosted input does, in [`query_style`], with its own
-/// block cursor while the pane has the focus.
+/// block cursor while the pane has the focus. A text longer than the slot shows
+/// the part around its cursor, by [`editor::render_editor_row`].
 pub(crate) fn draw_cell_edit(
     edit: &CellEdit,
     area: Rect,
@@ -1961,7 +1962,7 @@ pub(crate) fn draw_cell_edit(
         return;
     };
     let theme = frame.theme;
-    editor::render_editor(
+    editor::render_editor_row(
         editor,
         area,
         query_style(theme),
@@ -3656,11 +3657,11 @@ impl EditBox {
     /// Draw `edit` over its cell, in the pane that `look` laid out.
     ///
     /// A bar in `ui.table.query`'s background fills the box, as the Query Editor's
-    /// box fills. The first line of the text typed into the editor of `editors`
-    /// draws over it as one Ui run in `ui.text`. While the pane has the focus, the
-    /// caret draws as the Query Editor's does, in `ui.table.query.cursor`'s colors
-    /// over the char it stands on. `faded` fades each color as the pane's colors
-    /// do.
+    /// box fills. The text typed into the editor of `editors` draws over it as one
+    /// Ui run in `ui.text`, the part that [`caret_window`] keeps around the caret.
+    /// While the pane has the focus, the caret draws as the Query Editor's does, in
+    /// `ui.table.query.cursor`'s colors over the char it stands on. `faded` fades
+    /// each color as the pane's colors do.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw(
         &self,
@@ -3691,11 +3692,7 @@ impl EditBox {
         }
 
         let (text, caret) = edit.input.caret_in(editors);
-        let line = text.split('\n').next().unwrap_or_default();
-        let shown = line
-            .char_indices()
-            .nth(usize::from(self.chars))
-            .map_or(line, |(end, _)| &line[..end]);
+        let (shown, caret) = caret_window(&text, caret, usize::from(self.chars));
 
         let scale = theme.type_scale(TypeRole::Ui);
         let style = theme.get(scope::UI_TEXT);
@@ -3704,7 +3701,7 @@ impl EditBox {
         let anchor = placer.line(m, area, self.line, scene);
         grid_run(self.text, shown, color, style, scale).render(anchor, buf, scene);
 
-        if !focused || caret > shown.chars().count() {
+        if !focused {
             return;
         }
         let cursor = theme.get(scope::UI_TABLE_QUERY_CURSOR);
@@ -3729,6 +3726,29 @@ impl EditBox {
             scene,
         );
     }
+}
+
+/// The chars of `text` that a column of `room` chars shows for a caret on char
+/// `caret`, and the caret's place in them.
+///
+/// They are chars of the line that the caret stands on. A line that fits the
+/// column shows whole. A caret behind one that fills it stands in the cell's right
+/// pad, so the widest value of a column opens whole. A longer line shows from its
+/// start while the caret's cell fits the column, and past that from the first char
+/// that leaves the cell inside.
+fn caret_window(text: &str, caret: usize, room: usize) -> (&str, usize) {
+    let room = room.max(1);
+    let (before, _) = split_at_char(text, caret);
+    let start = before.rfind('\n').map_or(0, |at| at + 1);
+    let line = text[start..].split('\n').next().unwrap_or_default();
+    let caret = before[start..].chars().count();
+
+    let first = match line.chars().count() <= room {
+        true => 0,
+        false => (caret + 1).saturating_sub(room),
+    };
+    let (_, rest) = split_at_char(line, first);
+    (split_at_char(rest, room).0, caret - first)
 }
 
 /// Draw why `result` holds no rows on the pixel grid's first body row `first`,
@@ -6684,8 +6704,8 @@ fn split_at_char(text: &str, chars: usize) -> (&str, &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        ROW_NUMBER_PAD_PX, TREE_CLOSED, TreeStyles, fitted, foot_lines, frame_edges, placed_px,
-        shown_chars, value_pieces, write_lead_number,
+        ROW_NUMBER_PAD_PX, TREE_CLOSED, TreeStyles, caret_window, fitted, foot_lines, frame_edges,
+        placed_px, shown_chars, value_pieces, write_lead_number,
     };
     use crate::render::paint;
     use ratatui::{layout::Rect, style::Style};
@@ -6766,6 +6786,51 @@ mod tests {
                 Edge::Outset(6),
                 Edge::Inset(5)
             ]; 2],
+        );
+    }
+
+    /// A pixel cell editor's column shows its caret's line around the caret, for
+    /// each place of the caret. The caret stands past the column's chars behind a
+    /// line that fills them, and inside them on every other line. A column with no
+    /// room for a char takes one.
+    #[test]
+    fn a_caret_window_shows_the_chars_around_the_caret() {
+        let windows = |text, room| [0, 1, 2, 3, 4, 5].map(|caret| caret_window(text, caret, room));
+
+        assert_eq!(
+            [
+                windows("abcde", 3),
+                windows("ab\ncd", 3),
+                windows("\nabc\n", 3),
+                windows("abcde", 0),
+            ],
+            [
+                [
+                    ("abc", 0),
+                    ("abc", 1),
+                    ("abc", 2),
+                    ("bcd", 2),
+                    ("cde", 2),
+                    ("de", 2),
+                ],
+                [
+                    ("ab", 0),
+                    ("ab", 1),
+                    ("ab", 2),
+                    ("cd", 0),
+                    ("cd", 1),
+                    ("cd", 2),
+                ],
+                [
+                    ("", 0),
+                    ("abc", 0),
+                    ("abc", 1),
+                    ("abc", 2),
+                    ("abc", 3),
+                    ("", 0),
+                ],
+                [("a", 0), ("b", 0), ("c", 0), ("d", 0), ("e", 0), ("", 0)],
+            ],
         );
     }
 

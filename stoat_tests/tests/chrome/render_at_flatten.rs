@@ -309,9 +309,9 @@ fn the_cursor_cell_lies_over_its_row() {
 }
 
 /// The editor over a cell fills the cell in the Query Editor's surface, with what is
-/// typed where the cell's text stood and the caret behind it. The text is cut to the
-/// width of its column, with no caret past the cut. The row stays filled as under the
-/// cursor.
+/// typed where the cell's text stood and the caret behind it. A text longer than its
+/// column shows its end, with the caret inside the column. The row stays filled as
+/// under the cursor.
 #[test]
 fn the_cell_editor_stands_in_its_cell() {
     let mut h = items_in_pixels(FLAT);
@@ -326,16 +326,17 @@ fn the_cell_editor_stands_in_its_cell() {
     });
 
     let glyph = advance(1, h.stoat.theme.type_scale(TypeRole::Ui));
-    let caret = (105, 15, start + glyph, glyph as u16, TYPED, 0, 0);
-    let typed = |text: &str, caret: Option<HeadBar>| {
+    let typed = |text: &str| {
+        let behind = start + glyph * text.len() as i16;
+        let caret = (105, 15, behind, glyph as u16, TYPED, 0, 0);
         let cursor = cursor_bars(103, 311..358).into_iter();
         let editor = bar_across(103, 20, 311..358, EDITOR_SURFACE);
         (
             vec![(start, text.to_string(), TYPED)],
-            cursor.chain([editor]).chain(caret).collect::<Vec<_>>(),
+            cursor.chain([editor, caret]).collect::<Vec<_>>(),
         )
     };
-    assert_eq!(drawn, [typed("2", Some(caret)), typed("234", None)]);
+    assert_eq!(drawn, ["2", "56"].map(typed));
 }
 
 /// The editor over a cell stays open in a pane that loses the focus. There it fades

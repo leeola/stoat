@@ -24,6 +24,7 @@ use std::{
     collections::{BTreeMap, hash_map::DefaultHasher},
     fmt::Write,
     hash::{Hash, Hasher},
+    mem,
     ops::Range,
     path::Path,
     sync::Arc,
@@ -75,10 +76,19 @@ pub const MINIMAP_STRIP_COLS: u16 = 7;
 /// cells the pane shows, and the column of a cell past 65,535 does not fit the
 /// coordinate the painter casts it to.
 ///
-/// No pane is this wide, and no horizontal scroll exists, so a row clips at the
-/// pane edge well before this. Nothing a user sees changes; the rows the wrap
-/// layer builds stay bounded.
+/// No pane is this wide, and no text pane scrolls sideways, so a row clips at
+/// the pane edge well before this. Nothing a user sees in a pane changes, and
+/// the rows the wrap layer builds stay bounded.
+///
+/// An input of one row that follows its cursor does reach this column. A longer
+/// line goes on there in a row that opens with the Wrap Mark.
 pub const MAX_UNWRAPPED_COLUMNS: u32 = 4096;
+
+/// The wrap column of an editor that is not a pane.
+///
+/// [`WrapMode::None`] reads no column, and an editor whose wrap is toggled on
+/// wraps at its own width.
+const INPUT_WRAP_COLUMN: u32 = 80;
 
 /// Sixteenths from a hidden-run row's left edge to its label.
 ///
@@ -179,7 +189,7 @@ pub fn render_editor(
         // Not a pane, so it never paints the diff view the dials apply to.
         DiffDials::shipped(),
         WrapMode::None,
-        80,
+        INPUT_WRAP_COLUMN,
         0,
         &[],
         false,
@@ -187,6 +197,87 @@ pub fn render_editor(
         None,
         false,
     );
+}
+
+/// Paint `editor` as [`render_editor`] does into `row`, one row of cells that
+/// keeps the cursor in view on a line longer than the row.
+///
+/// The row shows the cursor's line, from its start while the cursor fits. Past
+/// that it shows the line from the first cell that leaves the cursor's own
+/// inside, so the cursor stands at the right end. An unfocused editor draws no
+/// cursor and shows the same part of the line.
+///
+/// A row that starts inside its line leaves [`EditorState::text_rect`] unset,
+/// since the line's first cell lies off the screen. A huge line that waits for
+/// its rewrap shows from its start while the cursor is more than [`u16::MAX`]
+/// cells into it, which is past what a paint reaches.
+pub(crate) fn render_editor_row(
+    editor: &mut EditorState,
+    row: Rect,
+    fallback_style: Style,
+    theme: &Theme,
+    chrome: Option<&ResolvedChrome>,
+    buf: &mut Buffer,
+    is_focused: bool,
+) {
+    let row = row.intersection(buf.area);
+    // The wrap decides where the cursor stands, so the width that the paint
+    // sets is in force before the cursor is measured.
+    editor.display_map.set_wrap_width(wrap_width_for(
+        editor.wrap_override.unwrap_or(WrapMode::None),
+        u32::from(row.width),
+        INPUT_WRAP_COLUMN,
+    ));
+    let (cursor_row, end) = cursor_extent(editor);
+    editor.scroll_row = cursor_row;
+
+    let line = u16::try_from(end)
+        .ok()
+        .filter(|&end| end > row.width && !row.is_empty())
+        .map(|end| Rect::new(0, 0, end, 1));
+    let Some(line) = line else {
+        render_editor(editor, row, fallback_style, theme, chrome, buf, is_focused);
+        return;
+    };
+
+    // A style without a ground keeps the one of the cell it paints on, so the
+    // text paints over the row's own cells.
+    let mut cells = Buffer::empty(line);
+    let shown = (line.width - row.width..line.width).zip(row.left()..row.right());
+    for (at, x) in shown.clone() {
+        mem::swap(&mut cells[(at, 0)], &mut buf[(x, row.y)]);
+    }
+    render_editor(
+        editor,
+        line,
+        fallback_style,
+        theme,
+        chrome,
+        &mut cells,
+        is_focused,
+    );
+    for (at, x) in shown {
+        mem::swap(&mut cells[(at, 0)], &mut buf[(x, row.y)]);
+    }
+    editor.text_rect = None;
+}
+
+/// The display row that the primary cursor of `editor` stands on, and the cells
+/// of that row up to the end of the char that the cursor covers.
+fn cursor_extent(editor: &mut EditorState) -> (u32, u32) {
+    let snapshot = editor.display_map.snapshot();
+    let buffer_snapshot = snapshot.buffer_snapshot();
+    let rope = buffer_snapshot.rope();
+    let sel = editor.selections.newest_anchor();
+    let cursor = cursor_offset(
+        rope,
+        buffer_snapshot.resolve_anchor(&sel.tail()),
+        buffer_snapshot.resolve_anchor(&sel.head()),
+    );
+
+    let display = snapshot.buffer_to_display(rope.offset_to_point(cursor));
+    let covered = rope.chars_at(cursor).next().map_or(1, display_width);
+    (display.row, display.column + covered.max(1))
 }
 
 /// Paint `editor` into `inner`, through its diff or conflict view when it shows
@@ -4214,15 +4305,16 @@ mod tests {
     use super::RowSeverity;
     use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
     use ratatui::{
-        buffer::Buffer,
+        buffer::{Buffer, Cell},
         layout::Rect,
-        style::{Color, Style},
+        style::{Color, Modifier, Style},
     };
     use std::{
         array, iter,
         ops::{Range, RangeInclusive},
         sync::{Arc, RwLock},
     };
+    use stoat_config::WrapMode;
     use stoat_scheduler::{Executor, TestScheduler};
     use stoat_state::{
         buffer::{BufferId, TextBuffer},
@@ -5843,6 +5935,115 @@ mod tests {
             [20, 6, 10].map(cell),
             [Some((1, 0)), Some((1, 3)), None],
             "the o of four, the n of one, and the w of hidden two"
+        );
+    }
+
+    /// An editor over `text` whose cursor stands at the head of `selection`.
+    fn editor_at(text: &str, selection: Range<usize>) -> EditorState {
+        let mut editor = editor_over(text);
+        let buffer = editor.display_map.buffer_snapshot();
+        editor.selections.set_single_range(
+            buffer.anchor_at(selection.start, Bias::Left),
+            buffer.anchor_at(selection.end, Bias::Right),
+            false,
+            SelectionGoal::None,
+        );
+        editor
+    }
+
+    /// A row of 12 dots on a ground of its own, after
+    /// [`super::render_editor_row`] painted `editor` over the cells of `row`.
+    ///
+    /// The first string holds the symbols. The second marks the cursor's cells
+    /// with `^`, washed ones with `~`, and ones off the ground with `!`.
+    fn painted_row(editor: &mut EditorState, row: Rect, is_focused: bool) -> [String; 2] {
+        let [ground, wash] = [1, 2].map(|level| Color::from([level; 3]));
+        let theme = {
+            let src = r##"theme t { ui.selection.editor.bg = "#020202"; }"##;
+            let (config, _) = stoat_config::parse(src);
+            stoat_state::theme::Theme::from_config(&config.expect("theme parses"), "t")
+                .expect("theme loads")
+        };
+        let mut dot = Cell::new(".");
+        dot.set_bg(ground);
+        let mut buf = Buffer::filled(Rect::new(0, 0, 12, 1), dot);
+
+        let text = Style::default();
+        super::render_editor_row(editor, row, text, &theme, None, &mut buf, is_focused);
+
+        let symbols = buf.content.iter().map(|cell| cell.symbol()).collect();
+        let marks = buf.content.iter().map(|cell| match cell.bg {
+            _ if cell.modifier.contains(Modifier::REVERSED) => '^',
+            bg if bg == wash => '~',
+            bg if bg == ground => ' ',
+            _ => '!',
+        });
+        [symbols, marks.collect()]
+    }
+
+    /// A row shows the line under the cursor from its start while the cursor
+    /// fits, and past that from the first cell that leaves the cursor's cells
+    /// inside. Half of a wide char at the left edge shows blank. An unfocused
+    /// editor shows the same part.
+    ///
+    /// Text whose style sets no ground keeps the row's. The editor records the
+    /// row only where its line starts at the row's left.
+    #[test]
+    fn an_editor_row_shows_its_line_around_the_cursor() {
+        let row = Rect::new(2, 0, 8, 1);
+        let long = "0123456789".repeat(500);
+        let cases = [
+            ("0123456789", 0..0, "01234567", "^       ", Some(row)),
+            ("0123456789", 7..8, "01234567", "       ^", Some(row)),
+            ("0123456789", 8..9, "12345678", "       ^", None),
+            ("0123456789", 10..10, "3456789.", "       ^", None),
+            ("0123456789", 1..10, "23456789", "~~~~~~~^", None),
+            ("0123456789\nab", 10..11, "3456789.", "       ^", None),
+            ("ab\n0123456789", 13..13, "3456789.", "       ^", None),
+            ("a\tbcdefgh", 8..9, " bcdefgh", "       ^", None),
+            ("漢字仮名交じ", 15..18, "仮 名 交 じ ", "      ^^", None),
+            ("漢字仮名交じ", 18..18, " 名 交 じ .", "       ^", None),
+            (&long, 5000..5000, "3456789.", "       ^", None),
+        ];
+
+        for (text, selection, symbols, marks, rect) in cases {
+            let mut editor = editor_at(text, selection.clone());
+            let painted = [true, false].map(|focused| painted_row(&mut editor, row, focused));
+            let shown = |marks: &str| [format!("..{symbols}.."), format!("  {marks}  ")];
+            assert_eq!(
+                (painted, editor.text_rect),
+                ([shown(marks), shown("        ")], rect),
+                "the row around {selection:?}",
+            );
+        }
+    }
+
+    /// An editor whose wrap is toggled on wraps at the row's width, and the row
+    /// shows the part of the line that the cursor stands in.
+    #[test]
+    fn an_editor_row_shows_the_wrapped_part_under_the_cursor() {
+        let mut editor = editor_at("0123456789", 10..10);
+        editor.wrap_override = Some(WrapMode::EditorWidth);
+
+        assert_eq!(
+            painted_row(&mut editor, Rect::new(2, 0, 8, 1), true),
+            [".. \u{21b3} 789....", "        ^   "],
+        );
+    }
+
+    /// A row that runs off the screen keeps the cursor in its cells on the
+    /// screen, and a row under the screen paints nothing.
+    #[test]
+    fn an_editor_row_off_the_screen_paints_the_cells_on_it() {
+        let painted = [Rect::new(8, 0, 8, 1), Rect::new(2, 1, 8, 1)]
+            .map(|row| painted_row(&mut editor_at("0123456789", 10..10), row, true));
+
+        assert_eq!(
+            painted,
+            [
+                ["........789.", "           ^"],
+                ["............", "            "],
+            ],
         );
     }
 

@@ -224,6 +224,9 @@ const SALES_COLUMNS: [(&str, u16, bool); 7] = [
     ("rep", 3, false),
 ];
 
+/// A value of 59 chars, past the 40 that a column takes at most.
+const LONG_NOTE: &str = "The lamp came with a crack along its base and was sent back";
+
 /// The note of a Structured Text file's strip.
 const STRUCTURED_NOTE: &str =
     "every byte as written: no parse notes, fold chips, guides or View Format";
@@ -9441,6 +9444,96 @@ fn the_cell_editor_hides_the_value_under_it() {
 
         assert_eq!(rows(&h, 14)[4..], body, "the editor over {value}");
     }
+}
+
+/// The cell editor shows a text longer than its cell's slot from its start while
+/// the cursor fits, and past that with the cursor in the slot's last cells, both
+/// cells of a wide char.
+#[test]
+fn the_cell_editor_follows_its_cursor_along_a_long_text() {
+    let drawn = |note: &str, steps: &[&str]| -> Vec<(String, Vec<usize>)> {
+        let mut h = shown_in_cells("notes.csv", &format!("id,note,qty\n1,{note},7\n"));
+        let block = h.stoat.theme.cursor_style().bg.expect("a cursor color");
+        steps
+            .iter()
+            .map(|keys| {
+                h.type_keys(keys);
+                h.snapshot();
+                let slot = (13..55).map(|x| &h.rendered_buffer()[(x, 4)]);
+                (
+                    slot.clone().map(|cell| cell.symbol()).collect(),
+                    slot.enumerate()
+                        .filter_map(|(at, cell)| (cell.bg == block).then_some(at))
+                        .collect(),
+                )
+            })
+            .collect()
+    };
+    let shows = |text: &str, cursor: &[usize]| (text.to_owned(), cursor.to_vec());
+
+    assert_eq!(
+        drawn(LONG_NOTE, &["l Enter", "X Y Z", "Left Left", "Home"]),
+        [
+            shows(" a crack along its base and was sent back ", &[41]),
+            shows("crack along its base and was sent backXYZ ", &[41]),
+            shows("a crack along its base and was sent backXY", &[41]),
+            shows("The lamp came with a crack along its base ", &[0]),
+        ],
+    );
+    assert_eq!(
+        drawn(&"漢字".repeat(15), &["l Enter", "Left", "Home"]),
+        [
+            shows(&format!(" {} ", "漢 字 ".repeat(10)), &[41]),
+            shows(&format!("字 {}", "漢 字 ".repeat(10)), &[40, 41]),
+            shows(&format!("{}漢 ", "漢 字 ".repeat(10)), &[0, 1]),
+        ],
+    );
+}
+
+/// The cell editor of a pixel grid shows the line that its caret stands on. A
+/// line longer than the column shows from its start while the caret fits, and
+/// past that with the caret on the column's last char.
+#[test]
+fn the_pixel_cell_editor_follows_its_caret_along_a_long_text() {
+    let drawn = |note: &str, steps: &[&str]| -> Vec<(String, Option<i16>, Option<String>)> {
+        let mut h = shown_in_pixels("notes.csv", &format!("id,note,qty\n1,{note},7\n"));
+        let line = grid_line(&h, 1, Some(0));
+        let (start, ..) = grid_runs(&h, line).swap_remove(1);
+        let glyph = text_run::advance_sixteenths(1, h.stoat.theme.type_scale(TypeRole::Ui)) as i16;
+        steps
+            .iter()
+            .map(|keys| {
+                h.type_keys(keys);
+                h.snapshot();
+                let (blocks, mut covered) = caret_parts(&h);
+                let text = grid_runs(&h, line)
+                    .into_iter()
+                    .find_map(|(col, .., text)| (col == start).then_some(text));
+                (
+                    text.expect("the editor's text"),
+                    blocks.first().map(|(col, ..)| (col - start) / glyph),
+                    covered.pop().map(|(.., ch)| ch),
+                )
+            })
+            .collect()
+    };
+    let shows = |text: &str, caret, covered: Option<&str>| {
+        (text.to_owned(), Some(caret), covered.map(str::to_owned))
+    };
+
+    assert_eq!(
+        drawn(LONG_NOTE, &["l Enter", "X Y Z", "Left Left", "Home"]),
+        [
+            shows(" crack along its base and was sent back", 39, None),
+            shows("ack along its base and was sent backXYZ", 39, None),
+            shows("crack along its base and was sent backXY", 39, Some("Y")),
+            shows("The lamp came with a crack along its bas", 0, Some("T")),
+        ],
+    );
+    assert_eq!(
+        drawn("\"first line\nsecond\"", &["l Enter", "Up"]),
+        [shows("second", 6, None), shows("first line", 6, Some("l"))],
+    );
 }
 
 /// The cell editor of a pixel grid fills its cell's box in the Query Editor's
