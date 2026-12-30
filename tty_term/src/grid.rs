@@ -1575,6 +1575,24 @@ impl DocumentOffset {
     }
 }
 
+/// The document row at the top of a view scrolled to `pages`, over pages of
+/// `page_rows` rows, and how far into that row the view starts, in [0, 1).
+///
+/// A position within a hundredth of a row of a whole one counts as on it. A
+/// scroll report rounds to 1/65536 of a page, so a view that rests on a row can
+/// read back just above it. A composite that starts at the row above lacks the
+/// last row of the view.
+pub fn top_row(pages: f32, page_rows: usize) -> (i64, f32) {
+    let rows = pages * page_rows as f32;
+    let whole = rows.round();
+    if (rows - whole).abs() < 0.01 {
+        return (whole as i64, 0.0);
+    }
+
+    let top = rows.floor();
+    (top as i64, rows - top)
+}
+
 /// One slot of a [`PagePool`]: a viewport-sized grid tagged with the document
 /// page it currently holds.
 ///
@@ -2581,11 +2599,40 @@ impl BitOrAssign for Flags {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bar, Border, BorderEdge, BorderId, BorderStyle, Borders, Cell, Edge, Flags, Grid,
-        GridInset, HashMap, Icon, IconKind, LineSummary, MarkId, Minimap, MinimapRun, MinimapStrip,
-        Overlay, PagePool, Panel, PanelShadow, Polyline, PopoverChrome, Rgb, Rgba, Scale,
-        ScrollRegion, TextRun, intern_into,
+        Bar, Border, BorderEdge, BorderId, BorderStyle, Borders, Cell, DocumentOffset, Edge, Flags,
+        Grid, GridInset, HashMap, Icon, IconKind, LineSummary, MarkId, Minimap, MinimapRun,
+        MinimapStrip, Overlay, PagePool, Panel, PanelShadow, Polyline, PopoverChrome, Rgb, Rgba,
+        Scale, ScrollRegion, TextRun, intern_into, top_row,
     };
+
+    /// A scroll report rounds the position inside a page to 1/65536 of it, so a
+    /// whole row can read back just off itself.
+    #[test]
+    fn a_rounded_scroll_report_reads_back_the_row_it_rests_on() {
+        for (page, page_rows) in [(0, 1), (0, 20), (7, 53), (40, 20), (1_000, 30), (300, 200)] {
+            let read: Vec<(i64, f32)> = (0..page_rows)
+                .map(|row| {
+                    let fraction = (row as f32 / page_rows as f32 * 65536.0).round() / 65536.0;
+                    top_row(DocumentOffset { page, fraction }.pages(), page_rows)
+                })
+                .collect();
+
+            let first = (page * page_rows as u64) as i64;
+            let whole: Vec<(i64, f32)> = (0..page_rows as i64)
+                .map(|row| (first + row, 0.0))
+                .collect();
+            assert_eq!(read, whole, "page {page} of {page_rows} rows");
+        }
+    }
+
+    /// A view that rests or glides inside a row keeps the part of the row that
+    /// it stands at.
+    #[test]
+    fn a_position_inside_a_row_keeps_its_fraction() {
+        let read = [2.25, 2.0625, 2.9375].map(|rows: f32| top_row(rows / 16.0, 16));
+
+        assert_eq!(read, [(2, 0.25), (2, 0.0625), (2, 0.9375)]);
+    }
 
     /// The rows the slide vacates have to come back blank rather than holding
     /// what the rows above them held, since a projector then rewrites only what

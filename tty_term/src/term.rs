@@ -2958,10 +2958,7 @@ impl Terminal {
             out.resize(page_rows + 1, cols);
         }
 
-        let doc_rows = doc_scroll * page_rows as f32;
-        let top = doc_rows.floor() as i64;
-        let frac = doc_rows - top as f32;
-
+        let (top, frac) = grid::top_row(doc_scroll, page_rows);
         if !pool.page_pool.compose(top, out) {
             return None;
         }

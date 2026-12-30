@@ -1257,9 +1257,7 @@ pub(crate) fn compose_gate(
     terminal: &Terminal,
     scroll: f32,
 ) -> ComposeGate {
-    let page_rows = (pool.grid.0 as f32).max(1.0);
-    let doc_rows = scroll * page_rows;
-    let top = doc_rows.floor() as i64;
+    let (top, frac) = grid::top_row(scroll, pool.grid.0.max(1));
     let stamp = grid::page_stamp_now();
     let grid_dims = pool.grid;
 
@@ -1276,7 +1274,7 @@ pub(crate) fn compose_gate(
                     .is_some_and(|newest| newest <= last_stamp)
             });
     ComposeGate {
-        frac: doc_rows - top as f32,
+        frac,
         top,
         stamp,
         grid_dims,
@@ -1374,8 +1372,8 @@ pub(crate) fn advance_pool_glide(
     // A resident pool never hands off, so it rests on any arrival and has no
     // settle repaint to wait for.
     let arrived = !easing && (resident || scroll_settled);
-    let rest_frac = (scroll * page_rows).fract();
-    if arrived && !resident && !(0.01..=0.99).contains(&rest_frac) {
+    let (_, rest_frac) = grid::top_row(scroll, pool.grid.0.max(1));
+    if arrived && !resident && rest_frac == 0.0 {
         // The base owns the region once it hands off. Drop any held composite so
         // a later re-glide cannot resurrect content the base has since replaced.
         anim.held_frac = None;
@@ -1844,6 +1842,49 @@ mod tests {
             matches!(arrive(0.3, false), PoolStep::Settled),
             "with nothing composed the region goes back to the base, and the \
              fill's own wake composes the rest",
+        );
+    }
+
+    /// A scroll report rounds to 1/65536 of a page, so row 18 of a page of 20
+    /// rows reads back just above itself. A resident pool still composes from
+    /// that row, and a grid pool hands its region back there.
+    #[test]
+    fn a_rounded_scroll_report_rests_on_its_row() {
+        let rest = |resident: bool| {
+            let mut terminal = Terminal::new(20, 4, Theme::default());
+            terminal.advance(&encode_pool_region(&PoolRegionCommand {
+                pool: 1,
+                top: 0,
+                left: 0,
+                width: 4,
+                height: 20,
+                kind: PoolKind::Grid,
+                dim: 0,
+                resident,
+                inset: [0, 0],
+            }));
+            fill_page(&mut terminal, 1, 0, b"row");
+            fill_page(&mut terminal, 1, 1, b"row");
+            terminal.advance(&encode_scroll(&ScrollCommand {
+                pool: 1,
+                page: 0,
+                fraction: 58982,
+            }));
+
+            let view = terminal.pools().remove(0);
+            let mut anim = PoolAnim::new(view.scroll_target.pages());
+            let step = advance_pool_glide(&mut anim, &view, &terminal, None, HANDOFF_STABLE_TIME);
+            (
+                matches!(step, PoolStep::Settled),
+                anim.last_top,
+                anim.held_frac,
+            )
+        };
+
+        assert_eq!(
+            [rest(true), rest(false)],
+            [(false, Some(18), Some(0.0)), (true, None, None)],
+            "(hands back, composed top row, fraction) of a resident and a grid pool",
         );
     }
 
