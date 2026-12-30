@@ -19,7 +19,9 @@ use crate::{
     cursor_motion,
     display_map::DisplayPoint,
     editor_state::{EditorState, PendingLanding, ScrollGlide},
-    editor_view::{DEFAULT_VIEWPORT_ROWS, land_ahead_of_paint, max_scroll_row, scroll_editor},
+    editor_view::{
+        DEFAULT_VIEWPORT_ROWS, land_ahead_of_paint, scroll_down_limit_row, scroll_editor,
+    },
     mouse,
     run::vterm::MAX_SCROLLBACK_ROWS,
     term_session::TermId,
@@ -75,6 +77,7 @@ pub fn page_motion(stoat: &mut Stoat, dir: PageDir, half: bool) -> UpdateEffect 
     land_ahead_of_paint(editor);
     let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS).max(1);
     let delta = if half { viewport / 2 } else { viewport };
+    let limit = scroll_down_limit_row(editor);
 
     let display_snapshot = editor.display_map.snapshot();
     let buffer_snapshot = display_snapshot.buffer_snapshot();
@@ -88,10 +91,9 @@ pub fn page_motion(stoat: &mut Stoat, dir: PageDir, half: bool) -> UpdateEffect 
     let current = display_snapshot.buffer_to_display(rope.offset_to_point(cursor));
 
     let prev = editor.scroll_row;
-    let max_scroll = max_scroll_row(display_snapshot.line_count(), viewport);
     let new_scroll = match dir {
         PageDir::Up => editor.scroll_row.saturating_sub(delta),
-        PageDir::Down => editor.scroll_row.saturating_add(delta).min(max_scroll),
+        PageDir::Down => editor.scroll_row.saturating_add(delta).min(limit),
     };
 
     // The half-page keys carry the cursor with the view and the full-page keys
@@ -221,6 +223,7 @@ pub(super) fn scroll_view(stoat: &mut Stoat, dir: ScrollDir) -> UpdateEffect {
 
 pub fn align_view(editor: &mut EditorState, align: ViewAlign) -> UpdateEffect {
     let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS).max(1);
+    let limit = scroll_down_limit_row(editor);
 
     let display_snapshot = editor.display_map.snapshot();
     let buffer_snapshot = display_snapshot.buffer_snapshot();
@@ -243,8 +246,7 @@ pub fn align_view(editor: &mut EditorState, align: ViewAlign) -> UpdateEffect {
         ViewAlign::Center => cursor_row.saturating_sub(last_row / 2),
         ViewAlign::Bottom => cursor_row.saturating_sub(last_row),
     };
-    let max_scroll = max_scroll_row(display_snapshot.line_count(), viewport);
-    editor.scroll_row = desired_scroll.min(max_scroll);
+    editor.scroll_row = desired_scroll.min(limit);
     editor.scroll_frac = 0.0;
 
     // Only the paint knows the rows to align in, and the landing of a jump that

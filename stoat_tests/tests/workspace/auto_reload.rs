@@ -415,6 +415,35 @@ fn pump_auto_reload_tail_follows_a_last_line_cursor() {
     );
 }
 
+/// A reload that puts the cursor at the end of a shorter file leaves no blank row
+/// under the text.
+#[test]
+fn a_reload_that_drops_the_last_lines_keeps_the_end_at_the_bottom_edge() {
+    let body: String = (0..60).map(|i| format!("line {i}\n")).collect();
+    let shorter = body.strip_suffix("line 59\n").expect("the last line");
+
+    let ends = ["on", "follow"].map(|mode| {
+        let mut h = TestHarness::with_size(40, 12);
+        let root = PathBuf::from("/auto-reload-shorter");
+        let (path, _) = open_auto_reload(&mut h, &root, "log.txt", body.as_bytes());
+        set_buffer_auto_reload(&mut h.stoat, mode);
+        h.snapshot();
+        h.type_keys("g e j");
+
+        h.fake_fs().insert_file(&path, shorter.as_bytes());
+        pump_poll(&mut h);
+
+        let editor = focused_editor_mut(&mut h.stoat).expect("editor");
+        (
+            editor.display_map.line_count(),
+            editor.scroll_row,
+            editor_view::max_scroll_offset(editor),
+        )
+    });
+
+    assert_eq!(ends, [(60, 49, 49.0); 2]);
+}
+
 /// Park the cursor, a buffer-local mark, and a jumplist entry on row 3, so
 /// a reload can be checked against three anchors that ride the same edit.
 fn anchor_row_3(h: &mut TestHarness, id: BufferId) {

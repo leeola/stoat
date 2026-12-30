@@ -12,8 +12,9 @@ use stoat::{
     editor_state::{EditorState, PendingLanding, ScrollGlide},
     editor_view::{
         center_jump_on_cursor, center_jump_on_span, clamp_cursor_to_view, cursor_display_row,
-        ensure_cursor_in_view, follow_jump, frame_jump_on_block, land_jump, land_jump_on_row,
-        max_scroll_offset, max_scroll_row, scroll_editor, wheel_scroll, wheel_scroll_by,
+        ensure_cursor_in_view, follow_jump, follow_shorter_text, frame_jump_on_block, land_jump,
+        land_jump_on_row, max_scroll_offset, max_scroll_row, scroll_editor, wheel_scroll,
+        wheel_scroll_by,
     },
     host::FsHost,
     multi_buffer::ShownRange,
@@ -1411,6 +1412,109 @@ fn wheel_travel_down_never_moves_a_view_up() {
     });
 
     assert_eq!(moved, [0.0, 0.0, -3.0]);
+}
+
+/// A search that lands near the end of a text leaves blank rows under the text.
+/// No key that asks for a row further down moves such a view up, not even by the
+/// part of a row that a wheel left it at.
+#[test]
+fn no_key_down_moves_the_view_up() {
+    let keys = [
+        "z j", "3 z j", "ctrl-d", "ctrl-f", "z z", "z t", "j j j", "g e",
+    ];
+    let moved = [("line 197", 2.0), ("line 199", 3.5)].map(|(query, past)| {
+        keys.map(|keys| {
+            let mut h = harness_with_long_buffer();
+            h.snapshot();
+            h.type_keys("/");
+            h.type_text(query);
+            h.type_keys("enter");
+            h.snapshot();
+
+            let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+            editor.scroll_frac = past % 1.0;
+            let rest = editor.scroll_row as f32 + editor.scroll_frac;
+            assert_eq!(rest - max_scroll_offset(editor), past);
+
+            h.type_keys(keys);
+            let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+            editor.scroll_row as f32 + editor.scroll_frac - rest
+        })
+    });
+
+    assert_eq!(moved, [[0.0; 8], [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.0, 0.0]]);
+}
+
+/// The last page of the 101 rows starts at row 91. A jump or a follow that asks for
+/// a row further down leaves a view two rows past it alone, and a follow of a text
+/// that became shorter takes the view back to it.
+#[test]
+fn a_jump_down_keeps_a_view_past_its_end() {
+    let mut h = jump_fixture(100, 93);
+    let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let mut end_of = |go: fn(&mut EditorState) -> bool| {
+        editor.scroll_row = 93;
+        (go(editor), editor.scroll_row)
+    };
+
+    assert_eq!(
+        [
+            end_of(|editor| center_jump_on_cursor(editor, true, 0)),
+            end_of(|editor| center_jump_on_span(editor, 97..101, true, 0)),
+            end_of(|editor| frame_jump_on_block(editor, 784..800, 3, true)),
+            end_of(|editor| ensure_cursor_in_view(editor, 3)),
+            end_of(|editor| follow_jump(editor, 3)),
+        ],
+        [(false, 93); 5],
+    );
+    assert_eq!(
+        end_of(|editor| follow_shorter_text(editor, 3)),
+        (true, 91),
+        "a shorter text should end at the bottom edge",
+    );
+}
+
+/// A pane that takes the focus back keeps its view past the end, also from a pane
+/// that shows a longer text.
+#[test]
+fn focusing_a_pane_keeps_its_view_past_the_end() {
+    let mut h = harness_with_long_buffer();
+    let body: String = (0..60).map(|i| format!("line {i}\n")).collect();
+    let short = h.write_file("short.rs", &body);
+    dispatch(&mut h.stoat, &SplitRight);
+    h.open_file(&short);
+    h.snapshot();
+    h.type_keys("/");
+    h.type_text("line 57");
+    h.type_keys("enter g e j");
+
+    let ends = ["", "ctrl-a ctrl-w", "ctrl-a ctrl-w"].map(|keys| {
+        h.type_keys(keys);
+        let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+        (editor.scroll_row, max_scroll_offset(editor))
+    });
+
+    assert_eq!(ends, [(52, 50.0), (0, 190.0), (52, 50.0)]);
+}
+
+/// A line deleted at the end of a text leaves no blank row under the text.
+#[test]
+fn deleting_the_last_rows_keeps_the_end_at_the_bottom_edge() {
+    let mut h = harness_with_long_buffer();
+    h.snapshot();
+    h.type_keys("g e");
+
+    let rests = ["x d", "k x d", "A Enter Enter", "Backspace", "Backspace"].map(|keys| {
+        h.type_keys(keys);
+        let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let rows = editor.display_map.line_count();
+        (rows, editor.scroll_row as f32 - max_scroll_offset(editor))
+    });
+
+    assert_eq!(
+        rests,
+        [(200, 0.0), (199, 0.0), (201, 0.0), (200, 0.0), (199, 0.0)]
+    );
 }
 
 /// A notch is one line of travel, so the whole-row step every wheel report

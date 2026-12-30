@@ -24,7 +24,7 @@ use crate::{
     debounce::{self, FS_WATCH_DEBOUNCE},
     diff_changes::{self, DiffChangesId, Landing},
     editor_state::{EditorId, EditorState, ViewHold},
-    editor_view::{self, ensure_cursor_in_view},
+    editor_view,
     file_content::read_text_via_host,
     jumplist, keymap_state,
     lsp::sync,
@@ -1591,7 +1591,7 @@ fn collapse_to_buffer_end(editor: &mut EditorState, scrolloff: u32) {
         sel.collapse_to(anchor, SelectionGoal::None);
         sel
     });
-    ensure_cursor_in_view(editor, scrolloff);
+    editor_view::ensure_cursor_in_reloaded_text(editor, scrolloff);
 }
 
 /// Collapse `editor`'s selection onto `offset` and scroll it into view, so a
@@ -1609,7 +1609,7 @@ pub fn collapse_to_offset(editor: &mut EditorState, offset: usize, scrolloff: u3
     });
     match editor.viewport_rows {
         Some(_) => {
-            ensure_cursor_in_view(editor, scrolloff);
+            editor_view::ensure_cursor_in_reloaded_text(editor, scrolloff);
         },
         None => {
             editor_view::follow_jump(editor, scrolloff);

@@ -28,18 +28,18 @@ pub const DEFAULT_VIEWPORT_ROWS: u32 = 20;
 /// Each note keeps the text that it was taken of.
 const MAX_TEXT_NOTES: usize = 100;
 
-/// Scrolls `editor` by `count` display rows, down when `down` and up
-/// otherwise, clamping `scroll_row` so the last document row stays in view.
-/// Returns whether `scroll_row` changed.
+/// Scrolls `editor` by `count` display rows, down to [`scroll_down_limit`] when
+/// `down` and up to the first row otherwise. Returns whether `scroll_row`
+/// changed.
 ///
 /// When `scroll_row` changes, resets `scroll_offset` to the new integer row and
 /// clears any in-flight glide, so a keyboard line scroll cancels a page or wheel
 /// glide and keeps the fractional position in step with the integer row.
 pub fn scroll_editor(editor: &mut EditorState, down: bool, count: u32) -> bool {
-    let max_scroll = max_scroll_offset(editor) as u32;
+    let limit = scroll_down_limit_row(editor);
 
     let new_scroll = if down {
-        editor.scroll_row.saturating_add(count).min(max_scroll)
+        editor.scroll_row.saturating_add(count).min(limit)
     } else {
         editor.scroll_row.saturating_sub(count)
     };
@@ -149,6 +149,15 @@ pub fn scroll_down_limit(editor: &mut EditorState) -> f32 {
     max_scroll_offset(editor).max(rest)
 }
 
+/// Largest `scroll_row` that a key takes the view of `editor` down to.
+///
+/// That is [`scroll_down_limit`] on the row grid, where a key leaves the view. A
+/// rest inside a row rounds up, so a key does not move the view up by the part of
+/// the row that a wheel left it at.
+pub fn scroll_down_limit_row(editor: &mut EditorState) -> u32 {
+    scroll_down_limit(editor).ceil() as u32
+}
+
 /// Ease `offset` toward `target` by `dt` seconds, closing `ease_per_nominal` of
 /// the remaining gap per `NOMINAL_DT`. Returns the new offset and whether it
 /// settled onto the target.
@@ -212,19 +221,40 @@ pub(crate) fn step_scroll_ease(
 /// `scroll_row` is a display row, so the cursor is resolved through the display
 /// map (folds and soft-wraps included) rather than its buffer row. The margin is
 /// capped to half the viewport so it cannot exceed the space available, and the
-/// bottom branch clamps to `max_scroll` so the last document row pins to the
-/// bottom rather than scrolling blank space into view.
+/// bottom branch clamps to the last page so the last document row pins to the
+/// bottom rather than scrolling blank space into view. A view that already shows
+/// blank rows there keeps its place, as [`scroll_down_limit`] has it.
 ///
 /// A cursor that comes to the first row of text brings the rows above it into
 /// view, as many as fit over the bottom margin. The lines that a diff shows as
 /// removed at the top of a file stand there, and no cursor goes to them.
 pub fn ensure_cursor_in_view(editor: &mut EditorState, scrolloff: u32) -> bool {
-    scroll_to_cursor(editor, scrolloff, false)
+    scroll_to_cursor(editor, scrolloff, Follow::Motion)
 }
 
-/// Run [`ensure_cursor_in_view`]. With `to_top` a cursor on the first row of
-/// text brings the rows above it from inside the margins too.
-fn scroll_to_cursor(editor: &mut EditorState, scrolloff: u32, to_top: bool) -> bool {
+/// Run [`ensure_cursor_in_view`] over a text that a reload can have made shorter.
+///
+/// See also:
+/// - [`follow_shorter_text`] for the rows that such a view gives up.
+pub(crate) fn ensure_cursor_in_reloaded_text(editor: &mut EditorState, scrolloff: u32) -> bool {
+    scroll_to_cursor(editor, scrolloff, Follow::ShorterText)
+}
+
+/// What a follow of the cursor does at the ends of the text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Follow {
+    /// Keeps the blank rows that the view shows under the text.
+    Motion,
+    /// Does as [`Follow::Motion`], and shows the rows above the first line from
+    /// inside the margins too.
+    ToTop,
+    /// Gives up the blank rows under the text once the cursor is in the bottom
+    /// margin.
+    ShorterText,
+}
+
+/// Run [`ensure_cursor_in_view`] with the ends of the text as `follow` has them.
+fn scroll_to_cursor(editor: &mut EditorState, scrolloff: u32, follow: Follow) -> bool {
     let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS).max(1);
 
     let snapshot = editor.display_map.snapshot();
@@ -238,14 +268,19 @@ fn scroll_to_cursor(editor: &mut EditorState, scrolloff: u32, to_top: bool) -> b
 
     let top = scrolloff.min(viewport.saturating_sub(1) / 2);
     let bottom = scrolloff.min(viewport / 2);
-    let max_scroll = max_scroll_row(snapshot.line_count(), viewport);
 
     let before = editor.scroll_row;
+    let last_page = max_scroll_row(snapshot.line_count(), viewport);
+    let limit = match follow {
+        Follow::Motion | Follow::ToTop => last_page.max(before),
+        Follow::ShorterText => last_page,
+    };
+
     let above = cursor_row < before + top;
     let lowest = (cursor_row + bottom + 1).saturating_sub(viewport);
     if lowest > before {
-        editor.scroll_row = lowest.min(max_scroll);
-    } else if (above || to_top) && snapshot.buffer_rows_above(cursor_row) == 0 {
+        editor.scroll_row = lowest.min(limit);
+    } else if (above || follow == Follow::ToTop) && snapshot.buffer_rows_above(cursor_row) == 0 {
         editor.scroll_row = lowest;
     } else if above {
         editor.scroll_row = cursor_row.saturating_sub(top);
@@ -280,7 +315,16 @@ fn scroll_to_cursor(editor: &mut EditorState, scrolloff: u32, to_top: bool) -> b
 /// moved. Its next paint puts the cursor on the held screen row, or else lands
 /// it as [`PendingLanding::Center`] has it, in the rows that the paint measures.
 pub fn follow_jump(editor: &mut EditorState, scrolloff: u32) -> bool {
-    follow(editor, scrolloff, false)
+    follow(editor, scrolloff, Follow::Motion)
+}
+
+/// Run [`follow_jump`] after a key that took rows from the text.
+///
+/// Rows taken near the end of a text leave the view past its last page. With the
+/// cursor in the bottom margin the view goes back to that page, so the end of the
+/// text stays at the bottom edge. A cursor clear of the margin keeps the view.
+pub fn follow_shorter_text(editor: &mut EditorState, scrolloff: u32) -> bool {
+    follow(editor, scrolloff, Follow::ShorterText)
 }
 
 /// Glide the view to the top of the file after a motion to its first line, and
@@ -291,11 +335,11 @@ pub fn follow_jump(editor: &mut EditorState, scrolloff: u32) -> bool {
 /// such a view alone. The motion asked for the top of the file, so this shows
 /// as many of them as fit with the cursor clear of the bottom margin.
 pub fn follow_to_top(editor: &mut EditorState, scrolloff: u32) -> bool {
-    follow(editor, scrolloff, true)
+    follow(editor, scrolloff, Follow::ToTop)
 }
 
-/// Run [`follow_jump`], or [`follow_to_top`] with `to_top` set.
-fn follow(editor: &mut EditorState, scrolloff: u32, to_top: bool) -> bool {
+/// Run [`follow_jump`] with the ends of the text as `follow` has them.
+fn follow(editor: &mut EditorState, scrolloff: u32, follow: Follow) -> bool {
     if editor.pending_landing.is_some() {
         return false;
     }
@@ -309,7 +353,7 @@ fn follow(editor: &mut EditorState, scrolloff: u32, to_top: bool) -> bool {
 
     let prev = editor.scroll_row;
     let rest = prev as f32 + editor.scroll_frac;
-    let scrolled = scroll_to_cursor(editor, scrolloff, to_top);
+    let scrolled = scroll_to_cursor(editor, scrolloff, follow);
 
     if scrolled && prev.abs_diff(editor.scroll_row) > 1 {
         editor.scroll_offset = rest;
@@ -481,7 +525,8 @@ pub fn frame_jump_on_block(
         return false;
     };
 
-    let (block_rows, max_scroll) = {
+    let limit = scroll_down_limit_row(editor);
+    let block_rows = {
         let snapshot = editor.display_map.snapshot();
         let buffer_snapshot = snapshot.buffer_snapshot();
         let rope = buffer_snapshot.rope();
@@ -495,10 +540,7 @@ pub fn frame_jump_on_block(
             true => end_row,
             false => end_row + 1,
         };
-        (
-            start_row..end_row,
-            max_scroll_row(snapshot.line_count(), viewport),
-        )
+        start_row..end_row
     };
     let cursor_row = cursor_display_row(editor);
     let rows = block_rows.start.min(cursor_row)..block_rows.end.max(cursor_row + 1);
@@ -513,7 +555,7 @@ pub fn frame_jump_on_block(
         return false;
     }
 
-    editor.scroll_row = block_frame_scroll(rows, cursor_row, viewport, scrolloff, max_scroll);
+    editor.scroll_row = block_frame_scroll(rows, cursor_row, viewport, scrolloff, limit);
     // A jump lands on the row grid, whatever fraction the wheel last rested on.
     editor.scroll_frac = 0.0;
     if glide && prev.abs_diff(editor.scroll_row) > 1 {
@@ -578,10 +620,10 @@ fn block_frame_scroll(
 /// its target at the top of the file, so the one-sided band would leave a
 /// backward hop's landing below the last visible row.
 ///
-/// `center_off` is capped at half the viewport, and the result is clamped to
-/// `max_scroll`, so a landing near the document end pins to the bottom rather
-/// than scrolling blank space into view. A move over one row seeds the glide
-/// from the pre-jump rest, exactly as [`follow_jump`] does.
+/// `center_off` is capped at half the viewport, and the result stops at
+/// [`scroll_down_limit`], so a landing near the document end pins to the bottom
+/// rather than scrolling blank space into view. A move over one row seeds the
+/// glide from the pre-jump rest, exactly as [`follow_jump`] does.
 pub fn center_jump_on_cursor(editor: &mut EditorState, down: bool, center_off: u32) -> bool {
     let cursor_row = {
         let snapshot = editor.display_map.snapshot();
@@ -639,11 +681,10 @@ fn center_jump_on_rows(
     center_off: u32,
 ) -> bool {
     let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS).max(1);
-    let max_scroll = max_scroll_row(editor.display_map.snapshot().line_count(), viewport);
+    let limit = scroll_down_limit_row(editor);
     let prev = editor.scroll_row;
     let rest = prev as f32 + editor.scroll_frac;
-    let Some(scroll_row) = centered_scroll(rows, viewport, prev, max_scroll, down, center_off)
-    else {
+    let Some(scroll_row) = centered_scroll(rows, viewport, prev, limit, down, center_off) else {
         return false;
     };
     editor.scroll_row = scroll_row;

@@ -16,13 +16,13 @@ use crate::{
     app::{
         KeymapLookup, MODAL_ZOOM_MAX, MODAL_ZOOM_MIN, PTY_TURN_BUDGET_BYTES,
         PendingWorkspaceRestore, PressSource, SCROLL_FRAME, Stoat, UpdateEffect, ViewWatcher,
-        WindowIpc, focused_editor_mut, is_printable_key, spinner_phase,
+        WindowIpc, focused_editor_entry, focused_editor_mut, is_printable_key, spinner_phase,
     },
     buffer_registry::OpenOrigin,
     button_repeat,
     commit_preview::{self},
     debounce, double_click,
-    editor_state::ScrollGlide,
+    editor_state::{EditorId, ScrollGlide},
     editor_view,
     fold_reveal::{self, FoldWatch},
     git_jobs::{self},
@@ -2535,6 +2535,7 @@ fn update_key(stoat: &mut Stoat, key: KeyEvent) -> UpdateEffect {
 
     stoat.view_returned = false;
     let before = stoat.focused_cursor_pos();
+    let rows_before = focused_rows(stoat);
     let folds_before = FoldWatch::start(stoat);
     let workspace_before = stoat.active_workspace;
     let window_before = stoat.windows.focused;
@@ -2567,8 +2568,15 @@ fn update_key(stoat: &mut Stoat, key: KeyEvent) -> UpdateEffect {
     } else {
         let edited = folds_before.is_some_and(|folds| folds.reveal(stoat));
         let opened = fold_reveal::reveal_focused_cursors(stoat) || edited;
+
+        let shorter = rows_before
+            .zip(focused_rows(stoat))
+            .is_some_and(|((id, before), (focused, after))| focused == id && after < before);
         let followed = match focused_editor_mut(stoat) {
-            Some(editor) if cursor_moved || opened => editor_view::follow_jump(editor, scrolloff),
+            Some(editor) if cursor_moved || opened => match shorter {
+                true => editor_view::follow_shorter_text(editor, scrolloff),
+                false => editor_view::follow_jump(editor, scrolloff),
+            },
             _ => false,
         };
         opened || followed
@@ -2579,6 +2587,16 @@ fn update_key(stoat: &mut Stoat, key: KeyEvent) -> UpdateEffect {
     } else {
         effect
     }
+}
+
+/// The focused editor and the display rows that its text takes.
+///
+/// Sampled before and after a key, so the follow can tell that the key took rows
+/// from the text. The workspace goes with the id, which repeats across workspaces.
+fn focused_rows(stoat: &mut Stoat) -> Option<((WorkspaceId, EditorId), u32)> {
+    let workspace = stoat.active_workspace;
+    let (id, editor) = focused_editor_entry(stoat)?;
+    Some(((workspace, id), editor.display_map.line_count()))
 }
 
 /// Run the actions an input bound inside the holder scope, now in the shown
