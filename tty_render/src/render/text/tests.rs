@@ -5839,6 +5839,7 @@ fn cache_lookup_cost() {
     let idle_damage = Damage::Partial(vec![None; rows]);
     let frame = |scroll, damage| Frame {
         cursor: None,
+        cursor_anchor: None,
         cursor_corners: None,
         scroll,
         damage,

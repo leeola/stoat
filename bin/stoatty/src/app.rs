@@ -3621,6 +3621,7 @@ pub(crate) fn redraw(state: &mut State, window: u32) {
                 &screen.scrollback_grid,
                 Frame {
                     cursor: None,
+                    cursor_anchor: None,
                     cursor_corners: None,
                     scroll: Scroll {
                         grid: 0.0,
@@ -3669,6 +3670,7 @@ pub(crate) fn redraw(state: &mut State, window: u32) {
                 &screen.grid,
                 Frame {
                     cursor,
+                    cursor_anchor: None,
                     cursor_corners,
                     scroll: Scroll {
                         grid: screen.grid_scroll,
@@ -3775,9 +3777,16 @@ pub(crate) fn redraw(state: &mut State, window: u32) {
         // cursor draws on top of them, clipped to the pool it sits in
         // (topmost when they stack) so its block does not bleed past
         // that pane. An anchored cursor rides a known pool, so clip to
-        // that region rather than the stale VT cell.
+        // that pool's page rather than the stale VT cell. The live cells
+        // show in the inset over the page, so the block of a row that
+        // the page's top cuts must not reach them.
         let cursor_scissor = match cursor_anchor {
-            Some(anchor) => Some(region_scissor(anchor.region, layout, cw, ch)),
+            Some(anchor) => Some(page_scissor(
+                anchor.region,
+                layout,
+                [cw, ch],
+                screen.scale_factor as f32,
+            )),
             None => active
                 .iter()
                 .rev()
@@ -3785,10 +3794,17 @@ pub(crate) fn redraw(state: &mut State, window: u32) {
                 .map(|pool| region_scissor(pool.region, layout, cw, ch)),
         };
 
+        // A pool with no page composed leaves the live cells in view, so the
+        // cursor on its line stands on them.
+        let composited_anchor = cursor_anchor
+            .map(|anchor| anchor.region.pool)
+            .filter(|&id| active.iter().any(|pool| pool.id == id));
+
         let outcome = screen.gpu.render_with_pools(
             &screen.grid,
             Frame {
                 cursor: base_cursor,
+                cursor_anchor: composited_anchor,
                 cursor_corners: base_corners,
                 scroll: Scroll {
                     grid: screen.grid_scroll,
@@ -3919,21 +3935,7 @@ fn pool_composite<'a>(
 ) -> PoolComposite<'a> {
     let region = pool.region;
     let [ix, iy] = region_inset_px(region, scale_factor);
-    // region_scissor floors each edge to the grid-row boundary the renderer lays
-    // cells on, then takes the span, so each scissor covers exactly its region's
-    // rows. Flooring width and height on their own rounds the far edge to a
-    // different pixel than the adjacent row, which leaks a sliver of one surface
-    // into the next.
-    let region_rect = {
-        let [x, y, width, height] = region_scissor(region, layout, cw, ch);
-        let [ix, iy] = [ix as u32, iy as u32];
-        [
-            x + ix,
-            y + iy,
-            width.saturating_sub(ix),
-            height.saturating_sub(iy),
-        ]
-    };
+    let region_rect = page_scissor(region, layout, [cw, ch], scale_factor);
     let cell_h = pool_cell_height(region.kind, ch);
 
     let (ride_rows, scissor) = match ride {
@@ -3980,6 +3982,32 @@ fn pool_composite<'a>(
         changed_rows,
         dim: f32::from(region.dim) / 255.0,
     }
+}
+
+/// The pixel scissor rect that a page of `region` draws in, which is the
+/// region's own less the inset at its left and its top.
+///
+/// The live cells show in the inset, so nothing that belongs to the page may
+/// draw there.
+fn page_scissor(
+    region: PoolRegion,
+    layout: GridLayout,
+    [cw, ch]: [f32; 2],
+    scale_factor: f32,
+) -> [u32; 4] {
+    // region_scissor floors each edge to the grid-row boundary the renderer lays
+    // cells on, then takes the span, so each scissor covers exactly its region's
+    // rows. Flooring width and height on their own rounds the far edge to a
+    // different pixel than the adjacent row, which leaks a sliver of one surface
+    // into the next.
+    let [x, y, width, height] = region_scissor(region, layout, cw, ch);
+    let [ix, iy] = region_inset_px(region, scale_factor).map(|inset| inset as u32);
+    [
+        x + ix,
+        y + iy,
+        width.saturating_sub(ix),
+        height.saturating_sub(iy),
+    ]
 }
 
 /// The physical px a page of `region` starts right of and under the region's

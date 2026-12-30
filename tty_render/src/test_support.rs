@@ -53,6 +53,7 @@ pub fn read_back(
 pub fn still_frame<'a>(damage: &'a Damage, decoration_damage: &'a Damage) -> Frame<'a> {
     Frame {
         cursor: None,
+        cursor_anchor: None,
         cursor_corners: None,
         scroll: Scroll {
             grid: 0.0,

@@ -997,9 +997,10 @@ mod tests {
         time::{Duration, Instant},
     };
     use stoatty_protocol::command::{
-        FillCommand, GridInsetCommand, PoolKind, PoolRegionCommand, WindowCloseCommand,
-        WindowFocusCommand, WindowOpenCommand, WindowStreamCommand, encode_fill, encode_fill_end,
-        encode_grid_inset, encode_pool_region, encode_window_close, encode_window_focus,
+        FillCommand, GridInsetCommand, PoolCursorCommand, PoolKind, PoolRegionCommand,
+        ScrollCommand, WindowCloseCommand, WindowFocusCommand, WindowOpenCommand,
+        WindowStreamCommand, encode_fill, encode_fill_end, encode_grid_inset, encode_pool_cursor,
+        encode_pool_region, encode_scroll, encode_window_close, encode_window_focus,
         encode_window_open, encode_window_stream,
     };
     use stoatty_render::render;
@@ -1355,6 +1356,147 @@ mod tests {
             cursor_rows,
             (26..43).collect::<Vec<_>>(),
             "the pixel rows of column 4 in the cursor color",
+        );
+    }
+
+    /// The cursor on a line that the top of its pool's page cuts shows the part
+    /// of its block over the page, and the live row above the page stays whole.
+    ///
+    /// The pool covers rows 1 to 3 of the scene, 17 px each, with its page 9 px
+    /// under the top of row 1. At a rest of 0.6 of a row the first line draws 10
+    /// px higher, over pixel rows 16 to 32, so the page shows it from 26 on. The
+    /// live row 1 shows above the page, with a ligature in the cells nearest to
+    /// the cursor.
+    #[test]
+    fn a_cursor_on_a_cut_line_draws_over_its_page_alone() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let cursor_on = |row| {
+            encode_pool_cursor(&PoolCursorCommand {
+                pool: 1,
+                row,
+                col: 4,
+            })
+        };
+        let page = |index| {
+            let fill = encode_fill(&FillCommand { pool: 1, index });
+            [fill, b"line".to_vec(), encode_fill_end()].concat()
+        };
+        let frames = printed(&[
+            b"\x1b[2;5H//".to_vec(),
+            encode_pool_region(&PoolRegionCommand {
+                pool: 1,
+                top: 1,
+                left: 0,
+                width: 20,
+                height: 3,
+                kind: PoolKind::Grid,
+                dim: 0,
+                resident: false,
+                inset: [0, 9],
+            }),
+            page(0),
+            page(1),
+            encode_scroll(&ScrollCommand {
+                pool: 1,
+                page: 0,
+                fraction: (0.6 / 3.0 * 65536.0) as u16,
+            }),
+            cursor_on(0),
+        ]);
+        let mut session = spawn(shell_scene(
+            &format!("printf '{frames}'; sleep 60"),
+            dir.path(),
+        ));
+
+        let settled = |session: &mut HeadlessSession| {
+            settle(session);
+            session.snapshot().expect("a snapshot")
+        };
+        let on_cut_line = settled(&mut session);
+        session.state.streams.lock().advance(&cursor_on(2));
+        request_dirty_redraws(&mut session.state);
+        let below = settled(&mut session);
+
+        let block: Vec<usize> = (0..68)
+            .filter(|&y| pixel(&on_cut_line, 36, y) == [0xd9, 0xd9, 0xd9])
+            .collect();
+        assert_eq!(
+            block,
+            (26..33).collect::<Vec<_>>(),
+            "the pixel rows of column 4 in the cursor color",
+        );
+
+        let above_page = |shot: &Snapshot| {
+            let stride = 4 * shot.width as usize;
+            shot.rgba[17 * stride..26 * stride].to_vec()
+        };
+        assert!(
+            above_page(&on_cut_line) == above_page(&below),
+            "the live row above the page should keep its ligature",
+        );
+    }
+
+    /// The cursor on a line of a pool that holds no page shows the live character
+    /// under its block, because the live cells show in place of the page.
+    ///
+    /// The second pool rests between two of its rows, which puts the frame on the
+    /// path that composites pools.
+    #[test]
+    fn a_cursor_in_a_pool_with_no_page_shows_the_live_character() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let script = "printf 'text\\033[1;2H'; sleep 60";
+        let mut session = spawn(shell_scene(script, dir.path()));
+        settle(&mut session);
+        let cell = |session: &mut HeadlessSession| {
+            let shot = session.snapshot().expect("a snapshot");
+            (0..17)
+                .flat_map(|y| (8..16).map(move |x| (x, y)))
+                .map(|(x, y)| pixel(&shot, x, y))
+                .collect::<Vec<_>>()
+        };
+        let live = cell(&mut session);
+
+        let region = |pool, top, height, resident| {
+            encode_pool_region(&PoolRegionCommand {
+                pool,
+                top,
+                left: 0,
+                width: 20,
+                height,
+                kind: PoolKind::Grid,
+                dim: 0,
+                resident,
+                inset: [0, 0],
+            })
+        };
+        let page = |index| {
+            [
+                encode_fill(&FillCommand { pool: 2, index }),
+                encode_fill_end(),
+            ]
+        };
+        let frames = [
+            region(1, 0, 3, true),
+            encode_pool_cursor(&PoolCursorCommand {
+                pool: 1,
+                row: 0,
+                col: 1,
+            }),
+            region(2, 3, 1, false),
+            page(0).concat(),
+            page(1).concat(),
+            encode_scroll(&ScrollCommand {
+                pool: 2,
+                page: 0,
+                fraction: 0x8000,
+            }),
+        ];
+        session.state.streams.lock().advance(&frames.concat());
+        request_dirty_redraws(&mut session.state);
+
+        assert!(
+            cell(&mut session) == live,
+            "the block should show the character of the live cell",
         );
     }
 

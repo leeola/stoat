@@ -66,6 +66,14 @@ pub struct Frame<'a> {
     /// and in the live-size pool page composited over it. The drawn block
     /// comes from [`Self::cursor_corners`].
     pub cursor: Option<[f32; 2]>,
+    /// The composited pool whose line [`Self::cursor`] stands on, or `None` for a
+    /// cursor on a cell of the live grid.
+    ///
+    /// A pool that glides draws its lines between the rows of the live grid, and
+    /// its edges cut them. The cell nearest to a cursor on such a line can lie
+    /// outside the pool, so the cursor breaks no ligature of the live grid or of
+    /// another pane's pool.
+    pub cursor_anchor: Option<u32>,
     /// The cursor block's four corners [TL, TR, BL, BR] in fractional cell
     /// coordinates, or `None` when hidden.
     ///

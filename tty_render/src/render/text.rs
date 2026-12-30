@@ -1608,7 +1608,7 @@ impl TextPass {
         row_anchor: RowAnchor,
         lifts: CellLifts,
     ) {
-        let cursor = frame.cursor;
+        let cursor = frame.cursor.filter(|_| frame.cursor_anchor.is_none());
         let scroll = frame.scroll;
         let damage = frame.damage;
         let decoration_damage = frame.decoration_damage;

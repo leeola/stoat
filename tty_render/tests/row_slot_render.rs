@@ -505,6 +505,7 @@ impl Harness {
             grid,
             Frame {
                 cursor: None,
+                cursor_anchor: None,
                 cursor_corners: None,
                 scroll: Scroll {
                     grid: 0.0,

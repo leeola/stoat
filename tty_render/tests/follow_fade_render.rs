@@ -92,6 +92,7 @@ fn a_followed_run_is_clear_early_and_painted_once_its_mark_is_drawn() {
             &grid,
             Frame {
                 cursor: None,
+                cursor_anchor: None,
                 cursor_corners: None,
                 scroll: Scroll {
                     grid: 0.0,

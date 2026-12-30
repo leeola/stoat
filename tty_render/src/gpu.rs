@@ -613,7 +613,7 @@ impl Renderer {
                 pool.content_changed,
                 pool.scrolled_rows,
                 pool.changed_rows,
-                pool.cursor_cell(frame.cursor),
+                pool.cursor_cell(&frame),
                 pool.occludable,
                 pool.skip_clear,
                 pool.dim,
@@ -1617,16 +1617,21 @@ pub struct PoolComposite<'a> {
 }
 
 impl PoolComposite<'_> {
-    /// The pool's own cell under the frame's eased cursor block, per
-    /// [`pool_cursor_cell`], or `None` for a pool at a cell of its own.
+    /// The pool's own cell under `frame`'s eased cursor block, per
+    /// [`pool_cursor_cell`], or `None` for a pool that does not hold the cursor.
     ///
     /// A pool at a cell of its own is a terminal pane's or a scaled pool's, and
-    /// neither holds a delegated cursor.
-    fn cursor_cell(&self, cursor: Option<[f32; 2]>) -> Option<(usize, usize)> {
+    /// neither holds a delegated cursor. Panes lie side by side, so the pool of
+    /// one never holds a cursor anchored to another's.
+    fn cursor_cell(&self, frame: &Frame<'_>) -> Option<(usize, usize)> {
+        if self.occludable && frame.cursor_anchor.is_some_and(|pool| pool != self.id) {
+            return None;
+        }
+
         let [left, top] = self.origin_cells;
         match self.cell {
             PoolCell::Live => pool_cursor_cell(
-                cursor,
+                frame.cursor,
                 [left, top + self.shift_rows],
                 self.grid.rows(),
                 self.grid.cols(),
@@ -2599,6 +2604,9 @@ impl GpuContext {
     /// over an editor) each overwrite only their own region and stack
     /// earlier-under-later. An empty slice renders just the live grid.
     ///
+    /// `cursor_scissor` clips the cursor's block, which draws over the pools. The
+    /// block is hidden when nothing of the clip lies on the render target.
+    ///
     /// The whole frame is one encoder and one submit. Every pass prepares its
     /// buffers first, then the live grid, the pools, and the cursor all record into
     /// a single render pass, so the surface is cleared once rather than reloaded per
@@ -2651,7 +2659,10 @@ impl GpuContext {
             atlas_changed = self.prepare_pooled(live_grid, &frame, pools, anchored);
         }
 
-        let cursor_scissor = cursor_scissor.and_then(|s| self.renderer.pool_scissor(s));
+        let (width, height) = self.size();
+        let cursor_scissor = self
+            .renderer
+            .pool_scissor(cursor_scissor.unwrap_or([0, 0, width, height]));
 
         #[cfg(feature = "perf")]
         let hud = self.show_perf_hud.then(|| self.perf.stats()).flatten();
@@ -2703,12 +2714,13 @@ impl GpuContext {
 
             // A pool leaves its own scissor set, so the strokes start from the full
             // surface and the riding ones apply their own.
-            let (width, height) = self.size();
             render_pass.set_scissor_rect(0, 0, width, height);
             // Every frame stroke, now that nothing left will paint over it.
             self.renderer.record_panel_strokes(&mut render_pass);
-            self.renderer
-                .record_cursor_over(&mut render_pass, cursor_scissor);
+            if cursor_scissor.is_some() {
+                self.renderer
+                    .record_cursor_over(&mut render_pass, cursor_scissor);
+            }
         }
 
         // The HUD keeps a pass of its own, inside this encoder, so its cost lands
@@ -2826,6 +2838,7 @@ impl GpuContext {
             let full = Damage::Full;
             let heal = Frame {
                 cursor: base.cursor,
+                cursor_anchor: base.cursor_anchor,
                 cursor_corners: None,
                 scroll: base.scroll,
                 damage: &full,
@@ -2896,7 +2909,7 @@ impl GpuContext {
                 pool.content_changed,
                 pool.scrolled_rows,
                 pool.changed_rows,
-                pool.cursor_cell(frame.cursor),
+                pool.cursor_cell(frame),
                 pool.occludable,
                 pool.skip_clear,
                 pool.dim,
@@ -4638,11 +4651,12 @@ mod tests {
         live: &Grid,
         pools: &[PoolComposite<'_>],
     ) -> Vec<u8> {
-        draw_pooled_under(device, queue, renderer, target, live, pools, None)
+        draw_pooled_under(device, queue, renderer, target, live, pools, (None, None))
     }
 
     /// [`draw_pooled`] for a frame whose cursor sits at `cursor`, in fractional
-    /// cell coordinates, with no cursor block drawn.
+    /// cell coordinates, anchored to the pool `cursor_anchor`, with no cursor
+    /// block drawn.
     fn draw_pooled_under(
         device: &Device,
         queue: &Queue,
@@ -4650,12 +4664,13 @@ mod tests {
         target: &Texture,
         live: &Grid,
         pools: &[PoolComposite<'_>],
-        cursor: Option<[f32; 2]>,
+        (cursor, cursor_anchor): (Option<[f32; 2]>, Option<u32>),
     ) -> Vec<u8> {
         let (full, none) = (Damage::Full, Damage::Partial(Vec::new()));
         let view = target.create_view(&TextureViewDescriptor::default());
         let frame = Frame {
             cursor,
+            cursor_anchor,
             ..still_frame(&full, &none)
         };
         renderer.render_pools_into(device, queue, &view, live, frame, pools, &[]);
@@ -4810,6 +4825,41 @@ mod tests {
         );
     }
 
+    /// A clip with nothing of the target in it hides the cursor, as the clip of a
+    /// pane that a live resize left past the window's edge does.
+    #[test]
+    fn a_cursor_clipped_off_the_target_draws_nothing() {
+        let ground = Rgb::new(0, 0, 0);
+        let size = [TARGET_WIDTH, TARGET_HEIGHT];
+        let mut context = offscreen_context(&require_headless_gpu(), size, ground);
+        let (rows, cols) = context.grid_size();
+        let live = filled_grid(rows, cols, ground);
+
+        let shown = [
+            [0, 0, CELL[0], CELL[1]],
+            [0, TARGET_HEIGHT, TARGET_WIDTH, CELL[1]],
+        ]
+        .map(|clip| {
+            let (full, none) = (Damage::Full, Damage::Partial(Vec::new()));
+            let frame = Frame {
+                cursor: Some([0.0, 0.0]),
+                cursor_corners: Some([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]),
+                ..still_frame(&full, &none)
+            };
+            context.render_with_pools(&live, frame, &[], &[], Some(clip));
+
+            let shot = context
+                .read_back()
+                .expect("an offscreen context reads back");
+            pixel(&shot, TARGET_WIDTH, 2, 2) != [0, 0, 0]
+        });
+        assert_eq!(
+            shown,
+            [true, false],
+            "the cursor should show through a clip over it alone",
+        );
+    }
+
     /// The transfer's curve maps the bytes of the measured colors to the bytes
     /// a capture of the browser read, and keeps black and white.
     #[test]
@@ -4957,12 +5007,17 @@ mod tests {
     #[test]
     fn only_a_pool_at_the_live_size_takes_the_cursor() {
         let grid = Grid::new(2, 6);
+        let none = Damage::Partial(Vec::new());
+        let frame = Frame {
+            cursor: Some([3.0, 1.0]),
+            ..still_frame(&none, &none)
+        };
         let cursor = |cell| {
             PoolComposite {
                 cell,
                 ..whole_pool(&grid)
             }
-            .cursor_cell(Some([3.0, 1.0]))
+            .cursor_cell(&frame)
         };
         assert_eq!(
             [
@@ -4997,7 +5052,7 @@ mod tests {
                 &target,
                 &live,
                 &pools,
-                cursor,
+                (cursor, None),
             )
         };
 
@@ -5006,6 +5061,61 @@ mod tests {
         assert!(
             apart != joined,
             "the glyphs under the cursor draw apart from the ligature",
+        );
+    }
+
+    /// A pool's edge can cut the line that an anchored cursor stands on. The cell
+    /// nearest to the cursor is then on the row above the pool. That row keeps its
+    /// ligature, whether the live grid or another pane's pool draws it, and the
+    /// cursor's own pool breaks the one under the cursor.
+    #[test]
+    fn an_anchored_cursor_breaks_a_ligature_of_its_own_pool_alone() {
+        let (device, queue) = require_headless_device();
+        let ground = Rgb::new(0, 0, 0);
+        let (target, mut renderer) = readback_renderer(&device, ground);
+        let (rows, cols) = renderer.grid_size();
+        let mut text = filled_grid(rows, cols, ground);
+        for row in 0..rows {
+            for (col, ch) in "a // b".chars().enumerate() {
+                text.get_mut(row, col).ch = ch;
+            }
+        }
+
+        let row = CELL[1];
+        let cut = || PoolComposite {
+            origin_cells: [0.0, 1.0],
+            scissor: [0, row, TARGET_WIDTH, TARGET_HEIGHT - row],
+            shift_rows: -0.75,
+            ..whole_pool(&text)
+        };
+        let above = PoolComposite {
+            id: 4,
+            scissor: [0, 0, TARGET_WIDTH, row],
+            ..whole_pool(&text)
+        };
+        let mut breaks = |pools: &[PoolComposite<'_>]| {
+            let [apart, joined] = [Some([3.0, 0.25]), None].map(|cursor| {
+                draw_pooled_under(
+                    &device,
+                    &queue,
+                    &mut renderer,
+                    &target,
+                    &text,
+                    pools,
+                    (cursor, Some(3)),
+                )
+            });
+            let edge = (TARGET_WIDTH * row * 4) as usize;
+            [
+                apart[..edge] != joined[..edge],
+                apart[edge..] != joined[edge..],
+            ]
+        };
+
+        assert_eq!(
+            [breaks(&[cut()]), breaks(&[cut(), above])],
+            [[false, true]; 2],
+            "the row above the pool should keep its ligature, and the pool should break its own",
         );
     }
 

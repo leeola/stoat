@@ -43,6 +43,8 @@ struct Scene {
     renderer: Renderer,
     rows: usize,
     cols: usize,
+    /// The pool that the cursor of a [`Scene::pooled`] frame is anchored to.
+    cursor_anchor: Option<u32>,
 }
 
 impl Scene {
@@ -60,6 +62,7 @@ impl Scene {
             renderer,
             rows,
             cols,
+            cursor_anchor: None,
         }
     }
 
@@ -93,6 +96,7 @@ impl Scene {
         let (full, none) = (Damage::Full, Damage::Partial(Vec::new()));
         let mut frame = still_frame(&full, &none);
         frame.cursor = Some(cursor);
+        frame.cursor_anchor = self.cursor_anchor;
         let live = Grid::new(self.rows, self.cols);
         self.renderer.render_pools_into(
             &self.device,
@@ -267,20 +271,21 @@ fn a_block_between_two_rows_draws_the_glyph_of_the_line_it_covers() {
 }
 
 /// Of two pools under the cursor, the glyph comes from the one drawn on top. A
-/// non-occludable pool draws over an occludable one whatever slots they hold.
+/// non-occludable pool draws over an occludable one whatever slots they hold,
+/// and over the pool that the cursor is anchored to.
 #[test]
 fn the_pool_on_top_of_the_cursor_gives_its_glyph() {
     let mut scene = Scene::new();
     let (over, under) = (scene.cells(), scene.glyphs());
-    let drawn = scene.pooled(
-        [1.0, 1.0],
-        Some(block([1.0, 1.0])),
-        &[whole_pool(1, &over, false), whole_pool(0, &under, true)],
-    );
+    let drawn = [None, Some(0)].map(|anchor| {
+        scene.cursor_anchor = anchor;
+        let pools = [whole_pool(1, &over, false), whole_pool(0, &under, true)];
+        let shot = scene.pooled([1.0, 1.0], Some(block([1.0, 1.0])), &pools);
+        at(&shot, 1.5, 1.5)
+    });
 
     assert_eq!(
-        at(&drawn, 1.5, 1.5),
-        CURSOR,
+        drawn, [CURSOR; 2],
         "a settled block over the top pool's blank cell",
     );
 }

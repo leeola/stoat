@@ -510,8 +510,8 @@ pub(crate) struct AnchoredCursor {
     /// A cursor drawn there stood on its line, so it rides on, however far the
     /// step takes the line.
     pub(crate) last_pos: [f32; 2],
-    /// Whether [`Self::pos`] sits within the pool. The cursor hides once its line
-    /// has scrolled off either edge.
+    /// Whether any part of the row at [`Self::pos`] sits within the pool. The
+    /// cursor hides once its line has scrolled off either edge.
     pub(crate) in_region: bool,
     /// The gliding pool's region, used to clip the drawn cursor to the pane.
     pub(crate) region: PoolRegion,
@@ -523,12 +523,12 @@ pub(crate) struct AnchoredCursor {
 }
 
 /// The screen position a cursor anchored to a document row draws at while its
-/// pool glides, and whether it still falls within the pool.
+/// pool glides, and whether any part of that row still falls within the pool.
 ///
 /// `top` and `page_rows` are the pool region's top row and height, `row` and
 /// `col` the cursor's document display row and column, and `scroll` the pool's
-/// eased scroll in pages. The cursor rides the eased content, so it leaves the
-/// region once its line scrolls past either edge.
+/// eased scroll in pages. The cursor rides the eased content, so an edge of the
+/// region cuts its row before the row leaves the region.
 pub(crate) fn anchored_cursor_pos(
     top: f32,
     page_rows: f32,
@@ -537,7 +537,7 @@ pub(crate) fn anchored_cursor_pos(
     scroll: f64,
 ) -> ([f32; 2], bool) {
     let y = top + (f64::from(row) - scroll * f64::from(page_rows)) as f32;
-    let in_region = y >= top && y < top + page_rows;
+    let in_region = y > top - 1.0 && y < top + page_rows;
     ([col, y], in_region)
 }
 
@@ -1057,7 +1057,8 @@ fn drawn_on_line(corners: [[f32; 2]; 4], anchor: AnchoredCursor) -> bool {
 /// One frame of [`step_anchored_cursor`]'s flight.
 ///
 /// The target is the anchor's position held within one row of the pool region,
-/// as [`seed_settle_flight`] holds a settle's start.
+/// as [`seed_settle_flight`] holds a settle's start. The block draws wherever it
+/// flies, and the scissor of the cursor clips it to the region.
 fn fly_to_anchor(
     animation: CursorAnimation,
     point: &mut [f32; 2],
@@ -1068,14 +1069,7 @@ fn fly_to_anchor(
     let top = anchor.region.top as f32;
     let bottom = top + (anchor.region.height as f32).max(1.0);
     let target = [anchor.pos[0], anchor.pos[1].clamp(top - 1.0, bottom)];
-    let (cell, quad, moving) = step_cursor(animation, point, corners, &mut None, Some(target), dt);
-
-    // The scissor clips the quad, but the ligature-break cell must not reach
-    // another pane's row.
-    match cell.is_some_and(|[_, row]| row >= top && row < bottom) {
-        true => (cell, quad, moving),
-        false => (None, None, moving),
-    }
+    step_cursor(animation, point, corners, &mut None, Some(target), dt)
 }
 
 /// The centroid of a quad's four corners.
@@ -2310,6 +2304,14 @@ mod tests {
         assert_eq!(pos, [7.0, 0.0]);
         assert!(!in_region);
 
+        // A line that the top edge cuts in half is in pane, and one half a row
+        // higher is wholly above the edge.
+        let eased = |top_row: f64| anchored_cursor_pos(4.0, 40.0, 10.0, 7.0, top_row / 40.0);
+        assert_eq!(
+            [eased(10.5), eased(11.0)],
+            [([7.0, 3.5], true), ([7.0, 3.0], false)],
+        );
+
         // A line below the pane's bottom edge is hidden too.
         let (_, in_region) = anchored_cursor_pos(0.0, 40.0, 45.0, 0.0, 0.0);
         assert!(!in_region);
@@ -2778,23 +2780,44 @@ mod tests {
     #[test]
     fn a_flight_to_a_line_past_the_edge_stops_one_row_outside() {
         let above = anchor_at([5.0, -9.0], false);
-        let ((cell, quad, _), point, locked) =
-            anchored_step(CursorAnimation::Block, [5.0, -0.9], None, above);
+        let (_, point, locked) = anchored_step(CursorAnimation::Block, [5.0, -0.9], None, above);
         assert!(
             point[1] >= -1.0,
             "the flight stops one row above the pane: {point:?}",
         );
-        assert_eq!(
-            (cell, quad, locked),
-            (None, None, None),
-            "a cursor above the pane draws nothing and holds no lock",
-        );
+        assert_eq!(locked, None, "a cursor above the pane holds no lock");
 
+        let edge = [5.0, -1.0];
         assert_eq!(
-            anchored_step(CursorAnimation::Block, [5.0, -1.0], None, above).0,
-            (None, None, false),
+            anchored_step(CursorAnimation::Block, edge, None, above).0,
+            (Some(edge), Some(block_corners(edge)), false),
             "a flight that rests at the edge asks for no frames of its own",
         );
+    }
+
+    #[test]
+    fn a_flight_over_the_top_edge_draws_its_block() {
+        for animation in [CursorAnimation::Block, CursorAnimation::Warp] {
+            let mut point = [5.0, 0.2];
+            let mut corners = block_corners(point);
+            let step = step_anchored_cursor(
+                animation,
+                &mut point,
+                &mut corners,
+                &mut None,
+                anchor_at([5.0, -9.0], false),
+                EASE_BASELINE_FRAME,
+            );
+            assert!(
+                point[1] < 0.0,
+                "the {animation:?} cursor should be partly over the edge: {point:?}",
+            );
+            assert_eq!(
+                step,
+                (Some(point), Some(corners), true),
+                "the {animation:?} cursor should draw where it flies",
+            );
+        }
     }
 
     #[test]
