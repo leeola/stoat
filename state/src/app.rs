@@ -2585,7 +2585,9 @@ pub struct Stoat {
     /// The question an in-flight narrow was armed with.
     ///
     /// Held so a keystroke that must not wait for the pool answers it here
-    /// instead. `None` whenever no narrow is armed.
+    /// instead. It stays when a request to the servers takes the narrow's place
+    /// in [`Self::pending_completion_request`], because the popup keeps its
+    /// wider rows until they answer. The next edit clears it.
     pub(crate) pending_narrow: Option<crate::completion::request::NarrowRequest>,
 
     /// In-flight debounced `completionItem/resolve` for the popup's

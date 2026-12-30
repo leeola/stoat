@@ -285,38 +285,43 @@ pub fn trigger(stoat: &mut Stoat) {
             .any(|(_, host)| declares_trigger(host.as_ref(), ch))
     });
 
-    // A server asked to answer a trigger character wants to answer it, so the
-    // cached list is not consulted even where the prefix only grew.
-    if !is_trigger_char {
-        match refine_open_popup(stoat, &snapshot.buffer.visible_text, &owned) {
-            Refine::Fresh => {
-                // The edit moved the cursor somewhere the open popup was never
-                // filtered for, so it goes now rather than lingering until the
-                // request it triggers lands.
-                if let Some(popup) = &stoat.pending_completion
-                    && cursor_left_popup(popup, owned.cursor_offset)
-                {
-                    stoat.pending_completion = None;
-                }
-            },
-            Refine::Done(popup) => {
-                stoat.pending_completion_request.clear();
-                install_popup(stoat, popup);
-                return;
-            },
-            Refine::Ask { servers } => {
-                ask_again(stoat, &snapshot, owned, servers);
-                return;
-            },
-            // The narrow is armed and the popup keeps painting what it holds
-            // until it lands, which is what the pool costs.
-            Refine::Narrowing => return,
-        }
-    }
-
-    // The request below replaces a narrow that is still on the pool, so the
-    // question of that narrow goes with it.
+    // The question of a narrow that is still on the pool was for the text before
+    // this edit.
     stoat.pending_narrow = None;
+
+    // A server that declared the character wants to answer it, so the request
+    // below goes out even where the open popup has rows for the text. Until the
+    // answer lands, the popup closes or narrows as it does at any other
+    // character.
+    match refine_open_popup(stoat, &snapshot.buffer.visible_text, &owned) {
+        Refine::Fresh => {
+            // The edit moved the cursor somewhere the open popup was never
+            // filtered for, so it goes now rather than lingering until the
+            // request it triggers lands.
+            if let Some(popup) = &stoat.pending_completion
+                && cursor_left_popup(popup, owned.cursor_offset)
+            {
+                stoat.pending_completion = None;
+            }
+        },
+        Refine::Done(popup) => {
+            stoat.pending_completion_request.clear();
+            install_popup(stoat, popup);
+            if !is_trigger_char {
+                return;
+            }
+        },
+        Refine::Ask { servers } if !is_trigger_char => {
+            ask_again(stoat, &snapshot, owned, servers);
+            return;
+        },
+        // The narrow is armed and the popup keeps painting what it holds until
+        // it lands, which is what the pool costs.
+        Refine::Narrowing if !is_trigger_char => return,
+        // The request below takes the place of the narrow. The question stays,
+        // so that a key that selects a row does not wait for the servers.
+        Refine::Ask { .. } | Refine::Narrowing => {},
+    }
 
     let mut sources = applicable_sources(&owned.as_borrowed());
     if is_trigger_char && !sources.contains(&CompletionSource::Lsp) {
@@ -949,7 +954,7 @@ fn install_narrow(
 /// which is cheaper than the wait and is why the request is kept beside the
 /// task.
 ///
-/// Nothing happens when no narrow is armed. A fetch is a server round trip, and
+/// Nothing happens without a narrow to land. A fetch is a server round trip, and
 /// no keystroke waits on one.
 pub fn settle_pending_narrow(stoat: &mut Stoat) {
     let Some(request) = stoat.pending_narrow.take() else {
@@ -962,8 +967,9 @@ pub fn settle_pending_narrow(stoat: &mut Stoat) {
         return;
     };
 
-    // The armed task answers the same question, so its answer is redundant now
-    // and its generation stamp no longer matches whatever installs below.
+    // An armed narrow answers the same question, so its answer is redundant. A
+    // request to the servers in its place would replace the rows that the
+    // keystroke reads.
     stoat.pending_completion_request.clear();
 
     install_popup(

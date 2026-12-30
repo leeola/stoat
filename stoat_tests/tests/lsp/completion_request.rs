@@ -1076,8 +1076,8 @@ mod harness_tests {
         }
     }
 
-    /// The answer to the `.` is still on its way when the next letter comes, so
-    /// the open popup is that of the word in front of it.
+    /// The answer to the `.` is still on its way when the next letter comes, and
+    /// the request for that letter takes its place.
     #[test]
     fn a_letter_typed_ahead_of_the_member_list_asks_for_it() {
         let mut h = TestHarness::default();
@@ -1138,6 +1138,67 @@ mod harness_tests {
         h.stoat.update(Event::FocusGained);
 
         assert_eq!([open.as_str(), &popup_text(&h)], ["1: foobar", ""]);
+    }
+
+    #[test]
+    fn a_trigger_character_no_row_holds_closes_the_popup_ahead_of_the_answer() {
+        let mut h = TestHarness::default();
+        enable_completion_with_triggers(&h, &["."]);
+        let path = open_scratch(&mut h, "");
+        offer(&h, &["foobar"], false);
+        assert_eq!(popups_after_each_key(&mut h, "foo")[2], "0: foobar");
+
+        type_unrendered(&mut h, ".");
+        assert_eq!(popup_text(&h), "");
+
+        press_unrendered(&mut h, KeyCode::Tab);
+        assert_eq!(h.buffer_text_at(&path), "foo.");
+    }
+
+    #[test]
+    fn a_trigger_character_in_a_name_narrows_the_popup_ahead_of_the_answer() {
+        for stops_early in [false, true] {
+            let mut h = TestHarness::default();
+            enable_completion_with_triggers(&h, &["-"]);
+            open_scratch(&mut h, "");
+            offer(&h, &["my-color", "myth"], true);
+            if stops_early {
+                h.fake_lsp().set_completions_incomplete("/ws/buf.rs", 0, 2);
+            }
+            h.type_keys("i m y");
+            h.advance_clock(COMPLETION_DEBOUNCE);
+
+            type_unrendered(&mut h, "-");
+            let narrowed = popup_text(&h);
+            h.settle();
+
+            assert_eq!(
+                [narrowed.as_str(), &popup_text(&h)],
+                ["0: my-color", "0: my-color myth"],
+            );
+        }
+    }
+
+    /// A server can declare letters, and the narrow of a large list then gives
+    /// way to the request for the letter.
+    #[test]
+    fn a_trigger_letter_over_a_large_popup_asks_at_once_and_tab_does_not_wait() {
+        for (tab, text) in [(false, "foob"), (true, "foobar")] {
+            let mut h = TestHarness::default();
+            large_popup(&mut h);
+            enable_completion_with_triggers(&h, &["b"]);
+            let asked = h.fake_lsp().observed_completions().len();
+
+            type_unrendered(&mut h, "b");
+            if tab {
+                press_unrendered(&mut h, KeyCode::Tab);
+            }
+            h.settle();
+
+            let asked = h.fake_lsp().observed_completions().len() - asked;
+            let buffer = h.buffer_text_at(&PathBuf::from("/ws/buf.rs"));
+            assert_eq!((asked, buffer.as_str()), (1, text));
+        }
     }
 
     #[test]
