@@ -6622,28 +6622,28 @@ fn project_pool_composes_from_the_pool_with_the_sub_cell_fraction() {
 }
 
 /// A scroll report rounds its fraction to 1/65536 of a page, so row 18 of a page
-/// of 20 rows reads back as 17.9999. The composite still starts at row 18, and
-/// its last row is the one under the region.
+/// of 20 rows reads back as 17.9999. The composite still starts at row 18, also
+/// far down a document, and its last row is the one under the region.
 #[test]
 fn project_pool_starts_at_the_row_that_a_rounded_report_rests_on() {
     let mut terminal = Terminal::new(20, 4, Theme::default());
     declare_pool(&mut terminal, 0, 20, 4);
-    for index in 0..2 {
+    for (index, first) in [(90_000, 0), (90_001, 20)] {
         let mut stream = encode_fill(&FillCommand { pool: 0, index });
         for row in 0..20 {
-            stream.extend_from_slice(format!("\x1b[{};1H{}", row + 1, index * 20 + row).as_bytes());
+            stream.extend_from_slice(format!("\x1b[{};1H{}", row + 1, first + row).as_bytes());
         }
         stream.extend_from_slice(&encode_fill_end());
         terminal.advance(&stream);
     }
 
     let mut out = Grid::new(0, 0);
-    let composed = terminal.project_pool(0, &mut out, 58982.0 / 65536.0);
+    let composed = terminal.project_pool(0, &mut out, 90_000.0 + 58982.0 / 65536.0);
 
     let text = |row: usize| out.row(row).iter().map(|cell| cell.ch).collect::<String>();
     assert_eq!(
         (composed, text(0), text(20)),
-        (Some((0.0, 18)), "18  ".to_owned(), "38  ".to_owned())
+        (Some((0.0, 1_800_018)), "18  ".to_owned(), "38  ".to_owned())
     );
 }
 

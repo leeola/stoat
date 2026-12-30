@@ -388,7 +388,7 @@ pub(crate) fn step_region_scroll(scroll: f32, delta: f32, dt: Duration) -> (f32,
 /// discontinuous jump lands with a one-page soft glide onto the destination
 /// rather than appearing instantly. The app buffers from this many pages before
 /// the target so the landing glide draws pooled content.
-pub(crate) const REPOSITION_LAND_PAGES: f32 = 1.0;
+pub(crate) const REPOSITION_LAND_PAGES: f64 = 1.0;
 
 /// Wall time the scroll target must hold steady before the pool hands its
 /// region back to the live grid.
@@ -416,13 +416,13 @@ pub(crate) const HANDOFF_STABLE_TIME: Duration = Duration::from_millis(50);
 /// row when handing back to the live grid, reading as a one-line jump at the
 /// end of the glide. Returns the new offset and whether it is still easing.
 pub(crate) fn step_document_scroll(
-    scroll: f32,
-    target: f32,
-    page_rows: f32,
+    scroll: f64,
+    target: f64,
+    page_rows: f64,
     dt: Duration,
-) -> (f32, bool) {
+) -> (f64, bool) {
     const FACTOR: f32 = 0.7;
-    const EPSILON_ROWS: f32 = 0.01;
+    const EPSILON_ROWS: f64 = 0.01;
     const MIN_STEP_ROWS: f32 = 0.15;
 
     let remaining = target - scroll;
@@ -430,8 +430,8 @@ pub(crate) fn step_document_scroll(
         return (target, false);
     }
 
-    let step = (remaining.abs() * ease_alpha(FACTOR, dt))
-        .max(min_step(MIN_STEP_ROWS, dt) / page_rows)
+    let step = (remaining.abs() * f64::from(ease_alpha(FACTOR, dt)))
+        .max(f64::from(min_step(MIN_STEP_ROWS, dt)) / page_rows)
         .min(remaining.abs());
     (scroll + step.copysign(remaining), true)
 }
@@ -446,8 +446,8 @@ pub(crate) fn step_document_scroll(
 /// Seeding the same side every time reverses half of all landings.
 ///
 /// Clamped at zero, since no document exists above the first page.
-pub(crate) fn reposition_scroll(current: f32, target: u64) -> f32 {
-    let target = target as f32;
+pub(crate) fn reposition_scroll(current: f64, target: u64) -> f64 {
+    let target = target as f64;
     let travelled_down = current < target;
 
     let landed = if travelled_down {
@@ -521,9 +521,9 @@ pub(crate) fn anchored_cursor_pos(
     page_rows: f32,
     row: f32,
     col: f32,
-    scroll: f32,
+    scroll: f64,
 ) -> ([f32; 2], bool) {
-    let y = top + row - scroll * page_rows;
+    let y = top + (f64::from(row) - scroll * f64::from(page_rows)) as f32;
     let in_region = y >= top && y < top + page_rows;
     ([col, y], in_region)
 }
@@ -541,11 +541,11 @@ pub(crate) fn anchored_cursor_pos(
 /// point is to ride the ease sub-cell.
 pub(crate) fn anchored_shift(
     top_rows: f32,
-    host_scroll_pages: f32,
+    host_scroll_pages: f64,
     host_region_height: f32,
     cell_h: f32,
 ) -> f32 {
-    (top_rows - host_scroll_pages * host_region_height) * cell_h
+    (f64::from(top_rows) - host_scroll_pages * f64::from(host_region_height)) as f32 * cell_h
 }
 
 /// One pool's resolved tie to a host that moved this frame.
@@ -561,7 +561,7 @@ pub(crate) struct AnchorRide {
     /// The document top row the anchored pool's layout assumed.
     pub(crate) top_rows: f32,
     /// The host's eased scroll in pages, as of this frame.
-    pub(crate) host_scroll: f32,
+    pub(crate) host_scroll: f64,
     /// The host's region, which both scales the shift and clips the ride.
     pub(crate) host_region: PoolRegion,
 }
@@ -587,7 +587,7 @@ pub(crate) fn host_rides(
             let anim = anims.get(&id)?;
             Some(HostRide {
                 host: id,
-                top_rows: anim.scroll * (view.region.height as f32).max(1.0),
+                top_rows: (anim.scroll * f64::from(view.region.height.max(1))) as f32,
                 scissor: region_scissor(view.region, layout, cw, ch),
             })
         })
@@ -1068,17 +1068,21 @@ pub(crate) fn centroid(corners: [[f32; 2]; 4]) -> [f32; 2] {
 pub(crate) struct PoolAnim {
     /// The live eased offset, in document pages, easing toward the pool's
     /// app-declared target. Tracks an absolute position rather than decaying.
-    pub(crate) scroll: f32,
+    ///
+    /// An `f32` of pages has steps of 1/64 of a row 200,000 rows down a document
+    /// and coarser ones below, so it cannot tell a view at rest on a row from one
+    /// just above it.
+    pub(crate) scroll: f64,
     /// The scroll target seen the previous frame, in document pages. A frame
     /// that changed it scrolled the document, so the change feeds the cursor
     /// sweep. Seeded to the creation target so a fresh pool does not sweep.
-    pub(crate) last_scroll_target: f32,
+    pub(crate) last_scroll_target: f64,
     /// The rows per page that [`Self::scroll`] and [`Self::last_scroll_target`]
     /// use, as of the last glide step.
     ///
     /// A page grid that changes height changes the size of a page, so the next
     /// step rescales both offsets to the new size. `None` until the first step.
-    page_rows: Option<f32>,
+    page_rows: Option<f64>,
     /// Wall time since [`Self::last_scroll_target`] last changed. The follower
     /// converges to a still-moving target every frame in the momentum tail, so
     /// convergence alone cannot separate an active glide from a settled pool.
@@ -1143,7 +1147,7 @@ pub(crate) struct PoolAnim {
 impl PoolAnim {
     /// A fresh pool resting at `scroll`, so a newly declared pool shows at its
     /// current position rather than gliding in from the document origin.
-    pub(crate) fn new(scroll: f32) -> PoolAnim {
+    pub(crate) fn new(scroll: f64) -> PoolAnim {
         PoolAnim {
             scroll,
             last_scroll_target: scroll,
@@ -1255,7 +1259,7 @@ pub(crate) fn compose_gate(
     anim: &PoolAnim,
     pool: &PoolView,
     terminal: &Terminal,
-    scroll: f32,
+    scroll: f64,
 ) -> ComposeGate {
     let (top, frac) = grid::top_row(scroll, pool.grid.0.max(1));
     let stamp = grid::page_stamp_now();
@@ -1329,7 +1333,7 @@ pub(crate) fn advance_pool_glide(
     reposition: Option<u64>,
     dt: Duration,
 ) -> PoolStep {
-    let page_rows = (pool.grid.0 as f32).max(1.0);
+    let page_rows = (pool.grid.0 as f64).max(1.0);
 
     // A height change re-pages the document, and the app sends the same row
     // again in pages of the new height. Offsets left in the old pages read that
@@ -1845,35 +1849,40 @@ mod tests {
         );
     }
 
-    /// A scroll report rounds to 1/65536 of a page, so row 18 of a page of 20
-    /// rows reads back just above itself. A resident pool still composes from
-    /// that row, and a grid pool hands its region back there.
+    /// A scroll report rounds to 1/65536 of a page, so row 18 of a page of 38
+    /// rows reads back just above itself, and so does a row three million rows
+    /// down. A resident pool still composes from that row, and a grid pool hands
+    /// its region back there.
     #[test]
     fn a_rounded_scroll_report_rests_on_its_row() {
-        let rest = |resident: bool| {
-            let mut terminal = Terminal::new(20, 4, Theme::default());
+        let rest = |resident: bool, page: u64, fraction: u16| {
+            let mut terminal = Terminal::new(38, 4, Theme::default());
             terminal.advance(&encode_pool_region(&PoolRegionCommand {
                 pool: 1,
                 top: 0,
                 left: 0,
                 width: 4,
-                height: 20,
+                height: 38,
                 kind: PoolKind::Grid,
                 dim: 0,
                 resident,
                 inset: [0, 0],
             }));
-            fill_page(&mut terminal, 1, 0, b"row");
-            fill_page(&mut terminal, 1, 1, b"row");
+            fill_page(&mut terminal, 1, page, b"row");
+            fill_page(&mut terminal, 1, page + 1, b"row");
             terminal.advance(&encode_scroll(&ScrollCommand {
                 pool: 1,
-                page: 0,
-                fraction: 58982,
+                page,
+                fraction,
             }));
 
             let view = terminal.pools().remove(0);
             let mut anim = PoolAnim::new(view.scroll_target.pages());
-            let step = advance_pool_glide(&mut anim, &view, &terminal, None, HANDOFF_STABLE_TIME);
+            let mut glide =
+                || advance_pool_glide(&mut anim, &view, &terminal, None, HANDOFF_STABLE_TIME);
+            // The second frame compares the target with the one that the first recorded.
+            glide();
+            let step = glide();
             (
                 matches!(step, PoolStep::Settled),
                 anim.last_top,
@@ -1881,11 +1890,13 @@ mod tests {
             )
         };
 
-        assert_eq!(
-            [rest(true), rest(false)],
-            [(false, Some(18), Some(0.0)), (true, None, None)],
-            "(hands back, composed top row, fraction) of a resident and a grid pool",
-        );
+        for (page, fraction, row) in [(0, 31043, 18), (90_000, 8623, 3_420_005)] {
+            assert_eq!(
+                [rest(true, page, fraction), rest(false, page, fraction)],
+                [(false, Some(row), Some(0.0)), (true, None, None)],
+                "(hands back, composed top row, fraction) of a resident and a grid pool",
+            );
+        }
     }
 
     /// A resident pool keeps its composite where a grid pool hands its region
@@ -2280,6 +2291,10 @@ mod tests {
         // A line below the pane's bottom edge is hidden too.
         let (_, in_region) = anchored_cursor_pos(0.0, 40.0, 45.0, 0.0, 0.0);
         assert!(!in_region);
+
+        // 200,000 rows down, a line nine rows under the top draws nine rows down.
+        let (pos, _) = anchored_cursor_pos(4.0, 38.0, 199_020.0, 7.0, 199_011.0 / 38.0);
+        assert_eq!(pos, [7.0, 13.0]);
     }
 
     /// Every corner of a cursor block on a risen cell moves up by the rise, a
@@ -2309,6 +2324,9 @@ mod tests {
         // what lets the surface ride the ease sub-cell. A 1/32-row gap is exact
         // in f32, so this pins the half-pixel rather than a rounding artifact.
         assert_eq!(anchored_shift(10.031_25, 0.25, 40.0, 16.0), 0.5);
+
+        // 200,000 rows down, a host at the assumed top needs no shift either.
+        assert_eq!(anchored_shift(199_011.0, 199_011.0 / 38.0, 38.0, 16.0), 0.0);
     }
 
     /// Every pool that moved this frame is a ride at its eased top, so the
@@ -2323,7 +2341,7 @@ mod tests {
                 top: 0,
                 left,
                 width: 20,
-                height: 40,
+                height: 38,
                 kind: PoolKind::Grid,
                 dim: 0,
                 resident: false,
@@ -2334,11 +2352,14 @@ mod tests {
             anchor: None,
             pointer_pixels: false,
             content_version: 0,
-            grid: (40, 20),
+            grid: (38, 20),
             serial: 0,
         };
         let (glided, still) = (view(1, 0), view(2, 20));
-        let anims = BTreeMap::from([(1, PoolAnim::new(0.25)), (2, PoolAnim::new(0.5))]);
+        let anims = BTreeMap::from([
+            (1, PoolAnim::new(199_011.0 / 38.0)),
+            (2, PoolAnim::new(0.5)),
+        ]);
         let layout = GridLayout {
             rows: 60,
             cols: 20,
@@ -2349,10 +2370,10 @@ mod tests {
             host_rides(&[1], &[glided, still], &anims, layout, 8.0, 16.0),
             [HostRide {
                 host: 1,
-                top_rows: 10.0,
+                top_rows: 199_011.0,
                 scissor: region_scissor(glided.region, layout, 8.0, 16.0),
             }],
-            "the glided pool a quarter page down its 40 rows, and no ride for the still one",
+            "the glided pool at row 199,011, and no ride for the still one",
         );
     }
 

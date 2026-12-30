@@ -1570,8 +1570,8 @@ pub struct DocumentOffset {
 impl DocumentOffset {
     /// The offset as a single value in page units (`page + fraction`), for
     /// easing and for mapping onto pool pages.
-    pub fn pages(&self) -> f32 {
-        self.page as f32 + self.fraction
+    pub fn pages(&self) -> f64 {
+        self.page as f64 + f64::from(self.fraction)
     }
 }
 
@@ -1582,15 +1582,15 @@ impl DocumentOffset {
 /// scroll report rounds to 1/65536 of a page, so a view that rests on a row can
 /// read back just above it. A composite that starts at the row above lacks the
 /// last row of the view.
-pub fn top_row(pages: f32, page_rows: usize) -> (i64, f32) {
-    let rows = pages * page_rows as f32;
+pub fn top_row(pages: f64, page_rows: usize) -> (i64, f32) {
+    let rows = pages * page_rows as f64;
     let whole = rows.round();
     if (rows - whole).abs() < 0.01 {
         return (whole as i64, 0.0);
     }
 
     let top = rows.floor();
-    (top as i64, rows - top)
+    (top as i64, (rows - top) as f32)
 }
 
 /// One slot of a [`PagePool`]: a viewport-sized grid tagged with the document
@@ -2609,7 +2609,7 @@ mod tests {
     /// whole row can read back just off itself.
     #[test]
     fn a_rounded_scroll_report_reads_back_the_row_it_rests_on() {
-        for (page, page_rows) in [(0, 1), (0, 20), (7, 53), (40, 20), (1_000, 30), (300, 200)] {
+        for (page, page_rows) in [(0, 1), (0, 20), (7, 53), (40, 20), (300, 200), (90_000, 38)] {
             let read: Vec<(i64, f32)> = (0..page_rows)
                 .map(|row| {
                     let fraction = (row as f32 / page_rows as f32 * 65536.0).round() / 65536.0;
@@ -2629,7 +2629,7 @@ mod tests {
     /// it stands at.
     #[test]
     fn a_position_inside_a_row_keeps_its_fraction() {
-        let read = [2.25, 2.0625, 2.9375].map(|rows: f32| top_row(rows / 16.0, 16));
+        let read = [2.25, 2.0625, 2.9375].map(|rows: f64| top_row(rows / 16.0, 16));
 
         assert_eq!(read, [(2, 0.25), (2, 0.0625), (2, 0.9375)]);
     }

@@ -2947,7 +2947,7 @@ impl Terminal {
     /// buffered -- the degradation path taken whenever no pool window covers the
     /// offset, so the renderer shows the live grid for that region instead of
     /// holes.
-    pub fn project_pool(&self, id: u32, out: &mut Grid, doc_scroll: f32) -> Option<(f32, i64)> {
+    pub fn project_pool(&self, id: u32, out: &mut Grid, doc_scroll: f64) -> Option<(f32, i64)> {
         let pool = self.pools.get(&id)?;
         let (page_rows, cols) = pool.grid;
         if pool.region.height == 0 {
