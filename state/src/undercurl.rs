@@ -1,4 +1,9 @@
-use ratatui::{buffer::Buffer, layout::Rect, style::Color};
+use crate::display_map;
+use ratatui::{
+    buffer::{Buffer, Cell},
+    layout::Rect,
+    style::Color,
+};
 use std::fmt::{self, Display, Formatter, Write};
 
 /// A run of cells to re-stamp with a severity-colored underline.
@@ -20,7 +25,7 @@ pub struct UndercurlSpan {
     pub len: u16,
     pub color: [u8; 3],
     pub style: UnderlineKind,
-    pub(crate) cells: Vec<ratatui::buffer::Cell>,
+    pub(crate) cells: Vec<Cell>,
 }
 
 /// The line a diagnostic draws under its text.
@@ -164,59 +169,59 @@ pub fn snapshot_cells(buf: &Buffer, spans: &mut [UndercurlSpan]) {
 /// escapes over the grid ratatui drew. Each cell keeps its own foreground and
 /// background and gains only the span's line, SGR 4:3 curly or 4:4 dotted, plus
 /// the SGR 58 underline color.
-/// Consecutive cells sharing `(fg, bg)` collapse into one escape run so syntax
+/// Consecutive glyphs sharing `(fg, bg)` collapse into one escape run so syntax
 /// coloring is preserved with minimal output.
+///
+/// The cells that a wide glyph covers go out as a cursor move, as they do when
+/// the grid is drawn. The terminal's cursor stands past them once it has printed
+/// the glyph, so a blank written for one would shift the rest of the span by a
+/// column. The terminal paints them in the glyph's colors, so their own colors
+/// start no run.
 ///
 /// A cell whose final buffer contents no longer match its `cells` record was
 /// repainted by a later overlay, so it is skipped and the surviving cells split
-/// into contiguous segments, each with its own cursor move. A span fully covered
-/// by an overlay contributes nothing, and a frame with no surviving cell returns
-/// an empty vec so no bare DECSC/DECRC pair is emitted. The batch is wrapped in
-/// DECSC/DECRC so the terminal cursor returns to wherever the grid draw left it.
+/// into contiguous segments, each with its own cursor move. A wide glyph that
+/// lost one of its cells that way is skipped too, since it would draw over the
+/// overlay. A span fully covered by an overlay contributes nothing, and a frame
+/// with no surviving cell returns an empty vec so no bare DECSC/DECRC pair is
+/// emitted. The batch is wrapped in DECSC/DECRC so the terminal cursor returns
+/// to wherever the grid draw left it.
 pub fn build(buf: &Buffer, spans: &[UndercurlSpan]) -> Vec<u8> {
     let mut body = String::new();
 
     for span in spans {
         let [ur, ug, ub] = span.color;
+        let mut cursor = None;
+        let mut colors = None;
         let mut i = 0u16;
         while i < span.len {
-            if !cell_survived(buf, span, i) {
-                i += 1;
+            let glyph = &buf[(span.x + i, span.y)];
+            let end = i + cells_taken(glyph);
+            if !(i..end).all(|i| cell_survived(buf, span, i)) {
+                colors = None;
+                i = end;
                 continue;
             }
-            let segment_start = i;
-            while i < span.len && cell_survived(buf, span, i) {
-                i += 1;
+
+            if cursor != Some(i) {
+                write!(body, "\x1b[{};{}H", span.y + 1, span.x + i + 1)
+                    .expect("writing to a String is infallible");
             }
-            let segment_end = i;
-
-            write!(body, "\x1b[{};{}H", span.y + 1, span.x + segment_start + 1)
-                .expect("writing to a String is infallible");
-
-            let mut run_start = segment_start;
-            while run_start < segment_end {
-                let (fg, bg) = cell_colors(buf, span.x + run_start, span.y);
-                let mut run_end = run_start + 1;
-                while run_end < segment_end
-                    && cell_colors(buf, span.x + run_end, span.y) == (fg, bg)
-                {
-                    run_end += 1;
-                }
-
+            if colors != Some((glyph.fg, glyph.bg)) {
+                colors = Some((glyph.fg, glyph.bg));
                 write!(
                     body,
                     "\x1b[0;{};{};{};58:2::{ur}:{ug}:{ub}m",
-                    SgrFg(fg),
-                    SgrBg(bg),
+                    SgrFg(glyph.fg),
+                    SgrBg(glyph.bg),
                     span.style.sgr(),
                 )
                 .expect("writing to a String is infallible");
-                for x in (span.x + run_start)..(span.x + run_end) {
-                    body.push_str(buf[(x, span.y)].symbol());
-                }
-
-                run_start = run_end;
             }
+            body.push_str(glyph.symbol());
+
+            cursor = Some(i + 1);
+            i = end;
         }
     }
 
@@ -230,17 +235,22 @@ pub fn build(buf: &Buffer, spans: &[UndercurlSpan]) -> Vec<u8> {
     out.into_bytes()
 }
 
+/// The cells that the glyph in `cell` takes in the editor's row.
+///
+/// The row is laid out char by char, so the glyph's first char decides. The
+/// width of the whole symbol counts one cell more for an emoji that U+FE0F
+/// widens, and that cell holds the next char.
+fn cells_taken(cell: &Cell) -> u16 {
+    let first = cell.symbol().chars().next();
+    first.map_or(1, display_map::display_width).max(1) as u16
+}
+
 /// Whether the cell at offset `i` in `span` still matches its editor-paint
 /// record, meaning no later overlay repainted it.
 fn cell_survived(buf: &Buffer, span: &UndercurlSpan, i: u16) -> bool {
     span.cells
         .get(i as usize)
         .is_some_and(|recorded| buf[(span.x + i, span.y)] == *recorded)
-}
-
-fn cell_colors(buf: &Buffer, x: u16, y: u16) -> (Color, Color) {
-    let cell = &buf[(x, y)];
-    (cell.fg, cell.bg)
 }
 
 struct SgrFg(Color);
@@ -344,10 +354,15 @@ mod tests {
 
     /// One span over `abc` at the row's left edge, recorded against `buf`.
     fn one_span(buf: &Buffer) -> [UndercurlSpan; 1] {
+        span_over(buf, 3)
+    }
+
+    /// One span over the first `len` cells of the row, recorded against `buf`.
+    fn span_over(buf: &Buffer, len: u16) -> [UndercurlSpan; 1] {
         let mut spans = [UndercurlSpan {
             x: 0,
             y: 0,
-            len: 3,
+            len,
             color: [9, 9, 9],
             style: UnderlineKind::Curly,
             cells: Vec::new(),
@@ -558,5 +573,99 @@ mod tests {
         paint(&mut buf, 0, "XY", Color::Rgb(2, 2, 2), Color::Rgb(3, 3, 3));
 
         assert!(build(&buf, &spans).is_empty());
+    }
+
+    /// What a run over the cells of [`row`] starts with, under the line of
+    /// [`span_over`].
+    const RUN: &str = "\x1b[0;38;2;1;1;1;48;2;0;0;0;4:3;58:2::9:9:9m";
+
+    /// A row that holds `symbols`, one to a cell, in the colors of [`RUN`].
+    fn row(symbols: &[&str]) -> Buffer {
+        let mut buf = Buffer::empty(Rect::new(0, 0, symbols.len() as u16, 1));
+        for (cell, symbol) in buf.content.iter_mut().zip(symbols) {
+            cell.set_symbol(symbol)
+                .set_fg(Color::Rgb(1, 1, 1))
+                .set_bg(Color::Rgb(0, 0, 0));
+        }
+        buf
+    }
+
+    /// The bytes that stamp `spans` over `buf`, less the save and the restore
+    /// of the cursor around them.
+    fn stamped(buf: &Buffer, spans: &[UndercurlSpan]) -> String {
+        let bytes = String::from_utf8(build(buf, spans)).unwrap();
+        bytes
+            .strip_prefix("\x1b7")
+            .and_then(|bytes| bytes.strip_suffix("\x1b8\x1b[0m"))
+            .unwrap()
+            .to_string()
+    }
+
+    /// The terminal's cursor stands past every cell of a wide glyph once the
+    /// glyph is printed, so the cells it covers go out as a cursor move. The
+    /// second glyph here is three cells wide.
+    #[test]
+    fn a_wide_glyph_re_stamps_without_the_cells_it_covers() {
+        let buf = row(&["a", "\u{672a}", " ", "e\u{301}", "\u{17d8}", " ", " ", "b"]);
+
+        assert_eq!(
+            stamped(&buf, &span_over(&buf, 8)),
+            format!("\x1b[1;1H{RUN}a\u{672a}\x1b[1;4He\u{301}\u{17d8}\x1b[1;8Hb"),
+        );
+    }
+
+    /// The terminal paints both cells of a wide glyph in the glyph's colors, so
+    /// the colors of the covered cell reach no escape.
+    #[test]
+    fn a_covered_cell_in_other_colors_starts_no_run() {
+        let mut buf = row(&["a", "\u{672a}", " ", "b"]);
+        buf[(2, 0)].set_bg(Color::Rgb(5, 5, 5));
+
+        assert_eq!(
+            stamped(&buf, &span_over(&buf, 4)),
+            format!("\x1b[1;1H{RUN}a\u{672a}\x1b[1;4Hb"),
+        );
+    }
+
+    /// A wide glyph draws over both of its cells, so one that lost either to an
+    /// overlay stays off the overlay. So does the cell that a wide glyph of the
+    /// overlay covers. A lone mark has no width and still takes its cell.
+    #[test]
+    fn a_glyph_partly_under_an_overlay_is_not_re_stamped() {
+        let under_overlay = |(x, symbol)| {
+            let mut buf = row(&["a", "\u{672a}", " ", "b"]);
+            let spans = span_over(&buf, 4);
+            paint(
+                &mut buf,
+                x,
+                symbol,
+                Color::Rgb(2, 2, 2),
+                Color::Rgb(3, 3, 3),
+            );
+            stamped(&buf, &spans)
+        };
+
+        assert_eq!(
+            [(2, "X"), (1, "X"), (0, "\u{77e5}"), (0, "\u{301}")].map(under_overlay),
+            [
+                format!("\x1b[1;1H{RUN}a\x1b[1;4H{RUN}b"),
+                format!("\x1b[1;1H{RUN}a\x1b[1;3H{RUN} b"),
+                format!("\x1b[1;3H{RUN} b"),
+                format!("\x1b[1;2H{RUN}\u{672a}\x1b[1;4Hb"),
+            ],
+        );
+    }
+
+    /// U+FE0F makes an emoji two cells wide by the width of its symbol, while
+    /// the editor lays it out in one. The cell after it holds the next char,
+    /// which belongs under the line too.
+    #[test]
+    fn the_char_after_an_emoji_with_a_variation_selector_re_stamps() {
+        let buf = row(&["\u{2764}\u{fe0f}", "b", "\u{2764}\u{fe0f}", " ", "c"]);
+
+        assert_eq!(
+            stamped(&buf, &span_over(&buf, 5)),
+            format!("\x1b[1;1H{RUN}\u{2764}\u{fe0f}b\u{2764}\u{fe0f} c"),
+        );
     }
 }
