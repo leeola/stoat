@@ -139,9 +139,10 @@ flate2 = "1"
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
 duckdb = { version = "=1.10505.0", default-features = false }
 
-# nucleo-matcher 0.3.1, which matches the query of each list, with three repairs.
-# Without one of them, a query that has an anchor, a `'` or a `!` misses texts
-# that hold its word.
+# nucleo-matcher 0.3.1, which matches the query of each list, with four repairs.
+# Without one of the first three, a query that has an anchor, a `'` or a `!`
+# misses texts that hold its word. Without the last one, a query without accents
+# misses names that have them.
 #
 # - `exact_match_impl` in src/lib.rs compares a word that has a capital letter
 #   with the text from `start` to `end`, not with the whole text.
@@ -150,6 +151,9 @@ duckdb = { version = "=1.10505.0", default-features = false }
 # - `substring_match_ascii` in src/exact.rs finds a word that starts with two or
 #   more chars that are no letters, as `__init__` does, in either case and at the
 #   end of a text too.
+# - The tables in src/chars/normalize.rs hold the accented Latin letters in either
+#   case. The release lacks most capitals, fills the last two tables with letters
+#   of the first, and drops each entry behind one that is out of order.
 #
 # The copy can go once a release passes the tests of state/src/fuzzy.rs.
 [patch.crates-io]

@@ -710,6 +710,30 @@ mod tests {
         );
     }
 
+    /// An accented letter is found by the letter without its marks, in either case
+    /// and with two marks, and by no other letter.
+    #[test]
+    fn a_query_without_accents_finds_accented_letters() {
+        let files = [
+            "\u{10c}esky",
+            "Vi\u{1ec7}t",
+            "\u{141}\u{f3}d\u{17a}",
+            "\u{1e0d}",
+        ];
+
+        assert_eq!(
+            ["cesky", "Cesky", "viet", "lodz", "d", "i"].map(|query| kept(query, &files)),
+            [
+                vec!["\u{10c}esky"],
+                vec!["\u{10c}esky"],
+                vec!["Vi\u{1ec7}t"],
+                vec!["\u{141}\u{f3}d\u{17a}"],
+                vec!["\u{141}\u{f3}d\u{17a}", "\u{1e0d}"],
+                vec!["Vi\u{1ec7}t"],
+            ],
+        );
+    }
+
     #[test]
     fn an_exact_query_finds_a_word_at_the_end_of_a_non_ascii_text() {
         assert_eq!(matched("'md", "docs/\u{65e5}\u{672c}.md"), Some(vec![8, 9]));
