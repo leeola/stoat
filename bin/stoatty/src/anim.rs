@@ -170,7 +170,9 @@ fn risen(corners: [[f32; 2]; 4], rows: f32) -> [[f32; 2]; 4] {
 /// [`CursorAnimation::Block`] eases the single point `point` and derives a rigid
 /// one-cell quad from it. [`CursorAnimation::Warp`] eases the four `corners`
 /// independently so the block stretches along its path and collapses back to a
-/// square as it arrives. Only the state matching `animation` is eased.
+/// square as it arrives. Only the state matching `animation` is eased. The other
+/// one follows the drawn block, so a settle or a change of the animation goes on
+/// from there.
 ///
 /// The block shows the character of the ligature-break cell. That cell is given
 /// by its origin, which the renderer rounds to a whole cell. A stretched block
@@ -200,19 +202,21 @@ fn step_cursor(
         *corners = block_corners(target);
     }
 
-    match animation {
+    let settled = match animation {
         CursorAnimation::Block => {
             let (next, settled) = ease(*point, target, dt);
             *point = next;
-            (Some(next), Some(block_corners(next)), !settled)
+            *corners = block_corners(next);
+            settled
         },
         CursorAnimation::Warp => {
             let (next, settled) = ease_corners(*corners, target, dt);
             *corners = next;
-            let origin = centroid(next).map(|middle| middle - 0.5);
-            (Some(origin), Some(next), !settled)
+            *point = centroid(next).map(|middle| middle - 0.5);
+            settled
         },
-    }
+    };
+    (Some(*point), Some(*corners), !settled)
 }
 
 /// Whether a cursor move from `previous` to `target` is the echo of a typed or
@@ -954,11 +958,12 @@ pub(crate) fn forced_damage(force_full: bool, projected: Damage) -> Damage {
 
 /// Seed the settle flight on the first non-anchored frame after a glide.
 ///
-/// Leaves `point` at its last anchored position so [`step_cursor`] eases from
-/// there to the landing cell rather than teleporting. When that position slid
-/// off the viewport during the glide, it is pulled to just beyond the edge it
-/// exited (`rows` is the viewport height), so the flight is a consistent length
-/// regardless of how far the content scrolled.
+/// Leaves the block where the last anchored frame drew it, so [`step_cursor`]
+/// eases from there to the landing cell rather than teleporting. When the block
+/// slid off the viewport during the glide, it is pulled to just beyond the edge
+/// it exited (`rows` is the viewport height), so the flight is a consistent
+/// length regardless of how far the content scrolled. A block stretched by a
+/// flight keeps its shape.
 ///
 /// It also releases the anchor lock in `locked`, so the next glide starts with
 /// a flight to its anchor.
@@ -974,8 +979,10 @@ pub(crate) fn seed_settle_flight(
     }
     *was_anchored = false;
     *locked = None;
-    point[1] = point[1].clamp(-1.0, rows as f32);
-    *corners = block_corners(*point);
+
+    let row = point[1].clamp(-1.0, rows as f32);
+    *corners = risen(*corners, point[1] - row);
+    point[1] = row;
 }
 
 /// How near a flying cursor must come to its anchor, in cells on each axis,
@@ -2522,6 +2529,43 @@ mod tests {
             [5.0, 90.0],
             "without an anchor the position is untouched"
         );
+    }
+
+    #[test]
+    fn a_settle_pulls_a_stretched_block_back_in_one_piece() {
+        let column = |top: f32, bottom: f32| [[5.0, top], [6.0, top], [5.0, bottom], [6.0, bottom]];
+        let mut point = [5.0, 46.0];
+        let mut corners = column(44.0, 49.0);
+        seed_settle_flight(&mut true, &mut None, &mut point, &mut corners, 40);
+        assert_eq!(
+            (point, corners),
+            ([5.0, 40.0], column(38.0, 43.0)),
+            "the block should move by as much as its middle and keep its shape",
+        );
+    }
+
+    #[test]
+    fn a_settle_in_mid_flight_leaves_the_block_where_it_was_drawn() {
+        for animation in [CursorAnimation::Block, CursorAnimation::Warp] {
+            let mut point = [5.0, 3.0];
+            let mut corners = block_corners(point);
+            let mut locked = None;
+            let (cell, drawn, _) = step_anchored_cursor(
+                animation,
+                &mut point,
+                &mut corners,
+                &mut locked,
+                anchor_at([5.0, 33.0], true),
+                EASE_BASELINE_FRAME,
+            );
+
+            seed_settle_flight(&mut true, &mut locked, &mut point, &mut corners, 40);
+            assert_eq!(
+                (Some(point), Some(corners)),
+                (cell, drawn),
+                "the {animation:?} cursor should fly on from its last frame",
+            );
+        }
     }
 
     #[test]
