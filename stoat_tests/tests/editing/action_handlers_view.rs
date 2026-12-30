@@ -1394,6 +1394,25 @@ fn fractional_wheel_travel_clamps_at_both_ends() {
     );
 }
 
+/// A jump near the end of a text leaves the view past its last page. Travel down
+/// keeps such a view in place, and travel up moves it by its own length.
+#[test]
+fn wheel_travel_down_never_moves_a_view_up() {
+    let mut h = harness_with_long_buffer();
+    let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+    editor.viewport_rows = Some(10);
+    let past = max_scroll_offset(editor) + 5.0;
+
+    let moved = [(0.0, 1.0), (0.5, 1.0), (0.0, -1.0)].map(|(frac, lines)| {
+        editor.scroll_row = past as u32;
+        editor.scroll_frac = frac;
+        wheel_scroll_by(editor, lines);
+        editor.scroll_row as f32 + editor.scroll_frac - (past + frac)
+    });
+
+    assert_eq!(moved, [0.0, 0.0, -3.0]);
+}
+
 /// A notch is one line of travel, so the whole-row step every wheel report
 /// has always taken is unchanged.
 #[test]

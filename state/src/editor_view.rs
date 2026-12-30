@@ -77,6 +77,8 @@ pub fn wheel_scroll(editor: &mut EditorState, down: bool) {
 /// `scroll_row` and the remainder to `scroll_frac`, so the rest can sit between
 /// two rows rather than snapping to one.
 ///
+/// Travel down ends at [`scroll_down_limit`].
+///
 /// Reseeds `scroll_offset` from the declared rest, `scroll_row` plus
 /// `scroll_frac`, only when no glide is in flight and the offset drifted from
 /// that rest. A follow or a jump moves the row and resets the fraction, but it
@@ -85,9 +87,9 @@ pub fn wheel_scroll(editor: &mut EditorState, down: bool) {
 pub fn wheel_scroll_by(editor: &mut EditorState, lines: f32) {
     const STEP: f32 = 3.0;
 
-    let max_scroll = max_scroll_offset(editor);
+    let limit = scroll_down_limit(editor);
     let from = editor.scroll_row as f32 + editor.scroll_frac;
-    let target = (from + lines * STEP).clamp(0.0, max_scroll);
+    let target = (from + lines * STEP).clamp(0.0, limit);
     if target == from && editor.scroll_glide == ScrollGlide::None {
         return;
     }
@@ -135,6 +137,16 @@ pub fn max_scroll_offset(editor: &mut EditorState) -> f32 {
     let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS).max(1);
     let display_snapshot = editor.display_map.snapshot();
     max_scroll_row(display_snapshot.line_count(), viewport) as f32
+}
+
+/// Largest top-row position that a scroll down takes the view of `editor` to.
+///
+/// That is [`max_scroll_offset`], or where the view stands once it is past that.
+/// A jump near the end of a text leaves blank rows under the text, and so does a
+/// preview of a line there. A scroll down must not move such a view up.
+pub fn scroll_down_limit(editor: &mut EditorState) -> f32 {
+    let rest = editor.scroll_row as f32 + editor.scroll_frac;
+    max_scroll_offset(editor).max(rest)
 }
 
 /// Ease `offset` toward `target` by `dt` seconds, closing `ease_per_nominal` of

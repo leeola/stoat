@@ -3,7 +3,7 @@ use crate::{
     agent_goto,
     app::{Stoat, UpdateEffect},
     buffer_registry::OpenOrigin,
-    commit_preview,
+    commit_preview, editor_view,
     file_finder::OpenIntent,
     keymap_state::{ActiveModal, active_modal},
     pane::{FocusTarget, View},
@@ -138,7 +138,8 @@ pub(super) fn picker_rename(stoat: &mut Stoat) -> UpdateEffect {
 /// scroll it the way an editor pane scrolls.
 ///
 /// The pane's height comes from the same surfaces lookup the pointer uses, so
-/// a half-pane step matches the pane on screen.
+/// a half-pane step matches the pane on screen. A step down in an editor ends at
+/// [`editor_view::scroll_down_limit`], where the wheel stops too.
 ///
 /// The palette's command list and `action` list have no preview pane. There
 /// the keys scroll the doc island under the list, as
@@ -188,7 +189,8 @@ pub(super) fn picker_detail(stoat: &mut Stoat, dir: i32) -> UpdateEffect {
     let Some(editor) = stoat.active_workspace_mut().editors.get_mut(editor_id) else {
         return UpdateEffect::None;
     };
-    let scroll_row = editor.scroll_row.saturating_add_signed(step);
+    let limit = editor_view::scroll_down_limit(editor) as u32;
+    let scroll_row = editor.scroll_row.saturating_add_signed(step).min(limit);
     editor.scroll_row = scroll_row;
     editor.scroll_frac = 0.0;
     editor.scroll_offset = scroll_row as f32;

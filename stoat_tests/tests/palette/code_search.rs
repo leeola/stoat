@@ -583,9 +583,10 @@ fn the_preview_shows_a_match_far_down_a_closed_file() {
     );
 }
 
-/// The first match of `needle` in a file of 1,000 lines, shown in the preview.
-/// Line 500 holds two matches, and line 700 one.
-fn open_over_long_file() -> TestHarness {
+/// The first match of `query` in a file of 1,000 lines, shown in the preview.
+/// Line 500 holds `needle` twice and line 700 once. Any other line holds its
+/// number.
+fn open_over_long_file(query: &str) -> TestHarness {
     let text: String = (1..=1000)
         .map(|line| match line {
             500 => "needle needle\n".to_owned(),
@@ -595,10 +596,23 @@ fn open_over_long_file() -> TestHarness {
         .collect();
     let mut h = open_over(&[("long.txt", &text)]);
     h.resize(120, 30);
-    run_query(&mut h, "needle");
+    run_query(&mut h, query);
     h.snapshot();
     h.settle();
     h
+}
+
+/// One notch of the wheel down over the preview.
+fn wheel_down(h: &mut TestHarness) {
+    let pane = modal_surfaces::boxed_modal_surfaces(&h.stoat)
+        .and_then(|surfaces| surfaces.preview)
+        .expect("a preview pane");
+    h.stoat.update(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: pane.x + 2,
+        row: pane.y + 2,
+        modifiers: KeyModifiers::NONE,
+    }));
 }
 
 fn preview_rows(h: &TestHarness) -> u32 {
@@ -615,11 +629,8 @@ fn line_in_match_row(h: &TestHarness) -> u32 {
 /// three. It stays there while the run loop turns and while more matches land.
 #[test]
 fn the_preview_pages_and_stays_where_it_was_left() {
-    let mut h = open_over_long_file();
+    let mut h = open_over_long_file("needle");
     let half = preview_rows(&h) / 2;
-    let pane = modal_surfaces::boxed_modal_surfaces(&h.stoat)
-        .and_then(|surfaces| surfaces.preview)
-        .expect("a preview pane");
 
     let mut lines = vec![line_in_match_row(&h)];
     for key in ["ctrl-d", "ctrl-d", "ctrl-u"] {
@@ -628,12 +639,7 @@ fn the_preview_pages_and_stays_where_it_was_left() {
         lines.push(line_in_match_row(&h));
     }
 
-    h.stoat.update(Event::Mouse(MouseEvent {
-        kind: MouseEventKind::ScrollDown,
-        column: pane.x + 2,
-        row: pane.y + 2,
-        modifiers: KeyModifiers::NONE,
-    }));
+    wheel_down(&mut h);
     h.snapshot();
     lines.push(line_in_match_row(&h));
 
@@ -653,6 +659,32 @@ fn the_preview_pages_and_stays_where_it_was_left() {
             wheeled,
             wheeled
         ]
+    );
+}
+
+/// `C-d` and the wheel stop at the last page of the preview's text. A match near
+/// the end leaves the preview past that page, and neither moves it back up.
+#[test]
+fn the_preview_stops_at_the_end_of_its_text() {
+    let lines = ["970", "995"].map(|query| {
+        let mut h = open_over_long_file(query);
+        let mut lines = vec![line_in_match_row(&h)];
+        for key in ["ctrl-d", "ctrl-d", "ctrl-d", "wheel", "ctrl-u"] {
+            match key {
+                "wheel" => wheel_down(&mut h),
+                key => h.type_keys(key),
+            }
+            lines.push(line_in_match_row(&h));
+        }
+        lines
+    });
+
+    assert_eq!(
+        lines,
+        [
+            vec![970, 980, 988, 988, 988, 978],
+            vec![995, 995, 995, 995, 995, 985],
+        ],
     );
 }
 
@@ -678,7 +710,7 @@ fn a_paged_preview_returns_to_the_match() {
     ];
 
     let shown = acts.map(|act| {
-        let mut h = open_over_long_file();
+        let mut h = open_over_long_file("needle");
         h.type_keys("ctrl-d");
         let paged = line_in_match_row(&h) != 500;
 
