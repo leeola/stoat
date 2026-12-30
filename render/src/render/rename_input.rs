@@ -1,4 +1,4 @@
-use crate::render::{cursor_popup, editor::render_editor};
+use crate::render::{cursor_popup, editor::render_editor_row};
 use ratatui::buffer::Buffer;
 use stoat_state::app::Stoat;
 
@@ -66,7 +66,7 @@ pub(crate) fn render_rename_input(
     // chrome read above. Indexing the field keeps the two disjoint.
     let ws = &mut stoat.workspaces[stoat.active_workspace];
     if let Some(editor) = ws.editors.get_mut(editor_id) {
-        render_editor(editor, inner, modal_style, &theme, chrome, buf, true);
+        render_editor_row(editor, inner, modal_style, &theme, chrome, buf, true);
     }
     if let Some(rise) = rise {
         rise.lower(scene);

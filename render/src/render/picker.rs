@@ -534,8 +534,8 @@ pub(super) fn plate_trailing(
     place(None, &[])
 }
 
-/// The chars of `query` that a plate header shows in `room` chars, in three
-/// parts around the caret on char `caret`.
+/// The chars of `query` that a row of `room` chars shows, in three parts around
+/// the caret on char `caret`.
 ///
 /// The parts are the chars before the caret, the caret's own char, and the
 /// chars after it. A caret past the query's end covers a space. The window keeps the query's

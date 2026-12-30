@@ -10,6 +10,7 @@ use crate::render::{
     editor::{editor_cursor_position, render_editor_with_overlay, split_minimap_strip},
     flatten_table, job_tray,
     paint::{FAINT_CONTRAST_FLOOR, dim_rgb, floor_rgb, luma, style_rgb},
+    picker,
     pixel_rows::{RowMetrics, row_metrics_of},
     popout::{
         paint_popout_card, popout_area, popout_card_bg, popout_inset, scaled_char_capacity,
@@ -4620,6 +4621,9 @@ fn split_thirds(row: Rect, merged: Range<u16>, cover: Option<Rect>) -> [(Rect, R
 /// the caret is a single inverted cell inside an otherwise uniform run. The
 /// trailing segment always ends in a space, so the typed text never abuts
 /// whatever the bar packs after it.
+///
+/// A text longer than the room up to `end_x` shows the part around its caret
+/// that [`picker::query_window`] keeps.
 fn push_prompt(
     left: &mut Vec<StatusSeg>,
     cursor: &mut u16,
@@ -4627,25 +4631,16 @@ fn push_prompt(
     prompt: &StatusPrompt,
     base_style: Style,
 ) {
-    let (before, rest) = prompt.text.split_at(prompt.cursor);
-    let at_caret = rest.chars().next();
+    let label = prompt.label;
+    let room = usize::from(end_x.saturating_sub(*cursor)).saturating_sub(label.chars().count());
+    let caret = prompt.text[..prompt.cursor].chars().count();
+    let (before, at_caret, after) = picker::query_window(&prompt.text, caret, room);
 
-    push_left(
-        left,
-        cursor,
-        end_x,
-        format!("{}{before}", prompt.label),
-        base_style,
-    );
-    push_left(
-        left,
-        cursor,
-        end_x,
-        at_caret.unwrap_or(' ').to_string(),
-        prompt_caret_style(base_style),
-    );
-
-    let after = at_caret.map_or("", |ch| &rest[ch.len_utf8()..]);
+    push_left(left, cursor, end_x, format!("{label}{before}"), base_style);
+    if let Some(at_caret) = at_caret {
+        let style = prompt_caret_style(base_style);
+        push_left(left, cursor, end_x, at_caret.to_owned(), style);
+    }
     push_left(left, cursor, end_x, format!("{after} "), base_style);
 }
 

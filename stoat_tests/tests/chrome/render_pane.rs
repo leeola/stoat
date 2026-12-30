@@ -2103,6 +2103,37 @@ fn a_conflict_view_match_keeps_its_cursor_block_while_the_prompt_is_open() {
     assert_eq!(block_triple(&mut h, "d", 4), [false, true, false]);
 }
 
+/// The status row shows a search longer than the row around its caret.
+#[test]
+fn the_search_prompt_shows_a_long_search_around_its_caret() {
+    let mut h = stoat::test_harness::TestHarness::with_size(20, 6);
+    h.seed_focused_buffer("abc def");
+    h.type_keys("/");
+    h.type_text("\u{e9}123456789abcdefghij");
+
+    let drawn = ["", "left left", "home"].map(|keys| {
+        h.type_keys(keys);
+        h.snapshot();
+        let cells = (5..20).map(|x| &h.rendered_buffer()[(x, 5)]);
+        let label = &h.rendered_buffer()[(5, 5)];
+        (
+            cells.clone().map(|cell| cell.symbol()).collect::<String>(),
+            cells
+                .enumerate()
+                .find_map(|(at, cell)| ((cell.fg, cell.bg) == (label.bg, label.fg)).then_some(at)),
+        )
+    });
+    let shows = |text: &str, caret: usize| (text.to_owned(), Some(caret));
+    assert_eq!(
+        drawn,
+        [
+            shows("/789abcdefghij ", 14),
+            shows("/789abcdefghij ", 12),
+            shows("/\u{e9}123456789abcd", 1),
+        ],
+    );
+}
+
 /// A prompt that opens over an insert-mode pane moves the terminal cursor
 /// off the pane and leaves the mode as it was. With no background pass, no
 /// preview runs either, so the terminal cursor is the one thing the next

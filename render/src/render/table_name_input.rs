@@ -49,7 +49,7 @@ pub(crate) fn render_table_name_input(
     // chrome read above. Indexing the field keeps the two disjoint.
     let ws = &mut stoat.workspaces[stoat.active_workspace];
     if let Some(prompt) = ws.editors.get_mut(editor_id) {
-        editor::render_editor(prompt, inner, modal_style, &theme, frame_chrome, buf, true);
+        editor::render_editor_row(prompt, inner, modal_style, &theme, frame_chrome, buf, true);
     }
     true
 }

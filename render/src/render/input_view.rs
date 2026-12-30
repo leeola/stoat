@@ -2,7 +2,7 @@
 //! surface, with the modeline it shows outside prompt mode.
 
 use crate::render::{
-    editor::{ResolvedChrome, render_editor},
+    editor::{ResolvedChrome, render_editor, render_editor_row},
     pane::mode_segment,
     text::write_str,
 };
@@ -21,6 +21,9 @@ use stoat_state::{
 /// split borrows of workspace fields - like
 /// [`crate::render::pane::render_pane`] via [`crate::render::PaneCtx`] -
 /// can reuse their existing borrow without conflict.
+///
+/// A text longer than a field of one row shows the part around its cursor, as
+/// [`render_editor_row`] fits it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_input(
     view: &InputView,
@@ -49,7 +52,11 @@ pub(crate) fn render_input(
 
     let fallback = theme.get(scope::UI_TEXT);
     if let Some(editor) = editors.get_mut(view.editor_id) {
-        render_editor(
+        let paint = match body_area.height {
+            1 => render_editor_row,
+            _ => render_editor,
+        };
+        paint(
             editor,
             body_area,
             fallback,
