@@ -685,21 +685,26 @@ pub(crate) fn render_pane(
         let inset = popout_inset();
         let cell_width = anchor.width.saturating_sub(inset * 2).saturating_sub(2) as usize;
         let scale = theme.type_scale(TypeRole::Ui);
-        let width = scaled_char_capacity(cell_width, scale);
-        let lines = wrap_popout_lines(msg, width, 4);
+        let bg = popout_card_bg(theme);
+        let style = theme
+            .get(stoat_state::theme::scope::UI_STATUSBAR_FOCUSED)
+            .patch(theme.get(stoat_state::theme::scope::UI_ERROR));
+        let lines = match chrome::run_colors(style, style_rgb(Some(bg)), scene) {
+            Some(_) => {
+                let width = scaled_char_capacity(cell_width, scale);
+                wrap_popout_lines(msg, width, 4, text::clip_to_width)
+            },
+            None => wrap_popout_lines(msg, cell_width, 4, text::clip_to_cols),
+        };
         if !lines.is_empty()
             && let Some(area) = popout_area(anchor, content_area, lines.len() as u16, status_rows)
         {
-            let bg = popout_card_bg(theme);
             let border = theme
                 .get(stoat_state::theme::scope::UI_BORDER_INACTIVE)
                 .fg
                 .unwrap_or_else(|| crate::render::themed_fg(theme));
             let content = paint_popout_card(buf, area, bg, border, theme, &mut *scene);
 
-            let style = theme
-                .get(stoat_state::theme::scope::UI_STATUSBAR_FOCUSED)
-                .patch(theme.get(stoat_state::theme::scope::UI_ERROR));
             for (i, line) in lines.iter().enumerate() {
                 chrome::text(
                     buf,
@@ -1719,7 +1724,7 @@ pub(crate) fn render_overlay_status(
     // pane bar paints the count.
     if is_focused && let Some(count) = frame.pending_count {
         let text = format!(" {count} ");
-        let start = right_anchor.saturating_sub(text.chars().count() as u16);
+        let start = right_anchor.saturating_sub(text::text_width(&text) as u16);
         if start >= left_end {
             right.push((text, base_style.add_modifier(Modifier::BOLD)));
             right_anchor = start;
@@ -1729,7 +1734,7 @@ pub(crate) fn render_overlay_status(
         let available = right_anchor.saturating_sub(left_end) as usize;
         if available > 0 {
             right.push((
-                message.chars().take(available).collect(),
+                text::truncate_to_cols(message, available),
                 status_message_style(base_style, frame.status_kind, frame.theme),
             ));
         }
@@ -2491,9 +2496,6 @@ pub(crate) fn render_tab_bar(
         let chip = |name: &str| (format!(" {name} "), if name == focused { on } else { off });
         right = vec![(" ".to_string(), inactive), chip("changes"), chip("files")];
     }
-    let chars = |segments: &[StatusSeg]| -> usize {
-        segments.iter().map(|(text, _)| text.chars().count()).sum()
-    };
 
     let views = match main {
         true => jobs::views(ws),
@@ -2522,12 +2524,12 @@ pub(crate) fn render_tab_bar(
     let chip = conflict_chip(ws, frame, scene.live()).filter(|chip| {
         let taken = match right.is_empty() {
             true => usize::from(chip.cells),
-            false => chars(&right) + usize::from(chip.cells) + 2,
+            false => segments_width(&right) + usize::from(chip.cells) + 2,
         };
-        chars(&left) + taken < usize::from(lead.width)
+        segments_width(&left) + taken < usize::from(lead.width)
     });
     let chip_rect = chip.as_ref().map(|chip| {
-        let end = lead.right() - chars(&right) as u16 - 1;
+        let end = lead.right() - segments_width(&right) as u16 - 1;
         Rect::new(end - chip.cells, lead.y, chip.cells, 1)
     });
     let segments = match chip_rect {
@@ -2541,7 +2543,7 @@ pub(crate) fn render_tab_bar(
         },
         None => lead,
     };
-    if chars(&left) + chars(&right) > usize::from(lead.width) {
+    if segments_width(&left) + segments_width(&right) > usize::from(lead.width) {
         right.clear();
     }
 
@@ -2594,7 +2596,10 @@ pub(crate) fn render_tab_bar(
             (run_box.segments.clone(), own)
         })
         .collect();
-    let mut extents = status_bar::box_spans(&texts, &boxes, scale, segments.width);
+    let mut extents = match rich {
+        true => status_bar::box_spans(&texts, &boxes, scale, segments.width),
+        false => cell_spans(&runs[0]),
+    };
 
     // The Window Chip's box leads the extents, and a press resolves against
     // the tabs alone. The rule stands half a cell past the chip's box, in the
@@ -2621,6 +2626,25 @@ pub(crate) fn render_tab_bar(
             cells: place.cells,
             px: place.px.map(|(px, _)| px),
         })
+        .collect()
+}
+
+/// The extent of each box of `run` that [`paint_status_fallback`] paints, in
+/// sixteenths from the run's left edge.
+///
+/// As in [`status_bar::box_spans`], a box past the run's segments has no entry,
+/// and one that their end cuts ends there.
+fn cell_spans(run: &StatusRun) -> Vec<Range<u16>> {
+    let end = usize::from(run.segments.width);
+    run.boxes
+        .iter()
+        .map(|run_box| {
+            let start = segments_width(&run.left[..run_box.segments.start]);
+            let width = segments_width(&run.left[run_box.segments.clone()]);
+            start..(start + width).min(end)
+        })
+        .take_while(|cells| cells.start < end)
+        .map(|cells| cells.start as u16 * 16..cells.end as u16 * 16)
         .collect()
 }
 
@@ -2835,13 +2859,13 @@ fn conflict_chip(ws: &Workspace, frame: FrameCtx<'_>, live: bool) -> Option<Conf
         .try_get(scope::VCS_CONFLICT_CHIP)
         .unwrap_or_else(|| theme.get(scope::VCS_CONFLICT_HEADER));
     let rich = style_rgb(style.fg).filter(|_| live);
-    let chars = text.chars().count();
     let cells = match rich {
         Some(_) => {
-            let advance = text_run::advance_sixteenths(chars, theme.type_scale(TypeRole::Caption));
+            let scale = theme.type_scale(TypeRole::Caption);
+            let advance = text_run::advance_sixteenths(text.chars().count(), scale);
             (2 * CHIP_PAD + advance).div_ceil(16)
         },
-        None => chars as u16 + 2,
+        None => text::text_width(&text) as u16 + 2,
     };
 
     Some(ConflictChip {
@@ -3384,9 +3408,6 @@ fn status_segments(
                 theme,
             )
         };
-        let cells = |segments: &[StatusSeg]| -> usize {
-            segments.iter().map(|(text, _)| text.chars().count()).sum()
-        };
         // The chip stands before the name only where the row holds the whole
         // name after it, since the name says which file the row is about. It
         // measures the name with the modified mark, so it never crowds the
@@ -3394,7 +3415,7 @@ fn status_segments(
         // chip, the name, and the words through the mark holds the chip and
         // the marked name too.
         let chip = data_chip_text(&status).filter(|text| {
-            let width = text.chars().count() + cells(&named(" ", status.dirty));
+            let width = text::text_width(text) + segments_width(&named(" ", status.dirty));
             usize::from(cursor) + width <= usize::from(pane_end)
         });
         // A name that opens the row or meets the mode chip takes a pad cell,
@@ -3404,16 +3425,16 @@ fn status_segments(
         } else {
             ""
         };
-        let reserve = position.as_ref().map_or(0, |text| text.chars().count());
+        let reserve = position.as_deref().map_or(0, text::text_width);
         let (mut words, mark) = structured_segments(&status, bar_style, theme);
         // The facts lead with the modified mark only where the row holds the
         // words through the mark before the position. Elsewhere the name keeps
         // the mark, since a word that finds no room drops whole and would take
         // the mark with it.
         let in_facts = mark.is_some_and(|at| {
-            let width = chip.map_or(0, |text| text.chars().count())
-                + cells(&named(pad, false))
-                + cells(&words[..=at]);
+            let width = chip.map_or(0, text::text_width)
+                + segments_width(&named(pad, false))
+                + segments_width(&words[..=at]);
             usize::from(cursor) + width + reserve <= usize::from(pane_end)
         });
         if let Some(at) = mark.filter(|_| !in_facts) {
@@ -3436,7 +3457,7 @@ fn status_segments(
         // cursor stands in it, so each word enters whole and only where it
         // leaves the position its room.
         for (text, style) in words {
-            let end = usize::from(cursor) + text.chars().count() + reserve;
+            let end = usize::from(cursor) + text::text_width(&text) + reserve;
             if end > usize::from(pane_end) {
                 break;
             }
@@ -3571,17 +3592,12 @@ fn status_segments(
             .get_mut(id)
             .and_then(|state| state.cursor_scope(editors, buffers))
     {
-        let position_width = position
-            .as_ref()
-            .map_or(0, |text| text.chars().count() as u16);
+        let position_width = position.as_deref().map_or(0, text::text_width) as u16;
         let room = pane_end
             .saturating_sub(cursor)
             .saturating_sub(position_width);
         let runs = scope_runs(&scope, room, bar_style, theme);
-        let width: u16 = runs
-            .iter()
-            .map(|(text, _)| text.chars().count() as u16)
-            .sum();
+        let width = segments_width(&runs) as u16;
         cursor = cursor.saturating_add(width).min(pane_end);
         left.splice(at..at, runs);
     }
@@ -3596,7 +3612,7 @@ fn status_segments(
         .filter(|_| structured_format(&status).is_some())
         .map(|path| format!(" {path} "));
     for text in [position, path].into_iter().map_while(|text| text) {
-        let width = text.chars().count() as u16;
+        let width = text::text_width(&text) as u16;
         let start = right_anchor.saturating_sub(width);
         if start < cursor {
             break;
@@ -3610,7 +3626,7 @@ fn status_segments(
         .and_then(|((line, _), id)| frame.blame.line(id, line - 1))
         .map(|line| blame_label(&line, frame.now_epoch));
     if let Some(text) = commit_label {
-        let width = text.chars().count() as u16;
+        let width = text::text_width(&text) as u16;
         let start = right_anchor.saturating_sub(width);
         if start >= cursor {
             right.push((text, bar_style));
@@ -3622,7 +3638,7 @@ fn status_segments(
             " {} ",
             stoat_state::paths::display_relative_with_home(cwd, Path::new(""), frame.home)
         );
-        let width = text.chars().count() as u16;
+        let width = text::text_width(&text) as u16;
         let start = right_anchor.saturating_sub(width);
         if start >= cursor {
             let muted = muted_tint(bar_style, theme);
@@ -3657,18 +3673,14 @@ fn status_segments(
                 .into_iter()
                 .rev()
                 .collect();
-        let inner_width: u16 = singles
-            .iter()
-            .chain(&severities)
-            .map(|(text, _)| text.chars().count() as u16)
-            .sum();
+        let inner_width = segments_width(&singles) + segments_width(&severities);
 
         // A status message answers what the reader just did and expires after a
         // few seconds, while the staged summary stays on the bar. The summary
         // takes a place only where the room left of it holds the whole message
         // and the pieces it sits right of, because a cut drops the message's
         // tail, such as the on or off of a toggle report.
-        let message_chars = frame.status_message.map_or(0, |m| m.chars().count());
+        let message_width = frame.status_message.map_or(0, text::text_width);
         let pair_lead = status
             .buffer_id
             .and_then(|id| buffers.path_for(id))
@@ -3687,21 +3699,15 @@ fn status_segments(
                 (bar_style, theme),
             )
         {
-            let width: u16 = segments
-                .iter()
-                .map(|(text, _)| text.chars().count() as u16)
-                .sum();
-            let start = right_anchor.saturating_sub(width);
-            if start >= cursor
-                && usize::from(start - cursor) >= message_chars + usize::from(inner_width)
-            {
+            let start = right_anchor.saturating_sub(segments_width(&segments) as u16);
+            if start >= cursor && usize::from(start - cursor) >= message_width + inner_width {
                 right.extend(segments.into_iter().rev());
                 right_anchor = start;
             }
         }
 
         for (text, style) in singles {
-            let width = text.chars().count() as u16;
+            let width = text::text_width(&text) as u16;
             let start = right_anchor.saturating_sub(width);
             if start >= cursor {
                 right.push((text, style));
@@ -3709,7 +3715,7 @@ fn status_segments(
             }
         }
         for (text, style) in severities {
-            let width = text.chars().count() as u16;
+            let width = text::text_width(&text) as u16;
             let start = right_anchor.saturating_sub(width);
             if start < cursor {
                 break;
@@ -3720,8 +3726,8 @@ fn status_segments(
         if let Some(message) = frame.status_message {
             let available = right_anchor.saturating_sub(cursor) as usize;
             if available > 0 {
-                let text: String = message.chars().take(available).collect();
-                let width = text.chars().count() as u16;
+                let text = text::truncate_to_cols(message, available);
+                let width = text::text_width(&text) as u16;
                 let start = right_anchor.saturating_sub(width);
                 right.push((
                     text,
@@ -3735,8 +3741,8 @@ fn status_segments(
         {
             let available = right_anchor.saturating_sub(cursor) as usize;
             if available > 0 {
-                let text: String = message.chars().take(available).collect();
-                let width = text.chars().count() as u16;
+                let text = text::truncate_to_cols(message, available);
+                let width = text::text_width(&text) as u16;
                 let start = right_anchor.saturating_sub(width);
                 right.push((text, bar_style));
                 right_anchor = start;
@@ -3745,11 +3751,8 @@ fn status_segments(
         if let Some(label) = frame.lsp_pending {
             let available = right_anchor.saturating_sub(cursor) as usize;
             if available > 0 {
-                let text: String = format!(" lsp: {label}... ")
-                    .chars()
-                    .take(available)
-                    .collect();
-                let width = text.chars().count() as u16;
+                let text = text::truncate_to_cols(&format!(" lsp: {label}... "), available);
+                let width = text::text_width(&text) as u16;
                 let start = right_anchor.saturating_sub(width);
                 right.push((text, bar_style.add_modifier(Modifier::ITALIC)));
                 right_anchor = start;
@@ -3758,7 +3761,7 @@ fn status_segments(
         #[cfg(feature = "perf")]
         if let Some(seg) = frame.perf {
             let text = crate::render::perf_label(seg);
-            let width = text.chars().count() as u16;
+            let width = text::text_width(&text) as u16;
             let start = right_anchor.saturating_sub(width);
             if start >= cursor {
                 right.push((text, bar_style.add_modifier(Modifier::DIM)));
@@ -4461,7 +4464,7 @@ fn pack_half(
     let mut right = Vec::new();
     let mut anchor = segments.right();
     for (text, style) in counts.into_iter().rev() {
-        let start = anchor.saturating_sub(text.chars().count() as u16);
+        let start = anchor.saturating_sub(text::text_width(&text) as u16);
         if start < cursor {
             break;
         }
@@ -4542,11 +4545,8 @@ fn scope_runs(
     style: Style,
     theme: &stoat_state::theme::Theme,
 ) -> Vec<StatusSeg> {
-    let parts = stoat_state::diff_changes::scope_parts(
-        scope,
-        room.saturating_sub(2).saturating_mul(16),
-        FULL_CELL_SCALE,
-    );
+    let room = usize::from(room).saturating_sub(2);
+    let parts = stoat_state::diff_changes::scope_parts(scope, room, text::text_width);
     let last = parts.len().saturating_sub(1);
     parts
         .into_iter()
@@ -4632,9 +4632,10 @@ fn push_prompt(
     base_style: Style,
 ) {
     let label = prompt.label;
-    let room = usize::from(end_x.saturating_sub(*cursor)).saturating_sub(label.chars().count());
+    let room = usize::from(end_x.saturating_sub(*cursor)).saturating_sub(text::text_width(label));
     let caret = prompt.text[..prompt.cursor].chars().count();
-    let (before, at_caret, after) = picker::query_window(&prompt.text, caret, room);
+    let (before, at_caret, after) =
+        picker::query_window(&prompt.text, caret, room, text::char_width);
 
     push_left(left, cursor, end_x, format!("{label}{before}"), base_style);
     if let Some(at_caret) = at_caret {
@@ -4662,9 +4663,17 @@ fn prompt_caret_style(base_style: Style) -> Style {
 /// would, clamping at `end_x`.
 fn push_left(left: &mut Vec<StatusSeg>, cursor: &mut u16, end_x: u16, text: String, style: Style) {
     *cursor = cursor
-        .saturating_add(text.chars().count() as u16)
+        .saturating_add(text::text_width(&text) as u16)
         .min(end_x);
     left.push((text, style));
+}
+
+/// The cells that `segments` take side by side.
+fn segments_width(segments: &[StatusSeg]) -> usize {
+    segments
+        .iter()
+        .map(|(text, _)| text::text_width(text))
+        .sum()
 }
 
 /// The muted segment the status row names a read-only buffer's kind in, or
@@ -4770,7 +4779,7 @@ fn paint_status_fallback(buf: &mut Buffer, area: Rect, left: &[StatusSeg], right
 
     let mut right_anchor = end_x;
     for (text, style) in right {
-        let width = text.chars().count() as u16;
+        let width = text::text_width(text) as u16;
         let start = right_anchor.saturating_sub(width);
         paint_segment(buf, y, start, right_anchor, text, *style);
         right_anchor = start;
@@ -5163,6 +5172,8 @@ fn lsp_progress_label(entry: &stoat_state::lsp::progress::LspProgressEntry) -> S
     format!(" {body} ")
 }
 
+/// Write what fits of `text` from `start_x` on row `y`, up to `end_x`, and
+/// answer the cell after the whole of it.
 fn paint_segment(
     buf: &mut Buffer,
     y: u16,
@@ -5171,15 +5182,8 @@ fn paint_segment(
     text: &str,
     style: Style,
 ) -> u16 {
-    let mut x = start_x;
-    for ch in text.chars() {
-        if x >= end_x {
-            break;
-        }
-        cell_text::write_cell(buf, x, y, ch, style);
-        x += 1;
-    }
-    x
+    text::write_str_clipped(buf, start_x, y, text, style, end_x);
+    start_x.saturating_add(text::text_width(text) as u16)
 }
 
 pub fn mode_segment<'a>(

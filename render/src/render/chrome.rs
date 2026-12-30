@@ -1076,12 +1076,10 @@ pub(crate) fn toggle_mark(
 
 /// Draw `content` at cell `(x, y)`, clipped before column `end_x`.
 ///
-/// The fallback -- taken when `scene` is dead, `style`'s foreground does not
-/// resolve to RGB, or `bg` is `None` -- writes glyphs cell-by-cell styled with `style`, stopping
-/// before `end_x`, exactly as the text sites did before. A control char there draws as its
-/// picture. Otherwise it emits one [`TextRun`] at
-/// `scale` (256ths of a cell) anchored at the cell, with `bg` as its background box and no grid
-/// glyphs.
+/// Where [`run_colors`] gives colors, the text is one [`TextRun`] at `scale`
+/// (256ths of a cell) anchored at the cell, with `bg` as its background box and
+/// no grid glyphs. Elsewhere it goes into cells in `style`, as
+/// [`render::text::write_str_clipped`] writes it.
 ///
 /// `bg` is the run's own background. The renderer paints it as one opaque box
 /// behind the alpha-blended glyphs, so it need not match the surface beneath.
@@ -1098,8 +1096,8 @@ pub(crate) fn text(
     scale: u16,
     scene: &mut ApcScene,
 ) {
-    match (style_rgb(style.fg).filter(|_| scene.live()), bg) {
-        (Some(color), Some(bg)) => {
+    match run_colors(style, bg, scene) {
+        Some((color, bg)) => {
             TextRun {
                 col: 0,
                 row: 0,
@@ -1114,16 +1112,23 @@ pub(crate) fn text(
             }
             .render(Rect::new(x, y, 1, 1), buf, scene);
         },
-        _ => {
-            for (j, ch) in content.chars().enumerate() {
-                let col = x + j as u16;
-                if col >= end_x {
-                    break;
-                }
-                render::text::write_cell(buf, col, y, ch, style);
-            }
-        },
+        None => render::text::write_str_clipped(buf, x, y, content, style, end_x),
     }
+}
+
+/// The color of `style` and the ground `bg` where [`text`] draws a run in them,
+/// or `None` where it writes cells.
+///
+/// It writes cells when `scene` is dead, when `style`'s foreground does not
+/// resolve to RGB, and without a `bg`. A run steps by chars at its scale, and
+/// cells take the width of each glyph, so a caller that fits a text asks this
+/// first.
+pub(crate) fn run_colors(
+    style: Style,
+    bg: Option<[u8; 3]>,
+    scene: &ApcScene,
+) -> Option<([u8; 3], [u8; 3])> {
+    style_rgb(style.fg).filter(|_| scene.live()).zip(bg)
 }
 
 /// Declare `spec`'s ring around `area` and its label on `area`'s top row.

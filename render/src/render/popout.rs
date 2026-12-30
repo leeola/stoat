@@ -109,30 +109,38 @@ pub(crate) fn paint_popout_card(
 
 /// Greedy char-wrap `msg` into at most `max_rows` rows of `width` columns each.
 ///
-/// Each row is filled to `width` characters before breaking, so a long word
+/// `clip` cuts a text to its first columns. That is
+/// [`clip_to_cols`](crate::render::text::clip_to_cols) for rows in cells, and
+/// [`clip_to_width`](crate::render::text::clip_to_width) for rows of runs, which
+/// step by chars.
+///
+/// Each row is filled to `width` columns before breaking, so a long word
 /// splits across rows rather than pushing past the edge. When the message needs
 /// more than `max_rows` rows, the last row ends with a `...` ellipsis to mark the
 /// truncation. Returns an empty vector when `width` or `max_rows` is zero.
-pub(crate) fn wrap_popout_lines(msg: &str, width: usize, max_rows: usize) -> Vec<String> {
-    if width == 0 || max_rows == 0 {
+pub(crate) fn wrap_popout_lines(
+    msg: &str,
+    width: usize,
+    max_rows: usize,
+    clip: fn(&str, usize) -> &str,
+) -> Vec<String> {
+    if width == 0 {
         return Vec::new();
     }
 
-    let chars: Vec<char> = msg.chars().collect();
-    let mut rows: Vec<String> = chars
-        .chunks(width)
-        .take(max_rows)
-        .map(|chunk| chunk.iter().collect())
-        .collect();
-
-    if chars.len() > width * max_rows
-        && let Some(last) = rows.last_mut()
-    {
-        let mut truncated: String = last.chars().take(width.saturating_sub(3)).collect();
-        truncated.push_str("...");
-        *last = truncated;
+    let mut rows = Vec::new();
+    let mut rest = msg;
+    while !rest.is_empty() && rows.len() < max_rows {
+        let row = clip(rest, width);
+        rest = &rest[row.len()..];
+        rows.push(row.to_owned());
     }
 
+    if !rest.is_empty()
+        && let Some(last) = rows.last_mut()
+    {
+        *last = format!("{}...", clip(last, width.saturating_sub(3)));
+    }
     rows
 }
 
@@ -152,7 +160,10 @@ mod tests {
         paint_popout_card, popout_area, popout_card_bg, popout_inset, scaled_char_capacity,
         wrap_popout_lines,
     };
-    use crate::render::paint;
+    use crate::render::{
+        paint,
+        text::{clip_to_cols, clip_to_width},
+    };
     use ratatui::{buffer::Buffer, layout::Rect, style::Color};
     use stoat_state::theme::Theme;
     use stoat_widgets::ApcScene;
@@ -284,13 +295,16 @@ mod tests {
 
     #[test]
     fn wrap_popout_lines_short_message_fits_one_row() {
-        assert_eq!(wrap_popout_lines("oops", 10, 4), vec!["oops"]);
+        assert_eq!(
+            wrap_popout_lines("oops", 10, 4, clip_to_width),
+            vec!["oops"]
+        );
     }
 
     #[test]
     fn wrap_popout_lines_wraps_at_the_width() {
         assert_eq!(
-            wrap_popout_lines("aaaaabbbbbccc", 5, 4),
+            wrap_popout_lines("aaaaabbbbbccc", 5, 4, clip_to_width),
             vec!["aaaaa", "bbbbb", "ccc"]
         );
     }
@@ -298,13 +312,27 @@ mod tests {
     #[test]
     fn wrap_popout_lines_caps_overflow_with_an_ellipsis() {
         assert_eq!(
-            wrap_popout_lines("abcdefghijklm", 5, 2),
+            wrap_popout_lines("abcdefghijklm", 5, 2, clip_to_width),
             vec!["abcde", "fg..."]
+        );
+    }
+
+    /// A row in cells breaks before a wide glyph that crosses its end, and the
+    /// ellipsis takes the room of the glyphs it stands for.
+    #[test]
+    fn wrap_popout_lines_wraps_wide_glyphs_by_their_cells() {
+        let wide = "a\u{65e5}\u{672c}\u{8a9e}bcd\u{8a9e}";
+        assert_eq!(
+            [4, 2].map(|rows| wrap_popout_lines(wide, 5, rows, clip_to_cols)),
+            [
+                vec!["a\u{65e5}\u{672c}", "\u{8a9e}bcd", "\u{8a9e}"],
+                vec!["a\u{65e5}\u{672c}", "\u{8a9e}..."],
+            ]
         );
     }
 
     #[test]
     fn wrap_popout_lines_zero_width_is_empty() {
-        assert!(wrap_popout_lines("anything", 0, 4).is_empty());
+        assert!(wrap_popout_lines("anything", 0, 4, clip_to_width).is_empty());
     }
 }

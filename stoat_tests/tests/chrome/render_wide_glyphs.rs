@@ -5,12 +5,245 @@
 //! cell after its last glyph.
 
 use crate::render_control_chars::{CURSOR_POPUPS, in_cells, open_seeded};
+use lsp_types::{HoverProviderCapability, MessageType, ServerCapabilities};
 use ratatui::{buffer::Cell, style::Modifier};
+use std::{
+    ops::{Range, RangeInclusive},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use stoat::{
+    action_handlers::dispatch,
+    badge::{Anchor, Badge, BadgeSource, BadgeState},
+    commit_picker,
     completion::{CompletionItem, CompletionPopup},
     lsp::signature_help::SignatureHelpPopup,
+    review_walk::{ReturnRef, ReviewWalk, WalkStash},
     test_fixture::render_completion::make_item,
+    test_harness::TestHarness,
 };
+use stoat_action::{Conflict, DiffPair, Hover, NewTab};
+use stoat_config::TabBarMode;
+
+/// What a surface shows, and what opens it with a glyph in its names and its
+/// messages.
+type Surface = (&'static str, fn(&mut TestHarness, &str));
+
+/// A glyph of two cells.
+const WIDE: &str = "\u{65e5}";
+
+/// Two glyphs of one cell each, which take the cells of [`WIDE`].
+const NARROW: &str = "\u{e4}\u{e4}";
+
+/// The bars of the window and of its panes, with a name or a message in each.
+const BARS: [Surface; 13] = [
+    ("the tabs, a file name and a message", |h, glyph| {
+        h.stoat.active_workspace_mut().name = format!("w{glyph}");
+        open_seeded(h, &format!("{glyph}a.txt"), "a\n");
+        dispatch(&mut h.stoat, &NewTab);
+        let data = format!("{{\"{glyph}\":\n1}}");
+        open_seeded(h, &format!("b{glyph}.json"), &data);
+        h.type_keys("j");
+        h.edit_focused(data.len()..data.len(), " ");
+        h.stoat.set_status(format!("saved {glyph}x"));
+    }),
+    ("a message, a warning and a slow request", |h, glyph| {
+        h.fake_lsp().set_capabilities(ServerCapabilities {
+            hover_provider: Some(HoverProviderCapability::Simple(true)),
+            ..Default::default()
+        });
+        h.fake_lsp()
+            .set_request_delay("textDocument/hover", Duration::from_secs(60));
+        open_seeded(h, "a.rs", "fn a() {}\n");
+        dispatch(&mut h.stoat, &Hover);
+        h.settle();
+        let warning = format!("cargo {glyph} check {glyph}");
+        h.stoat.lsp_message = Some((MessageType::WARNING, warning));
+        h.stoat.set_status(format!("saved {glyph}"));
+    }),
+    ("an error of a server", |h, glyph| {
+        open_seeded(h, "a.rs", "fn a() {}\n");
+        let message = format!("{glyph}oad of the workspace{glyph} failed {glyph}");
+        h.stoat.lsp_message = Some((MessageType::ERROR, message));
+    }),
+    ("the bar of a commits list", |h, glyph| {
+        h.seed_linear_history("/repo", &[("c1", "first", &[("a.rs", "fn a() {}\n")])]);
+        h.open_commits("/repo");
+        h.stoat.active_workspace_mut().name = format!("w{glyph}");
+        h.stoat.set_status(format!("no {glyph} there"));
+    }),
+    ("a search", |h, glyph| {
+        open_seeded(h, "a.rs", "fn a() {}\n");
+        h.type_keys("/");
+        h.type_text(&format!("a{glyph}b{glyph}{glyph}cdefghijkl{glyph}mn"));
+        h.type_keys("left");
+    }),
+    ("the directory of a run", |h, glyph| {
+        h.open_run();
+        h.stoat.active_workspace_mut().git_root = PathBuf::from(format!("/home/{glyph}/a{glyph}"));
+    }),
+    ("the commit of a blamed line", |h, glyph| {
+        h.seed_linear_history("/repo", &[("c1aaaaaaaa", "one", &[("a.rs", "one\n")])]);
+        let now = commit_picker::now_epoch(&h.stoat.executor);
+        h.fake_git().add_repo("/repo").authored(
+            "c1aaaaaaaa",
+            &format!("{glyph}da Lovelace"),
+            now - 86_400,
+        );
+        h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
+        h.fake_fs().insert_file("/repo/a.rs", "one\n");
+        h.open_file(Path::new("/repo/a.rs"));
+        h.type_keys("space h a");
+        h.settle();
+    }),
+    ("the branch and a message", |h, glyph| {
+        h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
+        h.fake_fs().insert_file("/repo/f.txt", "a\n");
+        h.fake_git()
+            .add_repo("/repo")
+            .commit("a1000000", &[("f.txt", "a\n")])
+            .head_file("f.txt", "a\n")
+            .index_file("f.txt", "a\n")
+            .set_head_branch(&format!("{glyph}/x"));
+        h.stoat.set_diff_warm_auto(true);
+        h.open_file(Path::new("/repo/f.txt"));
+        h.settle_diff_jobs();
+        h.stoat.set_status(format!("{glyph} saved"));
+    }),
+    ("the two files of a pair", |h, glyph| {
+        let base = format!("/repo/{glyph}.txt");
+        h.open_side_by_side((&base, "one\ntwo\n"), ("/repo/b.txt", "one\nTWO\n"));
+        dispatch(&mut h.stoat, &DiffPair);
+        h.settle();
+    }),
+    ("a merge", |h, glyph| {
+        h.stoat.settings.ui_tab_bar = Some(TabBarMode::Always);
+        h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
+        let [ours, theirs] = ["ours", "theirs"].map(|side| format!("a\n{side}\n"));
+        h.fake_git()
+            .add_repo("/repo")
+            .with_fs(h.fake_fs())
+            .conflicted_file(
+                format!("{glyph}.txt"),
+                Some("a\n"),
+                Some(&ours),
+                Some(&theirs),
+            )
+            .merge_in_progress("f00dfeed", Some(&format!("{glyph}x")), "Merge");
+        dispatch(&mut h.stoat, &Conflict);
+        h.settle();
+    }),
+    ("a merge in a changes view", |h, glyph| {
+        h.stoat.settings.ui_tab_bar = Some(TabBarMode::Always);
+        let ws = h.stoat.active_workspace_mut();
+        ws.name = format!("w{glyph}");
+        ws.git_root = PathBuf::from("/repo");
+        h.fake_git()
+            .add_repo("/repo")
+            .with_fs(h.fake_fs())
+            .modified("a.txt", "x\n", "y\n")
+            .conflicted_file("a.txt", Some("x\n"), Some("ours\n"), Some("theirs\n"))
+            .merge_in_progress("f00dfeed", Some(&format!("{glyph}x")), "Merge");
+        h.open_file(Path::new("/repo/a.txt"));
+        h.cover_with_diff_changes(false);
+        h.settle();
+    }),
+    ("the scope of a change", |h, glyph| {
+        let base = format!(
+            "mod {glyph}_of_the_crate {{\n    fn {glyph}() -> u32 {{\n        1\n    }}\n}}\n"
+        );
+        let text = base.replacen('1', "2", 1);
+        h.stage_review_scenario("/repo", &[("a.rs", &base, &text)]);
+        h.open_file(Path::new("/repo/a.rs"));
+        h.cover_with_diff_changes(false);
+        h.settle();
+        h.render_composited();
+        h.settle_diff_jobs();
+        h.type_keys("] g");
+        h.stoat.set_status(format!("saved {glyph}"));
+    }),
+    ("the job, the banner and a badge", |h, glyph| {
+        h.stoat.settings.ui_tab_bar = Some(TabBarMode::Always);
+        h.push_job(&format!("{glyph}x 30"));
+        open_seeded(h, "a.rs", "fn a() {}\n");
+        let ws = h.stoat.active_workspace_mut();
+        ws.review_walk = Some(ReviewWalk::blame_checkout(
+            "c1",
+            ReturnRef::Branch(format!("{glyph}/x")),
+            Some(WalkStash {
+                sha: "s1".to_owned(),
+                changes: 2,
+            }),
+        ));
+        ws.badges.insert(Badge {
+            source: BadgeSource::Review,
+            anchor: Anchor::BottomRight,
+            state: BadgeState::Complete,
+            label: format!("{glyph} 1/3"),
+            detail: None,
+        });
+    }),
+];
+
+/// Every bar places and cuts its texts by their cells, and a press on a tab
+/// meets the cells the tab draws in.
+#[test]
+fn the_bars_lay_out_a_wide_glyph_as_two_narrow_ones() {
+    assert_same_cells(&BARS, 24..=110);
+}
+
+/// Check that each of `surfaces` draws a wide glyph in the cells it draws two
+/// narrow ones in, at each of `widths`.
+///
+/// A row that cuts the narrow pair in half is left out, because no wide glyph
+/// draws there.
+fn assert_same_cells(surfaces: &[Surface], widths: RangeInclusive<u16>) {
+    for &(surface, open) in surfaces {
+        let mut frames = [WIDE, NARROW].map(|glyph| {
+            let mut h = in_cells();
+            open(&mut h, glyph);
+            h
+        });
+        for width in widths.clone() {
+            let [wide, narrow] = frames.each_mut().map(|h| painted_rows(h, width));
+            let whole = |row: &[Cell]| {
+                row.split(|cell| cell.symbol() != "\u{e4}")
+                    .all(|run| run.len() % 2 == 0)
+            };
+            for (y, (wide_row, narrow_row)) in wide.0.iter().zip(&narrow.0).enumerate() {
+                let text = |row: &[Cell]| row.iter().map(Cell::symbol).collect::<String>();
+                assert!(
+                    wide_row == narrow_row || !whole(narrow_row),
+                    "{surface} at width {width}, row {y}:\n{}\n{}",
+                    text(wide_row),
+                    text(narrow_row),
+                );
+            }
+            assert_eq!(wide.1, narrow.1, "the tabs of {surface} at width {width}");
+        }
+    }
+}
+
+/// The rows of `h` at `width`, with a wide glyph read as the two narrow ones
+/// that take its cells, and the extents of its tabs.
+fn painted_rows(h: &mut TestHarness, width: u16) -> (Vec<Vec<Cell>>, Vec<Range<u16>>) {
+    h.resize(width, 30);
+    let mut cells = h.rendered_buffer().content.clone();
+    for at in 0..cells.len() {
+        if cells[at].symbol() == WIDE && cells.get(at + 1).is_some_and(|next| next.symbol() == " ")
+        {
+            cells[at].set_symbol("\u{e4}");
+            cells[at + 1] = cells[at].clone();
+        }
+    }
+    (
+        cells
+            .chunks(usize::from(width))
+            .map(<[Cell]>::to_vec)
+            .collect(),
+        h.stoat.surface.tab_bar_spans.clone(),
+    )
+}
 
 /// The text is the widest line of its popup, so the right border stands behind
 /// its last cell.

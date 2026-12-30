@@ -50,7 +50,6 @@ use stoat_language::{
 };
 use stoat_scheduler::Executor;
 use stoat_text::{Anchor, Bias, Point, Rope};
-use stoat_widgets::text_run;
 
 /// Rows of context an excerpt shows on each side of a hunk, and on each side
 /// of a marked run of a refined hunk.
@@ -3955,8 +3954,11 @@ pub(crate) fn first_text_byte(rope: &Rope, row: u32) -> usize {
     start + indent
 }
 
-/// The runs of `scope` that fit `room` sixteenths at text `scale`, or
-/// none when not even the innermost item fits.
+/// The runs of `scope` that fit `room`, or none when not even the innermost
+/// item fits.
+///
+/// `advance` measures the text of a run in the unit of `room`, such as cells or
+/// the sixteenths of a scaled run.
 ///
 /// Items join with `U+203A`. A chain too wide for the room drops items from its
 /// middle for one `U+2026`, the item after the outermost first, and drops the
@@ -3969,7 +3971,11 @@ pub(crate) fn first_text_byte(rope: &Rope, row: u32) -> usize {
 /// A whole added item takes `+` before the chain, and a whole removed item
 /// takes `U+2212`. A renamed item reads its old name, `U+2192`, and its new
 /// name.
-pub fn scope_parts(scope: &FoldScope, room: u16, scale: u16) -> Vec<ScopePart> {
+pub fn scope_parts(
+    scope: &FoldScope,
+    room: usize,
+    advance: impl Fn(&str) -> usize,
+) -> Vec<ScopePart> {
     if scope.is_top_level() {
         return Vec::new();
     }
@@ -3996,7 +4002,7 @@ pub fn scope_parts(scope: &FoldScope, room: u16, scale: u16) -> Vec<ScopePart> {
                 .chain(join_items(&items, shape))
                 .collect::<Vec<_>>()
         })
-        .find(|parts| parts_advance(parts, scale) <= room)
+        .find(|parts| parts.iter().map(|part| advance(&part.text)).sum::<usize>() <= room)
         .unwrap_or_default()
 }
 
@@ -4008,16 +4014,6 @@ fn mark_part(mark: &ScopeMark) -> Option<ScopePart> {
         ScopeMark::Removed => Some(ScopePart::new("\u{2212} ", ScopeRole::Removed)),
         ScopeMark::None | ScopeMark::Renamed(_) => None,
     }
-}
-
-/// The sixteenths that `parts` advance at text `scale`.
-fn parts_advance(parts: &[ScopePart], scale: u16) -> u16 {
-    parts.iter().fold(0, |advance: u16, part| {
-        advance.saturating_add(text_run::advance_sixteenths(
-            part.text.chars().count(),
-            scale,
-        ))
-    })
 }
 
 /// The items a Scope names, outermost first, each as its runs.
@@ -4383,12 +4379,12 @@ mod tests {
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
+        cell_text::text_width,
         diff_map::{DiffHunk, DiffHunkStatus, DiffMap, TokenDetail},
         display_map::{FoldEnd, FoldScope, InlayPoint, ScopeMark},
         editor_state::EditorState,
         pane::View,
         test_fixture::diff_changes::{map_of, numbered, scope_text},
-        theme::FULL_CELL_SCALE,
     };
     use slotmap::SlotMap;
     use std::{
@@ -4837,9 +4833,9 @@ fn hint_width() -> u32 {
     }
 
     /// A chain too wide for its room drops items from its middle for one
-    /// ellipsis, the outermost item last, and keeps the innermost. Nothing
-    /// shows where even the innermost does not fit or where a Scope names no
-    /// item. Each end of a file reads as its label.
+    /// ellipsis, the outermost item last, and keeps the innermost. A wide glyph
+    /// counts its cells. Nothing shows where even the innermost does not fit or
+    /// where a Scope names no item. Each end of a file reads as its label.
     #[test]
     fn a_scope_drops_middle_items_until_it_fits() {
         let item = |keyword: &str, name: &str| ScopeSegment {
@@ -4858,13 +4854,17 @@ fn hint_width() -> u32 {
             vec![item("mod", "a"), item("impl", "B"), item("fn", "c")],
             FoldEnd::None,
         );
-        let fit = |scope: &FoldScope, chars: u16| -> String {
-            scope_parts(scope, chars * 16, FULL_CELL_SCALE)
+        let wide = scope(
+            vec![item("mod", "\u{65e5}\u{672c}"), item("fn", "c")],
+            FoldEnd::None,
+        );
+        let fit = |scope: &FoldScope, cells: usize| -> String {
+            scope_parts(scope, cells, text_width)
                 .iter()
                 .map(|part| part.text.as_str())
                 .collect()
         };
-        let label = |end| scope_parts(&scope(Vec::new(), end), u16::MAX, FULL_CELL_SCALE);
+        let label = |end| scope_parts(&scope(Vec::new(), end), usize::MAX, text_width);
 
         assert_eq!(
             (
@@ -4873,6 +4873,8 @@ fn hint_width() -> u32 {
                     fit(&chain, 20),
                     fit(&chain, 15),
                     fit(&chain, 7),
+                    fit(&wide, 15),
+                    fit(&wide, 14),
                     fit(&scope(Vec::new(), FoldEnd::None), 21),
                 ],
                 [FoldEnd::EndOfFile, FoldEnd::Unchanged].map(label),
@@ -4883,6 +4885,8 @@ fn hint_width() -> u32 {
                     "mod a \u{203a} \u{2026} \u{203a} fn c",
                     "\u{2026} \u{203a} fn c",
                     "",
+                    "mod \u{65e5}\u{672c} \u{203a} fn c",
+                    "\u{2026} \u{203a} fn c",
                     "",
                 ]
                 .map(String::from),

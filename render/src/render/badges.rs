@@ -1,7 +1,7 @@
 use crate::render::{
     TypeScale,
     paint::{blend, style_rgb},
-    text::{write_cell, write_str},
+    text::{text_width, write_cell, write_str},
 };
 use ratatui::{
     buffer::Buffer,
@@ -380,7 +380,7 @@ fn render_single_badge(
 /// The cells a badge's chip takes: its text with one cell of padding at each
 /// end, on one row.
 fn badge_size(badge: &Badge) -> (u16, u16) {
-    (chip_text(badge).chars().count() as u16 + 2, 1)
+    (text_width(&chip_text(badge)) as u16 + 2, 1)
 }
 
 /// The text a badge's chip shows, which leads with [`ACTIVE_MARK`] while the

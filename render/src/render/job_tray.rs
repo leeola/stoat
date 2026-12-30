@@ -256,7 +256,7 @@ impl Chip<'_> {
         text::write_str(buf, x + 3, y, &view.name, name);
         let meta = chip_meta(view);
         if !meta.is_empty() {
-            let meta_x = x + 4 + view.name.chars().count() as u16;
+            let meta_x = x + 4 + text::text_width(&view.name) as u16;
             text::write_str(buf, meta_x, y, &meta, meta_style);
         }
     }
@@ -546,14 +546,14 @@ fn chip_meta(view: &JobView) -> String {
 /// then a space and the meta when the meta holds any, and one more cell for a
 /// `spaced` chip.
 fn chip_cells(view: &JobView, scale: Option<u16>, spaced: bool) -> u16 {
-    let name = view.name.chars().count();
     let meta = chip_meta(view).chars().count();
     let Some(scale) = scale else {
+        let name = text::text_width(&view.name) as u16;
         let meta = match meta {
             0 => 0,
             chars => 1 + chars as u16,
         };
-        return 4 + name as u16 + meta + u16::from(spaced);
+        return 4 + name + meta + u16::from(spaced);
     };
 
     let mark = match view.state {
@@ -564,7 +564,7 @@ fn chip_cells(view: &JobView, scale: Option<u16>, spaced: bool) -> u16 {
         0 => 0,
         chars => TRAY_GAP + text_run::advance_sixteenths(chars, scale),
     };
-    let name = text_run::advance_sixteenths(name, scale);
+    let name = text_run::advance_sixteenths(view.name.chars().count(), scale);
     (2 * CHIP_PAD + mark + TRAY_GAP + name + meta + trailing_space(spaced)).div_ceil(16)
 }
 

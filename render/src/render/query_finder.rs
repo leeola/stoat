@@ -153,7 +153,7 @@ impl PopoutPaint<'_> {
 
         let (typed, caret) = finder.picker.input.caret(ws);
         let room = pixel_rows::chars_within(input_end.saturating_sub(input), scale);
-        let (before, at_caret, after) = picker::query_window(&typed, caret, room);
+        let (before, at_caret, after) = picker::query_window(&typed, caret, room, |_| 1);
         let caret_at = self.text(line, input, before, scope::UI_TEXT);
         let after_at = input + advance(before.chars().count() + 1);
         self.text(line, after_at, after, scope::UI_TEXT);

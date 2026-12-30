@@ -370,8 +370,7 @@ pub mod workspace_diff {
 /// The diff maps and scope text that the tests of `diff_changes` and of `stoat_tests` share.
 pub mod diff_changes {
     use crate::{
-        diff_changes::scope_parts, diff_map::DiffMap, display_map::FoldScope,
-        theme::FULL_CELL_SCALE,
+        cell_text::text_width, diff_changes::scope_parts, diff_map::DiffMap, display_map::FoldScope,
     };
     use std::sync::Arc;
     use stoat_language::structural_diff;
@@ -392,7 +391,7 @@ pub mod diff_changes {
 
     /// The text of every run of `scope`, with room for all of it.
     pub fn scope_text(scope: &FoldScope) -> String {
-        scope_parts(scope, u16::MAX, FULL_CELL_SCALE)
+        scope_parts(scope, usize::MAX, text_width)
             .iter()
             .map(|part| part.text.as_str())
             .collect()

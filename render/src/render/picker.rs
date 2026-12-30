@@ -358,7 +358,7 @@ fn paint_plate_header(
         caption,
     );
     let room = chars_in(trailing.query_end.saturating_sub(query_x));
-    let (before, at_caret, after) = query_window(&query, caret, room);
+    let (before, at_caret, after) = query_window(&query, caret, room, |_| 1);
 
     scene.nudge(PLATE_HEADER_NUDGE);
     if let Some(fill) = fill {
@@ -534,36 +534,67 @@ pub(super) fn plate_trailing(
     place(None, &[])
 }
 
-/// The chars of `query` that a row of `room` chars shows, in three parts around
+/// The part of `query` that a row of `room` columns shows, in three parts around
 /// the caret on char `caret`.
+///
+/// A char takes the columns that `width` gives it. A run takes one for each
+/// char, and cells take [`char_width`](crate::render::text::char_width). A char
+/// that takes none stays with the char before it.
 ///
 /// The parts are the chars before the caret, the caret's own char, and the
 /// chars after it. A caret past the query's end covers a space. The window keeps the query's
 /// tail, but it starts at the caret when the caret stands left of that tail,
 /// so the caret stays in view. A window too narrow for the caret shows nothing.
-pub(super) fn query_window(query: &str, caret: usize, room: usize) -> (&str, Option<&str>, &str) {
-    let len = query.chars().count();
-    let caret = caret.min(len);
-    let start = (len + 1).saturating_sub(room).min(caret);
-    let stop = (start + room).min(len + 1);
+pub(super) fn query_window(
+    query: &str,
+    caret: usize,
+    room: usize,
+    width: impl Fn(char) -> usize,
+) -> (&str, Option<&str>, &str) {
+    let mut glyphs: Vec<(usize, usize)> = Vec::new();
+    let mut caret_glyph = None;
+    for (index, (at, ch)) in query.char_indices().enumerate() {
+        let columns = width(ch);
+        if columns > 0 || glyphs.is_empty() {
+            glyphs.push((at, columns));
+        }
+        if index == caret {
+            caret_glyph = Some(glyphs.len() - 1);
+        }
+    }
+    let end = glyphs.len();
+    let caret = caret_glyph.unwrap_or(end);
+    glyphs.push((query.len(), 1));
+
+    let crosses_room = || {
+        let mut used = 0;
+        move |&(_, columns): &(usize, usize)| {
+            used += columns;
+            used > room
+        }
+    };
+    let tail = glyphs
+        .iter()
+        .rposition(crosses_room())
+        .map_or(0, |cut| cut + 1);
+    let start = tail.min(caret);
+    let stop = glyphs[start..]
+        .iter()
+        .position(crosses_room())
+        .map_or(end + 1, |cut| start + cut);
     if caret >= stop {
         return ("", None, "");
     }
 
-    let byte = |index: usize| {
-        query
-            .char_indices()
-            .nth(index)
-            .map_or(query.len(), |(at, _)| at)
-    };
-    let at_caret = match caret < len {
+    let byte = |glyph: usize| glyphs[glyph.min(end)].0;
+    let at_caret = match caret < end {
         true => &query[byte(caret)..byte(caret + 1)],
         false => " ",
     };
     (
         &query[byte(start)..byte(caret)],
         Some(at_caret),
-        &query[byte((caret + 1).min(len))..byte(stop.min(len))],
+        &query[byte(caret + 1)..byte(stop)],
     )
 }
 
@@ -3121,10 +3152,13 @@ mod tests {
         test_support::{ROW_SELECT, match_theme, rounded_row_boxes, rounded_row_theme, row_boxes},
         *,
     };
-    use crate::render::test_fixture::render_picker::{
-        FINDER_HEADER, PLATE_CHIP_FILL, PLATE_CHIP_TEXT, PLATE_GROUND, PLATE_LABEL, PLATE_MUTED,
-        PLATE_TEXT, painted_title_header, plate_caret_bar, plate_chip_bar, plate_commands,
-        plate_header_theme, plate_run, title_meta,
+    use crate::render::{
+        test_fixture::render_picker::{
+            FINDER_HEADER, PLATE_CHIP_FILL, PLATE_CHIP_TEXT, PLATE_GROUND, PLATE_LABEL,
+            PLATE_MUTED, PLATE_TEXT, painted_title_header, plate_caret_bar, plate_chip_bar,
+            plate_commands, plate_header_theme, plate_run, title_meta,
+        },
+        text::char_width,
     };
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::{buffer::Cell, style::Color};
@@ -3381,19 +3415,46 @@ mod tests {
     /// of that tail. A caret past the end covers a space.
     #[test]
     fn the_plate_query_keeps_its_tail_and_its_caret_in_view() {
+        let window = |query, caret, room| query_window(query, caret, room, |_| 1);
         assert_eq!(
             [
-                query_window("abc", 3, 10),
-                query_window("abc", 1, 10),
-                query_window("abcdef", 6, 4),
-                query_window("abcdef", 1, 4),
-                query_window("abc", 3, 0),
+                window("abc", 3, 10),
+                window("abc", 1, 10),
+                window("abcdef", 6, 4),
+                window("abcdef", 1, 4),
+                window("abc", 3, 0),
             ],
             [
                 ("abc", Some(" "), ""),
                 ("a", Some("b"), "c"),
                 ("def", Some(" "), ""),
                 ("", Some("b"), "cde"),
+                ("", None, ""),
+            ],
+        );
+    }
+
+    /// A query in cells is cut between its glyphs, and a caret on a mark covers
+    /// the glyph the mark is on.
+    #[test]
+    fn a_query_in_cells_counts_the_cells_of_its_glyphs() {
+        let query = "\u{65e5}a\u{672c}e\u{301}b";
+        let window = |caret, room| query_window(query, caret, room, char_width);
+        assert_eq!(
+            [
+                window(6, 8),
+                window(6, 7),
+                window(6, 4),
+                window(4, 8),
+                window(2, 4),
+                window(2, 1),
+            ],
+            [
+                (query, Some(" "), ""),
+                ("a\u{672c}e\u{301}b", Some(" "), ""),
+                ("e\u{301}b", Some(" "), ""),
+                ("\u{65e5}a\u{672c}", Some("e\u{301}"), "b"),
+                ("", Some("\u{672c}"), "e\u{301}b"),
                 ("", None, ""),
             ],
         );

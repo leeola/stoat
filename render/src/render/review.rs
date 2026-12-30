@@ -4,7 +4,7 @@ use super::{
         brighten_style, dim_rgb, join_mark, paint_style_runs, render_side_num, style_rgb,
         write_cells, write_glyph,
     },
-    text::write_str_clipped,
+    text::{text_width, write_str_clipped},
 };
 use crate::render::TypeScale;
 use ratatui::{
@@ -30,7 +30,7 @@ use stoat_state::{
         GutterNumbering, RowHighlightCursor, display_width, highlights::HighlightStyle, tab_map,
     },
     editor_state::EditorState,
-    theme::{FULL_CELL_SCALE, TypeRole, scope as s},
+    theme::{TypeRole, scope as s},
     theme_colors,
 };
 use stoat_text::Point;
@@ -2110,8 +2110,12 @@ fn paint_scope(
         Some(rg) => {
             let room = (inner.width * 16).saturating_sub(col + RUN_SPACING.edge);
             let row = ((y - inner.y) * 16) as i16;
+            let scale = rg.number_scale;
+            let advance = |text: &str| text_run::advance_sixteenths(text.chars().count(), scale);
             let mut col = col;
-            for part in diff_changes::scope_parts(scope, room, rg.number_scale) {
+            for part in
+                diff_changes::scope_parts(scope, usize::from(room), |text| advance(text).into())
+            {
                 let color = style_rgb(fg(part.role)).unwrap_or(rg.colors.dim);
                 rg.numbers.push(
                     inner,
@@ -2128,13 +2132,13 @@ fn paint_scope(
                         anchor: None,
                     },
                 );
-                col += text_run::advance_sixteenths(part.text.chars().count(), rg.number_scale);
+                col += advance(&part.text);
             }
         },
         None if !decorations_only => {
             let mut x = col.div_ceil(16);
             let room = inner.width.saturating_sub(x + CELL_SPACING.edge / 16);
-            for part in diff_changes::scope_parts(scope, room * 16, FULL_CELL_SCALE) {
+            for part in diff_changes::scope_parts(scope, usize::from(room), text_width) {
                 let style = fg(part.role).map_or(cells, |color| cells.fg(color));
                 write_str_clipped(
                     buf,
@@ -2144,7 +2148,7 @@ fn paint_scope(
                     style,
                     inner.x + inner.width,
                 );
-                x += part.text.chars().count() as u16;
+                x += text_width(&part.text) as u16;
             }
         },
         None => {},

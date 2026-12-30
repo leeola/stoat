@@ -147,20 +147,20 @@ fn paint_cells(texts: &BannerTexts, row: Rect, banner: Style, buf: &mut Buffer) 
     let mut x = row.x + 1;
     for (part, style) in &texts.commit {
         text::write_str_clipped(buf, x, row.y, part, *style, last);
-        x = x.saturating_add(part.chars().count() as u16 + 1);
+        x = x.saturating_add(text::text_width(part) as u16 + 1);
     }
 
     let width: usize = texts
         .return_to
         .iter()
-        .map(|(part, _)| part.chars().count())
+        .map(|(part, _)| text::text_width(part))
         .sum();
     let Some(mut x) = last.checked_sub(width as u16).filter(|&start| start >= x) else {
         return;
     };
     for (part, style) in &texts.return_to {
         text::write_str(buf, x, row.y, part, *style);
-        x += part.chars().count() as u16;
+        x += text::text_width(part) as u16;
     }
 }
 
