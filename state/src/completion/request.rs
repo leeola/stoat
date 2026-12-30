@@ -77,7 +77,7 @@ pub(crate) struct ContextOwned {
 }
 
 impl ContextOwned {
-    fn as_borrowed(&self) -> CompletionContext<'_> {
+    pub(crate) fn as_borrowed(&self) -> CompletionContext<'_> {
         CompletionContext {
             cursor_offset: self.cursor_offset,
             prefix: &self.prefix,
@@ -96,9 +96,9 @@ impl ContextOwned {
 /// character preceding it, not the whole line. That character is what a
 /// caller reads to spot a trigger character, since those (`(`, `,`, `:`)
 /// are never prefix characters and so sit just outside it. Nothing needs
-/// more. The path-shape tests all look for prefix characters, and the path
-/// suffix walk covers the same character class the prefix does. The window
-/// stops at the line start, so it never reports text from the line above.
+/// more, since the path-shape tests all look for prefix characters. The
+/// window stops at the line start, so it never reports text from the line
+/// above.
 ///
 /// Bounded rather than sliced from the line start because this runs on
 /// every insert-mode keystroke, and a long line would otherwise cost a

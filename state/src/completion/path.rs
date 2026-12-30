@@ -30,14 +30,11 @@ pub fn fetch(
     base_dir: &Path,
     home_dir: Option<&Path>,
 ) -> Vec<CompletionItem> {
-    let Some(suffix) = path_suffix(ctx.text_before_cursor) else {
-        return Vec::new();
-    };
-    if !suffix.contains('/') && !suffix.starts_with('~') {
+    if !ctx.prefix.contains('/') && !ctx.prefix.starts_with('~') {
         return Vec::new();
     }
 
-    let (parent_subpath, typed_name) = split_path_suffix(&suffix);
+    let (parent_subpath, typed_name) = split_path_prefix(ctx.prefix);
     let parent_dir = resolve_parent(parent_subpath, base_dir, home_dir);
 
     let entries = match fs.list_dir(&parent_dir) {
@@ -81,37 +78,14 @@ pub fn fetch(
     items
 }
 
-/// Walk back from the end of `text` collecting characters that
-/// look like part of a path. Returns the resulting suffix, or
-/// `None` when no path-shaped chars are present.
-fn path_suffix(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut start = bytes.len();
-    while start > 0 {
-        if is_path_char(bytes[start - 1] as char) {
-            start -= 1;
-        } else {
-            break;
-        }
-    }
-    if start == bytes.len() {
-        return None;
-    }
-    Some(text[start..].to_string())
-}
-
-fn is_path_char(ch: char) -> bool {
-    ch.is_alphanumeric() || matches!(ch, '/' | '.' | '_' | '-' | '~')
-}
-
-/// Split a path suffix on the last `/`. When the suffix ends with
-/// a slash, the typed name is empty and the entire suffix names
-/// the parent.
-fn split_path_suffix(suffix: &str) -> (&str, &str) {
-    if let Some(pos) = suffix.rfind('/') {
-        (&suffix[..pos + 1], &suffix[pos + 1..])
+/// Split a path prefix on the last `/`. When the prefix ends with
+/// a slash, the typed name is empty and the entire prefix is the
+/// parent.
+fn split_path_prefix(prefix: &str) -> (&str, &str) {
+    if let Some(pos) = prefix.rfind('/') {
+        (&prefix[..pos + 1], &prefix[pos + 1..])
     } else {
-        ("", suffix)
+        ("", prefix)
     }
 }
 
@@ -133,23 +107,25 @@ mod tests {
     use super::*;
     use crate::{
         buffer::{BufferId, TextBuffer},
-        completion::replace_offsets,
+        completion::{replace_offsets, request},
         host::FakeFs,
     };
 
-    fn ctx<'a>(text: &'a str) -> CompletionContext<'a> {
-        CompletionContext {
-            cursor_offset: text.len(),
-            prefix: "",
-            prefix_range: text.len()..text.len(),
-            text_before_cursor: text,
-        }
-    }
-
-    /// A buffer holding just the path being typed, so the cursor `ctx` reports
-    /// sits at its end.
+    /// A buffer holding just the path being typed.
     fn snapshot(text: &str) -> TextBufferSnapshot {
         TextBuffer::with_text(BufferId::new(1), text).snapshot
+    }
+
+    /// Fetch for a cursor at the end of `buffer`.
+    fn fetch_in(
+        buffer: &TextBufferSnapshot,
+        fs: &dyn FsHost,
+        base_dir: &Path,
+        home_dir: Option<&Path>,
+    ) -> Vec<CompletionItem> {
+        let rope = &buffer.visible_text;
+        let ctx = request::compute_context(rope, rope.len());
+        fetch(&ctx.as_borrowed(), buffer, fs, base_dir, home_dir)
     }
 
     /// Fetch for a cursor at the end of `text` in a buffer holding only it.
@@ -159,7 +135,7 @@ mod tests {
         base_dir: &Path,
         home_dir: Option<&Path>,
     ) -> Vec<CompletionItem> {
-        fetch(&ctx(text), &snapshot(text), fs, base_dir, home_dir)
+        fetch_in(&snapshot(text), fs, base_dir, home_dir)
     }
 
     fn labels(items: &[CompletionItem]) -> Vec<String> {
@@ -198,7 +174,7 @@ mod tests {
         let fs = FakeFs::new();
         fs.insert_file("/ws/lib.rs", b"");
         let buffer = snapshot("./");
-        let items = fetch(&ctx("./"), &buffer, &fs, Path::new("/ws"), None);
+        let items = fetch_in(&buffer, &fs, Path::new("/ws"), None);
         for item in &items {
             assert_eq!(
                 replace_offsets(&buffer, item),
@@ -236,7 +212,7 @@ mod tests {
         let fs = FakeFs::new();
         fs.insert_file("/ws/sub/foo.txt", b"");
         let buffer = snapshot("./sub/fo");
-        let items = fetch(&ctx("./sub/fo"), &buffer, &fs, Path::new("/ws"), None);
+        let items = fetch_in(&buffer, &fs, Path::new("/ws"), None);
         assert_eq!(items.len(), 1);
         assert_eq!(
             replace_offsets(&buffer, &items[0]),
@@ -290,5 +266,42 @@ mod tests {
         let mut got = labels(&items);
         got.sort();
         assert_eq!(got, vec!["Main.rs", "main.toml"]);
+    }
+
+    #[test]
+    fn a_folder_with_a_name_past_ascii_lists_its_own_entries() {
+        for folder in ["ビデオ", "caf\u{e9}"] {
+            let fs = FakeFs::new();
+            fs.insert_file(format!("/ws/docs/{folder}/etwas.txt"), b"");
+
+            let items = fetch_at(&format!("docs/{folder}/et"), &fs, Path::new("/ws"), None);
+            assert_eq!(
+                labels(&items),
+                ["etwas.txt"],
+                "{folder} should list its own entries"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_past_ascii_is_offered_from_its_first_letters() {
+        for (typed, name) in [("ビデ", "ビデオ.txt"), ("caf\u{e9}", "caf\u{e9}.txt")] {
+            let fs = FakeFs::new();
+            fs.insert_file("/ws/docs/cat.txt", b"");
+            fs.insert_file(format!("/ws/docs/{name}"), b"");
+            let text = format!("docs/{typed}");
+            let buffer = snapshot(&text);
+
+            let items = fetch_in(&buffer, &fs, Path::new("/ws"), None);
+            let offered: Vec<_> = items
+                .iter()
+                .map(|item| (item.label.as_str(), replace_offsets(&buffer, item)))
+                .collect();
+            assert_eq!(
+                offered,
+                [(name, 5..text.len())],
+                "{name} should replace what is typed of it"
+            );
+        }
     }
 }
