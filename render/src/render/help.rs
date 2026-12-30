@@ -14,7 +14,6 @@ use stoat_state::{
     help::{Help, HelpEntry, SnapshotState, format_arg},
     keymap::{KeymapState, ResolvedAction, StateValue},
 };
-use unicode_width::UnicodeWidthStr;
 
 /// Box rows the chrome takes around the body, which are the top border, the
 /// header row and the rule under it, and the key line's two rows, the inner
@@ -397,14 +396,14 @@ pub(crate) fn paint_help_detail_rows(
         let row = area.y + row_idx as u16;
         let mut spans_end = end_x;
         if let Some((status, style)) = line.status {
-            let x = end_x.saturating_sub(1 + status.width() as u16);
+            let x = end_x.saturating_sub(1 + text_width(status) as u16);
             write_str_clipped(buf, x, row, status, style, end_x);
             spans_end = x.saturating_sub(1);
         }
         let mut x = area.x + 1;
         for (text, style) in &line.spans {
             write_str_clipped(buf, x, row, text, *style, spans_end);
-            x = x.saturating_add(text.width() as u16);
+            x = x.saturating_add(text_width(text) as u16);
         }
     }
 }

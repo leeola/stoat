@@ -29,7 +29,6 @@ use stoat_widgets::{
     bar::Bar,
     text_run::{self, TextRun},
 };
-use unicode_width::UnicodeWidthStr;
 
 /// The on-screen rectangles of the file finder modal, derived from a terminal
 /// `area` by [`file_finder_layout`] or [`finder_layout`].
@@ -803,7 +802,7 @@ fn paint_cell_preview_header(
     let mut path_end = end.saturating_sub(1);
     if let Some(text) = lines {
         let muted = theme.get(stoat_state::theme::scope::UI_TEXT_MUTED);
-        let x = path_end.saturating_sub(text.width() as u16);
+        let x = path_end.saturating_sub(text_width(text) as u16);
         write_str_clipped(buf, x, y, text, muted, end);
         path_end = x.saturating_sub(2);
     }
@@ -812,16 +811,10 @@ fn paint_cell_preview_header(
         return;
     };
     let mut x = header.x + 1;
-    let fits = usize::from(x)
-        + path
-            .parts(true)
-            .iter()
-            .map(|(text, _)| text.width())
-            .sum::<usize>()
-        <= usize::from(path_end);
+    let fits = usize::from(x) + path.cells() <= usize::from(path_end);
     for (text, style) in path.parts(fits) {
         write_str_clipped(buf, x, y, text, style, path_end);
-        x = x.saturating_add(text.width() as u16);
+        x = x.saturating_add(text_width(text) as u16);
     }
 }
 

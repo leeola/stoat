@@ -48,7 +48,6 @@ use stoat_widgets::{
     pool,
     text_run::{self, TextRun, TextRunBatch},
 };
-use unicode_width::UnicodeWidthStr;
 
 /// The glyph before a filter modal's query.
 pub const FILTER_PROMPT: &str = "\u{203A}";
@@ -227,10 +226,12 @@ fn paint_header_row(
     let mut x = inner.x;
     if !header.label.is_empty() {
         write_str_clipped(buf, x, y, header.label, label_style(theme), end);
-        x = x.saturating_add(header.label.width() as u16 + 1);
+        x = x.saturating_add(text_width(header.label) as u16 + 1);
     }
     write_str_clipped(buf, x, y, header.prompt, theme.get(scope::UI_PROMPT), end);
-    let query_x = x.saturating_add(header.prompt.width() as u16 + 1).min(end);
+    let query_x = x
+        .saturating_add(text_width(header.prompt) as u16 + 1)
+        .min(end);
 
     let mut count = header
         .count
@@ -244,7 +245,7 @@ fn paint_header_row(
         let trailing: u16 = count
             .iter()
             .chain(chips.iter().map(|(chip, _)| chip))
-            .map(|part| part.width() as u16 + 1)
+            .map(|part| text_width(part) as u16 + 1)
             .sum();
         query_x + MIN_QUERY_COLUMNS + trailing <= end
     };
@@ -257,7 +258,7 @@ fn paint_header_row(
 
     let mut right = end;
     for (chip, active) in chips.iter().rev() {
-        let width = chip.width() as u16;
+        let width = text_width(chip) as u16;
         right -= width;
         let style = match active {
             true => {
@@ -270,7 +271,7 @@ fn paint_header_row(
         right -= 1;
     }
     if let Some(count) = count {
-        right -= count.width() as u16;
+        right -= text_width(&count) as u16;
         let muted = theme.get(scope::UI_TEXT_MUTED);
         write_str(buf, right, y, &count, muted);
         if let Some((0, _)) = header.count {
@@ -670,19 +671,19 @@ fn paint_title_row(
     let mut title_x = inner.x;
     if !header.label.is_empty() {
         write_str_clipped(buf, title_x, y, header.label, label_style(theme), end);
-        title_x = title_x.saturating_add(header.label.width() as u16 + 1);
+        title_x = title_x.saturating_add(text_width(header.label) as u16 + 1);
     }
 
     let meta_width: u16 = header
         .meta
         .iter()
-        .map(|(text, _)| text.width() as u16)
+        .map(|(text, _)| text_width(text) as u16)
         .sum();
     let mut meta = (!header.meta.is_empty()).then_some(meta_width);
     let mut chip = header.chip.map(|chip| format!(" {chip} "));
     let fits = |meta: Option<u16>, chip: &Option<String>| {
         let trailing = meta.map_or(0, |width| width + 1)
-            + chip.as_ref().map_or(0, |chip| chip.width() as u16 + 1);
+            + chip.as_ref().map_or(0, |chip| text_width(chip) as u16 + 1);
         title_x + MIN_QUERY_COLUMNS + trailing <= end
     };
     if !fits(meta, &chip) {
@@ -694,7 +695,7 @@ fn paint_title_row(
 
     let mut right = end;
     if let Some(chip) = &chip {
-        let width = chip.width() as u16;
+        let width = text_width(chip) as u16;
         right -= width;
         let cells = Rect::new(right, y, width, 1);
         let style = match theme.try_get(scope::UI_PREVIEW_CHIP) {
@@ -709,7 +710,7 @@ fn paint_title_row(
         let mut x = right;
         for (text, style) in header.meta {
             write_str(buf, x, y, text, *style);
-            x += text.width() as u16;
+            x += text_width(text) as u16;
         }
         right -= 1;
     }
@@ -720,7 +721,7 @@ fn paint_title_row(
             break;
         }
         write_str_clipped(buf, x, y, text, *style, right);
-        x = x.saturating_add(text.width() as u16 + 1);
+        x = x.saturating_add(text_width(text) as u16 + 1);
     }
 }
 
@@ -934,26 +935,26 @@ fn paint_cell_footer(
     }
 
     let places = place_footer(footer, rect.width.saturating_sub(2), (2, 2), |text| {
-        text.width() as u16
+        text_width(text) as u16
     });
     let (x, y) = (rect.x + 1, rect.y);
     let key_style = theme.get(scope::UI_KEY_LABEL);
     let word_style = theme.get(scope::UI_TEXT_MUTED);
     for (&(key, word), at) in footer.hints.iter().zip(places.hints) {
         write_str_clipped(buf, x + at, y, key, key_style, row_end);
-        let word_x = x + at + key.width() as u16 + 1;
+        let word_x = x + at + text_width(key) as u16 + 1;
         write_str_clipped(buf, word_x, y, word, word_style, row_end);
     }
     if let Some(mut at) = places.legend {
         for &(text, span_style) in footer.legend {
             write_str_clipped(buf, x + at, y, text, span_style, row_end);
-            at += text.width() as u16;
+            at += text_width(text) as u16;
         }
     }
     if let Some(mut at) = places.note {
         for &(text, span_style) in footer.note {
             write_str_clipped(buf, x + at, y, text, span_style, row_end);
-            at += text.width() as u16;
+            at += text_width(text) as u16;
         }
     }
 }
@@ -3815,6 +3816,56 @@ mod tests {
                 },
             ],
         );
+    }
+
+    /// The frame gives a heart and the mark that colors it the one cell of the
+    /// heart. So the parts of a row stand and drop out beside hearts as they do
+    /// beside letters.
+    #[test]
+    fn the_parts_of_a_row_stand_behind_an_emoji_as_behind_a_letter() {
+        let theme = Theme::empty();
+        let painted = |glyph: &str, width: u16| {
+            let text: &str = &format!("{glyph}a");
+            let spans = [(text, Style::default()); 2];
+            let owned = spans.map(|(text, style)| (text.to_owned(), style));
+            let [first, second, third] = [0, 1, 2].map(|y| Rect::new(0, y, width, 1));
+            let mut buf = Buffer::empty(Rect::new(0, 0, width, 3));
+            let mut scene = stoat_widgets::ApcScene::new();
+
+            let header = FilterHeader {
+                label: text,
+                prompt: text,
+                chips: &[(text, true)],
+                ..FINDER_HEADER
+            };
+            let query = paint_header_row(&mut buf, first, &header, &theme, &mut scene);
+
+            let title = PlateHeader {
+                label: text,
+                title: &owned,
+                meta: &owned,
+                chip: Some(text),
+            };
+            paint_title_row(&mut buf, second, &title, &theme, &mut scene);
+
+            let footer = Footer {
+                hints: &[(text, text); 2],
+                legend: &spans,
+                note: &spans,
+            };
+            paint_cell_footer(&mut buf, third, &footer, &theme, &mut scene);
+
+            let rows = [0, 1, 2].map(|y| test_support::row_text(&buf, y).replace('\u{2764}', "x"));
+            (query, rows)
+        };
+
+        for width in 20..70 {
+            assert_eq!(
+                painted("\u{2764}\u{fe0f}", width),
+                painted("x", width),
+                "hearts should take the cells of letters in {width} columns",
+            );
+        }
     }
 
     /// The groups of a plate's key line stand 18 sixteenths apart. At 15 cells

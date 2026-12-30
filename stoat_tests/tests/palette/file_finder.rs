@@ -2675,13 +2675,7 @@ fn the_preview_header_names_the_file_and_its_shown_lines() {
     h.type_keys("space p");
     h.settle();
 
-    let header = test_fixture::finder_layout(&h)
-        .preview_header
-        .expect("the preview has a header");
-    let buf = h.render_composited();
-    let text: String = (header.x..header.x + header.width)
-        .map(|x| buf[(x, header.y)].symbol())
-        .collect();
+    let text = preview_header_text(&mut h);
     assert_eq!(
         (
             text.split_whitespace().collect::<Vec<_>>(),
@@ -2690,6 +2684,43 @@ fn the_preview_header_names_the_file_and_its_shown_lines() {
         (vec!["src/a.rs", "lines", "1\u{2013}3"], true),
         "the header row reads {text:?}",
     );
+}
+
+/// A heart and the mark that colors it take the one cell of the heart, so the
+/// parts of a path stand behind hearts as they stand behind letters, and a
+/// narrow header drops the directory at the same width.
+#[test]
+fn the_preview_header_places_its_parts_by_the_cells_of_an_emoji() {
+    let mut finders = ["\u{2764}\u{fe0f}", "x"].map(|glyph| {
+        let mut h = TestHarness::with_size(120, 30);
+        let path = format!("src/of_the_{glyph}tree/in_it/{glyph}of_a_long_name{glyph}.md");
+        seed_finder_workspace(&mut h, &[(&path, "one\ntwo\nthree")]);
+        h.type_keys("space p");
+        h.settle();
+        (h, glyph)
+    });
+
+    for width in 90..=130 {
+        let [hearts, letters] = finders.each_mut().map(|(h, glyph)| {
+            h.resize(width, 30);
+            preview_header_text(h).replace(*glyph, "x")
+        });
+        assert_eq!(
+            hearts, letters,
+            "hearts should take the cells of letters at width {width}"
+        );
+    }
+}
+
+/// The text of the finder's preview header in a frame of `h`.
+fn preview_header_text(h: &mut TestHarness) -> String {
+    let buf = h.render_composited();
+    let header = test_fixture::finder_layout(h)
+        .preview_header
+        .expect("the preview has a header");
+    (header.x..header.x + header.width)
+        .map(|x| buf[(x, header.y)].symbol())
+        .collect()
 }
 
 /// A query that matches nothing, with no ignored file to fall back on,

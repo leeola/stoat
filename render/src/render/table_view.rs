@@ -54,7 +54,6 @@ use stoatty_protocol::command::{
     BorderStyle, Edge, PanelShadow,
     panel::{CORNER_BOTTOM_LEFT, CORNER_BOTTOM_RIGHT, CORNER_TOP_LEFT, CORNER_TOP_RIGHT},
 };
-use unicode_width::UnicodeWidthStr;
 
 /// The corner radius of a raw table's ring, in logical pixels, as the
 /// TableFrames board draws it.
@@ -5231,7 +5230,7 @@ fn caret_cell(editor: &mut EditorState, text: Rect) -> Option<(u16, u16)> {
 fn lift_caret_block((x, y): (u16, u16), covered: &str, right: u16, body: Color, buf: &mut Buffer) {
     let mut blank = Cell::EMPTY;
     blank.set_bg(body);
-    let width = u16::try_from(covered.width().max(1)).unwrap_or(1);
+    let width = text_cells(covered).max(1);
     for x in x..x.saturating_add(width).min(right) {
         buf[(x, y)] = blank.clone();
     }
@@ -5424,7 +5423,7 @@ pub(crate) fn write_ghost(
 /// the last char the editor painted on the row, which leaves that column blank
 /// between them.
 fn write_query_corner(words: &str, painted: u16, row: Rect, theme: &Theme, buf: &mut Buffer) {
-    let width = u16::try_from(words.width()).unwrap_or(u16::MAX);
+    let width = text_cells(words);
     let Some(x) = row
         .right()
         .checked_sub(width.saturating_add(1))
