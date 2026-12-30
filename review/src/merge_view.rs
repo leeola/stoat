@@ -24,7 +24,8 @@ const THEIRS_MARKER: &str = ">>>>>>> theirs";
 ///
 /// `conflict` is set where the two sides change the text at this row in
 /// different ways, and on the rows of a change that conflicts as a whole, except
-/// where both sides have the same line.
+/// where both sides have the same line. It is set too on a line that one side adds
+/// to a block that the other side indents anew.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MergeRow {
     pub base: Option<ReviewSide>,
@@ -33,9 +34,13 @@ pub struct MergeRow {
     pub conflict: bool,
     /// Set on the lines of a change that conflicts as a whole, and on the rows of
     /// [`line_up`] in conflict. A chunk with such a row never resolves by itself. It
-    /// can hold one half of the change and another chunk the rest, or a line of
-    /// theirs beside an ancestor line that the line does not stand for.
+    /// can hold one half of the change and another chunk the rest, a line of theirs
+    /// beside an ancestor line that the line does not stand for, or a line that
+    /// [`place_lines`] finds no place for.
     whole: bool,
+    /// The line that one side adds at this row, at the indentation of the block
+    /// around it that the other side indents anew.
+    reindented: Option<String>,
 }
 
 /// Align `ancestor` against `ours` and `theirs` into three-column merge rows.
@@ -52,6 +57,11 @@ pub struct MergeRow {
 /// differ. A change of one side that replaces lines by more or fewer lines
 /// conflicts as a whole where the other side changes something in it, because
 /// its lines do not stand for the ancestor's lines one by one.
+///
+/// A line that one side adds to a block that the other side indents anew is in
+/// conflict too, because it would fall out of the block at its own indentation.
+/// The change of the other side conflicts as a whole where nothing tells whether
+/// the line belongs to the block.
 pub fn build_merge_rows(
     ancestor: &str,
     ours: &str,
@@ -89,6 +99,7 @@ pub fn build_merge_rows(
             theirs: theirs_side.cloned(),
             conflict: false,
             whole: false,
+            reindented: None,
         };
         row.conflict = sides_differ(&row)
             && changes_line(&row, Side::Ours)
@@ -100,6 +111,8 @@ pub fn build_merge_rows(
 
     line_up_shared_changes(&mut rows);
     line_up_distant_changes(&mut rows);
+    place_lines(&mut rows, Side::Ours);
+    place_lines(&mut rows, Side::Theirs);
 
     // A change that conflicts as a whole can reach into a change of the other
     // side, which then conflicts too.
@@ -133,6 +146,7 @@ fn inserted(line: &ReviewSide, side: Side) -> MergeRow {
         theirs: line_of(Side::Theirs),
         conflict: false,
         whole: false,
+        reindented: None,
     }
 }
 
@@ -278,6 +292,149 @@ fn rows_in_common(rows: &[MergeRow]) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// Let the lines that `side` adds to a block go along with it where the other side
+/// indents the block anew.
+///
+/// Such a line comes with the ancestor's indentation, so it would fall out of the
+/// block. It shifts with the lines above and below it where these shift alike. Its
+/// chunk then resolves by itself.
+///
+/// The change of the other side conflicts as a whole where nothing tells whether the
+/// line belongs to the block. A line that stands further to the left than the block
+/// is none of its lines and stays as it is.
+fn place_lines(rows: &mut [MergeRow], side: Side) {
+    let other = side.other();
+    let is_placed = |row: &MergeRow| is_added_by(row, side) || is_indented_alike(row);
+
+    let mut end = 0;
+    while let Some(skipped) = rows[end..].iter().position(is_placed) {
+        let start = end + skipped;
+        let next = rows[start..].iter().position(|row| !is_placed(row));
+        end = next.map_or(rows.len(), |row| start + row);
+
+        let reindented: Option<Vec<String>> = match shift_around(rows, start..end, other) {
+            Some(Shift::Stays) => continue,
+            Some(shift) => rows[start..end]
+                .iter()
+                .map(|row| shift.apply(side_line(row, side)?))
+                .collect(),
+            None => None,
+        };
+
+        if let Some(lines) = reindented {
+            for (row, line) in rows[start..end].iter_mut().zip(lines) {
+                row.conflict = true;
+                row.reindented = Some(line);
+            }
+            continue;
+        }
+
+        // An unchanged line between the two changes keeps them apart.
+        let change = change_around(rows, start..end, other);
+        if change.len() > end - start {
+            end = change.end;
+            mark_whole(&mut rows[change]);
+        }
+    }
+}
+
+/// Whether `side` alone adds the line at `row`, maybe in the place of a blank one.
+fn is_added_by(row: &MergeRow, side: Side) -> bool {
+    let line = side_line(row, side);
+    let other_line = side_line(row, side.other());
+    let is_blank = |line: Option<&str>| line.is_some() && indent(line).is_none();
+
+    match base_line(row) {
+        None => line.is_some() && other_line.is_none(),
+        base => is_blank(base) && is_blank(other_line) && indent(line).is_some(),
+    }
+}
+
+/// Whether both sides indent the ancestor line of `row` alike and one of them
+/// rewrites it too.
+///
+/// Each can have a reason of its own for that indentation, such as one condition
+/// around the line and another one around the block.
+fn is_indented_alike(row: &MergeRow) -> bool {
+    let is_rewritten_once = only_indents(row, Side::Ours) != only_indents(row, Side::Theirs);
+    let ours = indent(side_line(row, Side::Ours));
+    let theirs = indent(side_line(row, Side::Theirs));
+
+    is_rewritten_once && ours == theirs && ours != indent(base_line(row))
+}
+
+/// How the lines that the other side has at `placed` shift with the block around them
+/// that `side` indents anew.
+///
+/// They stay where neither the first nor the last of them can belong to such a block.
+///
+/// `None` where one can but nothing tells it. The lines above and below do not shift
+/// alike then, one of the lines stands to the left of the block, or both sides have
+/// indented one of them.
+fn shift_around(rows: &[MergeRow], placed: Range<usize>, side: Side) -> Option<Shift<'_>> {
+    let indents: Vec<&str> = rows[placed.clone()]
+        .iter()
+        .filter_map(|row| indent(side_line(row, side.other())))
+        .collect();
+    let (Some(first), Some(last)) = (indents.first(), indents.last()) else {
+        return Some(Shift::Stays);
+    };
+    let least = indents.iter().min_by_key(|indent| indent.len())?;
+
+    let above = || shifts(rows[..placed.start].iter().rev(), side);
+    let below = || shifts(rows[placed.end..].iter(), side);
+    if !may_belong(first, above()) && !may_belong(last, below()) {
+        return Some(Shift::Stays);
+    }
+
+    let (_, shift) = above().next()?;
+    let (_, shift_below) = below().next()?;
+    let is_inside = may_belong(least, above()) || may_belong(least, below());
+    let is_added = !rows[placed].iter().any(is_indented_alike);
+    shift.filter(|_| shift == shift_below && is_inside && is_added)
+}
+
+/// The indentation of each ancestor line that `side` still has in `rows`, and the
+/// shift that it gives the line.
+fn shifts<'a>(
+    rows: impl Iterator<Item = &'a MergeRow>,
+    side: Side,
+) -> impl Iterator<Item = (&'a str, Option<Shift<'a>>)> {
+    rows.filter(move |row| indent(side_line(row, side)).is_some())
+        .filter_map(move |row| Some((indent(base_line(row))?, shift_at(row, side))))
+}
+
+/// Whether a line with the indentation `at` can belong to the block that shifts
+/// beside it.
+///
+/// `shifts` has the lines of the block from the nearest one outward. The line cannot
+/// belong to them where each of them stands further to the right. A line that is
+/// rewritten at its place leaves that open, because the diff can pair the head of a
+/// block with a line that comes in front of it.
+fn may_belong<'a>(at: &str, shifts: impl Iterator<Item = (&'a str, Option<Shift<'a>>)>) -> bool {
+    let mut is_beside = false;
+    for (indent, shift) in shifts {
+        let is_deeper = indent != at && indent.starts_with(at);
+        match shift {
+            Some(Shift::Stays) => return false,
+            None => return is_beside,
+            Some(_) if !is_deeper => return true,
+            Some(_) => is_beside = true,
+        }
+    }
+    false
+}
+
+/// The rows of the change that `side` makes around `rows[at]`, up to the next
+/// ancestor line that it keeps.
+fn change_around(rows: &[MergeRow], at: Range<usize>, side: Side) -> Range<usize> {
+    let is_kept = |row: &MergeRow| row.base.is_some() && !changes_line(row, side);
+    let above = rows[..at.start].iter().rposition(is_kept);
+    let below = rows[at.end..].iter().position(is_kept);
+
+    above.map_or(0, |row| row + 1)..below.map_or(rows.len(), |row| at.end + row)
+}
+
 /// Put a change of `side` in conflict as a whole where it adds or takes out
 /// lines and the other side changes something in it.
 ///
@@ -308,11 +465,16 @@ fn widen_conflicts(rows: &mut [MergeRow], side: Side) {
             }
         }
         if whole {
-            mark_conflict(change);
-            for row in change {
-                row.whole = true;
-            }
+            mark_whole(change);
         }
+    }
+}
+
+/// Put `rows` in conflict as a change that never resolves by itself.
+fn mark_whole(rows: &mut [MergeRow]) {
+    mark_conflict(rows);
+    for row in rows {
+        row.whole = true;
     }
 }
 
@@ -422,11 +584,7 @@ impl MergeDoc {
 
             // Lines that both sides delete leave nothing to pick.
             if run[0].conflict && !run.iter().all(is_deleted) {
-                let auto = if run.iter().any(|row| row.whole) {
-                    None
-                } else {
-                    indent_auto_resolution(run)
-                };
+                let auto = indent_auto_resolution(run);
                 chunks.push(ConflictChunk { row_range, auto });
             }
         }
@@ -869,6 +1027,15 @@ pub enum Side {
     Theirs,
 }
 
+impl Side {
+    fn other(self) -> Self {
+        match self {
+            Side::Ours => Side::Theirs,
+            Side::Theirs => Side::Ours,
+        }
+    }
+}
+
 /// One line of a chunk's [`ConflictChunk::partial_text`] rendering, as the merge
 /// row and side it came from or a marker delimiter that maps to no row.
 enum PlanLine {
@@ -922,6 +1089,11 @@ fn side_line(row: &MergeRow, side: Side) -> Option<&str> {
     .map(|s| s.text.as_str())
 }
 
+/// The text of the ancestor line of `row`.
+fn base_line(row: &MergeRow) -> Option<&str> {
+    row.base.as_ref().map(|base| base.text.as_str())
+}
+
 /// Render resolved center lines as newline-terminated text.
 fn render_lines(lines: &[String]) -> String {
     let mut out = String::new();
@@ -930,14 +1102,6 @@ fn render_lines(lines: &[String]) -> String {
         out.push('\n');
     }
     out
-}
-
-/// Split a row into (indent side, content side) for the designated indent side.
-fn split_sides(row: &MergeRow, side: Side) -> (Option<&ReviewSide>, Option<&ReviewSide>) {
-    match side {
-        Side::Ours => (row.ours.as_ref(), row.theirs.as_ref()),
-        Side::Theirs => (row.theirs.as_ref(), row.ours.as_ref()),
-    }
 }
 
 /// The maximal leading run of spaces and tabs in `line`.
@@ -951,12 +1115,75 @@ fn content_after_ws(line: &str) -> &str {
     &line[leading_ws(line).len()..]
 }
 
+/// The indentation of `line`, or `None` where it has no text.
+fn indent(line: Option<&str>) -> Option<&str> {
+    line.filter(|line| !content_after_ws(line).is_empty())
+        .map(leading_ws)
+}
+
 /// Whether the two prefixes together use both spaces and tabs, which makes a
 /// literal indent swap ambiguous without tabstop math.
 fn mixes_tab_and_space(a: &str, b: &str) -> bool {
     let has_space = a.contains(' ') || b.contains(' ');
     let has_tab = a.contains('\t') || b.contains('\t');
     has_space && has_tab
+}
+
+/// Where a line goes when the block that it is in gets another indentation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shift<'a> {
+    Stays,
+    /// The line gets this in front.
+    Right(&'a str),
+    /// The line loses this at its start.
+    Left(&'a str),
+    /// The line gets an indentation that tells nothing about another line, because it
+    /// mixes tabs and spaces or both sides indent the line in their own way.
+    Apart,
+}
+
+impl<'a> Shift<'a> {
+    fn between(from: &'a str, to: &'a str) -> Self {
+        match (to.strip_prefix(from), from.strip_prefix(to)) {
+            (Some(""), _) => Self::Stays,
+            _ if mixes_tab_and_space(from, to) => Self::Apart,
+            (Some(put), _) => Self::Right(put),
+            (_, Some(taken)) => Self::Left(taken),
+            _ => Self::Apart,
+        }
+    }
+
+    /// `line` after the shift, or `None` where its indentation does not allow the
+    /// shift. A blank line stays as it is.
+    fn apply(self, line: &str) -> Option<String> {
+        match (self, indent(Some(line))) {
+            (Self::Stays, _) | (_, None) => Some(line.to_owned()),
+            (Self::Right(put), Some(indent)) if !mixes_tab_and_space(put, indent) => {
+                Some(format!("{put}{line}"))
+            },
+            (Self::Left(taken), _) => line.strip_prefix(taken).map(str::to_owned),
+            _ => None,
+        }
+    }
+}
+
+/// How the line of the other side at `row` shifts where `side` indents the ancestor
+/// line anew.
+///
+/// It stays where it has that indentation already. `None` where the row tells
+/// nothing, because `side` rewrites the ancestor line at its place or one of the two
+/// has no text.
+fn shift_at(row: &MergeRow, side: Side) -> Option<Shift<'_>> {
+    let from = indent(base_line(row))?;
+    let to = indent(side_line(row, side))?;
+    let line = indent(side_line(row, side.other())).unwrap_or(from);
+
+    match Shift::between(from, to) {
+        Shift::Stays => only_indents(row, side).then_some(Shift::Stays),
+        _ if line == to => Some(Shift::Stays),
+        shift if line == from => Some(shift),
+        _ => Some(Shift::Apart),
+    }
 }
 
 /// The side that only re-indented base over all of a chunk's `rows`, or `None`
@@ -970,52 +1197,38 @@ fn pick_indent_side(rows: &[MergeRow]) -> Option<Side> {
             Some(_) => only_indents(row, side),
             None => side_line(row, side).is_none(),
         });
-        keeps_lines && rows.iter().any(|row| changes_line(row, side))
+        let indents = |row: &MergeRow| changes_line(row, side) || row.reindented.is_some();
+        keeps_lines && rows.iter().any(indents)
     })
 }
 
 /// Attempt to auto-resolve a chunk's `rows` as an indentation-only conflict.
 ///
 /// One side must have only re-indented base while the other edited content. The
-/// content edits are re-emitted at the new indent. Returns `None` (leaving a
-/// normal conflict) when no side qualifies, the other side deleted every line,
-/// a content line does not sit at base's indent, a space/tab conversion is
-/// involved, or an inserted line would need a non-uniform transform.
+/// content edits are re-emitted at the new indent, and so are the lines that
+/// [`place_lines`] puts into the block. Returns `None` (leaving a normal conflict)
+/// when a row is part of a change that conflicts as a whole, no side qualifies, the
+/// other side deleted every line, a content line has an indent of its own, or a
+/// space/tab conversion is involved.
 fn indent_auto_resolution(rows: &[MergeRow]) -> Option<AutoResolution> {
+    if rows.iter().any(|row| row.whole) {
+        return None;
+    }
     let side = pick_indent_side(rows)?;
-    let mut transforms = rows.iter().filter_map(|row| indents(row, side));
-    let uniform = transforms
-        .next()
-        .filter(|first| transforms.all(|other| other == *first));
 
     let mut lines = Vec::new();
     for row in rows {
-        let (_, Some(content)) = split_sides(row, side) else {
+        let Some(line) = side_line(row, side.other()) else {
             continue;
         };
-        lines.push(match indents(row, side) {
-            Some((base_prefix, side_prefix)) => {
-                if mixes_tab_and_space(base_prefix, side_prefix) {
-                    return None;
-                }
-                let rest = content.text.strip_prefix(base_prefix)?;
-                format!("{side_prefix}{rest}")
-            },
-            None => {
-                let (base_prefix, side_prefix) = uniform?;
-                let delta = side_prefix.strip_prefix(base_prefix)?;
-                format!("{delta}{}", content.text)
-            },
+        lines.push(match &row.reindented {
+            Some(reindented) => reindented.clone(),
+            None if indent(base_line(row)).is_some() => shift_at(row, side)?.apply(line)?,
+            None => line.to_owned(),
         });
     }
 
     (!lines.is_empty()).then_some(AutoResolution { lines })
-}
-
-/// The indentation of the ancestor line of `row` and of the line of `side`.
-fn indents(row: &MergeRow, side: Side) -> Option<(&str, &str)> {
-    let base = row.base.as_ref()?;
-    Some((leading_ws(&base.text), leading_ws(side_line(row, side)?)))
 }
 
 #[cfg(test)]
@@ -1035,9 +1248,13 @@ mod tests {
     /// The language of a test whose lines pair by their tokens. A test that
     /// passes no language routes around the structural diff.
     fn rust() -> Arc<Language> {
+        language("x.rs")
+    }
+
+    fn language(path: &str) -> Arc<Language> {
         LanguageRegistry::standard()
-            .for_path(Path::new("x.rs"))
-            .expect("rust resolves")
+            .for_path(Path::new(path))
+            .expect("language resolves")
     }
 
     /// Both walks share one memo of the ancestor's parse, so this covers the
@@ -1085,6 +1302,9 @@ mod tests {
         assert_eq!(text(&rows[1].base), Some("2 middle line"));
         assert_eq!(text(&rows[1].ours), Some("2 ours edit"));
         assert_eq!(text(&rows[1].theirs), Some("2 theirs edit"));
+
+        let in_moved_block = build_merge_rows("a\nb\nc\n", "  a\nO\n  c\n", "a\nT\nc\n", None);
+        assert_eq!(conflicts(&in_moved_block), [false, true, false]);
     }
 
     #[test]
@@ -1723,5 +1943,112 @@ mod tests {
         let (center, _) = merged.initial_center_text();
         assert_eq!(center, "    a\n    B\n    c\n");
         assert!(merged.chunks[0].auto.is_some());
+    }
+
+    /// The lines that one side adds to a block, or writes in it, go along with it
+    /// where the other side indents the block anew. A line that both sides indent
+    /// alike does not shift twice.
+    #[test]
+    fn indent_takes_along_the_lines_that_the_other_side_adds() {
+        let yaml = language("x.yaml");
+        for [ancestor, indents, adds, center] in [
+            [
+                "a: 1|b: 2|z: 3",
+                "t:|  a: 1|  b: 2|z: 3",
+                "a: 1|n: 5|b: 2|z: 3",
+                "t:|  a: 1|  n: 5|  b: 2|z: 3",
+            ],
+            ["a|b|z", "  a|  b|z", "a|n||  m|b|z", "  a|  n||    m|  b|z"],
+            ["  a|  b|z", "a|b|z", "  a|  n|  b|z", "a|n|b|z"],
+            ["a||b|z", "  a||  b|z", "a|n|b|z", "  a|  n|  b|z"],
+            ["a|b|z", "  a|  b|z", "A||b|z", "  A||  b|z"],
+            ["a|b|c|z", "  a|  b|  c|z", "a||c|z", "  a||  c|z"],
+            ["a|b|c|z", "  a|  b|  c|z", "  a|  B|  c|z", "  a|  B|  c|z"],
+            ["a|  |b", "a||b", "a|  n|b", "a|  n|b"],
+        ] {
+            for (_, merged) in both_orders([ancestor, indents, adds], &yaml) {
+                let (text, chunks) = merged.initial_center_text();
+                assert_eq!((text, chunks.len()), (lines(center), 1));
+            }
+        }
+    }
+
+    /// A line is merged where it stands if it is outside of the block that the other
+    /// side indents anew, if both sides add it, and if the lines beside it stay on
+    /// the other side.
+    #[test]
+    fn a_line_beside_a_block_that_the_other_side_indents_stays() {
+        let yaml = language("x.yaml");
+        for [ancestor, indents, adds, center] in [
+            [
+                "h|  a|  b|z",
+                "h|    a|    b|z",
+                "h|  a|  b|n|  m|z",
+                "h|    a|    b|n|  m|z",
+            ],
+            [
+                "t:|  a: 1|z: 3",
+                "a: 1|z: 3",
+                "t:|  a: 1|n: 5|z: 3",
+                "a: 1|n: 5|z: 3",
+            ],
+            ["a||z", "  a||z", "a|||n|z", "  a|||n|z"],
+            ["a|b|z", "  a|  b|z", "a||b|z", "  a||  b|z"],
+            ["a|b|z", "  a|  b|n|z", "a|b|n|z", "  a|  b|n|z"],
+            ["\t  a|z", "\t  a|Z", "\t    a|\t  n|z", "\t    a|\t  n|Z"],
+        ] {
+            for (_, merged) in both_orders([ancestor, indents, adds], &yaml) {
+                assert_eq!(merged.initial_center_text(), (lines(center), Vec::new()));
+            }
+        }
+    }
+
+    /// A merge asks where nothing tells the indentation of a line. A pick of a side
+    /// then gives the text of that side.
+    #[test]
+    fn indent_stays_conflict_where_the_place_of_a_line_is_open() {
+        let yaml = language("x.yaml");
+        for texts in [
+            [
+                "a: 1|b: 2|z: 3",
+                "t:|  a: 1|  b: 2|z: 3",
+                "a: 1|b: 2|n: 5|z: 3",
+            ],
+            ["a|b|c|z", "  a|  b|  c|z", "a|for|  b|end|c|z"],
+            ["a|b|z", "a|  b|z", "a|    b|z"],
+            ["a|  b|z", "a|b|z", "a|    b|z"],
+            ["a|b|c|z", "  a|  b|  c|z", "a|  B|c|z"],
+            ["  a|  b|z", "    a|    b|z", "  a|  n|m|  b|z"],
+            ["a|b|z", "  a|    b|z", "a|n|b|z"],
+            ["a|  b|z", "w|    b|z", "a|  b|n|z"],
+            ["a|b|z", "  a|  b|z", "n|a|m|b|z"],
+            ["a|b", "  a|  b", "a|b|n"],
+            ["  a|  b|z", "\ta|\tb|z", "  a|  n|  b|z"],
+            ["a|b|z", "  a|  b|z", "a|\tn|b|z"],
+            ["\t  a|\t  b|z", "\ta|\tb|z", "\t  a|  n|\t  b|z"],
+            ["\t\ta|\t\tb|z", "\ta|\tb|z", "\t\ta| n|\t\tb|z"],
+        ] {
+            for (sides, merged) in both_orders(texts, &yaml) {
+                let picks = [Side::Ours, Side::Theirs].map(|side| taken(&merged, side));
+                assert_eq!(picks, sides);
+            }
+        }
+    }
+
+    /// The merges of two sides in both orders, each with the texts of its sides.
+    fn both_orders(
+        [ancestor, one, other]: [&str; 3],
+        language: &Arc<Language>,
+    ) -> [([String; 2], MergeDoc); 2] {
+        [[one, other], [other, one]].map(|sides| {
+            let sides = sides.map(lines);
+            let merged = MergeDoc::build(&lines(ancestor), &sides[0], &sides[1], Some(language));
+            (sides, merged)
+        })
+    }
+
+    /// The text of a file, from its lines with a `|` between them.
+    fn lines(text: &str) -> String {
+        format!("{text}|").replace('|', "\n")
     }
 }
