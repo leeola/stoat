@@ -1039,6 +1039,38 @@ fn tree_halves(h: &mut TestHarness, text: &str) -> (String, String) {
     (half(&row[..divider]), half(&row[divider + 1..]))
 }
 
+/// The HEAD text and the working text of a table of 24 columns and three rows,
+/// which no pane of these tests shows whole.
+///
+/// They differ in the first cell of the second row and in the last cell of the
+/// third. The first column repeats a value, so the second one pairs the rows.
+fn wide_texts() -> [String; 2] {
+    ["old", "new"].map(|changed| {
+        let cell = |row: usize, column: usize| match (row, column) {
+            (0, _) => format!("col{column:02}"),
+            (2, 1) | (3, 24) => changed.to_string(),
+            (_, 1) => "same".to_string(),
+            _ => format!("r{row}c{column:02}"),
+        };
+        let line = |row| (1..=24).map(|column| cell(row, column)).collect::<Vec<_>>();
+        (0..=3).map(|row| line(row).join(",") + "\n").collect()
+    })
+}
+
+/// The words of the header and of the first row pair that a fresh frame of the
+/// focused Table Diff draws, in cells or on the pixel surface.
+fn head_and_first_pair(h: &mut TestHarness) -> [String; 2] {
+    h.snapshot();
+    let area = focused_area(h);
+    if h.stoat.surface.cell_pixels.is_some() {
+        let m = marks(h, area);
+        return [26, 48].map(|line| m.texts_on(line).join(" "));
+    }
+    let rendered = h.rendered_text();
+    let rows: Vec<&str> = rendered.lines().skip(usize::from(area.y)).collect();
+    [1, 2].map(|row| words(rows[row]))
+}
+
 /// Each text run of `h`'s scene that holds `text`.
 fn runs_with(h: &TestHarness, text: &str) -> Vec<CellRun> {
     placed(h)
@@ -1446,6 +1478,153 @@ fn the_other_grid_keys_move_the_cursor() {
             ((21, 0), 13),
             ((0, 0), 0),
         ]
+    );
+}
+
+/// A walk to a change past the halves' ends scrolls both sideways until its
+/// column shows whole on each, and a walk back to a change before their first
+/// column shows that one again.
+///
+/// The working half is a cell wider here, and that cell starts the column after
+/// the ones both show.
+#[test]
+fn a_walk_scrolls_a_table_diff_to_the_changed_column() {
+    let [head, work] = wide_texts();
+    let file = ("data/wide.csv", &*head, &*work);
+    let mut h = diff_in(TestHarness::with_size(127, 12), file);
+    let shown = ["] g", "] g", "[ g"].map(|keys| {
+        h.type_keys(keys);
+        let pair = format!("\u{258c}  {}", place(&h).0.0 + 1);
+        ["\u{25cf}", &pair].map(|text| tree_halves(&mut h, text))
+    });
+
+    let halves = |base: &str, working: &str| (base.to_string(), working.to_string());
+    let start = [
+        halves(
+            "col01 \u{25cf} col02 key col03 col04 col05 col06 col07 col08",
+            "col01 \u{25cf} col02 key col03 col04 col05 col06 col07 col08 \u{2026}",
+        ),
+        halves(
+            "\u{258c} 2 old r2c02 r2c03 r2c04 r2c05 r2c06 r2c07 r2c08",
+            "\u{258c} 2 new r2c02 r2c03 r2c04 r2c05 r2c06 r2c07 r2c08 \u{2026}",
+        ),
+    ];
+    let names = "col17 col18 col19 col20 col21 col22 col23 col24 \u{25cf}";
+    let end = [
+        halves(names, names),
+        halves(
+            "\u{258c} 3 r3c17 r3c18 r3c19 r3c20 r3c21 r3c22 r3c23 old",
+            "\u{258c} 3 r3c17 r3c18 r3c19 r3c20 r3c21 r3c22 r3c23 new",
+        ),
+    ];
+    assert_eq!(shown, [start.clone(), end, start]);
+}
+
+/// In a scrolled Table Diff the cursor's fill and a changed cell's tint stand
+/// under the texts of their own columns.
+#[test]
+fn a_scrolled_table_diff_fills_and_tints_its_cells() {
+    let [head, work] = wide_texts();
+    let file = ("data/wide.csv", &*head, &*work);
+    let mut h = diff_in(TestHarness::with_size(127, 12), file);
+    h.type_keys("] g ] g h");
+    h.snapshot();
+
+    let y = row_of(&h, "r3c23");
+    let row: Vec<_> = (0..127).map(|x| &h.rendered_buffer()[(x, y)]).collect();
+    let text_on = |scope| {
+        let bg = h.stoat.theme.get(scope).bg;
+        let cells = row.iter().filter(|cell| Some(cell.bg) == bg);
+        words(&cells.map(|cell| cell.symbol()).collect::<String>())
+    };
+
+    assert_eq!(
+        [
+            scope::UI_TABLE_COLUMN_CURSOR,
+            scope::DIFF_DATA_CELL_REMOVED,
+            scope::DIFF_DATA_CELL_ADDED,
+        ]
+        .map(text_on),
+        ["r3c23r3c23", "old", "new"],
+    );
+}
+
+/// The columns rest while the cursor moves among the ones that show whole, and
+/// scroll by as many as bring its column in where it leaves them.
+#[test]
+fn the_column_keys_scroll_a_table_diff_past_its_edges() {
+    let [head, work] = wide_texts();
+    let file = ("data/wide.csv", &*head, &*work);
+    let mut h = diff_in(TestHarness::with_size(80, 12), file);
+    let shown = ["End", "1 1 h", "h", "Home", "1 0 l", "l", "l", "l"].map(|keys| {
+        h.type_keys(keys);
+        let [header, _] = head_and_first_pair(&mut h);
+        let mut whole = header.split(' ').filter(|name| name.starts_with("col"));
+        [whole.next(), whole.next_back()]
+            .map(|name| &name.expect("a column at each end")[3..])
+            .join("-")
+    });
+
+    assert_eq!(
+        shown,
+        [
+            "13-24", "13-24", "12-23", "01-11", "01-11", "02-13", "02-13", "03-14"
+        ],
+    );
+}
+
+/// A pane with room for every column shows them all wherever the cursor is,
+/// also once it grows to that width, and a pane a cell short of it scrolls to
+/// the last one.
+#[test]
+fn a_table_diff_that_fits_its_pane_shows_every_column() {
+    let shown = [
+        (TestHarness::with_size(70, 30), [70, 71]),
+        (pixel_harness(72, 40, ""), [72, 73]),
+    ]
+    .map(|(h, widths)| {
+        let mut h = diff_in(h, SALES_FILE);
+        h.type_keys("End");
+        widths.map(|width| {
+            h.resize(width, 30);
+            head_and_first_pair(&mut h)[0].clone()
+        })
+    });
+
+    let rest = "date region \u{25cf} product qty \u{25cf} revenue \u{25cf} rep \u{25cf}";
+    let ends = [rest.to_string(), format!("order_id key {rest}")];
+    assert_eq!(shown, [ends.clone(), ends]);
+}
+
+/// A column wider than the pane shows cut to it while the cursor is on it, as
+/// the first column.
+#[test]
+fn a_column_wider_than_the_pane_shows_cut_under_the_cursor() {
+    let letters = "abcdefghijklmnopqrstuvwxyz";
+    let [head, work] =
+        ["0", "1"].map(|n| format!("id,note_{letters},n\n7,{letters}{letters},{n}\n"));
+    let shown = [TestHarness::with_size(30, 12), pixel_harness(30, 40, "")].map(|h| {
+        let mut h = diff_in(h, ("data/note.csv", &head, &work));
+        ["Home", "l", "l"].map(|keys| {
+            h.type_keys(keys);
+            head_and_first_pair(&mut h).join(" / ")
+        })
+    });
+
+    assert_eq!(
+        shown,
+        [
+            [
+                "id key note_abcdefghijkl\u{2026} / \u{258c} 1 7 abcdefghijklmnopq\u{2026}",
+                "note_abcdefghijklmnopqrs\u{2026} / \u{258c} 1 abcdefghijklmnopqrstuvwx\u{2026}",
+                "n \u{25cf} / \u{258c} 1 1",
+            ],
+            [
+                "id key / 1 7",
+                "note_abcdefghijklmnop\u{2026} / 1 abcdefghijklmnopqrstu\u{2026}",
+                "n \u{25cf} / 1 1",
+            ],
+        ],
     );
 }
 
@@ -3615,6 +3794,53 @@ fn a_narrow_strip_and_header_drop_what_does_not_fit() {
                 "order_id", "key", "date", "region", "\u{25cf}", "product", "qty", "\u{25cf}"
             ],
             2,
+        ),
+    );
+}
+
+/// On the pixel surface too, a walk to a change past the halves' ends brings its
+/// column in on both, where the changed cell and the cursor fill its box.
+///
+/// The working half is a px wider here, the one px that an eighth column lacks
+/// on the base half.
+#[test]
+fn a_walk_scrolls_a_pixel_diff_to_the_changed_column() {
+    let [head, work] = wide_texts();
+    let file = ("data/wide.csv", &*head, &*work);
+    let mut h = diff_in(pixel_harness(118, 40, ""), file);
+    h.type_keys("] g ] g");
+    h.snapshot();
+
+    let m = marks(&h, focused_area(&h));
+    let cursor =
+        style_rgb(h.stoat.theme.get(scope::UI_TABLE_COLUMN_CURSOR).bg).expect("an RGB fill");
+    let boxes = [CELL_REMOVED, CELL_ADDED, cursor].map(|color| {
+        let filled = m.bars.iter().filter(|bar| bar.color == color);
+        filled
+            .map(|bar| (bar.x, bar.y, bar.width))
+            .collect::<Vec<_>>()
+    });
+
+    let row = 48 + 18 * 2;
+    let working = (m.size[0] - 1) / 2 + 1;
+    let [removed, added] = [0, working].map(|half| (half + 363, row, 71));
+    assert_eq!(
+        (m.texts_on(26), m.texts_on(row), boxes),
+        (
+            [[
+                "col18", "col19", "col20", "col21", "col22", "col23", "col24", "\u{25cf}"
+            ]; 2]
+                .concat(),
+            [
+                [
+                    "3", "r3c18", "r3c19", "r3c20", "r3c21", "r3c22", "r3c23", "old"
+                ],
+                [
+                    "3", "r3c18", "r3c19", "r3c20", "r3c21", "r3c22", "r3c23", "new"
+                ],
+            ]
+            .concat(),
+            [vec![removed], vec![added], vec![removed, added]],
         ),
     );
 }

@@ -4,7 +4,8 @@
 //! A Table Diff lays a table file's two versions side by side on the diff
 //! view's divider, the base on the left and the working text on the right,
 //! one row per row pair. Over the pairs stand a strip that counts the changes
-//! and shows the file's path, and the header of the columns.
+//! and shows the file's path, and the header of the columns. Where the columns
+//! pass the halves' ends, both halves scroll sideways to the cursor's column.
 //!
 //! A Structured Diff lays a JSON, RON, or YAML file's two texts side by side
 //! the same way, one row per row of their aligned lines, under the same strip
@@ -25,7 +26,12 @@ use ratatui::{
     style::{Color, Modifier, Style},
     widgets::StatefulWidget,
 };
-use std::{borrow::Cow, iter, ops::Range, path::Path};
+use std::{
+    borrow::Cow,
+    iter,
+    ops::{Range, Sub},
+    path::Path,
+};
 use stoat_state::{
     buffer_registry::BufferRegistry,
     data_diff::{
@@ -172,12 +178,25 @@ enum Halves<T> {
     Narrow(Range<T>),
 }
 
+impl<T: Copy + Sub<Output = T>> Halves<T> {
+    /// The width of the narrower half, or of the one column.
+    ///
+    /// The divider leaves the working half as wide as the base half or one
+    /// wider, so this is the base half's. What fits it fits both.
+    fn width(&self) -> T {
+        let (Halves::Wide { base: xs, .. } | Halves::Narrow(xs)) = self;
+        xs.end - xs.start
+    }
+}
+
 /// What each half of a Table Diff paints from.
 struct Grid<'a> {
     sides: &'a TableSides,
     /// The cells before the first column, which hold the lane mark, the
     /// record's ordinal, and a space.
     lead: u16,
+    /// The first column each half shows, right after the lead.
+    first: usize,
     /// The row pair and the column of the cursor's cell, in a focused pane.
     cursor: Option<(usize, usize)>,
     theme: &'a Theme,
@@ -253,8 +272,8 @@ struct LineRun<'a> {
 /// What each half of a pixel Table Diff paints from.
 struct PxGrid<'a> {
     sides: &'a TableSides,
-    /// The columns the halves show, the diff's first this many.
-    columns: &'a [PxColumn],
+    /// The columns the halves show, in the diff's order.
+    columns: Vec<PxColumn>,
     /// The row pair and the column of the cursor's cell, in a focused pane.
     cursor: Option<(usize, usize)>,
 }
@@ -262,10 +281,15 @@ struct PxGrid<'a> {
 /// A column a pixel Table Diff shows, in board px from the left of either
 /// half, so a pair's two halves keep their columns aligned.
 struct PxColumn {
+    /// The column's index into [`TableDiff::columns`].
+    index: usize,
     /// The px from the half's left to the column's box, whose pads hold its
     /// text in.
     left: u32,
     width: u32,
+    /// The chars its box holds, fewer than the column's width in
+    /// [`TableSides::widths`] where the half cuts it.
+    chars: u16,
     /// Whether the column's text stands flush right, as a numeric column's
     /// does.
     right_aligned: bool,
@@ -406,6 +430,12 @@ impl<'a> Surface<'a> {
         (physical as f32 / self.metrics.scale).round() as u32
     }
 
+    /// The px of a Table Diff's column whose box holds `chars` chars, a Ui
+    /// advance for each and a pad each side.
+    fn column_px(&self, chars: u16) -> u32 {
+        self.advance(usize::from(chars), TypeRole::Ui) + 2 * CELL_PAD_PX
+    }
+
     /// The most chars whose advance at the size of `role` fits in `room` px.
     fn chars_in(&self, room: u32, role: TypeRole) -> usize {
         let per_char = u64::from(self.theme.type_scale(role)) * u64::from(self.metrics.cell[0]);
@@ -541,7 +571,8 @@ enum PairKind {
 /// pane's Island and no cell. Every other terminal takes either in cells.
 ///
 /// Records the count of rows the body has room for in
-/// [`DataDiffState::viewport`].
+/// [`DataDiffState::viewport`], and moves [`DataDiffState::first_column`] to
+/// where a Table Diff shows the cursor's column.
 pub(crate) fn render(
     area: Rect,
     focused: bool,
@@ -574,8 +605,18 @@ pub(crate) fn render(
         match &state.body {
             DataDiffBody::Table(sides) => {
                 let path = path_runs(buffers.path_for(state.buffer), &state.name, frame);
-                let cursor = focused.then_some(state.cursor);
-                paint_table_px(&mut surface, sides, &path, wide, cursor, state.scroll);
+                let halves = px_halves(&surface, wide);
+                let room = halves.width().saturating_sub(LEAD_PX);
+                state.first_column =
+                    sides.first_shown(state.first_column, state.cursor.1, room, |chars| {
+                        surface.column_px(chars)
+                    });
+                let grid = PxGrid {
+                    sides,
+                    columns: px_columns(&surface, sides, state.first_column, room),
+                    cursor: focused.then_some(state.cursor),
+                };
+                paint_table_px(&mut surface, &grid, &halves, &path, state.scroll);
             },
             DataDiffBody::Tree(sides) => {
                 let path = path_runs(buffers.path_for(state.buffer), &state.name, frame);
@@ -641,9 +682,18 @@ fn paint_cells(
             let counts = count_runs(&sides.diff, theme);
             let keyed = sides.diff.key.is_some();
             paint_strip(strip, &halves, &counts, keyed, &path, buf);
+            let lead = ordinal_width(sides) + 2;
+            // Each column takes the blank cell after it, and the last one may
+            // have that cell past the half's end.
+            let room = u32::from(halves.width().saturating_sub(lead)) + 1;
+            state.first_column =
+                sides.first_shown(state.first_column, state.cursor.1, room, |cells| {
+                    u32::from(cells) + 1
+                });
             let grid = Grid {
                 sides,
-                lead: ordinal_width(sides) + 2,
+                lead,
+                first: state.first_column,
                 cursor: focused.then_some(state.cursor),
                 theme,
             };
@@ -1001,8 +1051,8 @@ fn digits(number: usize) -> u16 {
     u16::try_from(digits).unwrap_or(u16::MAX)
 }
 
-/// Paint the header over the half `cells`, each column's name in bold after
-/// the lead.
+/// Paint the header over the half `cells`, the name of each column from the
+/// grid's first on in bold after the lead.
 ///
 /// [`KEY_TAG`] follows the key column's name and [`TOUCHED_MARK`] a touched
 /// column's, while they fit the column. A numeric column's label sits flush
@@ -1019,7 +1069,8 @@ fn paint_header(grid: &Grid<'_>, cells: Rect, buf: &mut Buffer) {
     let diff = &grid.sides.diff;
     let (y, end) = (cells.y, cells.right());
     let mut x = cells.x.saturating_add(grid.lead);
-    for (index, (column, &width)) in diff.columns.iter().zip(&grid.sides.widths).enumerate() {
+    let columns = diff.columns.iter().zip(&grid.sides.widths).enumerate();
+    for (index, (column, &width)) in columns.skip(grid.first) {
         if x >= end {
             break;
         }
@@ -1060,8 +1111,8 @@ fn paint_header(grid: &Grid<'_>, cells: Rect, buf: &mut Buffer) {
 /// `side`, over `cells`.
 ///
 /// A half whose side lacks the pair's record hatches in the `diff.absent`
-/// surface. Any other draws the lead and then each column's cell, a changed
-/// cell tinted and the cursor's cell filled.
+/// surface. Any other draws the lead and then the cell of each column from the
+/// grid's first on, a changed cell tinted and the cursor's cell filled.
 fn paint_half(
     grid: &Grid<'_>,
     side: Side,
@@ -1087,7 +1138,7 @@ fn paint_half(
     let cursor_bg = theme.get(scope::UI_TABLE_COLUMN_CURSOR).bg;
     let columns = grid.sides.diff.columns.iter().zip(&grid.sides.widths);
     let mut x = cells.x.saturating_add(grid.lead);
-    for (column_index, (column, &width)) in columns.enumerate() {
+    for (column_index, (column, &width)) in columns.enumerate().skip(grid.first) {
         if x >= end {
             break;
         }
@@ -1403,67 +1454,53 @@ fn tinted(style: Style, tint: Style) -> Style {
     }
 }
 
-/// Paint `sides` on `surface` at the TableDiff board's pixel sizes, the strip,
+/// Paint `grid` on `surface` at the TableDiff board's pixel sizes, the strip,
 /// the header, and each row pair from `scroll` on that fits.
 ///
-/// A `wide` pane splits the Island at half its width around a 1 px divider, as
-/// [`paint_cells`] splits its area, and a narrow one draws one column
-/// across the Island by that form's narrow rule. The cursor's cell fills where
-/// `cursor` holds it.
+/// Two `halves` stand around a 1 px divider, as [`paint_cells`] splits its
+/// area, and one column takes the Island by that form's narrow rule.
 fn paint_table_px(
     surface: &mut Surface<'_>,
-    sides: &TableSides,
+    grid: &PxGrid<'_>,
+    halves: &Halves<u32>,
     path: &[(String, Style)],
-    wide: bool,
-    cursor: Option<(usize, usize)>,
     scroll: usize,
 ) {
     let theme = surface.theme;
     let [width, height] = surface.size;
-    let halves = px_halves(surface, wide);
+    let diff = &grid.sides.diff;
 
     paint_strip_ground_px(surface);
     if let Some(hairline) = style_rgb(theme.get(scope::UI_BORDER_INACTIVE).fg) {
         surface.fill([0, HEADER_TOP_PX + HEADER_PX], [width, 1], hairline, 0, 0);
         if let Halves::Wide { divider, .. } = halves {
-            surface.fill([divider, 0], [1, height], hairline, 0, 0);
+            surface.fill([*divider, 0], [1, height], hairline, 0, 0);
         }
     }
-    let counts = count_runs(&sides.diff, theme);
-    paint_strip_px(surface, &halves, &counts, path);
-
-    let room = match &halves {
-        Halves::Wide { base, .. } => base.end - base.start,
-        Halves::Narrow(xs) => xs.end - xs.start,
-    };
-    let columns = px_columns(surface, sides, room);
-    let grid = PxGrid {
-        sides,
-        columns: &columns,
-        cursor,
-    };
-    match &halves {
+    let counts = count_runs(diff, theme);
+    paint_strip_px(surface, halves, &counts, path);
+    match halves {
         Halves::Wide { base, working, .. } => {
-            paint_header_px(surface, &grid, base.start);
-            paint_header_px(surface, &grid, working.start);
+            paint_header_px(surface, grid, base.start);
+            paint_header_px(surface, grid, working.start);
         },
-        Halves::Narrow(xs) => paint_header_px(surface, &grid, xs.start),
+        Halves::Narrow(xs) => paint_header_px(surface, grid, xs.start),
     }
 
     let rows = usize::from(surface.body_rows(BODY_TOP_PX));
-    let pairs = sides.diff.rows.iter().enumerate().skip(scroll).take(rows);
+    let pairs = diff.rows.iter().enumerate().skip(scroll).take(rows);
     for (top, (index, pair)) in (BODY_TOP_PX..).step_by(ROW_PX as usize).zip(pairs) {
-        match &halves {
+        match halves {
             Halves::Wide { base, working, .. } => {
-                paint_half_px(surface, &grid, Side::Base, base, top, index, pair);
-                paint_half_px(surface, &grid, Side::Working, working, top, index, pair);
+                paint_half_px(surface, grid, Side::Base, base, top, index, pair);
+                paint_half_px(surface, grid, Side::Working, working, top, index, pair);
             },
             Halves::Narrow(xs) => {
                 let side = match pair.working {
                     Some(_) => Side::Working,
                     None => Side::Base,
                 };
-                paint_half_px(surface, &grid, side, xs, top, index, pair);
+                paint_half_px(surface, grid, side, xs, top, index, pair);
             },
         }
     }
@@ -1782,28 +1819,35 @@ fn paint_counts_px(surface: &mut Surface<'_>, runs: &[(String, Style)], room: Ra
     }
 }
 
-/// The columns of `sides` that fit a half `room` px wide, laid from
-/// [`LEAD_PX`].
+/// The columns of `sides` from column `first` on that fit a half with `room` px
+/// past its [`LEAD_PX`], laid from there.
 ///
-/// Each takes a Ui advance for each cell of [`TableSides::widths`] and a pad
-/// each side. A column that would cross the half's end drops with every
-/// column after it.
-fn px_columns(surface: &Surface<'_>, sides: &TableSides, room: u32) -> Vec<PxColumn> {
+/// Each takes a char for each cell of [`TableSides::widths`]. The first takes
+/// what chars fit, by [`table_view::shown_chars`], so a cursor on a column wider
+/// than the half stands on a cell. A later column that would cross the half's
+/// end drops with every column after it.
+fn px_columns(surface: &Surface<'_>, sides: &TableSides, first: usize, room: u32) -> Vec<PxColumn> {
+    let end = LEAD_PX + room;
     let mut left = LEAD_PX;
-    let mut columns = Vec::new();
-    for (column, &chars) in sides.diff.columns.iter().zip(&sides.widths) {
-        let width = surface.advance(usize::from(chars), TypeRole::Ui) + 2 * CELL_PAD_PX;
-        if left + width > room {
+    let mut shown = Vec::new();
+    let columns = sides.diff.columns.iter().zip(&sides.widths).enumerate();
+    for (index, (column, &chars)) in columns.skip(first) {
+        let fits = |chars| left + surface.column_px(chars) <= end;
+        let Some(chars) = table_view::shown_chars(chars, index == first, fits) else {
             break;
-        }
-        columns.push(PxColumn {
+        };
+
+        let width = surface.column_px(chars);
+        shown.push(PxColumn {
+            index,
             left,
             width,
+            chars,
             right_aligned: sides.numeric(column),
         });
         left += width;
     }
-    columns
+    shown
 }
 
 /// Draw the header over the half that starts `left` px into the Island, each
@@ -1823,15 +1867,11 @@ fn paint_header_px(surface: &mut Surface<'_>, grid: &PxGrid<'_>, left: u32) {
     let top = HEADER_TOP_PX + (HEADER_PX - ROW_PX) / 2;
 
     let diff = &grid.sides.diff;
-    let shown = diff
-        .columns
-        .iter()
-        .zip(&grid.sides.widths)
-        .zip(grid.columns);
-    for (index, ((column, &chars), px)) in shown.enumerate() {
+    for px in &grid.columns {
+        let column = &diff.columns[px.index];
         let span = left + px.left + CELL_PAD_PX..left + px.left + px.width - CELL_PAD_PX;
         let marks = [
-            (diff.key == Some(index), KEY_TAG, key_style),
+            (diff.key == Some(px.index), KEY_TAG, key_style),
             (column.touched, TOUCHED_MARK, touched_style),
         ];
         let marks = marks.iter().filter(|(shown, ..)| *shown);
@@ -1843,7 +1883,7 @@ fn paint_header_px(surface: &mut Surface<'_>, grid: &PxGrid<'_>, left: u32) {
             })
             .sum();
         if name_px + marks_px > span.end - span.start {
-            let name = table_view::fitted(&column.name, usize::from(chars));
+            let name = table_view::fitted(&column.name, usize::from(px.chars));
             paint_text_px(surface, &name, span, px.right_aligned, name_style, top);
             continue;
         }
@@ -1904,12 +1944,12 @@ fn paint_half_px(
 
     let changed = theme.get(changed_scope(side));
     let cursor_fill = style_rgb(theme.get(scope::UI_TABLE_COLUMN_CURSOR).bg);
-    for (column_index, column) in grid.columns.iter().enumerate() {
-        let (at, size) = ([xs.start + column.left, top], [column.width, ROW_PX]);
-        if let Some(fill) = style_rgb(changed.bg).filter(|_| pair.changed.contains(&column_index)) {
+    for px in &grid.columns {
+        let (at, size) = ([xs.start + px.left, top], [px.width, ROW_PX]);
+        if let Some(fill) = style_rgb(changed.bg).filter(|_| pair.changed.contains(&px.index)) {
             surface.fill(at, size, fill, CHANGED_RADIUS, 0);
         }
-        if let Some(fill) = cursor_fill.filter(|_| grid.cursor == Some((index, column_index))) {
+        if let Some(fill) = cursor_fill.filter(|_| grid.cursor == Some((index, px.index))) {
             surface.fill(at, size, fill, 0, 0);
         }
     }
@@ -1918,13 +1958,13 @@ fn paint_half_px(
     let ordinal_end = [xs.start + ORDINAL_END_PX, top];
     surface.number(ordinal_end, &(record + 1).to_string(), muted);
 
-    let columns = grid.sides.diff.columns.iter().zip(&grid.sides.widths);
-    for (column_index, ((column, &chars), px)) in columns.zip(grid.columns).enumerate() {
-        let style = match pair.changed.contains(&column_index) {
+    for px in &grid.columns {
+        let style = match pair.changed.contains(&px.index) {
             true => text_style.patch(changed),
             false => text_style,
         };
-        let text = table_view::fitted(grid.sides.cell(side, pair, column), usize::from(chars));
+        let column = &grid.sides.diff.columns[px.index];
+        let text = table_view::fitted(grid.sides.cell(side, pair, column), usize::from(px.chars));
         let span = xs.start + px.left + CELL_PAD_PX..xs.start + px.left + px.width - CELL_PAD_PX;
         paint_text_px(surface, &text, span, px.right_aligned, fg_only(style), top);
     }

@@ -6396,7 +6396,7 @@ fn placed_px(widths: &[u16], first: usize, look: &TableBox, scale: u16) -> Vec<P
 /// The `first` column a grid shows takes the most chars that `fits` allows, at
 /// least one, so that a cursor on a column wider than the grid still stands on
 /// a cell. Every later column shows whole or not at all.
-fn shown_chars(chars: u16, first: bool, fits: impl Fn(u16) -> bool) -> Option<u16> {
+pub(crate) fn shown_chars(chars: u16, first: bool, fits: impl Fn(u16) -> bool) -> Option<u16> {
     match first {
         true => (1..=chars).rev().find(|&chars| fits(chars)),
         false => fits(chars).then_some(chars),

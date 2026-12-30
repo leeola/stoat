@@ -232,6 +232,10 @@ pub struct DataDiffState {
     /// The first row the body shows, a row pair of a Table Diff or an entry
     /// of [`Self::shown`] of a Structured Diff.
     pub scroll: usize,
+    /// The first column each half of a Table Diff showed at its last paint, as
+    /// [`TableSides::first_shown`] answers it. A Structured Diff has one column
+    /// and stays at 0.
+    pub first_column: usize,
     /// The count of rows the body showed at its last paint.
     pub viewport: u16,
     /// The minimap strip the most recent paint reserved at the pane's right
@@ -325,6 +329,43 @@ impl TableSides {
         numeric(&self.base, column.base) || numeric(&self.working, column.working)
     }
 
+    /// The first column to show in a half with `room` for columns, the nearest
+    /// one to `first` that leaves column `cursor` whole.
+    ///
+    /// `taken` answers how much of the room a column takes for its width in
+    /// [`Self::widths`], a gap or pads included. A `cursor` column that takes
+    /// more than the room shows first.
+    ///
+    /// No room stays empty after the last column while a column before the
+    /// answer would fit it. So a half with room for every column shows them all,
+    /// also once it grows to that room.
+    pub fn first_shown(
+        &self,
+        first: usize,
+        cursor: usize,
+        room: u32,
+        taken: impl Fn(u16) -> u32,
+    ) -> usize {
+        let first_of_page = |columns: &[u16]| {
+            let mut sum = 0;
+            let whole = columns
+                .iter()
+                .rev()
+                .take_while(|&&width| {
+                    sum += taken(width);
+                    sum <= room
+                })
+                .count();
+            columns.len().saturating_sub(whole.max(1))
+        };
+
+        let through_cursor = &self.widths[..self.widths.len().min(cursor + 1)];
+        first
+            .min(cursor)
+            .min(first_of_page(&self.widths))
+            .max(first_of_page(through_cursor))
+    }
+
     /// The width of each column, as [`Self::widths`] holds them.
     fn measure(&self) -> Vec<u16> {
         let mark = |shown: bool, mark: &str| match shown {
@@ -408,6 +449,7 @@ impl DataDiffState {
             body: DataDiffBody::Pending,
             cursor: (0, 0),
             scroll: 0,
+            first_column: 0,
             viewport: 0,
             minimap_rect: None,
             rows_version: 0,
