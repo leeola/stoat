@@ -1,7 +1,7 @@
 use crate::render::{
     TypeScale,
     paint::style_rgb,
-    text::{clip_to_cols, text_width},
+    text::{clip_to_cols, text_width, write_str_clipped},
 };
 use ratatui::{
     buffer::Buffer,
@@ -371,9 +371,8 @@ fn paint_cells(
         let mut x = area.x + 1;
         let end = (area.x + LABEL_CELL_END).min(cells.right());
         for (text, style) in label {
-            x = buf
-                .set_stringn(x, y, text, usize::from(end.saturating_sub(x)), style)
-                .0;
+            write_str_clipped(buf, x, y, text, style, end);
+            x = x.saturating_add(text_width(text) as u16);
         }
     }
 }

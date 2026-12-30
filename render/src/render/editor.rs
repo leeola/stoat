@@ -9,7 +9,7 @@ use crate::render::{
         self, BufferNumbering, DIFF_TWO_COLUMN_MIN, DiffColumns, DiffDials, DiffLayout,
         render_diff_view,
     },
-    text::{clip_to_cols, text_width},
+    text::{clip_to_cols, text_width, write_str},
     undercurl::{UndercurlBatch, UnderlineKind},
 };
 use lsp_types::DiagnosticSeverity;
@@ -2002,8 +2002,9 @@ pub(crate) fn paint_hidden_run_rows(
                 let mut x = row.x + inset / 16;
                 for (text, fg) in parts {
                     let style = fg.map_or_else(Style::default, |fg| Style::default().fg(fg));
-                    let room = usize::from(row.right().saturating_sub(x));
-                    x = buf.set_stringn(x, row.y, text, room, style).0 + 1;
+                    let text = clip_to_cols(text, usize::from(row.right().saturating_sub(x)));
+                    write_str(buf, x, row.y, text, style);
+                    x += text_width(text) as u16 + 1;
                 }
             },
         }
@@ -4852,7 +4853,7 @@ mod tests {
         assert_label_draws(
             "$[0]\u{1f}order a\u{1e}b",
             &[(114, "$[0]"), (192, "order a\u{241e}b")],
-            "       $[0] order ab",
+            "       $[0] order a\u{241e}b",
         );
     }
 

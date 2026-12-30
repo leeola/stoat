@@ -2,6 +2,7 @@ use codegraph::SymbolKey;
 use lsp_types::{
     DocumentSymbolResponse, MessageType, NumberOrString, WorkDoneProgress, WorkDoneProgressBegin,
 };
+use ratatui::style::Style;
 use std::{
     iter,
     path::{Path, PathBuf},
@@ -16,6 +17,7 @@ use stoat::{
     },
     host::LspNotification,
     lsp::{
+        hover::HoverPopup,
         requests::{CodeActionEntry, CodeActionPicker},
         signature_help::SignatureHelpPopup,
     },
@@ -35,7 +37,7 @@ use stoatty_protocol::command::{self, Command};
 type CursorPopup = (&'static str, fn(&mut TestHarness, &str));
 
 /// Each cursor popup, the signature help with its text on its doc row too.
-pub(crate) const CURSOR_POPUPS: [CursorPopup; 4] = [
+pub(crate) const CURSOR_POPUPS: [CursorPopup; 5] = [
     ("signature help", |h, text| {
         h.stoat.pending_signature_help = Some(SignatureHelpPopup {
             label: text.to_string(),
@@ -72,6 +74,11 @@ pub(crate) const CURSOR_POPUPS: [CursorPopup; 4] = [
         let mut popup = CompletionPopup::showing(vec![make_item(text)]);
         popup.selected_idx = Some(0);
         h.stoat.pending_completion = Some(popup);
+    }),
+    ("hover", |h, text| {
+        let (editor, _) = h.stoat.focused_editor_ids().expect("an editor");
+        let line = vec![(text.to_string(), Style::default())];
+        h.stoat.pending_hover = Some(HoverPopup::new(vec![line], 0, editor));
     }),
 ];
 

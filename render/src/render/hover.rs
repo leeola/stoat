@@ -4,7 +4,7 @@ use crate::{
     render::{
         TypeScale, cursor_popup,
         pane::OverlayRise,
-        text::{char_width, clip_to_cols, text_width},
+        text::{char_width, clip_to_cols, text_width, write_str_clipped},
     },
 };
 use ratatui::{
@@ -355,9 +355,8 @@ pub(crate) fn render_hover(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcS
                     if x >= end_x {
                         break;
                     }
-                    let (next_x, _) =
-                        buf.set_stringn(x, row, text, (end_x - x) as usize, body.patch(style));
-                    x = next_x;
+                    write_str_clipped(buf, x, row, text, body.patch(style), end_x);
+                    x = x.saturating_add(text_width(text) as u16);
                 }
             }
             highlight_grid_selection(buf, popup, inner, scroll, &stoat.theme);
@@ -450,8 +449,8 @@ fn paint_footer(
                 break;
             }
             let style = fill.patch(if is_key { key } else { word });
-            let (next_x, _) = buf.set_stringn(x, row.y, text, (end_x - x) as usize, style);
-            x = next_x;
+            write_str_clipped(buf, x, row.y, text, style, end_x);
+            x = x.saturating_add(text_width(text) as u16);
         }
         return;
     };

@@ -22,7 +22,7 @@ use ratatui::{
 use serde_json::json;
 use std::{
     collections::BTreeSet,
-    ops::{Range, RangeInclusive},
+    ops::Range,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -64,6 +64,12 @@ const WIDE: &str = "\u{65e5}";
 
 /// Two glyphs of one cell each, which take the cells of [`WIDE`].
 const NARROW: &str = "\u{e4}\u{e4}";
+
+/// A sign of one cell, and the selector that makes it an emoji and takes none.
+const EMOJI: &str = "\u{26a0}\u{fe0f}";
+
+/// The sign of [`EMOJI`] alone, which takes the same cell.
+const SIGN: &str = "\u{26a0}";
 
 /// The bars of the window and of its panes, with a name or a message in each.
 const BARS: [Surface; 14] = [
@@ -500,11 +506,7 @@ const GIT: [Surface; 9] = [
         h.type_keys("j enter");
         h.settle();
     }),
-    ("the card of a line", |h, glyph| {
-        blame_file(h, glyph);
-        h.type_keys("j K");
-        h.settle();
-    }),
+    ("the card of a line", blame_card),
     ("the question before a checkout", |h, glyph| {
         blame_file(h, glyph);
         change_files(h, glyph);
@@ -578,7 +580,7 @@ const MESSAGES: [Surface; 6] = [
 
 /// The views of a data file, with a glyph in each name and each value that the
 /// file gives them.
-const DATA: [Surface; 11] = [
+const DATA: [Surface; 12] = [
     ("the strip of a document", |h, glyph| {
         let notes = "// A line over the document.\n".repeat(40);
         let text = format!("{notes}Theme{glyph}s_of_a{glyph}(\n    a: 1,\n    b: 2,\n)\n");
@@ -641,6 +643,12 @@ const DATA: [Surface; 11] = [
         open_seeded(h, "a.json", &text);
         host_query(h, "flatten rows");
         h.type_keys("Tab");
+    }),
+    ("the paths over the values of a step", |h, glyph| {
+        let name = format!("the_{glyph}values{glyph}_of_a{glyph}");
+        let text = format!("[{{\"b{glyph}c_id\": \"a{glyph}b\", \"{name}\": [1,\n2]}}]\n");
+        open_seeded(h, "a.json", &text);
+        host_query(h, &format!("at `{name}`"));
     }),
     ("the menu of a value", |h, glyph| {
         let value = format!("\"the {glyph}value of{glyph} it{glyph}\"");
@@ -708,14 +716,14 @@ const BOXES: [TextBox; 5] = [
 /// meets the cells the tab draws in.
 #[test]
 fn the_bars_lay_out_a_wide_glyph_as_two_narrow_ones() {
-    assert_same_cells(&BARS, 24..=110);
+    assert_same_cells(&BARS, [WIDE, NARROW], 24..=110);
     assert_same_runs(&BARS);
 }
 
 /// Every list cuts and wraps its columns by their cells.
 #[test]
 fn the_lists_lay_out_a_wide_glyph_as_two_narrow_ones() {
-    assert_same_cells(&LISTS, 40..=130);
+    assert_same_cells(&LISTS, [WIDE, NARROW], 40..=130);
     assert_same_runs(&LISTS);
 }
 
@@ -723,7 +731,7 @@ fn the_lists_lay_out_a_wide_glyph_as_two_narrow_ones() {
 /// cells.
 #[test]
 fn the_plates_lay_out_a_wide_glyph_as_two_narrow_ones() {
-    assert_same_cells(&PLATES, 40..=130);
+    assert_same_cells(&PLATES, [WIDE, NARROW], 40..=130);
     assert_same_runs(&PLATES);
 }
 
@@ -731,7 +739,7 @@ fn the_plates_lay_out_a_wide_glyph_as_two_narrow_ones() {
 /// its messages by their cells.
 #[test]
 fn the_git_screens_lay_out_a_wide_glyph_as_two_narrow_ones() {
-    assert_same_cells(&GIT, 60..=130);
+    assert_same_cells(&GIT, [WIDE, NARROW], 60..=130);
     assert_same_runs(&GIT);
 }
 
@@ -740,7 +748,7 @@ fn the_git_screens_lay_out_a_wide_glyph_as_two_narrow_ones() {
 /// selection in a hover covers the cells the pointer passed.
 #[test]
 fn the_messages_lay_out_a_wide_glyph_as_two_narrow_ones() {
-    assert_same_cells(&MESSAGES, 40..=130);
+    assert_same_cells(&MESSAGES, [WIDE, NARROW], 40..=130);
     assert_same_runs(&MESSAGES);
 }
 
@@ -748,10 +756,22 @@ fn the_messages_lay_out_a_wide_glyph_as_two_narrow_ones() {
 /// path by their cells.
 #[test]
 fn the_data_views_lay_out_a_wide_glyph_as_two_narrow_ones() {
-    assert_same_cells(&DATA, 40..=130);
-    assert_same_cells(&QUERIES, 40..=160);
+    assert_same_cells(&DATA, [WIDE, NARROW], 40..=130);
+    assert_same_cells(&QUERIES, [WIDE, NARROW], 40..=160);
     assert_same_runs(&DATA);
     assert_same_runs(&QUERIES);
+}
+
+/// The frame gives a sign the cell of its char, with a selector behind it and
+/// without. So what stands behind an emoji stands where it does behind the sign
+/// alone, on the same ground.
+#[test]
+fn an_emoji_lays_out_as_its_sign() {
+    let card: [Surface; 1] = [("the card of a line", blame_card)];
+    let tables: [&[Surface]; 5] = [&BARS, &card, &MESSAGES, &DATA, &QUERIES];
+    for surfaces in tables {
+        assert_same_cells(surfaces, [EMOJI, SIGN], (60..=130).step_by(35));
+    }
 }
 
 /// A terminal shows no half of a glyph, so a box takes the whole of a glyph
@@ -855,14 +875,15 @@ fn the_lists_color_the_chars_that_match() {
 }
 
 /// A line of a hover that its box cuts counts a mark with its char, and ends
-/// before a glyph that does not fit.
+/// before a glyph that does not fit. The row of its keys ends in the box too.
 #[test]
 fn a_cut_line_of_a_hover_fills_the_cells_of_its_box() {
     let mut h = in_cells();
     h.resize(40, 30);
     let glyphs = "\u{65e5}".repeat(17) + "aaa";
-    let lines = vec![format!("{glyphs}\u{65e5} b"), "e\u{301}".repeat(40)];
-    hover(&mut h, lines, Vec::new());
+    let marks = "e\u{301}".repeat(40);
+    let lines = vec![format!("{glyphs}\u{65e5} b"), marks.clone()];
+    hover(&mut h, lines, vec![(marks, "docs")]);
 
     let shown = h.rendered_text();
     let rows: Vec<&str> = shown
@@ -873,6 +894,7 @@ fn a_cut_line_of_a_hover_fills_the_cells_of_its_box() {
         rows,
         [
             format!("\u{2502}{}aaa \u{2502}", "\u{65e5} ".repeat(17)),
+            format!("\u{2502}{}\u{2502}", "e\u{301}".repeat(38)),
             format!("\u{2502}{}\u{2502}", "e\u{301}".repeat(38)),
         ],
     );
@@ -994,6 +1016,13 @@ fn blame_file(h: &mut TestHarness, glyph: &str) {
     h.settle();
 }
 
+/// Open the card of the second line of the file that [`blame_file`] opens.
+fn blame_card(h: &mut TestHarness, glyph: &str) {
+    blame_file(h, glyph);
+    h.type_keys("j K");
+    h.settle();
+}
+
 /// Open a database that holds the table `table`, its name with its columns, and
 /// what the statements after them write.
 fn open_database(h: &mut TestHarness, table: &str) {
@@ -1063,40 +1092,44 @@ fn list_commit(h: &mut TestHarness, branch: &str, title: &str, author: &str) {
     h.type_text("val");
 }
 
-/// Check that each of `surfaces` draws a wide glyph in the cells it draws two
-/// narrow ones in, at each of `widths`.
+/// Check that each of `surfaces` draws the first of `glyphs` in the cells it
+/// draws the second in, at each of `widths`.
 ///
-/// A row that cuts the narrow pair in half is left out, because no wide glyph
-/// draws there.
-fn assert_same_cells(surfaces: &[Surface], widths: RangeInclusive<u16>) {
+/// A row that cuts a [`NARROW`] in half is left out, because no wide glyph draws
+/// there.
+fn assert_same_cells(
+    surfaces: &[Surface],
+    glyphs: [&str; 2],
+    widths: impl Iterator<Item = u16> + Clone,
+) {
     for &(surface, open) in surfaces {
-        let mut frames = [WIDE, NARROW].map(|glyph| {
+        let mut frames = glyphs.map(|glyph| {
             let mut h = in_cells();
             open(&mut h, glyph);
             h
         });
         for width in widths.clone() {
-            let [wide, narrow] = frames.each_mut().map(|h| painted_rows(h, width));
+            let [drawn, twin] = frames.each_mut().map(|h| painted_rows(h, width));
             let whole = |row: &[Cell]| {
                 row.split(|cell| cell.symbol() != "\u{e4}")
                     .all(|run| run.len() % 2 == 0)
             };
-            for (y, (wide_row, narrow_row)) in wide.0.iter().zip(&narrow.0).enumerate() {
+            for (y, (row, twin_row)) in drawn.0.iter().zip(&twin.0).enumerate() {
                 let text = |row: &[Cell]| row.iter().map(Cell::symbol).collect::<String>();
                 assert!(
-                    wide_row == narrow_row || !whole(narrow_row),
+                    row == twin_row || !whole(twin_row),
                     "{surface} at width {width}, row {y}:\n{}\n{}",
-                    text(wide_row),
-                    text(narrow_row),
+                    text(row),
+                    text(twin_row),
                 );
             }
-            assert_eq!(wide.1, narrow.1, "the tabs of {surface} at width {width}");
+            assert_eq!(drawn.1, twin.1, "the tabs of {surface} at width {width}");
         }
     }
 }
 
 /// The rows of `h` at `width`, with a wide glyph read as the two narrow ones
-/// that take its cells, and the extents of its tabs.
+/// that take its cells and an emoji as its sign, and the extents of its tabs.
 fn painted_rows(h: &mut TestHarness, width: u16) -> (Vec<Vec<Cell>>, Vec<Range<u16>>) {
     h.resize(width, 30);
     let mut cells = h.rendered_buffer().content.clone();
@@ -1105,6 +1138,9 @@ fn painted_rows(h: &mut TestHarness, width: u16) -> (Vec<Vec<Cell>>, Vec<Range<u
         {
             cells[at].set_symbol("\u{e4}");
             cells[at + 1] = cells[at].clone();
+        }
+        if cells[at].symbol() == EMOJI {
+            cells[at].set_symbol(SIGN);
         }
     }
     (
@@ -1232,6 +1268,7 @@ fn every_cursor_popup_fits_the_cells_of_its_text() {
             ("code action picker", 1),
             ("symbol picker", 1),
             ("completion", 1),
+            ("hover", 1),
         ]
     );
 }

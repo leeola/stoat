@@ -12,7 +12,7 @@ use crate::render::{
     paint::style_rgb,
     pane::{self, OverlayRise},
     popout, screen,
-    text::{clip_to_cols, text_width},
+    text::{clip_to_cols, text_width, write_str_clipped},
 };
 use ratatui::{
     buffer::Buffer,
@@ -292,8 +292,8 @@ fn paint_cells(
         let y = content.y + index as u16;
         let mut col = content.x;
         for (part, style) in fit(&row.parts, usize::from(content.width)) {
-            let room = usize::from(content.right().saturating_sub(col));
-            col = buf.set_stringn(col, y, &part, room, style.bg(bg)).0;
+            write_str_clipped(buf, col, y, &part, style.bg(bg), content.right());
+            col = col.saturating_add(text_width(&part) as u16);
         }
     }
     true
