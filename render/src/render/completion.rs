@@ -3,7 +3,6 @@ use crate::render::{
     paint::{paint_matches, style_rgb},
     text::{clip_to_cols, text_width, write_str, write_str_clipped},
 };
-use nucleo::Utf32Str;
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -314,91 +313,76 @@ pub(crate) fn paint_completion_rows(
     let name_style = theme.get(scope::UI_TEXT_MUTED);
 
     let pattern = fuzzy::parse_query(prefix);
-    let mut hay_buf: Vec<char> = Vec::new();
-    let mut indices_buf: Vec<u32> = Vec::new();
+    let mut indices = Vec::new();
+    let mut matching = fuzzy::Scratch::default();
 
-    // Taken once for the whole window rather than per row, the matcher's
-    // scratch buffers being what makes reuse worth anything.
-    fuzzy::with_matcher(|matcher| {
-        let width = area.width as usize;
-        for row_idx in 0..area.height {
-            let item_idx = start_row + row_idx as usize;
-            let Some(item) = popup.row(item_idx) else {
-                break;
-            };
-            let row = area.y + row_idx;
-            let selected = selected_idx == Some(item_idx);
-            let row_fill =
-                style_rgb(selected_style.bg).filter(|_| selected && panels && scene.live());
-            let (cell_style, row_style) = match (selected, row_fill) {
-                (true, Some(_)) => (
-                    text_style,
-                    Style {
-                        bg: text_style.bg,
-                        ..selected_style
-                    },
-                ),
-                (true, None) => (selected_style, selected_style),
-                (false, _) => (text_style, text_style),
-            };
-            for col in area.x..area.x + area.width {
-                buf[(col, row)].set_char(' ').set_style(cell_style);
-            }
-            // A box hides the chrome sent before it in its rect, so the row's
-            // box goes out first, then the badge's box over it, and then the
-            // selection bar that shares the badge's cell.
-            if let Some(fill) = row_fill {
-                Panel {
-                    corner_radius: SELECTED_ROW_RADIUS,
-                    edges: Edge::symmetric(0, 0),
-                    ..Panel::chip(fill)
-                }
-                .draw_components(Rect::new(area.x, row, area.width, 1), scene);
-            }
-            if let Some((glyph, kind_scope)) = kind_glyph(item.kind).filter(|_| width > 0) {
-                let badge = match panels {
-                    true => crate::render::chrome::chip_cells(
-                        Rect::new(area.x, row, 1, 1),
-                        theme.get(kind_scope),
-                        scene,
-                    ),
-                    false => theme.get(kind_scope),
-                };
-                write_str(buf, area.x, row, glyph, row_style.patch(badge));
-            }
-            if selected && row_fill.is_none() {
-                crate::render::chrome::selection_bar(area.x, row, theme, buf, scene);
-            }
-
-            let label = clip_to_cols(&item.label, width.saturating_sub(LABEL_COLUMN));
-            indices_buf.clear();
-            if let Some(p) = &pattern {
-                let hay = Utf32Str::new(label, &mut hay_buf);
-                p.indices(hay, matcher, &mut indices_buf);
-                indices_buf.sort_unstable();
-            }
-            // A match style with no background keeps the row's own fill, so the
-            // selected row stays whole under a matched char.
-            let (label_x, end) = (area.x + LABEL_COLUMN as u16, area.right());
-            write_str_clipped(buf, label_x, row, label, row_style, end);
-            paint_matches(
-                buf,
-                (label_x, row, end),
-                label,
-                0,
-                &indices_buf,
-                match_style,
-            );
-
-            let name = kind_name(item);
-            let name_width = text_width(name);
-            let label_end = LABEL_COLUMN + text_width(label);
-            if name_width > 0 && label_end + KIND_GAP + name_width <= width {
-                let name_x = area.x + (width - name_width) as u16;
-                write_str(buf, name_x, row, name, row_style.patch(name_style));
-            }
+    let width = area.width as usize;
+    for row_idx in 0..area.height {
+        let item_idx = start_row + row_idx as usize;
+        let Some(item) = popup.row(item_idx) else {
+            break;
+        };
+        let row = area.y + row_idx;
+        let selected = selected_idx == Some(item_idx);
+        let row_fill = style_rgb(selected_style.bg).filter(|_| selected && panels && scene.live());
+        let (cell_style, row_style) = match (selected, row_fill) {
+            (true, Some(_)) => (
+                text_style,
+                Style {
+                    bg: text_style.bg,
+                    ..selected_style
+                },
+            ),
+            (true, None) => (selected_style, selected_style),
+            (false, _) => (text_style, text_style),
+        };
+        for col in area.x..area.x + area.width {
+            buf[(col, row)].set_char(' ').set_style(cell_style);
         }
-    });
+        // A box hides the chrome sent before it in its rect, so the row's
+        // box goes out first, then the badge's box over it, and then the
+        // selection bar that shares the badge's cell.
+        if let Some(fill) = row_fill {
+            Panel {
+                corner_radius: SELECTED_ROW_RADIUS,
+                edges: Edge::symmetric(0, 0),
+                ..Panel::chip(fill)
+            }
+            .draw_components(Rect::new(area.x, row, area.width, 1), scene);
+        }
+        if let Some((glyph, kind_scope)) = kind_glyph(item.kind).filter(|_| width > 0) {
+            let badge = match panels {
+                true => crate::render::chrome::chip_cells(
+                    Rect::new(area.x, row, 1, 1),
+                    theme.get(kind_scope),
+                    scene,
+                ),
+                false => theme.get(kind_scope),
+            };
+            write_str(buf, area.x, row, glyph, row_style.patch(badge));
+        }
+        if selected && row_fill.is_none() {
+            crate::render::chrome::selection_bar(area.x, row, theme, buf, scene);
+        }
+
+        let label = clip_to_cols(&item.label, width.saturating_sub(LABEL_COLUMN));
+        if let Some(pattern) = &pattern {
+            fuzzy::indices_of_parsed(pattern, label, &mut indices, &mut matching);
+        }
+        // A match style with no background keeps the row's own fill, so the
+        // selected row stays whole under a matched char.
+        let (label_x, end) = (area.x + LABEL_COLUMN as u16, area.right());
+        write_str_clipped(buf, label_x, row, label, row_style, end);
+        paint_matches(buf, (label_x, row, end), label, 0, &indices, match_style);
+
+        let name = kind_name(item);
+        let name_width = text_width(name);
+        let label_end = LABEL_COLUMN + text_width(label);
+        if name_width > 0 && label_end + KIND_GAP + name_width <= width {
+            let name_x = area.x + (width - name_width) as u16;
+            write_str(buf, name_x, row, name, row_style.patch(name_style));
+        }
+    }
 }
 
 /// The number of rows a half-page key moves the selection of `popup`.
@@ -639,6 +623,13 @@ mod tests {
                 ("f \u{65e5} \u{672c} ab  function".to_string(), lit),
             ]
         );
+    }
+
+    /// The accent is a char of its own, so the match starts at the fourth char and
+    /// in the third cell of the label.
+    #[test]
+    fn a_match_behind_a_combining_mark_is_colored_in_its_cells() {
+        assert_eq!(painted_row("e\u{301} val", "val", 7).1, "val");
     }
 
     /// The row `width` cells wide of a function labeled `label`, as `prefix`

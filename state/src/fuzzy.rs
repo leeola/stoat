@@ -9,14 +9,16 @@
 
 pub(crate) use nucleo::pattern::Pattern;
 use nucleo::{
-    Matcher, Utf32Str,
+    Matcher, Utf32Str, chars,
     pattern::{CaseMatching, Normalization},
 };
 use std::{
     cell::RefCell,
     cmp::Ordering,
+    mem,
     sync::atomic::{AtomicBool, Ordering as AtomicOrdering},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 /// How many candidates one [`score_candidates`] pass scores between reads of
 /// its cancel flag.
@@ -43,7 +45,7 @@ thread_local! {
 ///
 /// Do not call this from inside `f`. The matcher is behind a [`RefCell`], so a
 /// nested call panics rather than handing out a second mutable borrow.
-pub fn with_matcher<R>(f: impl FnOnce(&mut Matcher) -> R) -> R {
+fn with_matcher<R>(f: impl FnOnce(&mut Matcher) -> R) -> R {
     MATCHER.with(|matcher| f(&mut matcher.borrow_mut()))
 }
 
@@ -94,8 +96,8 @@ pub(crate) fn extension_narrows(query: &str) -> bool {
 ///
 /// `haystack` is returned alongside the original `item` so callers
 /// can use it for tie-break ordering without having to recompute it.
-/// `matched_indices` is sorted and deduplicated so renderers can do
-/// `binary_search` lookups when painting cells.
+/// `matched_indices` holds char offsets of `haystack`, sorted and deduplicated
+/// so renderers can do `binary_search` lookups when painting cells.
 pub struct RankedMatch<'a, T> {
     pub item: T,
     pub haystack: &'a str,
@@ -104,7 +106,7 @@ pub struct RankedMatch<'a, T> {
 }
 
 /// Scores every `(item, haystack)` pair against `query` and returns
-/// the matched ones with their score and matched-cell indices.
+/// the matched ones with their score and matched char offsets.
 ///
 /// Returns `None` when `query` produces no usable atoms (per
 /// [`parse_query`]); the caller is expected to fall back to its
@@ -119,12 +121,12 @@ pub fn match_and_rank<'a, T>(
 ) -> Option<Vec<RankedMatch<'a, T>>> {
     let pattern = parse_query(query)?;
     let out = with_matcher(|matcher| {
-        let mut hay_buf: Vec<char> = Vec::new();
+        let mut hay_buf = UnitBuf::default();
         let mut scratch = Scratch::default();
         let mut out: Vec<RankedMatch<'a, T>> = Vec::new();
 
         for (item, haystack) in items {
-            let hay = Utf32Str::new(haystack, &mut hay_buf);
+            let hay = matcher_units(haystack, &mut hay_buf);
             if let Some(scored) = score_with_bonuses(&pattern, haystack, hay, matcher, &mut scratch)
             {
                 out.push(RankedMatch {
@@ -166,11 +168,11 @@ pub(crate) fn score_only<'a, T>(
 ) -> Option<Vec<(T, u32)>> {
     let pattern = parse_query(query)?;
     Some(with_matcher(|matcher| {
-        let mut hay_buf: Vec<char> = Vec::new();
+        let mut hay_buf = UnitBuf::default();
         let mut out: Vec<(T, u32)> = Vec::new();
 
         for (item, haystack) in items {
-            let hay = Utf32Str::new(haystack, &mut hay_buf);
+            let hay = matcher_units(haystack, &mut hay_buf);
             if let Some(score) = pattern.score(hay, matcher) {
                 out.push((item, score));
             }
@@ -247,7 +249,7 @@ pub(crate) fn score_candidates<'a, T>(
     cancel: Option<&AtomicBool>,
 ) -> Option<Vec<RankedMatch<'a, T>>> {
     with_matcher(|matcher| {
-        let mut hay_buf: Vec<char> = Vec::new();
+        let mut hay_buf = UnitBuf::default();
 
         let mut scored: Vec<RankedMatch<'a, T>> = Vec::new();
         for (seen, (item, haystack)) in items.into_iter().enumerate() {
@@ -257,7 +259,7 @@ pub(crate) fn score_candidates<'a, T>(
                 return None;
             }
 
-            let hay = Utf32Str::new(haystack, &mut hay_buf);
+            let hay = matcher_units(haystack, &mut hay_buf);
             if let Some(score) = pattern.score(hay, matcher) {
                 scored.push(RankedMatch {
                     item,
@@ -283,7 +285,7 @@ pub(crate) fn rank_scored<'a, T>(
     indexed: usize,
 ) -> Ranked<'a, T> {
     let indexed = with_matcher(|matcher| {
-        let mut hay_buf: Vec<char> = Vec::new();
+        let mut hay_buf = UnitBuf::default();
 
         // The block is a set before it is an order, and a partition names that
         // set for a linear pass. Sorting the whole list to find it costs a
@@ -296,7 +298,7 @@ pub(crate) fn rank_scored<'a, T>(
 
         let mut buffers = Scratch::default();
         for ranked in &mut scored[..indexed] {
-            let hay = Utf32Str::new(ranked.haystack, &mut hay_buf);
+            let hay = matcher_units(ranked.haystack, &mut hay_buf);
             let Some(with_bonuses) =
                 score_with_bonuses(pattern, ranked.haystack, hay, matcher, &mut buffers)
             else {
@@ -332,8 +334,8 @@ fn indices_of(query: &str, haystack: &str, out: &mut Vec<u32>) -> bool {
     indices_of_parsed(&pattern, haystack, out, &mut Scratch::default())
 }
 
-/// Matched offsets for one haystack against an already-parsed `pattern`, into
-/// `out`.
+/// Matched char offsets for one haystack against an already-parsed `pattern`,
+/// into `out`.
 ///
 /// The parse and the scratch are both the caller's, so a painter deriving
 /// offsets for a window of rows pays for each once. Its query is the same for
@@ -341,7 +343,7 @@ fn indices_of(query: &str, haystack: &str, out: &mut Vec<u32>) -> bool {
 /// between rows.
 ///
 /// `out` is cleared first. Returns whether `haystack` matched at all.
-pub(crate) fn indices_of_parsed(
+pub fn indices_of_parsed(
     pattern: &Pattern,
     haystack: &str,
     out: &mut Vec<u32>,
@@ -350,8 +352,8 @@ pub(crate) fn indices_of_parsed(
     out.clear();
 
     with_matcher(|matcher| {
-        let mut hay_buf: Vec<char> = Vec::new();
-        let hay = Utf32Str::new(haystack, &mut hay_buf);
+        let mut hay_buf = UnitBuf::default();
+        let hay = matcher_units(haystack, &mut hay_buf);
 
         match score_with_bonuses(pattern, haystack, hay, matcher, scratch) {
             Some(scored) => {
@@ -410,6 +412,62 @@ pub struct Scratch {
     combined: Vec<u32>,
 }
 
+/// What [`matcher_units`] reads a text into, reused across candidates.
+#[derive(Default)]
+struct UnitBuf {
+    /// The units of a text that is not ASCII.
+    chars: Vec<char>,
+    /// The same units as bytes, where each of them is ASCII.
+    ascii: Vec<u8>,
+}
+
+/// `text` as the matcher reads it, the first char of each grapheme.
+///
+/// The matcher reads a query this way too, so a text matches as it does without
+/// its marks. An accent that is a char of its own, as in a file name from
+/// macOS, then parts no word. An index of a match counts these units, and
+/// [`to_char_offsets`] turns it into chars.
+///
+/// [`Utf32Str::new`] gives the same units but for a text where each of them is
+/// ASCII. There it gives the bytes of the text, those of its marks included.
+fn matcher_units<'a>(text: &'a str, buf: &'a mut UnitBuf) -> Utf32Str<'a> {
+    if text.is_ascii() {
+        return Utf32Str::Ascii(text.as_bytes());
+    }
+
+    buf.chars.clear();
+    buf.chars.extend(chars::graphemes(text));
+    if !buf.chars.iter().all(char::is_ascii) {
+        return Utf32Str::Unicode(&buf.chars);
+    }
+
+    buf.ascii.clear();
+    buf.ascii.extend(buf.chars.iter().map(|&unit| unit as u8));
+    Utf32Str::Ascii(&buf.ascii)
+}
+
+/// Turn `indices`, which count the units of [`matcher_units`] in ascending
+/// order, into char offsets of `text`.
+///
+/// A unit gives the offset of each char of its grapheme, so a painter that cuts
+/// a row into pieces at its matches keeps a mark with its letter.
+fn to_char_offsets(text: &str, indices: &mut Vec<u32>) {
+    // Each char of an ASCII text is a unit, also in a `\r\n`, which is one grapheme.
+    if text.is_ascii() {
+        return;
+    }
+
+    let mut matched = mem::take(indices).into_iter().peekable();
+    let mut offset = 0;
+    for (unit, grapheme) in (0..).zip(text.graphemes(true)) {
+        let end = offset + grapheme.chars().count() as u32;
+        if matched.next_if_eq(&unit).is_some() {
+            indices.extend(offset..end);
+        }
+        offset = end;
+    }
+}
+
 /// Walks `pattern.atoms` individually and combines per-atom scores
 /// and indices. Layers two bonuses on the raw nucleo score:
 ///
@@ -449,6 +507,7 @@ fn score_with_bonuses(
         .extend(scratch.per_atom.iter().flatten().copied());
     scratch.combined.sort_unstable();
     scratch.combined.dedup();
+    to_char_offsets(haystack_str, &mut scratch.combined);
 
     if all_in_basename(&scratch.combined, haystack_str) {
         total_score = total_score.saturating_add(BASENAME_BONUS);
@@ -458,7 +517,7 @@ fn score_with_bonuses(
     // over rather than copied. The next candidate starts from a fresh one.
     Some(Scored {
         score: total_score,
-        indices: std::mem::take(&mut scratch.combined),
+        indices: mem::take(&mut scratch.combined),
     })
 }
 
@@ -513,6 +572,82 @@ mod tests {
     #[test]
     fn whitespace_only_query_returns_none() {
         assert!(parse_query("   ").is_none());
+    }
+
+    fn matched(query: &str, haystack: &str) -> Option<Vec<u32>> {
+        let mut out = Vec::new();
+        indices_of(query, haystack, &mut out).then_some(out)
+    }
+
+    /// A painter colors the chars at the indices of a match, so each char in
+    /// front of the match counts, a mark and the parts of an emoji as well.
+    #[test]
+    fn a_match_behind_a_mark_is_given_by_its_chars() {
+        assert_eq!(
+            [
+                "\u{e9} val",
+                "e\u{301} val",
+                "\u{65e5}e\u{301} val",
+                "\u{1f468}\u{200d}\u{1f469} val",
+                "e\r\n val",
+            ]
+            .map(|haystack| matched("val", haystack)),
+            [2, 3, 4, 4, 4].map(|start| Some(vec![start, start + 1, start + 2])),
+        );
+    }
+
+    /// A painter that cuts a row into pieces at its matches keeps the accent over
+    /// its letter, in the color of the match.
+    #[test]
+    fn a_matched_letter_takes_its_marks_along() {
+        assert_eq!(
+            [
+                matched("cafe", "cafe\u{301}s"),
+                matched("d", "\u{65e5}d\u{323}\u{307}x"),
+            ],
+            [Some(vec![0, 1, 2, 3, 4]), Some(vec![1, 2, 3])],
+        );
+    }
+
+    /// Each of the passes finds the word of an exact query, whatever else the
+    /// text holds.
+    #[test]
+    fn a_mark_parts_no_word_of_an_exact_query() {
+        let haystacks = [
+            "cafe\u{301}s",
+            "e\u{301} cafe\u{301}s",
+            "\u{65e5}cafe\u{301}s.rs",
+        ];
+        let rows = || haystacks.into_iter().enumerate();
+
+        let mut indexed = match_and_rank("'cafes", rows()).expect("a query");
+        let chars: Vec<_> = indexed.iter().map(|m| m.matched_indices.clone()).collect();
+        assert_eq!(chars, [0..6, 3..9, 1..7].map(Vec::from_iter));
+
+        sort_ranked(&mut indexed);
+        let ranked = rank_indexing_best("'cafes", rows(), 3).expect("a query");
+        assert_eq!(shape(&ranked.matches), shape(&indexed));
+
+        let scored = score_only("'cafes", rows()).expect("a query");
+        assert_eq!(scored.len(), 3);
+    }
+
+    /// A match in a file's name gets its bonus behind a folder with marks, and
+    /// one in such a folder gets none.
+    #[test]
+    fn a_mark_in_a_folder_moves_no_bonus() {
+        let score = |path: String| {
+            let ranked = match_and_rank("lib", [((), path.as_str())]).expect("a query");
+            ranked[0].score
+        };
+        let scores = |mark: &str| {
+            [
+                score(format!("\u{65e5}e{mark}/lib")),
+                score(format!("{}lib/x", format!("e{mark}").repeat(4))),
+            ]
+        };
+
+        assert_eq!(scores("\u{301}"), scores(""));
     }
 
     #[test]

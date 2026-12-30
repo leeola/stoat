@@ -30,7 +30,6 @@ unicode-width.workspace = true
 slotmap.workspace = true
 lsp-types.workspace = true
 memchr.workspace = true
-nucleo.workspace = true
 
 [dev-dependencies]
 stoat_scheduler = { path = "../scheduler", features = ["test-support"] }
