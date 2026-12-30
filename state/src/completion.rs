@@ -284,6 +284,19 @@ impl CompletionPopup {
                 .map_or(len - step, |row| (row + len - step) % len),
         );
     }
+
+    /// Moves the popup with its text after an edit in front of it.
+    ///
+    /// The edit took the text from offset `from` to offset `to`, and the popup
+    /// moves by the same distance. The end of [`Self::prefix_range`] moves no
+    /// further, even with letters typed right there. The items are not matched by
+    /// those yet, and a range that held them would keep the popup open over rows
+    /// that do not fit.
+    pub(crate) fn move_with_text(&mut self, from: usize, to: usize) {
+        let moved = |at: usize| (at + to).saturating_sub(from);
+        self.anchor_offset = moved(self.anchor_offset);
+        self.prefix_range = moved(self.prefix_range.start)..moved(self.prefix_range.end);
+    }
 }
 
 /// State the dispatch entry hands to each source so it can decide

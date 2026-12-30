@@ -2612,6 +2612,10 @@ pub struct Stoat {
     /// motion) does not re-arm the request that was just dismissed.
     /// Cleared whenever insert mode exits, so re-entering insert
     /// starts from a clean slate.
+    ///
+    /// The offsets of [`Self::pending_completion`] are places in the
+    /// text of this version. The edits since then are what the next
+    /// trigger moves them by.
     pub last_completion_signature: Option<(BufferId, u64)>,
 
     /// The cursor context the completion trigger last computed, keyed by the

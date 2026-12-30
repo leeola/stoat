@@ -22,7 +22,7 @@ mod harness_tests {
         },
         test_harness::TestHarness,
     };
-    use stoat_action::OpenFile;
+    use stoat_action::{FocusLeft, FocusRight, OpenFile, SplitRight};
 
     fn enable_completion(h: &TestHarness) {
         h.fake_lsp().set_capabilities(ServerCapabilities {
@@ -995,9 +995,10 @@ mod harness_tests {
 
             press_unrendered(&mut h, KeyCode::Backspace);
             type_unrendered(&mut h, then);
+            let outgrown = popup_text(&h);
             h.advance_clock(COMPLETION_DEBOUNCE);
 
-            assert_eq!(popup_text(&h), shown);
+            assert_eq!([outgrown.as_str(), &popup_text(&h)], ["", shown]);
         }
     }
 
@@ -1089,6 +1090,54 @@ mod harness_tests {
         h.advance_clock(COMPLETION_DEBOUNCE);
 
         assert_eq!(popup_text(&h), "4: bar baz foo");
+    }
+
+    /// The cursors in front of the newest one type and delete along, which moves
+    /// the newest one's text.
+    #[test]
+    fn a_popup_follows_its_text_while_several_cursors_type() {
+        let mut h = TestHarness::default();
+        enable_completion(&h);
+        open_scratch(&mut h, "\n\n\n");
+        h.fake_lsp()
+            .set_completions("/ws/buf.rs", 2, 1, &["foobar", "foobaz", "fig"]);
+        h.type_keys("2 C i f");
+        h.advance_clock(COMPLETION_DEBOUNCE);
+
+        let popups = ["o", "o", "backspace"].map(|key| {
+            h.type_keys(key);
+            popup_text(&h)
+        });
+
+        assert_eq!(
+            popups,
+            ["6: foobar foobaz", "8: foobar foobaz", "6: foobar foobaz"],
+        );
+    }
+
+    /// Both editors are in insert mode. The one on the left has letters typed
+    /// ahead of the place where the popup stands in the other text.
+    #[test]
+    fn a_popup_does_not_follow_the_focus_into_another_buffer() {
+        let mut h = TestHarness::default();
+        enable_completion(&h);
+        open_scratch_at(&mut h, "/ws/left.rs", "\n\n");
+        dispatch(&mut h.stoat, &SplitRight);
+        open_scratch(&mut h, "\n\n");
+        h.fake_lsp()
+            .set_completions("/ws/buf.rs", 1, 1, &["foobar"]);
+
+        dispatch(&mut h.stoat, &FocusLeft);
+        h.type_keys("j i f up a b down end");
+        dispatch(&mut h.stoat, &FocusRight);
+        h.type_keys("j i f");
+        h.advance_clock(COMPLETION_DEBOUNCE);
+        let open = popup_text(&h);
+
+        dispatch(&mut h.stoat, &FocusLeft);
+        h.stoat.update(Event::FocusGained);
+
+        assert_eq!([open.as_str(), &popup_text(&h)], ["1: foobar", ""]);
     }
 
     #[test]

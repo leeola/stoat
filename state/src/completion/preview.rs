@@ -250,6 +250,6 @@ fn move_popup_with_newest(
     let copy = copies.iter().find(|(_, _, ids)| ids.contains(&newest));
     if let (Some(popup), Some((written_over, start, _))) = (stoat.pending_completion.as_mut(), copy)
     {
-        popup.anchor_offset = (popup.anchor_offset + start).saturating_sub(written_over.start);
+        popup.move_with_text(written_over.start, *start);
     }
 }

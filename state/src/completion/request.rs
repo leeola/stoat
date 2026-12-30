@@ -50,7 +50,7 @@ use std::{
     time::Duration,
 };
 use stoat_scheduler::Task;
-use stoat_text::{Point, Rope, char_is_mark, char_is_word};
+use stoat_text::{Point, Rope, char_is_mark, char_is_word, patch::Patch};
 
 /// Quiet window from the most recent keystroke before a completion
 /// request is dispatched. Each new keystroke replaces the in-flight
@@ -227,7 +227,8 @@ pub fn trigger(stoat: &mut Stoat) {
     };
 
     let signature = (buffer_id, buffer_version);
-    let edited = stoat.last_completion_signature != Some(signature);
+    let seen = stoat.last_completion_signature;
+    let edited = seen != Some(signature);
 
     // A motion moves the cursor without touching the version, so the popup has
     // to notice the cursor leaving the range it was filtered for. An edit is
@@ -249,6 +250,12 @@ pub fn trigger(stoat: &mut Stoat) {
         Some(s) => s,
         None => return,
     };
+
+    if let Some(popup) = &mut stoat.pending_completion
+        && let Some((_, version)) = seen.filter(|&(id, _)| id == buffer_id)
+    {
+        follow_edits(popup, &snapshot.buffer.edits_since(version));
+    }
 
     let owned = compute_context(&snapshot.buffer.visible_text, snapshot.cursor_offset);
     // Signature help asks the same question on this same event, so it reads
@@ -368,6 +375,19 @@ pub fn trigger(stoat: &mut Stoat) {
         pending_change,
     ));
     stoat.pending_completion_request.arm(task);
+}
+
+/// Move `popup` by what `edits` changed in front of it, such as the letters that
+/// the cursors ahead of the newest one typed.
+///
+/// An edit right where the popup stands is not in front of it. The first letter
+/// behind a `.` goes in there, and the items are matched by it.
+fn follow_edits(popup: &mut CompletionPopup, edits: &Patch<usize>) {
+    let edits = edits.edits().iter();
+    let ahead = edits.take_while(|edit| edit.old.end < popup.anchor_offset);
+    if let Some(edit) = ahead.last() {
+        popup.move_with_text(edit.old.end, edit.new.end);
+    }
 }
 
 /// Whether the cursor has left the text that the items of `popup` are matched

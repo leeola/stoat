@@ -127,10 +127,10 @@ fn the_popup_moves_with_the_text_ahead_of_the_newest_cursor() {
     let places = ["tab", "tab", "tab"].map(|key| {
         h.type_keys(key);
         let popup = h.stoat.pending_completion.as_ref();
-        popup.map(|popup| popup.anchor_offset)
+        popup.map(|popup| (popup.anchor_offset, popup.prefix_range.clone()))
     });
 
-    assert_eq!(places, [Some(7), Some(9), Some(7)]);
+    assert_eq!(places, [Some((7, 7..9)), Some((9, 9..11)), Some((7, 7..9))]);
 }
 
 /// A snippet row previews its rendered text, and an accept from the preview
