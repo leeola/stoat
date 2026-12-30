@@ -1,4 +1,4 @@
-use crate::render::TypeScale;
+use crate::render::{TypeScale, text};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -89,15 +89,21 @@ pub(crate) fn render_hints_grouped(
     // window, so the box lays out flush to the right edge above them.
     let area = super::hints_overlay_area(area, status_rows);
 
+    let modal_style = theme.get(stoat_state::theme::scope::UI_MODAL_HINTS_CARD);
+    let run_bg = crate::render::modal_fill(theme, modal_style);
+    let docked = run_bg.filter(|_| scene.live());
+    let cells = docked.is_none();
+
     let right = footer_runs(&cache.footer_keys);
-    let right_width = runs_width(&right);
+    let right_width = right.iter().map(|(text, _)| columns(text, cells)).sum();
     let key = LayoutKey {
         rows: cache.key,
         area_width: area.width,
         area_height: area.height,
-        title_len: title.chars().count(),
-        subtitle_len: subtitle.chars().count(),
-        footer_len: footer.map_or(0, |f| f.text.chars().count()),
+        cells,
+        title_len: columns(title, cells),
+        subtitle_len: columns(subtitle, cells),
+        footer_len: footer.map_or(0, |footer| columns(&footer.text, cells)),
         right_len: right_width,
     };
     if cache.layout.as_ref().map(|layout| &layout.key) != Some(&key) {
@@ -119,9 +125,6 @@ pub(crate) fn render_hints_grouped(
     let y = area.y + area.height.saturating_sub(box_height);
     let help_area = Rect::new(x, y, box_width, box_height);
 
-    let modal_style = theme.get(stoat_state::theme::scope::UI_MODAL_HINTS_CARD);
-    let run_bg = crate::render::modal_fill(theme, modal_style);
-    let docked = run_bg.filter(|_| scene.live());
     let inner = docked_frame(
         buf,
         help_area,
@@ -179,7 +182,7 @@ pub(crate) fn render_hints_grouped(
         let subtitle = format!(" {subtitle} ");
         crate::render::chrome::text(
             buf,
-            end_x.saturating_sub(subtitle.chars().count() as u16),
+            end_x.saturating_sub(columns(&subtitle, cells) as u16),
             help_area.y,
             end_x,
             &subtitle,
@@ -263,7 +266,7 @@ pub(crate) fn render_hints_grouped(
             inner.x + 1,
             text_row,
             end_x,
-            &clip(&footer.text, room),
+            &clip(&footer.text, room, cells),
             footer.style,
             run_bg,
             row_scale,
@@ -287,7 +290,7 @@ pub(crate) fn render_hints_grouped(
             row_scale,
             &mut *scene,
         );
-        x += text.chars().count() as u16;
+        x += columns(text, cells) as u16;
     }
 }
 
@@ -367,9 +370,13 @@ fn footer_runs(keys: &FooterKeys) -> [(&str, bool); 5] {
     ]
 }
 
-/// The columns `runs` span, at one column per char as the painter draws them.
-fn runs_width(runs: &[(&str, bool)]) -> usize {
-    runs.iter().map(|(text, _)| text.chars().count()).sum()
+/// The columns that `text` takes in the box, by the width of each glyph where
+/// it goes into `cells`, and one for each char where it draws as a run.
+fn columns(text: &str, cells: bool) -> usize {
+    match cells {
+        true => text::text_width(text),
+        false => text.chars().count(),
+    }
 }
 
 /// Arrange `rows` into columns that fit `key`'s area, padding every cell.
@@ -392,12 +399,12 @@ fn lay_out(rows: &[HintRow], key: LayoutKey) -> Option<HintsLayout> {
     // fit better take their place, the shortest such, so a narrow window keeps
     // whole labels and a box that shows.
     let capped = available_rows.min(MAX_COLUMN_ROWS);
-    let mut best = lay_out_columns(rows, capped, key.area_width);
+    let mut best = lay_out_columns(rows, capped, &key);
     for rows_cap in capped + 1..=available_rows {
         if best.1 == Fit::Whole {
             break;
         }
-        let taller = lay_out_columns(rows, rows_cap, key.area_width);
+        let taller = lay_out_columns(rows, rows_cap, &key);
         if taller.1 < best.1 {
             best = taller;
         }
@@ -435,26 +442,27 @@ fn lay_out(rows: &[HintRow], key: LayoutKey) -> Option<HintsLayout> {
 }
 
 /// Arrange `rows` into columns of at most `rows_cap` rows, padding every cell,
-/// and report how the columns fit `area_width`.
+/// and report how the columns fit the area of `key`.
 ///
 /// A box wider than the area cuts its action text to fit, so every key stays
 /// on screen. If the keys leave too little room for text, the columns keep
 /// their text whole and lay out too wide.
-fn lay_out_columns(rows: &[HintRow], rows_cap: usize, area_width: u16) -> (Vec<LaidColumn>, Fit) {
+fn lay_out_columns(rows: &[HintRow], rows_cap: usize, key: &LayoutKey) -> (Vec<LaidColumn>, Fit) {
+    let cells = key.cells;
     let col_count = rows.len().div_ceil(rows_cap);
     let rows_per_col = rows.len().div_ceil(col_count);
 
     let chunks: Vec<&[HintRow]> = rows.chunks(rows_per_col).collect();
     let key_widths: Vec<usize> = chunks
         .iter()
-        .map(|chunk| widest(chunk.iter().map(|row| &row.keys)))
+        .map(|chunk| widest(chunk.iter().map(|row| &row.keys), cells))
         .collect();
     let action_widths: Vec<usize> = chunks
         .iter()
-        .map(|chunk| widest(chunk.iter().map(|row| &row.action)))
+        .map(|chunk| widest(chunk.iter().map(|row| &row.action), cells))
         .collect();
 
-    let caps = action_caps(&key_widths, &action_widths, area_width as usize);
+    let caps = action_caps(&key_widths, &action_widths, key.area_width as usize);
     let fit = match &caps {
         Some(caps) if caps == &action_widths => Fit::Whole,
         Some(_) => Fit::Cut,
@@ -467,17 +475,20 @@ fn lay_out_columns(rows: &[HintRow], rows_cap: usize, area_width: u16) -> (Vec<L
         .enumerate()
         .map(|(i, chunk)| {
             let (key_width, cap) = (key_widths[i], caps[i]);
-            let cells = chunk
+            let laid = chunk
                 .iter()
-                .map(|row| LaidCell {
-                    key: format!("{:>key_width$}", row.keys),
-                    action: format!("   {}", clip(&row.action, cap)),
-                    toggle: row.toggle,
-                    submenu: row.submenu,
+                .map(|row| {
+                    let pad = " ".repeat(key_width - columns(&row.keys, cells));
+                    LaidCell {
+                        key: format!("{pad}{}", row.keys),
+                        action: format!("   {}", clip(&row.action, cap, cells)),
+                        toggle: row.toggle,
+                        submenu: row.submenu,
+                    }
                 })
                 .collect();
             LaidColumn {
-                cells,
+                cells: laid,
                 key_width,
                 action_width: action_widths[i].min(cap),
             }
@@ -486,10 +497,9 @@ fn lay_out_columns(rows: &[HintRow], rows_cap: usize, area_width: u16) -> (Vec<L
     (columns, fit)
 }
 
-/// The columns that the widest of `texts` spans, at one column per char as the
-/// painter draws them.
-fn widest<'a>(texts: impl Iterator<Item = &'a String>) -> usize {
-    texts.map(|text| text.chars().count()).max().unwrap_or(0)
+/// The columns that the widest of `texts` takes, as [`columns`] counts them.
+fn widest<'a>(texts: impl Iterator<Item = &'a String>, cells: bool) -> usize {
+    texts.map(|text| columns(text, cells)).max().unwrap_or(0)
 }
 
 /// The widest action text each column keeps, so a box of these columns fits
@@ -525,14 +535,18 @@ fn action_caps(
         .then_some(caps)
 }
 
-/// `text` cut to `cap` columns, ending in an ellipsis when it was longer.
-fn clip(text: &str, cap: usize) -> String {
-    if text.chars().count() <= cap {
+/// `text` cut to `cap` columns, as [`columns`] counts them, ending in an
+/// ellipsis when it was longer.
+fn clip(text: &str, cap: usize, cells: bool) -> String {
+    if columns(text, cells) <= cap {
         return text.to_string();
     }
-    let mut cut: String = text.chars().take(cap.saturating_sub(1)).collect();
-    cut.push('\u{2026}');
-    cut
+    let room = cap.saturating_sub(1);
+    let kept = match cells {
+        true => text::clip_to_cols(text, room),
+        false => text::clip_to_width(text, room),
+    };
+    format!("{kept}\u{2026}")
 }
 
 /// Collapses entries that share an action description, joining their keys with
@@ -628,13 +642,24 @@ mod tests {
         height: u16,
     ) -> Buffer {
         let area = Rect::new(0, 0, width, height);
+        render_titled(("normal", ""), cache, footer, toggles, area)
+    }
+
+    /// Paint `cache` over `area` as the box of a title and a subtitle.
+    fn render_titled(
+        (title, subtitle): (&str, &str),
+        cache: &mut HintsCache,
+        footer: Option<&HintsFooter>,
+        toggles: ToggleStates,
+        area: Rect,
+    ) -> Buffer {
         let mut buf = Buffer::empty(area);
         // An empty theme resolves no RGB colours, so the helpers still take their
         // cell fallback and the assertions below read real glyphs.
         let mut scene = stoat_widgets::ApcScene::new();
         render_hints_grouped(
-            "normal",
-            "",
+            title,
+            subtitle,
             cache,
             footer,
             toggles,
@@ -708,6 +733,7 @@ mod tests {
             rows: 0,
             area_width: width,
             area_height: height,
+            cells: true,
             title_len: 5,
             subtitle_len: 7,
             footer_len: 0,
@@ -933,6 +959,114 @@ mod tests {
             rows.contains(&"┌ normal ─ 1 key ┐".to_string()),
             "the border row holds both texts: {rows:#?}",
         );
+    }
+
+    /// In cells each text takes the width of its glyphs. So a wide key ends
+    /// where a narrow one does, each action starts in one column, and a text
+    /// too long for the box is cut between its glyphs.
+    #[test]
+    fn a_box_in_cells_lays_out_the_width_of_its_glyphs() {
+        let bindings = plain(&[
+            ("\u{65e5}", format!("{} b", "\u{65e5}".repeat(20))),
+            ("k", "act".to_string()),
+        ]);
+        let mut cache = HintsCache::new(
+            0,
+            group_by_action(&bindings),
+            FooterKeys {
+                hide: Some("\u{65e5}".to_string()),
+                help: None,
+            },
+        );
+        let footer = HintsFooter {
+            text: "\u{65e5}".repeat(20),
+            style: Default::default(),
+        };
+        let buf = render_titled(
+            ("\u{65e5}", "\u{65e5}\u{65e5}"),
+            &mut cache,
+            Some(&footer),
+            ToggleStates::default(),
+            Rect::new(0, 0, 40, 12),
+        );
+
+        let rows: Vec<String> = (0..buf.area.height)
+            .map(|y| row_text(&buf, y).trim().to_string())
+            .filter(|row| !row.is_empty())
+            .collect();
+        let glyphs = |count: usize| "\u{65e5} ".repeat(count);
+        let dashes = |count: usize| "\u{2500}".repeat(count);
+        assert_eq!(
+            rows,
+            [
+                format!("\u{250c} \u{65e5}  {} {} \u{2510}", dashes(28), glyphs(2)),
+                format!("\u{2502} \u{65e5}    {}\u{2026} \u{2502}", glyphs(15)),
+                format!("\u{2502}  k   act{} \u{2502}", " ".repeat(28)),
+                format!("\u{2502}{}\u{2502}", dashes(38)),
+                format!("\u{2502} {}\u{2026}    \u{65e5}  hide \u{2502}", glyphs(12)),
+                format!("\u{2514}{}\u{2518}", dashes(38)),
+            ],
+        );
+    }
+
+    /// A title, a subtitle and a footer each make the box as wide as the cells
+    /// of their glyphs.
+    #[test]
+    fn a_wide_text_of_the_frame_widens_the_box_by_its_cells() {
+        let wide = "\u{65e5}".repeat(20);
+        let widths = [(&*wide, "", ""), ("t", &wide, ""), ("t", "", &wide)].map(
+            |(title, subtitle, text)| {
+                let bindings = plain(&[("k", "act".to_string())]);
+                let mut cache =
+                    HintsCache::new(0, group_by_action(&bindings), FooterKeys::default());
+                let footer = HintsFooter {
+                    text: text.to_string(),
+                    style: Default::default(),
+                };
+                render_titled(
+                    (title, subtitle),
+                    &mut cache,
+                    Some(&footer),
+                    ToggleStates::default(),
+                    Rect::new(0, 0, 80, 12),
+                );
+                cache.layout.map(|layout| layout.box_width)
+            },
+        );
+        assert_eq!(widths, [Some(44), Some(48), Some(44)]);
+    }
+
+    /// The card's texts draw as runs, which step one column for each char. So a
+    /// box laid out for cells is laid out again for the card, narrower by a
+    /// column for each wide glyph.
+    #[test]
+    fn a_card_of_runs_counts_a_column_for_each_char() {
+        let theme = theme_t(
+            r##"ui.modal.hints.card = { fg: "#010203", bg: "#040506" };
+                ui.text.fg = "#0a0b0c";"##,
+        );
+        let bindings = plain(&[("k", "\u{65e5}".repeat(12))]);
+        let mut cache = HintsCache::new(0, group_by_action(&bindings), FooterKeys::default());
+        let widths = [false, true].map(|live| {
+            let area = Rect::new(0, 0, 60, 12);
+            let mut scene = stoat_widgets::ApcScene::new();
+            scene.set_live(live);
+            render_hints_grouped(
+                "normal",
+                "",
+                &mut cache,
+                None,
+                ToggleStates::default(),
+                &theme,
+                area,
+                1,
+                false,
+                &mut Buffer::empty(area),
+                &mut scene,
+            );
+            cache.layout.as_ref().map(|layout| layout.box_width)
+        });
+        assert_eq!(widths, [Some(32), Some(20)]);
     }
 
     /// The theme `t` that `body` defines.

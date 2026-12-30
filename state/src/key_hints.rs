@@ -81,14 +81,17 @@ pub struct HintsLayout {
 /// The inputs [`HintsLayout`] is derived from.
 ///
 /// The title, the subtitle, and the footer's two texts contribute their
-/// lengths rather than their text, because that is all the layout reads of
-/// them. A footer counting chunks changes length as the reader advances, so
-/// its presence alone does not catch a box that needs to be wider.
+/// lengths in columns rather than their text, because that is all the layout
+/// reads of them. A footer counting chunks changes length as the reader
+/// advances, so its presence alone does not catch a box that needs to be wider.
 #[derive(PartialEq, Eq)]
 pub struct LayoutKey {
     pub rows: u64,
     pub area_width: u16,
     pub area_height: u16,
+    /// Whether the box's texts go into cells, where a glyph takes its width in
+    /// columns. A text that draws as a run takes a column for each char.
+    pub cells: bool,
     pub title_len: usize,
     pub subtitle_len: usize,
     /// The footer's own text, 0 when the caller passes none.

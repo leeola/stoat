@@ -12,7 +12,10 @@ use crate::render::{
     },
     pixel_rows::{self, PixelBar, Placer, ROW_PAD, RowMetrics, row_metrics_of},
     run_pane,
-    text::{clip_to_width, grouped, pre_wrap_rows, wrap_text, write_str, write_str_clipped},
+    text::{
+        char_width, clip_to_width, grouped, pre_wrap_rows, text_width, wrap_text, write_str,
+        write_str_clipped,
+    },
 };
 use ratatui::{
     buffer::Buffer,
@@ -1739,7 +1742,7 @@ fn paint_arg_rows(
     let on_show = || list.filtered.iter().enumerate().skip(start).take(rows);
     let name_cols = on_show()
         .filter_map(|(_, &index)| list.rows.get(index))
-        .map(|row| row.label.chars().count())
+        .map(|row| text_width(&row.label))
         .max()
         .unwrap_or(0)
         .max(usize::from(SUBCOMMAND_COLUMNS)) as u16;
@@ -1780,7 +1783,7 @@ fn paint_arg_rows(
             match_style,
         );
 
-        let label_cols = item.label.chars().count() as u16;
+        let label_cols = text_width(&item.label) as u16;
         let desc_x = match shape {
             None => continue,
             Some(CliListKind::Subcommands) => label_x.saturating_add(name_cols + 1),
@@ -1791,7 +1794,7 @@ fn paint_arg_rows(
                     .as_ref()
                     .map_or_else(String::new, |name| format!("<{name}>"));
                 write_str_clipped(buf, value_x, y, &value, column(value_base), end_x);
-                let value_cols = (value.chars().count() as u16).max(FLAG_VALUE_COLUMNS);
+                let value_cols = (text_width(&value) as u16).max(FLAG_VALUE_COLUMNS);
                 value_x.saturating_add(value_cols + 1)
             },
         };
@@ -2142,7 +2145,7 @@ fn paint_history_rows(
         .map(|entry| {
             let chars: Vec<char> = entry.line.chars().collect();
             let age = entry.at.map(|at| history_age(now, at));
-            let room = match pixels {
+            let rows = match pixels {
                 Some(m) => {
                     let end = history_pixel_end(area, m);
                     let line_end = match &age {
@@ -2154,17 +2157,20 @@ fn paint_history_rows(
                             .saturating_sub(PIXEL_COLUMN_GAP),
                         None => end,
                     };
-                    line_end.saturating_sub(HISTORY_PIXEL_LINE) / 16
+                    let room = line_end.saturating_sub(HISTORY_PIXEL_LINE) / 16;
+                    pre_wrap_rows(&chars, usize::from(room), false, |_| 1)
                 },
                 None => {
                     let age_cells = age.as_ref().map_or(0, |age| age.chars().count() as u16 + 1);
-                    area.width
-                        .saturating_sub(HISTORY_LINE_COLUMN + 1 + age_cells)
+                    let room = area
+                        .width
+                        .saturating_sub(HISTORY_LINE_COLUMN + 1 + age_cells);
+                    pre_wrap_rows(&chars, usize::from(room), false, char_width)
                 },
             };
             LaidEntry {
                 entry,
-                rows: pre_wrap_rows(&chars, usize::from(room), false),
+                rows,
                 chars,
                 age,
                 head: history_head_chars(entry.line, availability, commands),
@@ -2240,9 +2246,9 @@ fn paint_history_rows(
             let rest: String = chars[head_end..row.end].iter().collect();
             let x = area.x + HISTORY_LINE_COLUMN;
             write_str(buf, x, row_y, &head_text, column(head_style));
-            let rest_x = x + (head_end - row.start) as u16;
+            let rest_x = x + text_width(&head_text) as u16;
             write_str(buf, rest_x, row_y, &rest, column(dim));
-            paint_history_marks(buf, (x, row_y), row, &entry.marks, matched);
+            paint_history_marks(buf, (x, row_y), chars, row, &entry.marks, matched);
         }
         if let Some(age) = age {
             let age_x = area.right().saturating_sub(1 + age.chars().count() as u16);
@@ -2418,18 +2424,23 @@ fn history_row_spans(
 
 /// Patch `style` over each cell of a History row whose char is inside `marks`.
 ///
-/// The row shows the chars `row` of its line from cell `x` of screen row `y`.
+/// The row shows the chars `row` of its line `chars` from cell `x` of screen
+/// row `y`.
 fn paint_history_marks(
     buf: &mut Buffer,
     (x, y): (u16, u16),
+    chars: &[char],
     row: &Range<usize>,
     marks: &[Range<usize>],
     style: Style,
 ) {
-    for mark in marks {
-        for index in mark.start.max(row.start)..mark.end.min(row.end) {
-            buf[(x + (index - row.start) as u16, y)].set_style(style);
+    let mut col = x;
+    for index in row.clone() {
+        let next = col + char_width(chars[index]) as u16;
+        if marks.iter().any(|mark| mark.contains(&index)) {
+            buf.set_style(Rect::new(col, y, next - col, 1), style);
         }
+        col = next;
     }
 }
 
@@ -5718,6 +5729,36 @@ mod tests {
         );
     }
 
+    /// In cells a wide glyph that would cross the end of its row starts the
+    /// next one. The text behind a head starts after the head's last glyph, and
+    /// a mark colors both cells of a glyph.
+    #[test]
+    fn a_wide_history_line_wraps_and_marks_by_its_cells() {
+        let line = format!("\u{65e5}b of {}", "\u{65e5}".repeat(17));
+        let entries = [HistoryEntry {
+            index: 0,
+            line: &line,
+            at: Some(0),
+            marks: vec![3..4, 7..8],
+        }];
+        let (buf, _) = painted_history(&entries, &match_theme());
+        let glyphs = |count: usize| "\u{65e5} ".repeat(count);
+        assert_eq!(
+            (
+                [0, 1, 2].map(|y| row_text(&buf, y)),
+                [0, 1, 2].map(|y| marked_cells(&buf, y)),
+            ),
+            (
+                [
+                    placed(40, &[(1, "\u{21ba}"), (4, "\u{65e5} b of"), (37, "2m")]),
+                    placed(40, &[(4, &glyphs(16))]),
+                    placed(40, &[(4, &glyphs(1))]),
+                ],
+                [vec![8], vec![6, 7], Vec::new()],
+            ),
+        );
+    }
+
     /// The History window starts at the newest entry that lets the selected
     /// entry end on or above the list's last row.
     #[test]
@@ -5842,11 +5883,11 @@ mod tests {
 
     /// A pixel History word longer than its room breaks at the room's last
     /// cell, 32 cells from the line's start before an age and 35 for a line
-    /// with no time.
+    /// with no time. A run steps one cell for each char, a wide one too.
     #[test]
     fn a_pixel_history_word_longer_than_a_row_breaks_at_the_last_cell() {
-        let word = "x".repeat(40);
-        let line_chars = |at| {
+        let line_chars = |glyph: &str, at| {
+            let word = glyph.repeat(40);
             let entries = [HistoryEntry {
                 index: 0,
                 line: &word,
@@ -5857,12 +5898,19 @@ mod tests {
             commands
                 .into_iter()
                 .filter_map(|command| match command {
-                    Command::TextRun(run) if run.col == 62 => Some(run.text.len()),
+                    Command::TextRun(run) if run.col == 62 => Some(run.text.chars().count()),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!([line_chars(Some(0)), line_chars(None)], [[32, 8], [35, 5]]);
+        assert_eq!(
+            [
+                line_chars("x", Some(0)),
+                line_chars("x", None),
+                line_chars("\u{65e5}", Some(0)),
+            ],
+            [[32, 8], [35, 5], [32, 8]],
+        );
     }
 
     /// A pixel History row gives `ui.list.match` to the chars of each word of
@@ -6753,6 +6801,41 @@ mod tests {
             [
                 placed(80, &[(1, "-g, --glob"), (28, "<GLOB>"), (38, "short")]),
                 placed(80, &[(1, long), (value_x, "<V>"), (value_x + 10, "long")]),
+            ],
+        );
+    }
+
+    /// What stands behind a wide label or a wide value name starts one cell
+    /// past the last of its cells.
+    #[test]
+    fn a_wide_label_and_a_wide_value_move_what_follows_by_their_cells() {
+        let glyphs = |count: usize| "\u{65e5}".repeat(count);
+        let shown = |count: usize| "\u{65e5} ".repeat(count);
+        let flags = painted_cli_rows(
+            &[
+                cli_row(&glyphs(14), Some("V"), "long"),
+                cli_row("-g", Some(&glyphs(5)), "wide"),
+            ],
+            CliListKind::Flags,
+        );
+        let names = painted_cli_rows(
+            &[cli_row(&glyphs(5), None, "wide"), cli_row("t", None, "one")],
+            CliListKind::Subcommands,
+        );
+        assert_eq!(
+            [&flags, &names].map(|buf| [row_text(buf, 0), row_text(buf, 1)]),
+            [
+                [
+                    placed(80, &[(1, &shown(14)), (30, "<V>"), (40, "long")]),
+                    placed(
+                        80,
+                        &[(1, "-g"), (28, &format!("<{}>", shown(5))), (41, "wide")]
+                    ),
+                ],
+                [
+                    placed(80, &[(1, &shown(5)), (12, "wide")]),
+                    placed(80, &[(1, "t"), (12, "one")]),
+                ],
             ],
         );
     }

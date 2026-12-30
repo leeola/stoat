@@ -1,6 +1,6 @@
 use crate::render::{
     picker::{FILTER_PROMPT, FilterHeader, Footer},
-    text::{wrap_text, write_str_clipped},
+    text::{text_width, wrap_text, write_str_clipped},
 };
 use ratatui::{
     buffer::Buffer,
@@ -251,12 +251,7 @@ pub fn paint_help_list_rows(
         .iter()
         .skip(start_row)
         .take(rows)
-        .map(|&i| {
-            entries[i]
-                .key_label
-                .as_deref()
-                .map_or(1, |label| label.chars().count())
-        })
+        .map(|&i| entries[i].key_label.as_deref().map_or(1, text_width))
         .max()
         .unwrap_or(0)
         .min(KEY_COLUMNS);
@@ -286,12 +281,11 @@ pub fn paint_help_list_rows(
             Some(label) => (label, key_style),
             None => ("\u{2014}", unbound_style),
         };
-        let padded = format!("{key_text:>width$}", width = key_col_width);
         write_str_clipped(
             buf,
             area.x + 1,
             row,
-            &padded,
+            &right_aligned(key_text, key_col_width),
             base.patch(key_cell_style),
             row_end,
         );
@@ -320,6 +314,13 @@ pub fn paint_help_list_rows(
             );
         }
     }
+}
+
+/// `label` with the blanks before it that end it at the last of `cols` cells,
+/// or as it is when it takes that many.
+fn right_aligned(label: &str, cols: usize) -> String {
+    let pad = " ".repeat(cols.saturating_sub(text_width(label)));
+    format!("{pad}{label}")
 }
 
 /// The chars of `name` where `needle`, already lowercase, first occurs in the
@@ -506,7 +507,7 @@ fn binding_lines(
     let not_here = ("\u{25CB} not here", muted);
     let key_width = bindings
         .iter()
-        .map(|binding| binding.label.chars().count())
+        .map(|binding| text_width(&binding.label))
         .max()
         .unwrap_or(0)
         .min(KEY_COLUMNS);
@@ -524,7 +525,10 @@ fn binding_lines(
             .map(|predicate| predicate.to_string());
         lines.push(DetailLine {
             spans: vec![
-                (format!("{:>key_width$}  ", binding.label), key_style),
+                (
+                    format!("{}  ", right_aligned(&binding.label, key_width)),
+                    key_style,
+                ),
                 (predicates.next().unwrap_or_default(), predicate_style),
             ],
             status: Some(status),
@@ -605,6 +609,20 @@ mod tests {
             args: Vec::new(),
         };
         assert_eq!(format_action(&bare), "ToggleKeyHints");
+    }
+
+    /// A label ends at its column's last cell by the width of its glyphs, and a
+    /// label wider than the column stays whole.
+    #[test]
+    fn a_key_label_ends_at_the_last_cell_of_its_column() {
+        assert_eq!(
+            [
+                right_aligned("k", 3),
+                right_aligned("\u{65e5}", 3),
+                right_aligned("C-\u{65e5}", 3),
+            ],
+            ["  k", " \u{65e5}", "C-\u{65e5}"],
+        );
     }
 
     #[test]

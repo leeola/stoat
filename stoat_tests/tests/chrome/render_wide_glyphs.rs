@@ -20,6 +20,8 @@ use stoat::{
     commit_picker,
     completion::{CompletionItem, CompletionPopup},
     debounce::CODE_SEARCH_DEBOUNCE,
+    host::ShellOutput,
+    keymap::Keymap,
     location_picker::LocationEntry,
     lsp::signature_help::SignatureHelpPopup,
     review_walk::{ReturnRef, ReviewWalk, WalkStash},
@@ -27,9 +29,9 @@ use stoat::{
     test_harness::TestHarness,
 };
 use stoat_action::{
-    Conflict, DiffPair, Hover, NewTab, OpenCodeSearch, OpenFileFinder, OpenJumplistPicker,
-    OpenPaneFinder, OpenWalkthroughPicker, OpenWorkspaceDiagnosticsPicker, SaveSelection,
-    SwitchWorkspace,
+    Conflict, DiffPair, Hover, NewTab, OpenCodeSearch, OpenFileFinder, OpenHelp,
+    OpenJumplistPicker, OpenPaneFinder, OpenWalkthroughPicker, OpenWorkspaceDiagnosticsPicker,
+    SaveSelection, SwitchWorkspace,
 };
 use stoat_config::TabBarMode;
 
@@ -305,6 +307,76 @@ const LISTS: [Surface; 11] = [
     }),
 ];
 
+/// The palette over each of its lists, the prompt of a run, and the box of the
+/// key hints, with a glyph in each text that a config, a tool or the reader
+/// gives them.
+const PLATES: [Surface; 7] = [
+    ("a command and its doc", |h, glyph| {
+        h.stoat.active_workspace_mut().git_root = PathBuf::from(format!("/a{glyph}/b{glyph}"));
+        greet_command(h, glyph);
+        h.type_text(":value");
+    }),
+    ("the argument of a command", |h, glyph| {
+        h.stoat.active_workspace_mut().git_root = PathBuf::from(format!("/a{glyph}/b{glyph}"));
+        greet_command(h, glyph);
+        h.type_text(&format!(
+            ":value {glyph}b of a {glyph}name{glyph}{glyph} and the {glyph}value of it{glyph}x"
+        ));
+        h.type_keys("left");
+    }),
+    ("the lines of the history", |h, glyph| {
+        let now = commit_picker::now_epoch(&h.stoat.executor);
+        let history = &mut h.stoat.active_workspace_mut().palette_history;
+        history.push(format!("{glyph}b the_value{glyph}"));
+        history.push_at(
+            format!("open {glyph}b of a {glyph}name value{glyph} and more{glyph} of it"),
+            Some(now - 7200),
+        );
+        h.type_text(":val");
+        h.type_keys("up");
+    }),
+    ("the flags of a tool", |h, glyph| {
+        let help = format!(
+            "Usage: tool [OPTIONS]\n\nOptions:\n  -v, --value <{glyph}ONE_{glyph}NAME>  \
+             Print {glyph}b of a {glyph}name{glyph}\n  -h, --help  Print {glyph}\n"
+        );
+        h.fake_shell.set_response("tool --help", printed(&help));
+        h.stoat
+            .reload_user_config(r#"command tool = cli("tool", output: notify);"#);
+        h.type_text(":tool -");
+        h.settle();
+    }),
+    ("the rows of a pick", |h, glyph| {
+        h.fake_shell.set_response(
+            "ls",
+            printed(&format!("{glyph}b of a {glyph}name value{glyph}\nb\n")),
+        );
+        h.stoat
+            .reload_user_config(r#"command peek { arg f = pick("ls"); run = shell("cat {f}"); }"#);
+        h.type_text(":peek ");
+        let _ = h.snapshot();
+        h.settle();
+        h.type_text("val");
+    }),
+    ("the prompt of a run", |h, glyph| {
+        h.open_run();
+        h.type_text(&format!(
+            "echo {glyph}b of a {glyph}name{glyph}{glyph} and the {glyph}value of it{glyph}x"
+        ));
+        h.type_keys("left");
+    }),
+    ("the hints of a mode", |h, glyph| {
+        bind(
+            h,
+            &format!(
+                "x -> MoveUp() \"to {glyph}b of a {glyph}name{glyph}\"; \
+                 y -> MoveDown() \"down {glyph}\";"
+            ),
+        );
+        h.stoat.key_hints_visible = true;
+    }),
+];
+
 /// Every bar places and cuts its texts by their cells, and a press on a tab
 /// meets the cells the tab draws in.
 #[test]
@@ -316,6 +388,33 @@ fn the_bars_lay_out_a_wide_glyph_as_two_narrow_ones() {
 #[test]
 fn the_lists_lay_out_a_wide_glyph_as_two_narrow_ones() {
     assert_same_cells(&LISTS, 40..=130);
+}
+
+/// The palette and the key hints place, cut and wrap their texts by their
+/// cells.
+#[test]
+fn the_plates_lay_out_a_wide_glyph_as_two_narrow_ones() {
+    assert_same_cells(&PLATES, 40..=130);
+}
+
+/// The help ends a wide key where it ends a narrow one, in its list and in the
+/// table of an action's bindings.
+#[test]
+fn the_help_ends_a_wide_key_at_the_last_cell_of_its_column() {
+    let mut h = in_cells();
+    bind(&mut h, "\u{65e5} -> MoveUp(); k -> MoveUp();");
+    dispatch(&mut h.stoat, &OpenHelp);
+    h.type_text("moveup");
+    let _ = h.snapshot();
+    let screen = h.rendered_text();
+    let shown = [
+        "\u{2502}  k  MoveUp  ",
+        "\u{2502} \u{65e5}   MoveUp  ",
+        "\u{2502}  k  pane == editor ",
+        "\u{2502} \u{65e5}   pane == editor ",
+    ]
+    .map(|row| screen.contains(row));
+    assert_eq!(shown, [true; 4], "the help reads:\n{screen}");
 }
 
 /// A list colors the chars its query matches, and nothing past the end of their
@@ -354,6 +453,32 @@ fn the_lists_color_the_chars_that_match() {
         ]
         .map(|(list, texts)| (list, texts.to_owned()))
     );
+}
+
+/// Bind `keys` in an editor pane, and no other key.
+fn bind(h: &mut TestHarness, keys: &str) {
+    let (config, errors) =
+        stoat_config::parse(&format!("on key {{ pane == editor {{ {keys} }} }}"));
+    assert!(errors.is_empty(), "the keymap should parse: {errors:?}");
+    h.stoat.keymap = Keymap::compile(&config.expect("a config"));
+    h.stoat.hints_cache = None;
+}
+
+/// Load the user command `value`, whose doc and whose line hold `glyph`.
+fn greet_command(h: &mut TestHarness, glyph: &str) {
+    h.stoat.reload_user_config(&format!(
+        "command value {{ doc = \"say {glyph}b to a {glyph}name of it{glyph}\"; \
+         arg who = text; run = shell(\"echo {glyph}b {{who}} {glyph}\"); }}"
+    ));
+}
+
+/// The answer of a command that prints `text` and exits well.
+fn printed(text: &str) -> ShellOutput {
+    ShellOutput {
+        stdout: text.as_bytes().to_vec(),
+        stderr: Vec::new(),
+        exit_code: 0,
+    }
 }
 
 /// Open the list of one commit, by `author` on `branch` with `title`, under a

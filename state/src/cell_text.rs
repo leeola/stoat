@@ -300,35 +300,52 @@ pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// The cell range of each row that `cells` wraps onto in rows of `room`
+/// The char range of each row that `chars` wraps onto in rows of `room`
 /// cells, one row at least, as CSS `white-space: pre-wrap` with
 /// `overflow-wrap: anywhere` wraps a line of text.
 ///
+/// `width` counts the cells of a char, which is [`char_width`] for a text in
+/// cells. A scaled run steps by chars, so a text that draws as one counts a
+/// cell for each.
+///
 /// With `caret_cell`, one more cell follows the last char, the cell of a caret
 /// past the text's end. A break stands after each space and before the caret
-/// cell. When the cells left fit in `room`, they are the last row. Otherwise a
-/// row takes the cells up to the last break that fits in `room`, or `room`
-/// cells when no break stands in its first `room` cells. A space takes a cell
-/// as any char does, and none hangs past its row. A `room` of 0 counts as 1.
+/// cell. When the chars left fit in `room`, they are the last row. Otherwise a
+/// row takes the chars up to the last break that fits in `room`, or all that
+/// fit when no break stands among them, and at least one. A space takes its
+/// cell as any char does, and none hangs past its row. A `room` of 0 counts
+/// as 1.
 ///
-/// The ranges keep every cell, its spaces among them, so a caller places each
+/// The ranges keep every char, its spaces among them, so a caller places each
 /// char and the caret in its row, which [`wrap_text`] and [`wrap_styled`]
 /// lose when they drop the spaces at a break.
-pub fn pre_wrap_rows(cells: &[char], room: usize, caret_cell: bool) -> Vec<Range<usize>> {
+pub fn pre_wrap_rows(
+    chars: &[char],
+    room: usize,
+    caret_cell: bool,
+    width: impl Fn(char) -> usize,
+) -> Vec<Range<usize>> {
     let room = room.max(1);
-    let total = cells.len() + usize::from(caret_cell);
+    let total = chars.len() + usize::from(caret_cell);
     let breaks_at = |end: usize| {
-        (end > 0 && end <= cells.len() && cells[end - 1] == ' ')
-            || (caret_cell && end == cells.len())
+        (end > 0 && end <= chars.len() && chars[end - 1] == ' ')
+            || (caret_cell && end == chars.len())
+    };
+    let first_past_room = |start: usize| {
+        let mut used = 0;
+        (start..total).find(|&at| {
+            used += chars.get(at).map_or(1, |&ch| width(ch));
+            used > room && at > start
+        })
     };
 
     let mut rows = Vec::new();
     let mut start = 0;
-    while total - start > room {
-        let end = (start + 1..=start + room)
+    while let Some(full) = first_past_room(start) {
+        let end = (start + 1..=full)
             .rev()
             .find(|&end| breaks_at(end))
-            .unwrap_or(start + room);
+            .unwrap_or(full);
         rows.push(start..end);
         start = end;
     }
@@ -402,7 +419,7 @@ pub fn grouped(count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        clip_to_cols, clip_to_last_cols, clip_to_width, pre_wrap_rows, text_width,
+        char_width, clip_to_cols, clip_to_last_cols, clip_to_width, pre_wrap_rows, text_width,
         truncate_to_cols, wrap_styled, write_cell, write_cells, write_str, write_str_clipped,
     };
     use ratatui::{
@@ -417,7 +434,7 @@ mod tests {
     /// Tuples in place of ranges keep a one-row answer clear of clippy's
     /// `single_range_in_vec_init`.
     fn rows(text: &str, room: usize, caret: bool) -> Vec<(usize, usize)> {
-        pre_wrap_rows(&text.chars().collect::<Vec<_>>(), room, caret)
+        pre_wrap_rows(&text.chars().collect::<Vec<_>>(), room, caret, char_width)
             .into_iter()
             .map(|row| (row.start, row.end))
             .collect()
@@ -434,6 +451,28 @@ mod tests {
     #[test]
     fn a_word_longer_than_a_row_breaks_at_the_last_cell() {
         assert_eq!(rows(&"x".repeat(10), 4, false), [(0, 4), (4, 8), (8, 10)]);
+    }
+
+    /// A wide glyph that would cross the end of a row starts the next one, and
+    /// a mark stays with its char. A row takes one char at least, however wide.
+    #[test]
+    fn a_row_takes_the_chars_whose_cells_fit() {
+        assert_eq!(
+            [
+                rows("\u{65e5}\u{672c}\u{8a9e}", 5, false),
+                rows("\u{65e5}\u{672c} \u{8a9e}", 6, false),
+                rows("abe\u{301}cd", 3, false),
+                rows("\u{65e5}\u{672c}", 4, true),
+                rows("\u{65e5}\u{672c}", 1, false),
+            ],
+            [
+                vec![(0, 2), (2, 3)],
+                vec![(0, 3), (3, 4)],
+                vec![(0, 4), (4, 6)],
+                vec![(0, 2), (2, 3)],
+                vec![(0, 1), (1, 2)],
+            ],
+        );
     }
 
     /// A caret past the end is a word of its own, so a line that fills its row
