@@ -13,7 +13,7 @@ use crate::render::{
     pixel_rows::{self, PixelBar, Placer, ROW_PAD, RowMetrics, row_metrics_of},
     run_pane,
     text::{
-        char_width, clip_to_width, grouped, pre_wrap_rows, text_width, wrap_text, write_str,
+        char_width, clip_to_cols, grouped, pre_wrap_rows, text_width, wrap_text, write_str,
         write_str_clipped,
     },
 };
@@ -1580,7 +1580,7 @@ fn render_palette_cli(
             crate::render::chrome::hline(buf, inner.x, row, inner.width, separator, scene);
         }
         let command = PaletteCommand::User(user);
-        let width = doc_chars(&layout, pixels.is_some(), theme);
+        let width = doc_cells(&layout, pixels.is_some(), theme);
         let text = doc_lines(&command, &palette.keys, width, theme, specs);
         let tag = Some(doc_tag(&command));
         match pixels {
@@ -1815,9 +1815,9 @@ fn paint_arg_rows(
 ///
 /// A row's label draws at the cell size from [`PIXEL_FIRST_COLUMN`], with its
 /// matched chars in the match style. A flag row cuts its label at
-/// [`FLAG_LABEL_COLUMNS`] chars and sets its value name [`PIXEL_COLUMN_GAP`]
-/// after that many cells, cut at [`FLAG_VALUE_COLUMNS`] chars. Its
-/// description follows the gap after that many value chars. A subcommand
+/// [`FLAG_LABEL_COLUMNS`] cells and sets its value name [`PIXEL_COLUMN_GAP`]
+/// after that many cells, cut at [`FLAG_VALUE_COLUMNS`] cells. Its
+/// description follows the gap after that many value cells. A subcommand
 /// row's description follows the gap after the widest name on show, at least
 /// [`SUBCOMMAND_COLUMNS`] cells. The value name and the description draw at
 /// the [`TypeRole::Ui`] size, and a row's last column stops 8 px inside its
@@ -1856,7 +1856,7 @@ fn paint_pixel_arg_rows(
     let on_show = || list.filtered.iter().enumerate().skip(start).take(fit);
     let name_cols = on_show()
         .filter_map(|(_, &index)| list.rows.get(index))
-        .map(|row| row.label.chars().count())
+        .map(|row| text_width(&row.label))
         .max()
         .unwrap_or(0)
         .max(usize::from(SUBCOMMAND_COLUMNS)) as u16;
@@ -1888,15 +1888,15 @@ fn paint_pixel_arg_rows(
         };
 
         let anchor = placer.line(&m, area, top + m.px(ROW_PAD), scene);
-        let label_chars = match shape {
+        let label_cells = match shape {
             Some(CliListKind::Flags) => usize::from(FLAG_LABEL_COLUMNS),
             Some(CliListKind::Subcommands) => usize::from(name_cols),
-            None => pixel_rows::chars_within(
+            None => pixel_rows::cells_within(
                 row_end.saturating_sub(PIXEL_FIRST_COLUMN),
                 FULL_CELL_SCALE,
             ),
         };
-        let label = clip_to_width(&item.label, label_chars);
+        let label = clip_to_cols(&item.label, label_cells);
         let indices = list.row_indices(place, &mut derived, &mut matching);
         let spans = match_spans(label, 0, indices, column(label_base), match_style);
         let (col, scale) = (PIXEL_FIRST_COLUMN, FULL_CELL_SCALE);
@@ -1914,7 +1914,7 @@ fn paint_pixel_arg_rows(
                     .as_ref()
                     .map_or_else(String::new, |name| format!("<{name}>"));
                 let value = [(
-                    clip_to_width(&value, usize::from(FLAG_VALUE_COLUMNS)),
+                    clip_to_cols(&value, usize::from(FLAG_VALUE_COLUMNS)),
                     column(value_base),
                 )];
                 pixel_rows::emit_spans(&value, value_col, ui, anchor, fallback, buf, scene);
@@ -1922,8 +1922,8 @@ fn paint_pixel_arg_rows(
                 value_col + value_width + PIXEL_COLUMN_GAP
             },
         };
-        let room = pixel_rows::chars_within(row_end.saturating_sub(desc_col), ui);
-        let description = [(clip_to_width(&item.description, room), column(dim))];
+        let room = pixel_rows::cells_within(row_end.saturating_sub(desc_col), ui);
+        let description = [(clip_to_cols(&item.description, room), column(dim))];
         pixel_rows::emit_spans(&description, desc_col, ui, anchor, fallback, buf, scene);
     }
     placer.end(scene);
@@ -1956,7 +1956,7 @@ fn paint_pixel_arg_note(
     let fallback = style_rgb(Some(crate::render::themed_fg(theme))).unwrap_or([0xff; 3]);
     let room = arg_row_end(area, m, end).saturating_sub(PIXEL_FIRST_COLUMN);
     let note = [(
-        clip_to_width(text, pixel_rows::chars_within(room, FULL_CELL_SCALE)),
+        clip_to_cols(text, pixel_rows::cells_within(room, FULL_CELL_SCALE)),
         style,
     )];
     let mut placer = Placer::default();
@@ -2155,14 +2155,14 @@ fn paint_history_rows(
                         None => end,
                     };
                     let room = line_end.saturating_sub(HISTORY_PIXEL_LINE) / 16;
-                    pre_wrap_rows(&chars, usize::from(room), false, |_| 1)
+                    pre_wrap_rows(&chars, usize::from(room), false)
                 },
                 None => {
                     let age_cells = age.as_ref().map_or(0, |age| age.chars().count() as u16 + 1);
                     let room = area
                         .width
                         .saturating_sub(HISTORY_LINE_COLUMN + 1 + age_cells);
-                    pre_wrap_rows(&chars, usize::from(room), false, char_width)
+                    pre_wrap_rows(&chars, usize::from(room), false)
                 },
             };
             LaidEntry {
@@ -2843,7 +2843,7 @@ fn render_palette_filter(
             );
         }
         let entry = filtered.get(selected);
-        let width = doc_chars(&layout, pixels.is_some(), theme);
+        let width = doc_cells(&layout, pixels.is_some(), theme);
         let text = entry
             .map(|entry| doc_lines(entry, keys, width, theme, specs))
             .unwrap_or_default();
@@ -3051,7 +3051,7 @@ fn paint_doc_lines(
         let mut x = doc.x + 1;
         for (text, style) in line {
             write_str_clipped(buf, x, row, text, *style, end);
-            x = x.saturating_add(text.chars().count() as u16);
+            x = x.saturating_add(text_width(text) as u16);
         }
 
         if let Some((label, scope)) = tag.filter(|_| row == doc.y) {
@@ -3060,7 +3060,7 @@ fn paint_doc_lines(
             let mut x = tag_end.map_or(tag_x, |tag_end| tag_end.saturating_add(1));
             for (text, style) in note {
                 write_str_clipped(buf, x, row, text, *style, end);
-                x = x.saturating_add(text.chars().count() as u16);
+                x = x.saturating_add(text_width(text) as u16);
             }
         }
     }
@@ -3126,7 +3126,7 @@ fn paint_doc_pixels(
             continue;
         }
         let anchor = placer.line(&m, doc, top, scene);
-        let shown = pixel_rows::clip_spans(&text.lines[index], pixel_rows::chars_within(room, ui));
+        let shown = pixel_rows::clip_spans(&text.lines[index], pixel_rows::cells_within(room, ui));
         pixel_rows::emit_spans(&shown, PIXEL_DOC_COLUMN, ui, anchor, fallback, buf, scene);
     }
     placer.end(scene);
@@ -3167,10 +3167,10 @@ fn paint_doc_name_line(
         .saturating_sub(PIXEL_DOC_COLUMN);
     let gap = m.cols(PIXEL_DOC_PART_GAP);
     let advance = |spans: &[(&str, Style)], scale| {
-        let chars = spans.iter().map(|(text, _)| text.chars().count()).sum();
-        text_run::advance_sixteenths(chars, scale)
+        let cells = spans.iter().map(|(text, _)| text_width(text)).sum();
+        text_run::advance_sixteenths(cells, scale)
     };
-    let room_from = |x: u16, scale| pixel_rows::chars_within(room_end.saturating_sub(x), scale);
+    let room_from = |x: u16, scale| pixel_rows::cells_within(room_end.saturating_sub(x), scale);
 
     let spans = text.lines.first().map_or(&[][..], Vec::as_slice);
     let (name, aliases) = spans.split_at(spans.len().min(1));
@@ -3546,7 +3546,7 @@ fn signature(command: &PaletteCommand, specs: &HashMap<String, CliSpecState>) ->
 /// `start`'s row with its first `skip` px above `area`, and they write no
 /// cell. A row's box is 20 px high, 1 px from the next and 1 px inside each
 /// end of the list. Each column starts [`PIXEL_COLUMN_GAP`] after the width of
-/// the column before it, where a width counts chars at the column's own size:
+/// the column before it, where a width counts cells at the column's own size:
 /// the name and the alias at the cell size, and the signature, the kebab name,
 /// the keys, and the description at [`TypeRole::Ui`]. The name columns take
 /// the longest of the whole list, because two pages must agree. The tag is a
@@ -3594,9 +3594,9 @@ pub(crate) fn paint_palette_rows(
         .is_some();
 
     let on_show = || filtered.iter().skip(start.result).take(rows);
-    let widest = |cells: fn(&PaletteCommand, usize) -> &str, least: u16| {
+    let widest = |shown: fn(&PaletteCommand, usize) -> &str, least: u16| {
         on_show()
-            .map(|entry| cells(entry, name_offset).chars().count())
+            .map(|entry| text_width(shown(entry, name_offset)))
             .max()
             .unwrap_or(0)
             .max(usize::from(least)) as u16
@@ -3729,7 +3729,7 @@ struct RowParts<'a> {
 /// own, in the column's style patched by the list's match style. A position
 /// indexes the kebab name in the `action` list, and [`pascal_matches`] marks
 /// the same letters of the PascalCase name. The signature clips at
-/// [`SIGNATURE_COLUMNS`] chars and the keys at [`ACTION_KEY_COLUMNS`],
+/// [`SIGNATURE_COLUMNS`] cells and the keys at [`ACTION_KEY_COLUMNS`],
 /// because the doc region shows them whole.
 fn row_parts<'a>(
     list: &PaletteList<'a>,
@@ -3831,11 +3831,9 @@ pub(super) fn match_spans<'a>(
     spans
 }
 
-/// `text` cut to its first `chars` chars.
-fn clipped(mut text: String, chars: u16) -> String {
-    if let Some((end, _)) = text.char_indices().nth(usize::from(chars)) {
-        text.truncate(end);
-    }
+/// `text` cut to the start that fits in `cells` cells.
+fn clipped(mut text: String, cells: u16) -> String {
+    text.truncate(clip_to_cols(&text, usize::from(cells)).len());
     text
 }
 
@@ -3854,7 +3852,7 @@ fn write_columns(buf: &mut Buffer, y: u16, parts: &RowParts<'_>, starts: [u16; 4
     for ((spans, mut x), end) in parts.columns.iter().zip(starts).zip(ends) {
         for (text, style) in spans {
             write_str_clipped(buf, x, y, text, *style, end);
-            x = x.saturating_add(text.chars().count() as u16);
+            x = x.saturating_add(text_width(text) as u16);
         }
     }
 }
@@ -3964,7 +3962,7 @@ fn paint_pixel_palette_rows(
                         col = col.saturating_add(width + PIXEL_COLUMN_GAP);
                     },
                     None => {
-                        let room = pixel_rows::chars_within(desc_end.saturating_sub(col), scale);
+                        let room = pixel_rows::cells_within(desc_end.saturating_sub(col), scale);
                         let shown = pixel_rows::clip_spans(spans, room);
                         pixel_rows::emit_spans(&shown, col, scale, anchor, fallback, buf, scene);
                     },
@@ -3994,20 +3992,20 @@ fn paint_pixel_palette_rows(
 /// The text scale of each column of a pixel row of `list`, and the width in
 /// sixteenths of each but the description, which takes the rest of the row.
 ///
-/// A width counts chars at the column's own scale: the name and the alias at
+/// A width counts cells at the column's own scale: the name and the alias at
 /// the cell size, and the rest at `ui`. The name and alias columns, and both
-/// name columns of the `action` list, take the longest of the whole list.
+/// name columns of the `action` list, take the widest of the whole list.
 fn pixel_columns(list: &PaletteList<'_>, ui: u16) -> [(u16, Option<u16>); 4] {
-    let widest = |cells: fn(&PaletteCommand, usize) -> &str, least: u16| {
+    let widest = |shown: fn(&PaletteCommand, usize) -> &str, least: u16| {
         list.filtered
             .iter()
-            .map(|entry| cells(entry, list.name_offset).chars().count())
+            .map(|entry| text_width(shown(entry, list.name_offset)))
             .max()
             .unwrap_or(0)
             .max(usize::from(least))
     };
     let column =
-        |scale: u16, chars: usize| (scale, Some(text_run::advance_sixteenths(chars, scale)));
+        |scale: u16, cells: usize| (scale, Some(text_run::advance_sixteenths(cells, scale)));
     match list.namespace {
         Namespace::Commands => [
             column(FULL_CELL_SCALE, widest(shown_name, NAME_COLUMNS)),
@@ -4024,12 +4022,12 @@ fn pixel_columns(list: &PaletteList<'_>, ui: u16) -> [(u16, Option<u16>); 4] {
     }
 }
 
-/// The chars that a line of the palette's doc holds in `layout`.
+/// The cells that a line of the palette's doc holds in `layout`.
 ///
-/// A pixel doc holds the [`TypeRole::Ui`] chars between its two
+/// A pixel doc holds the [`TypeRole::Ui`] cells between its two
 /// [`PIXEL_DOC_COLUMN`] pads. A doc on cell rows holds the box's inner cells
 /// less one.
-fn doc_chars(
+fn doc_cells(
     layout: &PaletteFilterLayout,
     pixels: bool,
     theme: &stoat_state::theme::Theme,
@@ -4041,7 +4039,7 @@ fn doc_chars(
                 .width
                 .saturating_mul(16)
                 .saturating_sub(2 * PIXEL_DOC_COLUMN);
-            pixel_rows::chars_within(room, theme.type_scale(TypeRole::Ui))
+            pixel_rows::cells_within(room, theme.type_scale(TypeRole::Ui))
         },
         false => usize::from(layout.inner.width.saturating_sub(1)),
     }
@@ -5879,7 +5877,7 @@ mod tests {
 
     /// A pixel History word longer than its room breaks at the room's last
     /// cell, 32 cells from the line's start before an age and 35 for a line
-    /// with no time. A run steps one cell for each char, a wide one too.
+    /// with no time. A wide char takes two of them.
     #[test]
     fn a_pixel_history_word_longer_than_a_row_breaks_at_the_last_cell() {
         let line_chars = |glyph: &str, at| {
@@ -5905,7 +5903,7 @@ mod tests {
                 line_chars("x", None),
                 line_chars("\u{65e5}", Some(0)),
             ],
-            [[32, 8], [35, 5], [32, 8]],
+            [vec![32, 8], vec![35, 5], vec![16, 16, 8]],
         );
     }
 

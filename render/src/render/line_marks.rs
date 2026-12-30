@@ -32,7 +32,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     widgets::StatefulWidget,
 };
-use std::{borrow::Cow, ops::Range};
+use std::ops::Range;
 use stoat_state::{
     display_map::{BlockRowKind, DEFAULT_TAB_SIZE, DisplayPoint, DisplaySnapshot, GutterNumbering},
     line_marks::{self, LineMarks, LineNote, MarkLayer, NoteKind, SignKind},
@@ -967,7 +967,7 @@ fn note_run(
         return;
     };
 
-    let text = clipped(text, pixel_rows::chars_within(room, scale));
+    let text = fitted_cells(text, pixel_rows::cells_within(room, scale));
     if !text.is_empty() {
         TextRun {
             col: start,
@@ -1021,18 +1021,6 @@ fn note_cells(
         let chip_x = x + text_width(&note) as u16 + 1;
         write_str_clipped(buf, chip_x, y, &label, chip_style, right);
     }
-}
-
-/// `text` cut to at most `chars` chars, the last of them an ellipsis where any
-/// were cut.
-fn clipped(text: &str, chars: usize) -> Cow<'_, str> {
-    if text.chars().count() <= chars {
-        return Cow::Borrowed(text);
-    }
-    let Some(kept) = chars.checked_sub(1) else {
-        return Cow::Borrowed("");
-    };
-    Cow::Owned(text.chars().take(kept).chain(['\u{2026}']).collect())
 }
 
 /// The lines of `rows`, display rows each with its line, in runs of

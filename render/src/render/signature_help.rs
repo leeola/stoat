@@ -1,6 +1,6 @@
 use crate::render::{
     cursor_popup,
-    text::{clip_to_cols, clip_to_width, text_width, write_str_clipped},
+    text::{clip_to_chars, clip_to_cols, text_width, write_str_clipped},
 };
 use ratatui::{buffer::Buffer, style::Modifier};
 use stoat_state::app::Stoat;
@@ -76,8 +76,8 @@ pub(crate) fn render_signature_help(
     let end = inner.right();
     write_str_clipped(buf, inner.x, inner.y, &label, modal_style, end);
     if let Some(chars) = &popup.active_param {
-        let head = clip_to_width(&label, chars.start);
-        let param = clip_to_width(&label[head.len()..], chars.len());
+        let head = clip_to_chars(&label, chars.start);
+        let param = clip_to_chars(&label[head.len()..], chars.len());
         let x = inner.x + text_width(head) as u16;
         let bold = modal_style.add_modifier(Modifier::BOLD);
         write_str_clipped(buf, x, inner.y, param, bold, end);

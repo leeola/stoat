@@ -290,10 +290,9 @@ fn paint_fold_row(
     let style = theme.get(scope::DIFF_FOLD_RANGE);
     let scale = theme.type_scale(TypeRole::Small);
     let run_color = paint::style_rgb(style.fg).filter(|_| live);
-    let chars = count.chars().count();
     let count_end = match run_color {
-        Some(_) => 16 + text_run::advance_sixteenths(chars, scale),
-        None => (1 + chars as u16) * 16,
+        Some(_) => 16 + text_run::text_advance(&count, scale),
+        None => (1 + text::text_width(&count) as u16) * 16,
     };
     review::paint_scope_row(
         hunk_scope.unwrap_or(&NO_SCOPE),

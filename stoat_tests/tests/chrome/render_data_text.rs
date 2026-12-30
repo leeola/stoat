@@ -5525,7 +5525,7 @@ fn orders_offset(needle: &str) -> usize {
 
 /// Puts the cursor of `h`'s focused text on byte `offset`, opens the Value
 /// Menu there, and paints a frame.
-fn open_value_menu(h: &mut TestHarness, offset: usize) {
+pub(crate) fn open_value_menu(h: &mut TestHarness, offset: usize) {
     put_cursor(h, offset);
     h.type_keys("space v");
     h.snapshot();

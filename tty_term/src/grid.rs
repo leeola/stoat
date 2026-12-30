@@ -1766,6 +1766,17 @@ impl MarkId {
     }
 }
 
+/// Whether `ch` is a joiner or a variation selector, which draws no mark.
+///
+/// Such a char changes how an emoji sequence presents. A cell and a text run
+/// draw the base glyph of the sequence, so both leave the char out.
+pub fn is_joiner_or_selector(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'
+    )
+}
+
 /// The id `marks` holds in `table`, appending the sequence when it is new.
 ///
 /// The table logic of [`MarkId::intern`], apart from the process-wide table,
@@ -2277,7 +2288,9 @@ pub enum IconKind {
 /// and [`Self::row`] are the anchor in sixteenths of a cell (16 = one cell), so
 /// the run can sit at a fractional position; [`Self::scale`] is the glyph size
 /// in 256ths of the cell size (256 = grid size). The run advances one scaled
-/// cell width per character and is vertically centered within the target row.
+/// cell width for each cell of its text, as
+/// [`run_cells`](stoatty_protocol::command::text_run::run_cells) counts them,
+/// and is vertically centered within the target row.
 // `Eq` and `Hash` are absent because the anchor carries a fractional row
 // offset and `f32` has neither. The decoration reconcile compares runs, which
 // `PartialEq` alone answers, and nothing keys a collection on one.

@@ -240,10 +240,7 @@ fn paint_band(
 /// `room` sixteenths.
 fn fit(text: &str, room: u16, scale: u16) -> &str {
     let fits = usize::from(room) * 16 / usize::from(scale.max(1));
-    match text.char_indices().nth(fits) {
-        Some((byte, _)) => &text[..byte],
-        None => text,
-    }
+    text::clip_to_cols(text, fits)
 }
 
 #[cfg(test)]

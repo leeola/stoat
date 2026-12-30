@@ -6,7 +6,7 @@ use crate::render::{
         RowMarks,
     },
     pixel_rows::{RowMetrics, row_metrics_of},
-    text::{clip_to_width, write_str_clipped},
+    text::{clip_to_cols, text_width, write_str_clipped},
 };
 use ratatui::{
     buffer::Buffer,
@@ -781,11 +781,11 @@ impl<'a> HeaderPath<'a> {
         [dir, self.stem, self.suffix]
     }
 
-    /// The chars of the whole path.
-    fn chars(&self) -> usize {
+    /// The cells that the whole path takes.
+    fn cells(&self) -> usize {
         self.parts(true)
             .iter()
-            .map(|(text, _)| text.chars().count())
+            .map(|(text, _)| text_width(text))
             .sum()
     }
 }
@@ -876,11 +876,14 @@ fn paint_plate_preview_header(
         };
         if let Some(path) = path {
             let mut col: u16 = 16;
-            let fits = col + text_run::advance_sixteenths(path.chars(), ui) <= path_end;
+            let fits = col + text_run::advance_sixteenths(path.cells(), ui) <= path_end;
             for (text, style) in path.parts(fits) {
                 let room = usize::from(path_end.saturating_sub(col)) * 16 / usize::from(ui.max(1));
-                let shown = clip_to_width(text, room);
+                let shown = clip_to_cols(text, room);
                 run(col, shown, ui, style);
+                if shown.len() < text.len() {
+                    break;
+                }
                 col = col.saturating_add(text_run::text_advance(shown, ui));
             }
         }

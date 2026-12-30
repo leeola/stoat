@@ -3170,12 +3170,12 @@ fn the_tab_segments_put_the_window_chip_before_the_tabs() {
         (boxes(true), boxes(false)),
         (
             vec![
-                (2..4, Some(BoxShape::Window { chars: 9 })),
+                (2..4, Some(BoxShape::Window { cells: 9 })),
                 (5..7, None),
                 (7..9, None),
                 (9..11, Some(BoxShape::Tab)),
             ],
-            vec![(2..4, Some(BoxShape::Window { chars: 9 }))],
+            vec![(2..4, Some(BoxShape::Window { cells: 9 }))],
         ),
     );
 }

@@ -13,9 +13,8 @@ use std::borrow::Cow;
 /// UTF-8 as U+FFFD.
 ///
 /// A popover keeps its line feeds, which separate the content's lines. One char
-/// stands for one, so whatever counts the text's chars, a run's advance or a
-/// popover span's start, counts the same. A text with nothing to rewrite stays
-/// as written, with no copy.
+/// stands for one, so a popover span starts at the char it was given for. A
+/// text with nothing to rewrite stays as written, with no copy.
 pub(crate) fn picture_tail(out: &mut Vec<u8>, start: usize, kept: Option<char>) {
     let shown = |c| if Some(c) == kept { c } else { picture(c) };
     let pictured: String = match String::from_utf8_lossy(&out[start..]) {

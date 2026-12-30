@@ -360,19 +360,19 @@ impl Inks {
 
 impl ViewMeasure {
     /// The widths of a View Format group whose size words read `sizes`, where
-    /// `text` gives the width of a run of chars, the chip's two pads take
+    /// `text` gives the width of a run of cells, the chip's two pads take
     /// `pads`, and `gap` parts two parts.
     ///
     /// The hints draw as one stretch of runs, whose end rounds the advance of
-    /// all their chars at once.
+    /// all their cells at once.
     fn of(sizes: &str, text: impl Fn(usize) -> u32, pads: u32, gap: u32) -> ViewMeasure {
-        let count = |words: &str| words.chars().count();
+        let hints = VIEW_FORMAT_HINTS.iter().map(|(hint, _)| text_width(hint));
         ViewMeasure {
             gap,
-            chip: pads + text(count(VIEW_FORMATTED)),
-            sizes: text(count(sizes)),
-            rule: text(count(GAP)),
-            hints: text(VIEW_FORMAT_HINTS.iter().map(|(hint, _)| count(hint)).sum()),
+            chip: pads + text(text_width(VIEW_FORMATTED)),
+            sizes: text(text_width(sizes)),
+            rule: text(text_width(GAP)),
+            hints: text(hints.sum()),
         }
     }
 
@@ -539,19 +539,18 @@ fn text_pixels(
     scene: &mut ApcScene,
 ) {
     let scale = theme.type_scale(TypeRole::Caption);
-    let advance = |chars: usize| u32::from(text_run::advance_sixteenths(chars, scale));
-    let count = |text: &str| text.chars().count();
+    let advance = |cells: usize| u32::from(text_run::advance_sixteenths(cells, scale));
     let chip_pad = u32::from(m.cols(6));
     let measure = Measure {
         pad: u32::from(m.cols(10)),
         gap: u32::from(m.cols(8)),
-        chip: 2 * chip_pad + advance(count(CHIP)),
-        note: advance(count(strip.note)),
-        read_only: advance(strip.read_only.map_or(0, count)),
-        rule: advance(count(GAP)),
+        chip: 2 * chip_pad + advance(text_width(CHIP)),
+        note: advance(text_width(strip.note)),
+        read_only: advance(strip.read_only.map_or(0, text_width)),
+        rule: advance(text_width(GAP)),
         // The chord and its words draw as one stretch of runs, whose end
-        // rounds the advance of all their chars at once.
-        key: advance(count(CHORD) + count(CHORD_LABEL)),
+        // rounds the advance of all their cells at once.
+        key: advance(text_width(CHORD) + text_width(CHORD_LABEL)),
     };
     let width = u32::from(area.width) * 16;
     let col = |x: u32| u16::try_from(x).unwrap_or(u16::MAX);
@@ -628,8 +627,7 @@ fn structured_pixels(
     scene: &mut ApcScene,
 ) -> Vec<(TableLayout, u32, u32)> {
     let scale = theme.type_scale(TypeRole::Caption);
-    let advance = |chars: usize| u32::from(text_run::advance_sixteenths(chars, scale));
-    let count = |text: &str| text.chars().count();
+    let advance = |cells: usize| u32::from(text_run::advance_sixteenths(cells, scale));
     let (pad, gap, word_pad) = (
         u32::from(m.cols(10)),
         u32::from(m.cols(8)),
@@ -639,15 +637,15 @@ fn structured_pixels(
     let col = |x: u32| u16::try_from(x).unwrap_or(u16::MAX);
 
     let label = strip.format.label();
-    let view_x = pad + advance(count(label)) + gap;
-    let switch_x = view_x + advance(count(VIEW)) + gap;
+    let view_x = pad + advance(text_width(label)) + gap;
+    let switch_x = view_x + advance(text_width(VIEW)) + gap;
     let switch_end = switch_x
         + SWITCH
             .iter()
-            .map(|(word, _)| 2 * word_pad + advance(count(word)))
+            .map(|(word, _)| 2 * word_pad + advance(text_width(word)))
             .sum::<u32>();
     let left_end = match strip.read_only {
-        true => switch_end + gap + advance(count(READ_ONLY)),
+        true => switch_end + gap + advance(text_width(READ_ONLY)),
         false => switch_end,
     };
 
@@ -669,7 +667,7 @@ fn structured_pixels(
             &PixelBar {
                 x: i16::try_from(switch_x).unwrap_or(i16::MAX),
                 y: m.px(3),
-                width: col(2 * word_pad + advance(count(SWITCH[0].0))),
+                width: col(2 * word_pad + advance(text_width(SWITCH[0].0))),
                 height: m.rows16(16),
                 color: inks.lit_box,
                 radius: 4,
@@ -711,7 +709,7 @@ fn structured_pixels(
         for (nth, (word, shows)) in SWITCH.into_iter().enumerate() {
             let color = if nth == 0 { inks.lit } else { inks.view };
             words(&[(word, ink(color))], x + word_pad);
-            let end = x + 2 * word_pad + advance(count(word));
+            let end = x + 2 * word_pad + advance(text_width(word));
             if let Some(layout) = shows {
                 hits.push((layout, x, end));
             }
@@ -743,11 +741,12 @@ fn structured_pixels(
             },
             Some((.., None)) => {},
             None => {
-                let rule = advance(count(GAP));
+                let rule = advance(text_width(GAP));
                 // A piece's spans draw as one stretch of runs, whose end rounds
-                // the advance of all their chars at once.
-                let piece_width =
-                    |piece: &Piece<'_>| advance(piece.iter().map(|(text, _)| count(text)).sum());
+                // the advance of all their cells at once.
+                let piece_width = |piece: &Piece<'_>| {
+                    advance(piece.iter().map(|(text, _)| text_width(text)).sum())
+                };
                 let (units, span) = kept_units(strip, styles, piece_width, rule, gap, room);
                 let mut x = width - pad - span;
                 for (nth, unit) in units.iter().enumerate() {
@@ -803,15 +802,15 @@ fn rule_bar(
 /// The row holds a blank, the chip, a blank, and the note, and the tail stands
 /// against the row's right end with one blank after it.
 fn text_cells(strip: &TextStrip, area: Rect, theme: &Theme, buf: &mut Buffer) {
-    let chars = |text: &str| text.chars().count() as u32;
+    let cells = |text: &str| text_width(text) as u32;
     let measure = Measure {
         pad: 1,
         gap: 1,
-        chip: chars(CHIP) + 2,
-        note: chars(strip.note),
-        read_only: strip.read_only.map_or(0, chars),
-        rule: chars(GAP),
-        key: chars(CHORD) + chars(CHORD_LABEL),
+        chip: cells(CHIP) + 2,
+        note: cells(strip.note),
+        read_only: strip.read_only.map_or(0, cells),
+        rule: cells(GAP),
+        key: cells(CHORD) + cells(CHORD_LABEL),
     };
     let Some(kept) = measure.kept(u32::from(area.width), strip.read_only.is_some()) else {
         return;
@@ -842,7 +841,7 @@ fn text_cells(strip: &TextStrip, area: Rect, theme: &Theme, buf: &mut Buffer) {
     }
     if kept.key {
         buf.set_string(at(x), y, CHORD, theme.get(scope::UI_DATA_STRIP_KEY));
-        buf.set_string(at(x + chars(CHORD)), y, CHORD_LABEL, muted);
+        buf.set_string(at(x + cells(CHORD)), y, CHORD_LABEL, muted);
     }
 }
 

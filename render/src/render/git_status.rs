@@ -663,7 +663,7 @@ fn row_path(
     let rel = file.path.strip_prefix(root).unwrap_or(&file.path);
     label.clear();
     label.push_str(&rel.to_string_lossy());
-    picker::label_lines(label, true, room, char_width, starts);
+    picker::label_lines(label, true, room, starts);
     label
         .rfind('/')
         .map_or(0, |at| label[..=at].chars().count())
@@ -893,7 +893,7 @@ impl Painter<'_> {
         let lines = section.totals().lines;
         let [plus, minus] = self.count_columns(row);
         let scale = self.caption;
-        let advance = |chars| text_run::advance_sixteenths(chars, scale);
+        let advance = |cells| text_run::advance_sixteenths(cells, scale);
         let bold = |name| self.theme.get(name).add_modifier(Modifier::BOLD);
         match section.kind {
             SectionKind::Conflicted => match self.live {
@@ -928,7 +928,7 @@ impl Painter<'_> {
                 match self.live {
                     true => minus
                         .0
-                        .saturating_sub(advance(text.chars().count()) + COUNT_GAP),
+                        .saturating_sub(text_run::text_advance(&text, scale) + COUNT_GAP),
                     false => (row.x + minus.1).saturating_sub(char_count(&text) + 2),
                 }
             },

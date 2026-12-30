@@ -8,7 +8,7 @@
 use crate::render::CellMetrics;
 use cosmic_text::{
     Attrs, AttrsList, Buffer as CosmicBuffer, CacheKey, Ellipsize, Family, Font, FontSystem,
-    Hinting, LayoutLine, Metrics, ShapeBuffer, ShapeLine, Shaping, Wrap,
+    Hinting, LayoutGlyph, LayoutLine, Metrics, ShapeBuffer, ShapeLine, Shaping, Wrap,
     fontdb::{Database, Query, Style, Weight},
 };
 use rustc_hash::FxHashMap;
@@ -585,6 +585,77 @@ pub(super) fn shape_run(
     family: Family<'_>,
     style: FaceStyle,
 ) -> Vec<(usize, CacheKey)> {
+    lay_out(scratch, font_system, text, metrics.font_size, family, style)
+        .iter()
+        .map(|glyph| {
+            let pixel_aligned = (-(glyph.x + glyph.font_size * glyph.x_offset), 0.0);
+            (glyph.start, glyph.physical(pixel_aligned, 1.0).cache_key)
+        })
+        .collect()
+}
+
+/// A glyph of a char and the marks over it, at the place that the shaper gives
+/// it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct ClusterGlyph {
+    pub(super) key: CacheKey,
+    /// Whole pixels right of the char's pen and down from its baseline.
+    pub(super) offset: [i32; 2],
+}
+
+impl ClusterGlyph {
+    /// The glyph `key` of a char that has no marks, which draws at the pen.
+    pub(super) fn at_pen(key: CacheKey) -> ClusterGlyph {
+        ClusterGlyph {
+            key,
+            offset: [0, 0],
+        }
+    }
+}
+
+/// Shape `text`, a char and the marks over it, at `font_size` with `family` in
+/// `style`.
+///
+/// One run lets the font compose an accented glyph where it has one. Where it
+/// has none, a mark is a glyph of its own, which lands on the char only at the
+/// place that the shaper gives it.
+///
+/// The box of a mark that no face has draws at the pen, since the shaper gives
+/// a missing glyph the place of a next char.
+pub(super) fn shape_cluster(
+    scratch: &mut ShapeScratch,
+    font_system: &mut FontSystem,
+    text: &str,
+    font_size: f32,
+    family: Family<'_>,
+    style: FaceStyle,
+) -> Vec<ClusterGlyph> {
+    lay_out(scratch, font_system, text, font_size, family, style)
+        .iter()
+        .map(|glyph| {
+            let x = glyph.x + glyph.font_size * glyph.x_offset;
+            let target = match glyph.glyph_id {
+                0 => 0.0,
+                _ => x.round(),
+            };
+            let placed = glyph.physical((target - x, 0.0), 1.0);
+            ClusterGlyph {
+                key: placed.cache_key,
+                offset: [placed.x, placed.y],
+            }
+        })
+        .collect()
+}
+
+/// Lay `text` out on one line at `font_size` with `family` in `style`.
+fn lay_out<'a>(
+    scratch: &'a mut ShapeScratch,
+    font_system: &mut FontSystem,
+    text: &str,
+    font_size: f32,
+    family: Family<'_>,
+    style: FaceStyle,
+) -> &'a [LayoutGlyph] {
     #[cfg(test)]
     {
         scratch.shaped_chars += text.chars().count();
@@ -613,7 +684,7 @@ pub(super) fn shape_run(
     scratch.layout.clear();
     line.layout_to_buffer(
         &mut scratch.buffer,
-        metrics.font_size,
+        font_size,
         None,
         Wrap::None,
         Ellipsize::None,
@@ -623,17 +694,7 @@ pub(super) fn shape_run(
         Hinting::Disabled,
     );
 
-    let Some(first) = scratch.layout.first() else {
-        return Vec::new();
-    };
-    first
-        .glyphs
-        .iter()
-        .map(|glyph| {
-            let pixel_aligned = (-(glyph.x + glyph.font_size * glyph.x_offset), 0.0);
-            (glyph.start, glyph.physical(pixel_aligned, 1.0).cache_key)
-        })
-        .collect()
+    scratch.layout.first().map_or(&[], |line| &line.glyphs)
 }
 
 /// Columns a tab advances by while shaping, matching [`CosmicBuffer`]'s own
@@ -820,6 +881,61 @@ impl RunShapeCache {
             self.at[run.style.slot()].remove(&run.key);
             return slot;
         }
+    }
+}
+
+/// The clusters a [`ClusterCache`] holds before it starts over.
+///
+/// A screen repeats a few accented letters, so this holds more than it can
+/// show of any text.
+pub(super) const CLUSTER_CACHE_CAP: usize = 4096;
+
+/// Shaped glyphs of chars with marks over them, found by the scale, the style,
+/// and the text.
+///
+/// A run shapes again on every rebuild. A plain char then costs one lookup,
+/// and without this cache a char with a mark costs a shaping buffer.
+///
+/// Past [`CLUSTER_CACHE_CAP`] clusters the cache empties, so a stream of
+/// distinct ones cannot grow it. What the screen still shows then shapes once
+/// more.
+#[derive(Default)]
+pub(super) struct ClusterCache {
+    clusters: FxHashMap<(u32, FaceStyle), FxHashMap<Box<str>, Vec<ClusterGlyph>>>,
+    scratch: ShapeScratch,
+}
+
+impl ClusterCache {
+    /// The glyphs of `text` at `scale` in `style`, from the cache or from
+    /// `miss`.
+    pub(super) fn glyphs(
+        &mut self,
+        scale: f32,
+        style: FaceStyle,
+        text: &str,
+        miss: impl FnOnce(&mut ShapeScratch) -> Vec<ClusterGlyph>,
+    ) -> &[ClusterGlyph] {
+        let face = (scale.to_bits(), style);
+        let held = self
+            .clusters
+            .get(&face)
+            .is_some_and(|clusters| clusters.contains_key(text));
+
+        if !held {
+            if self.len() >= CLUSTER_CACHE_CAP {
+                self.clusters.clear();
+            }
+            let glyphs = miss(&mut self.scratch);
+            self.clusters
+                .entry(face)
+                .or_default()
+                .insert(text.into(), glyphs);
+        }
+        &self.clusters[&face][text]
+    }
+
+    fn len(&self) -> usize {
+        self.clusters.values().map(FxHashMap::len).sum()
     }
 }
 

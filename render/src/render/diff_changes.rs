@@ -15,7 +15,7 @@ use crate::render::{
     editor::{fit_diff_view, render_editor_with_overlay, screen_cell, split_minimap_strip},
     paint::style_rgb,
     review,
-    text::{clip_to_last_cols, text_width, write_str, write_str_clipped},
+    text::{clip_to_cols, clip_to_last_cols, text_width, write_str, write_str_clipped},
     undercurl::UndercurlBatch,
 };
 use ratatui::{
@@ -1148,12 +1148,14 @@ fn emit_header_runs(
 
     let mut col = path_start;
     for ((text, style), &color) in path.iter().zip(&path_colors) {
-        let text = fitting_prefix(text, end.saturating_sub(col), ui);
-        if text.is_empty() {
+        let shown = fitting_prefix(text, end.saturating_sub(col), ui);
+        if !shown.is_empty() {
+            runs.push(row, header_run(col, shown, ui, color, *style));
+            col += advance(shown, ui);
+        }
+        if shown.len() < text.len() {
             break;
         }
-        runs.push(row, header_run(col, text, ui, color, *style));
-        col += advance(text, ui);
     }
 
     // A tag's box goes into the scene before the runs, so its text draws over
@@ -1215,12 +1217,14 @@ fn emit_header_runs(
             let from_end = tag_start.saturating_sub(HEADER_COUNT_GAP);
             let mut col = HEADER_PAD;
             for ((text, style), &color) in left.from.iter().zip(&from_colors) {
-                let text = fitting_prefix(text, from_end.saturating_sub(col), ui);
-                if text.is_empty() {
+                let shown = fitting_prefix(text, from_end.saturating_sub(col), ui);
+                if !shown.is_empty() {
+                    runs.push(row, header_run(col, shown, ui, color, *style));
+                    col += advance(shown, ui);
+                }
+                if shown.len() < text.len() {
                     break;
                 }
-                runs.push(row, header_run(col, text, ui, color, *style));
-                col += advance(text, ui);
             }
         },
         None => {
@@ -1268,9 +1272,7 @@ fn header_run(col: u16, text: &str, scale: u16, color: [u8; 3], style: Style) ->
 /// sixteenths.
 fn fitting_prefix(text: &str, room: u16, scale: u16) -> &str {
     let fit = (u32::from(room) * 16 + 7) / u32::from(scale.max(1));
-    text.char_indices()
-        .nth(fit as usize)
-        .map_or(text, |(at, _)| &text[..at])
+    clip_to_cols(text, fit as usize)
 }
 
 /// Write a File Header's `path`, `path_tag`, `left`, and `hidden` count into

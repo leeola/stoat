@@ -20,9 +20,12 @@ use crate::{
 use bytemuck::{Pod, Zeroable};
 use cosmic_text::{CacheKey, Family, Font, FontSystem, SwashCache, fontdb::Database};
 use rustc_hash::FxHashMap;
-use std::{mem, ops::Range, sync::Arc};
+use std::{borrow::Cow, iter, mem, ops::Range, sync::Arc};
+use stoatty_protocol::command::text_run;
 use stoatty_term::{
-    grid::{Cell, Flags, Grid, MarkId, Overlay, Rgb, Scale, ScrollRegion, TextRun, UnderlineStyle},
+    grid::{
+        self, Cell, Flags, Grid, MarkId, Overlay, Rgb, Scale, ScrollRegion, TextRun, UnderlineStyle,
+    },
     term::Damage,
 };
 use wgpu::{
@@ -495,6 +498,8 @@ struct SizedFace {
     /// matching [`Self::shape_cache`]'s family-blind invariant. Bounded,
     /// evicting the runs nothing has asked for lately once it is full.
     run_shape_cache: RunShapeCache,
+    /// Shaped glyphs of each char of a text run that has marks over it.
+    cluster_cache: font::ClusterCache,
 }
 
 impl SizedFace {
@@ -512,6 +517,7 @@ impl SizedFace {
             cap_height: font::probe_cap_height(primary_font, metrics),
             shape_cache: FxHashMap::default(),
             run_shape_cache: RunShapeCache::default(),
+            cluster_cache: font::ClusterCache::default(),
         }
     }
 }
@@ -907,6 +913,8 @@ pub struct TextPass {
     run_scratch: Vec<(usize, char)>,
     run_text_scratch: String,
     run_cols_scratch: Vec<usize>,
+    /// A text run's glyphs, reused by [`Self::push_run_glyphs`].
+    run_glyph_scratch: Vec<(usize, font::ClusterGlyph)>,
     /// The grid width [`Self::glyph_row_cache`] was built at; a change invalidates
     /// every cached row since columns shift.
     glyph_cache_cols: usize,
@@ -1322,6 +1330,7 @@ impl TextPass {
             run_scratch: Vec::new(),
             run_text_scratch: String::new(),
             run_cols_scratch: Vec::new(),
+            run_glyph_scratch: Vec::new(),
             glyph_cache_cols: 0,
             last_cursor_cell: None,
         };
@@ -3000,8 +3009,8 @@ impl TextPass {
         if scale <= 0.0 {
             return None;
         }
-        let chars = run.text.chars().count() as f32;
-        if chars * scale * self.face.metrics.width <= 0.0 {
+        let cells = text_run::run_cells(&run.text) as f32;
+        if cells * scale * self.face.metrics.width <= 0.0 {
             return None;
         }
 
@@ -3009,7 +3018,7 @@ impl TextPass {
         let row = f32::from(run.row) / 16.0;
         let [dx, dy] = crate::render::physical_nudge(run.nudge, self.face.metrics.scale_factor);
         let left = snap_cell(col, 0.0, self.face.metrics.width) + dx;
-        let right = snap_cell(col + chars * scale, 0.0, self.face.metrics.width) + dx;
+        let right = snap_cell(col + cells * scale, 0.0, self.face.metrics.width) + dx;
         let row_top = row_anchor.row_y(row, self.face.metrics.height) + dy;
         let top = row_top.round();
         let bottom = (row_top + self.face.metrics.height).round();
@@ -3050,30 +3059,28 @@ impl TextPass {
             italic: run.italic,
         };
 
-        for (index, ch) in run.text.chars().enumerate() {
-            if ch == ' ' {
-                continue;
-            }
-            let Some(key) = self.glyph_key(ch, scale, style) else {
-                continue;
-            };
+        let mut glyphs = mem::take(&mut self.run_glyph_scratch);
+        self.shape_text_run(&run.text, scale, style, &mut glyphs);
+        for (cell, glyph) in glyphs.drain(..) {
             let Some(info) = self.atlas.get_or_insert(
                 device,
                 queue,
                 &mut self.font_system,
                 &mut self.swash_cache,
-                key,
+                glyph.key,
             ) else {
                 continue;
             };
 
             let (texel_origin, texel_size) = pack_atlas_rect(info);
+            let [left, top] = info.placement;
+            let [dx, dy] = glyph.offset;
             let pos = text_run_origin(
                 col,
                 row,
-                index,
+                cell,
                 scale,
-                info.placement,
+                [left + dx, top - dy],
                 self.face.baseline,
                 self.face.metrics,
                 origin,
@@ -3089,6 +3096,59 @@ impl TextPass {
                 seq: run.seq,
                 row: anchor | follow << FOLLOW_SHIFT,
             });
+        }
+        self.run_glyph_scratch = glyphs;
+    }
+
+    /// Append to `glyphs` what a run of `text` draws at `scale` in `style`,
+    /// each glyph with the cells of the run before the char that it draws for.
+    ///
+    /// A char with marks over it shapes with them, and any other char alone. A
+    /// blank, a joiner, and a variation selector draw nothing.
+    fn shape_text_run(
+        &mut self,
+        text: &str,
+        scale: f32,
+        style: font::FaceStyle,
+        glyphs: &mut Vec<(usize, font::ClusterGlyph)>,
+    ) {
+        let text = match text.contains(grid::is_joiner_or_selector) {
+            true => Cow::Owned(text.replace(grid::is_joiner_or_selector, "")),
+            false => Cow::Borrowed(text),
+        };
+
+        for (cell, cluster) in run_clusters(&text) {
+            let mut chars = cluster.chars();
+            let alone = chars
+                .next()
+                .filter(|&ch| chars.as_str().is_empty() && text_run::char_cells(ch) > 0);
+
+            match alone {
+                Some(' ') => {},
+                Some(ch) => {
+                    let key = self.glyph_key(ch, scale, style);
+                    glyphs.extend(key.map(|key| (cell, font::ClusterGlyph::at_pen(key))));
+                },
+                None => {
+                    let font_system = &mut self.font_system;
+                    let font_size = self.face.metrics.font_size * scale;
+                    let family = font::shape_family(self.family.as_deref());
+                    let shaped = self
+                        .face
+                        .cluster_cache
+                        .glyphs(scale, style, cluster, |scratch| {
+                            font::shape_cluster(
+                                scratch,
+                                font_system,
+                                cluster,
+                                font_size,
+                                family,
+                                style,
+                            )
+                        });
+                    glyphs.extend(shaped.iter().map(|&glyph| (cell, glyph)));
+                },
+            }
         }
     }
 
@@ -3120,8 +3180,8 @@ impl TextPass {
     ///
     /// Each run is shaped at its fractional scale and laid out by
     /// [`text_run_origin`]: screen-anchored (no grid scroll), advancing one
-    /// scaled cell width per glyph, vertically centered in its row. A
-    /// non-positive scale draws nothing.
+    /// scaled cell width for each cell of its text, vertically centered in its
+    /// row. A non-positive scale draws nothing.
     ///
     /// `origin` is the region origin in cells the draw's globals carry, so the
     /// pixel snap lands on the absolute screen grid rather than the region's. A
@@ -3173,8 +3233,8 @@ impl TextPass {
     ///
     /// A run with no background contributes no rect. Its glyphs blend directly
     /// over whatever lies beneath, so a title run leaves the panel hairline it
-    /// sits over unbroken. When present, the rect spans the run's full character
-    /// width (spaces included) and one full cell height, an opaque backing where
+    /// sits over unbroken. When present, the rect spans the cells of the run's
+    /// text (spaces included) and one full cell height, an opaque backing where
     /// a run needs one.
     ///
     /// `out` is cleared first, so a reused scratch buffer holds only this
@@ -5333,14 +5393,38 @@ fn cell_box(
     ([left, top], [right - left, bottom - top])
 }
 
-/// Screen position of glyph `index` in a fractional, vertically-centered text
-/// run, in physical pixels.
+/// The clusters of `text`, each a char with the marks over it, with the cells
+/// of the text before it.
+///
+/// A mark that starts the text is a cluster of its own, since the char it draws
+/// over stands in the run before.
+fn run_clusters(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut rest = text;
+    let mut cells = 0;
+    iter::from_fn(move || {
+        let mut chars = rest.char_indices();
+        chars.next()?;
+        let end = chars
+            .find(|&(_, ch)| text_run::char_cells(ch) > 0)
+            .map_or(rest.len(), |(at, _)| at);
+
+        let (cluster, tail) = rest.split_at(end);
+        rest = tail;
+        let cell = cells;
+        cells += text_run::run_cells(cluster);
+        Some((cell, cluster))
+    })
+}
+
+/// Screen position of a glyph of a fractional, vertically-centered text run
+/// whose char has `cell` cells of the run before it, in physical pixels.
 ///
 /// The run anchors at fractional cell (`col`, `row`) and advances one scaled
-/// cell width per glyph. Its scaled line is centered within the target row's
+/// cell width per cell. Its scaled line is centered within the target row's
 /// height, so a run smaller than the grid sits aligned with full-size rows.
 /// `baseline` is the unscaled cell baseline; the run scales it. At `scale ==
-/// 1.0`, glyph 0 lands exactly where [`glyph_origin`] places the same cell.
+/// 1.0`, a glyph at cell 0 lands exactly where [`glyph_origin`] places the same
+/// cell.
 ///
 /// The pen and the centered top are rounded to whole pixels, which is the same
 /// pair [`glyph_origin`] rounds. The atlas sampler is nearest with no subpixel
@@ -5348,7 +5432,7 @@ fn cell_box(
 /// scaled advance is routinely fractional, so without the rounding every other
 /// glyph quantizes the other way and the run reads unevenly spaced.
 ///
-/// Each pen is derived from `index` rather than accumulated, so the rounding
+/// Each pen is derived from `cell` rather than accumulated, so the rounding
 /// never compounds along the run.
 ///
 /// `origin` is the draw's region origin in cells, zero for a screen-anchored
@@ -5368,7 +5452,7 @@ fn cell_box(
 fn text_run_origin(
     col: f32,
     row: f32,
-    index: usize,
+    cell: usize,
     scale: f32,
     placement: [i32; 2],
     baseline: f32,
@@ -5377,7 +5461,7 @@ fn text_run_origin(
     row_anchor: RowAnchor,
     nudge: [f32; 2],
 ) -> [f32; 2] {
-    let pen_x = snap_cell(col + index as f32 * scale, origin[0], metrics.width) + nudge[0];
+    let pen_x = snap_cell(col + cell as f32 * scale, origin[0], metrics.width) + nudge[0];
     let centered_top = (row_anchor.row_y(row + origin[1], metrics.height)
         + (metrics.height - metrics.height * scale) / 2.0
         + nudge[1])

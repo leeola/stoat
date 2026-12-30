@@ -79,7 +79,7 @@ struct GlanceLayout {
     edges: [Edge; 4],
     /// The sixteenths from the left of `rect` to the start of each line.
     col: u16,
-    /// The chars that a line holds.
+    /// The cells of text that a line holds.
     capacity: usize,
     /// The nudge in logical px of each line at the board's pixels, or `None`
     /// for lines on their rows.
@@ -87,7 +87,7 @@ struct GlanceLayout {
 }
 
 impl GlanceLayout {
-    /// The layout of a Glance over the cells of `rect`, where one char
+    /// The layout of a Glance over the cells of `rect`, where one cell of text
     /// advances `advance` sixteenths.
     fn in_cells(rect: Rect, band: bool, advance: u16) -> GlanceLayout {
         GlanceLayout {
@@ -101,14 +101,14 @@ impl GlanceLayout {
     }
 
     /// The layout of a Glance at the board's pixels under `m` on the rows of
-    /// `rect`, under `chip` in the window `window`, where one char advances
-    /// `advance` sixteenths.
+    /// `rect`, under `chip` in the window `window`, where one cell of text
+    /// advances `advance` sixteenths.
     ///
     /// The box ends on the chip's last pixel, or [`EDGE_PX`] inside the
     /// window with no chip, as [`glance_px`] places it. It covers the cells
     /// that hold its pixels and stands in from their outer edges by the px
-    /// that it leaves of them. A line holds the chars that fit the box less
-    /// its two pads.
+    /// that it leaves of them. A line holds the cells of text that fit the box
+    /// less its two pads.
     fn at_px(
         rect: Rect,
         chip: Option<&TraySpan>,
@@ -214,9 +214,9 @@ pub fn render_job_glance(
             }
         }
         let capacity = usize::from(rect.width.saturating_sub(2));
-        let title = glance_title(&cmd.command, word, &time, capacity, text::clip_to_cols);
+        let title = glance_title(&cmd.command, word, &time, capacity);
         text::write_str(buf, rect.x + 1, rect.y, &title, tinted(scope::UI_TEXT));
-        let output = cut(&output, capacity, text::clip_to_cols);
+        let output = cut(&output, capacity);
         text::write_str(
             buf,
             rect.x + 1,
@@ -236,7 +236,7 @@ pub fn render_job_glance(
     };
 
     let scale = theme.type_scale(TypeRole::Caption);
-    let advance = |chars: usize| text_run::advance_sixteenths(chars, scale);
+    let advance = |cells: usize| text_run::advance_sixteenths(cells, scale);
     let layout = match scene.pixel_rows() {
         Some((cell, px_scale)) => {
             let m = RowMetrics {
@@ -275,10 +275,10 @@ pub fn render_job_glance(
     .draw_components(rect, scene);
 
     let capacity = layout.capacity;
-    let title = glance_title(&cmd.command, word, &time, capacity, text::clip_to_width);
+    let title = glance_title(&cmd.command, word, &time, capacity);
     layout.nudge(0, scene);
     caption_run(layout.col, 0, &title, colors.title, scale).render(rect, buf, scene);
-    let output = cut(&output, capacity, text::clip_to_width);
+    let output = cut(&output, capacity);
     layout.nudge(1, scene);
     caption_run(layout.col, 16, &output, colors.output, scale).render(rect, buf, scene);
 
@@ -290,10 +290,10 @@ pub fn render_job_glance(
             col += advance(3);
         }
         caption_run(col, 32, key, colors.key, scale).render(rect, buf, scene);
-        col += advance(key.chars().count());
+        col += text_run::text_advance(key, scale);
         let action = format!(" {action}");
         caption_run(col, 32, &action, colors.word, scale).render(rect, buf, scene);
-        col += advance(action.chars().count());
+        col += text_run::text_advance(&action, scale);
     }
     if layout.nudges.is_some() {
         scene.nudge([0, 0]);
@@ -317,20 +317,14 @@ fn glance_colors(theme: &Theme) -> Option<GlanceColors> {
 }
 
 /// The first line of the Glance, the Cmd's `line`, U+00B7, the `word` of its
-/// state, and its `time`, in `capacity` columns at most, as `clip` counts them.
+/// state, and its `time`, in `capacity` cells at most.
 ///
 /// A line with no room cuts its end with U+2026 and keeps the state and the
 /// time whole.
-fn glance_title(
-    line: &str,
-    word: &str,
-    time: &str,
-    capacity: usize,
-    clip: fn(&str, usize) -> &str,
-) -> String {
+fn glance_title(line: &str, word: &str, time: &str, capacity: usize) -> String {
     let tail = format!(" \u{b7} {word} {time}");
     let room = capacity.saturating_sub(tail.chars().count());
-    format!("{}{tail}", cut(line, room, clip))
+    format!("{}{tail}", cut(line, room))
 }
 
 /// The key pairs of the last line of the Glance, as a key and the action that
@@ -382,16 +376,16 @@ fn newest_line(cmd: &Cmd) -> String {
         .unwrap_or_default()
 }
 
-/// `text` in `room` columns at most, its end cut with U+2026 when it has no
+/// `text` in `room` cells at most, its end cut with U+2026 when it has no
 /// room.
-///
-/// `clip` gives the part of a text that a count of columns holds. A run steps
-/// one column for each char, and cells take the width of each glyph.
-fn cut(text: &str, room: usize, clip: fn(&str, usize) -> &str) -> String {
-    if clip(text, room).len() == text.len() {
+fn cut(text: &str, room: usize) -> String {
+    if text::text_width(text) <= room {
         return text.to_owned();
     }
-    format!("{}\u{2026}", clip(text, room.saturating_sub(1)))
+    format!(
+        "{}\u{2026}",
+        text::clip_to_cols(text, room.saturating_sub(1))
+    )
 }
 
 /// A run of `text` at `col` sixteenths in and `row` sixteenths down the
@@ -463,28 +457,25 @@ fn cell_edges(band: bool) -> [Edge; 4] {
 #[cfg(test)]
 mod tests {
     use super::{glance_keys, glance_title};
-    use crate::render::text::{clip_to_cols, clip_to_width};
     use stoat_state::test_fixture::render_job_glance::M1;
 
     /// A first line with no room cuts the Cmd's line and keeps the state and
-    /// the time whole. In cells a wide glyph takes two of its columns, and one
-    /// that does not fit whole is cut.
+    /// the time whole. A wide glyph takes two of its cells, and one that does
+    /// not fit whole is cut.
     #[test]
     fn a_long_line_keeps_its_state_and_time() {
-        let title = |line: &str, clip| glance_title(line, "running", "0:22", 42, clip);
+        let title = |line: &str| glance_title(line, "running", "0:22", 42);
         let cut = |line: &str| format!("{line}\u{2026} \u{b7} running 0:22");
         let glyphs = |count| "\u{65e5}".repeat(count);
 
         assert_eq!(
             [
-                title(&"x".repeat(60), clip_to_cols),
-                title(&glyphs(60), clip_to_width),
-                title(&glyphs(60), clip_to_cols),
-                title(&format!("x{}", glyphs(60)), clip_to_cols),
+                title(&"x".repeat(60)),
+                title(&glyphs(14)),
+                title(&format!("x{}", glyphs(60))),
             ],
             [
                 cut(&"x".repeat(26)),
-                cut(&glyphs(26)),
                 cut(&glyphs(13)),
                 cut(&format!("x{}", glyphs(12))),
             ],

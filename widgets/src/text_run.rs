@@ -9,9 +9,9 @@ use stoatty_protocol::command::{self, TextRunCommand, TextRunsCommand};
 /// gutter line number) yet still line up with full-size rows. [`Self::col`] and
 /// [`Self::row`] are the anchor in **sixteenths of a cell** relative to the
 /// render area's top-left; [`Self::scale`] is the glyph size in **256ths of the
-/// cell size** (256 = grid size). The run advances one scaled cell width per
-/// character and is vertically centered within its row. There is no cell
-/// fallback: the run is inherently sub-cell.
+/// cell size** (256 = grid size). The run advances as far as [`text_advance`]
+/// measures its text and is vertically centered within its row. There is no
+/// cell fallback: the run is inherently sub-cell.
 ///
 /// `text` is borrowed so a caller can pass a slice of a reused buffer (a gutter
 /// formats line numbers into a stack buffer) rather than own a string per frame.
@@ -44,8 +44,8 @@ pub struct TextRun<'a> {
     pub anchor: Option<(u32, f32)>,
 }
 
-/// Sixteenths a run of `chars` advances at `scale`, the glyph size in 256ths of
-/// a cell.
+/// Sixteenths a run of `cells` cells advances at `scale`, the glyph size in
+/// 256ths of a cell.
 ///
 /// Every component that measures scaled text shares this one rounding, so a
 /// gutter number, a status segment, and a popup line placed against each other
@@ -53,11 +53,11 @@ pub struct TextRun<'a> {
 /// of the two positions.
 ///
 /// The product overflows a u16 long before the quotient does, so the widening
-/// matters even for advances that comfortably fit the result. Takes the
-/// character count directly rather than a narrowed one, since a truncated count
-/// corrupts the answer before any arithmetic runs.
-pub fn advance_sixteenths(chars: usize, scale: u16) -> u16 {
-    let total = (chars as u64)
+/// matters even for advances that comfortably fit the result. Takes the count
+/// as a usize rather than a narrowed one, since a truncated count corrupts the
+/// answer before any arithmetic runs.
+pub fn advance_sixteenths(cells: usize, scale: u16) -> u16 {
+    let total = (cells as u64)
         .saturating_mul(u64::from(scale))
         .saturating_add(8)
         / 16;
@@ -66,8 +66,11 @@ pub fn advance_sixteenths(chars: usize, scale: u16) -> u16 {
 
 /// Sixteenths a run of `text` advances at `scale`, as [`advance_sixteenths`]
 /// rounds them.
+///
+/// The terminal steps a run by the cells of each char, so a wide glyph counts
+/// two and a combining mark none.
 pub fn text_advance(text: &str, scale: u16) -> u16 {
-    advance_sixteenths(text.chars().count(), scale)
+    advance_sixteenths(command::text_run::run_cells(text), scale)
 }
 
 impl StatefulWidget for TextRun<'_> {

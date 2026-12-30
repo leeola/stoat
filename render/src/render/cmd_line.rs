@@ -15,7 +15,7 @@ use crate::render::{
         plate_caret, plate_chip_boxes, plate_run, plate_trailing, window_start,
     },
     run_pane::StatusPart,
-    text::{char_width, pre_wrap_rows, write_str, write_str_clipped},
+    text::{char_width, pre_wrap_rows, text_width, write_str, write_str_clipped},
 };
 use ratatui::{
     buffer::Buffer,
@@ -29,7 +29,6 @@ use stoat_widgets::{
     ApcScene,
     text_run::{self, TextRun},
 };
-use unicode_width::UnicodeWidthStr;
 
 /// The glyph between a Cmd Line's cwd and its input.
 pub(crate) const PROMPT_GLYPH: &str = "\u{276f}";
@@ -76,7 +75,8 @@ pub(crate) struct CmdLine<'a> {
 struct Piece<'a> {
     text: &'a str,
     style: Style,
-    /// Whether the piece is the caret's char, which draws in the caret's look.
+    /// Whether the piece is the caret's char and the marks on it, which draw in
+    /// the caret's look.
     caret: bool,
 }
 
@@ -157,14 +157,11 @@ pub(crate) fn cmd_line_rows(
     theme: &Theme,
     scene: &ApcScene,
 ) -> u16 {
-    let rows = match chrome::plate_colors(theme, scene) {
-        Some(_) => shown_rows(line, plate_measure(line, width, theme).room, |_| 1),
-        None => {
-            let room = cell_measure(line, width, theme, scene.live()).room;
-            shown_rows(line, room, char_width)
-        },
+    let room = match chrome::plate_colors(theme, scene) {
+        Some(_) => plate_measure(line, width, theme).room,
+        None => cell_measure(line, width, theme, scene.live()).room,
     };
-    rows.len() as u16
+    shown_rows(line, room).len() as u16
 }
 
 /// Paint `line` on the one row `row` of a pane, such as a Run Block's header.
@@ -195,7 +192,7 @@ pub(crate) fn cmd_line_row(
 
     let input_x = row.x + measure.input_col;
     let input_end = input_x.saturating_add(u16::try_from(measure.room).unwrap_or(u16::MAX));
-    let chars = caret_row(line, measure.room, char_width);
+    let chars = caret_row(line, measure.room);
     write_input_row(buf, (input_x, row.y), input_end, line, chars, theme);
 }
 
@@ -286,14 +283,14 @@ pub(crate) fn cmd_line_runs(
     run(glyph_at(show_cwd), PROMPT_GLYPH, prompt_style(theme));
 
     let mut caret = None;
-    let mut index = 0;
-    for piece in row_pieces(line, caret_row(line, room, |_| 1)) {
-        let col = input_x.saturating_add(text_run::advance_sixteenths(index, ui));
+    let mut cells = 0;
+    for piece in row_pieces(line, caret_row(line, room)) {
+        let col = input_x.saturating_add(text_run::advance_sixteenths(cells, ui));
         match piece.caret {
             true => caret = Some((col, piece.text)),
             false => run(col, piece.text, piece.style),
         }
-        index += piece.text.chars().count();
+        cells += text_width(piece.text);
     }
 
     if show_status {
@@ -345,8 +342,8 @@ struct CellMeasure {
 /// [`status_trail`] counts.
 fn cell_measure(line: &CmdLine<'_>, width: u16, theme: &Theme, live: bool) -> CellMeasure {
     let trail = status_trail(&line.status, theme, live);
-    let cwd_width = line.cwd.width() as u16;
-    let glyph_width = PROMPT_GLYPH.width() as u16;
+    let cwd_width = text_width(line.cwd) as u16;
+    let glyph_width = text_width(PROMPT_GLYPH) as u16;
 
     let lead = |cwd: bool| match cwd && cwd_width > 0 {
         true => cwd_width + 1 + glyph_width + 1,
@@ -384,7 +381,7 @@ struct PlateMeasure {
     input_x: u16,
     /// The status's place, which [`plate_trailing`] gives as a count's.
     trailing: PlateTrailing,
-    /// The chars of input that one row holds.
+    /// The cells of input that one row holds.
     room: usize,
 }
 
@@ -501,7 +498,7 @@ fn paint_cell_rows(
 
     let input_x = inner.x + measure.input_col;
     let input_end = input_x.saturating_add(u16::try_from(measure.room).unwrap_or(u16::MAX));
-    let rows = shown_rows(line, measure.room, char_width);
+    let rows = shown_rows(line, measure.room);
     for (row_y, row) in (inner.y..inner.bottom()).zip(&rows) {
         write_input_row(buf, (input_x, row_y), input_end, line, row.clone(), theme);
     }
@@ -522,7 +519,7 @@ fn paint_cell_lead(
     let mut x = row.x;
     if measure.show_cwd && !line.cwd.is_empty() {
         write_str_clipped(buf, x, y, line.cwd, cwd_style(theme), end);
-        x = x.saturating_add(line.cwd.width() as u16 + 1);
+        x = x.saturating_add(text_width(line.cwd) as u16 + 1);
     }
     write_str_clipped(buf, x, y, PROMPT_GLYPH, prompt_style(theme), end);
     if !measure.show_status {
@@ -536,7 +533,7 @@ fn paint_cell_lead(
     let mut at = end.saturating_sub(status_cells(&line.status));
     if let CmdStatus::Chip(chip) = line.status {
         let text = format!(" {chip} ");
-        let cells = Rect::new(at, y, text.width() as u16, 1);
+        let cells = Rect::new(at, y, text_width(&text) as u16, 1);
         let style = match theme.try_get(scope::UI_PREVIEW_CHIP) {
             Some(style) => chrome::chip_cells(cells, style, scene),
             None => theme.get(scope::UI_TEXT_MUTED),
@@ -545,7 +542,7 @@ fn paint_cell_lead(
     }
     for (text, style) in status_spans(&line.status) {
         write_str(buf, at, y, text, *style);
-        at += text.width() as u16;
+        at += text_width(text) as u16;
     }
 }
 
@@ -566,7 +563,7 @@ fn write_input_row(
             false => piece.style,
         };
         write_str_clipped(buf, at, y, piece.text, style, end);
-        at = at.saturating_add(piece.text.width() as u16);
+        at = at.saturating_add(text_width(piece.text) as u16);
     }
 }
 
@@ -588,7 +585,7 @@ fn paint_parts(
         let mut x = row.right().saturating_sub(parts_cells(parts));
         for part in parts {
             write_str_clipped(buf, x, row.y, &part.text, part.style, row.right());
-            x = x.saturating_add(part.text.width() as u16 + 1);
+            x = x.saturating_add(text_width(&part.text) as u16 + 1);
         }
         return;
     }
@@ -639,7 +636,7 @@ fn paint_part_runs(
 /// Each header row blanks to the ground. The cwd, the glyph, and the status
 /// draw on the first row, and each row of the input draws at the input's
 /// column, each run where [`text_run::advance_sixteenths`] places its first
-/// char in the row.
+/// cell in the row.
 fn paint_plate_rows(
     buf: &mut Buffer,
     inner: Rect,
@@ -649,7 +646,7 @@ fn paint_plate_rows(
     scene: &mut ApcScene,
 ) {
     let measure = plate_measure(line, inner.width, theme);
-    let rows = shown_rows(line, measure.room, |_| 1);
+    let rows = shown_rows(line, measure.room);
     let height = (rows.len() as u16).min(inner.height);
     for y in inner.y..inner.y + height {
         blank_plate_row(buf, Rect::new(inner.x, y, inner.width, 1), ground);
@@ -699,11 +696,11 @@ fn paint_plate_rows(
 
     let mut caret = None;
     for (y, row) in (inner.y..inner.y + height).zip(&rows) {
-        let mut index = 0;
+        let mut cells = 0;
         for piece in row_pieces(line, row.clone()) {
             let col = measure
                 .input_x
-                .saturating_add(text_run::advance_sixteenths(index, ui));
+                .saturating_add(text_run::advance_sixteenths(cells, ui));
             match piece.caret {
                 true => caret = Some((y, col, piece.text)),
                 false => run(
@@ -715,7 +712,7 @@ fn paint_plate_rows(
                     bold(piece.style),
                 ),
             }
-            index += piece.text.chars().count();
+            cells += text_width(piece.text);
         }
     }
 
@@ -782,11 +779,11 @@ fn status_spans<'a>(status: &CmdStatus<'a>) -> &'a [(String, Style)] {
 /// one blank cell apart.
 fn status_cells(status: &CmdStatus<'_>) -> u16 {
     match status {
-        CmdStatus::Chip(chip) => chip.width() as u16 + 2,
+        CmdStatus::Chip(chip) => text_width(chip) as u16 + 2,
         CmdStatus::Parts(parts) => parts_cells(parts),
         _ => status_spans(status)
             .iter()
-            .map(|(text, _)| text.width() as u16)
+            .map(|(text, _)| text_width(text) as u16)
             .sum(),
     }
 }
@@ -811,7 +808,7 @@ fn status_trail(status: &CmdStatus<'_>, theme: &Theme, live: bool) -> u16 {
 
 /// The cells that `parts` take in cells, one blank cell apart.
 fn parts_cells(parts: &[StatusPart]) -> u16 {
-    let text: u16 = parts.iter().map(|part| part.text.width() as u16).sum();
+    let text: u16 = parts.iter().map(|part| text_width(&part.text) as u16).sum();
     text.saturating_add((parts.len() as u16).saturating_sub(1))
 }
 
@@ -832,20 +829,19 @@ fn part_width(part: &StatusPart, theme: &Theme) -> u16 {
 }
 
 /// The rows of `line`'s input that the line shows when a row holds `room`
-/// cells, as [`pre_wrap_rows`] breaks them by the cells that `width` gives a
-/// char, each a range of char indices.
+/// cells, as [`pre_wrap_rows`] breaks them, each a range of char indices.
 ///
 /// A caret past the input's end takes a cell of its own. An input of more than
 /// [`MAX_CMD_ROWS`] rows shows the rows that [`window_start`] picks around the
 /// caret's row, or around the last row of a line with no caret.
-fn shown_rows(line: &CmdLine<'_>, room: usize, width: impl Fn(char) -> usize) -> Vec<Range<usize>> {
+fn shown_rows(line: &CmdLine<'_>, room: usize) -> Vec<Range<usize>> {
     let chars: Vec<char> = line
         .input
         .iter()
         .flat_map(|(text, _)| text.chars())
         .collect();
     let caret = line.caret.map(|caret| caret.min(chars.len()));
-    let rows = pre_wrap_rows(&chars, room, caret == Some(chars.len()), width);
+    let rows = pre_wrap_rows(&chars, room, caret == Some(chars.len()));
 
     let caret_row = caret
         .and_then(|caret| rows.iter().position(|row| row.contains(&caret)))
@@ -859,15 +855,15 @@ fn shown_rows(line: &CmdLine<'_>, room: usize, width: impl Fn(char) -> usize) ->
 
 /// The chars of `line`'s input on the row that holds its caret, or on its
 /// first row for a line with no caret, as [`pre_wrap_rows`] breaks the input
-/// into rows of `room` cells by the cells that `width` gives a char.
-fn caret_row(line: &CmdLine<'_>, room: usize, width: impl Fn(char) -> usize) -> Range<usize> {
+/// into rows of `room` cells.
+fn caret_row(line: &CmdLine<'_>, room: usize) -> Range<usize> {
     let chars: Vec<char> = line
         .input
         .iter()
         .flat_map(|(text, _)| text.chars())
         .collect();
     let caret = line.caret.map(|caret| caret.min(chars.len()));
-    let rows = pre_wrap_rows(&chars, room, caret == Some(chars.len()), width);
+    let rows = pre_wrap_rows(&chars, room, caret == Some(chars.len()));
 
     let at = caret
         .and_then(|caret| rows.iter().position(|row| row.contains(&caret)))
@@ -897,7 +893,7 @@ fn row_pieces<'a>(line: &CmdLine<'a>, row: Range<usize>) -> Vec<Piece<'a>> {
 }
 
 /// The chars of `spans` from `window.start` up to `window.end`, as pieces of
-/// one style each, where the char at `caret` stands alone.
+/// one style each, where the char at `caret` stands alone with the marks on it.
 fn spans_between<'a>(
     spans: &'a [(String, Style)],
     window: Range<usize>,
@@ -911,7 +907,10 @@ fn spans_between<'a>(
 
         let mut cuts = vec![chars.start.max(window.start), chars.end.min(window.end)];
         if let Some(caret) = caret.filter(|caret| (cuts[0]..cuts[1]).contains(caret)) {
-            cuts.splice(1..1, [caret, caret + 1]);
+            let behind = text.chars().skip(caret + 1 - chars.start);
+            let marks = behind.take_while(|&ch| char_width(ch) == 0).count();
+            let end = cuts[1].min(caret + 1 + marks);
+            cuts.splice(1..1, [caret, end]);
         }
         let byte = |index: usize| {
             text.char_indices()
@@ -1379,15 +1378,15 @@ mod tests {
         );
     }
 
-    /// A run steps one cell for each char, so a row of runs holds a wide glyph
-    /// in each cell. In cells the glyph takes two, so a row holds half as many.
+    /// A wide glyph takes two cells in a run as in a grid, so a row of either
+    /// holds half as many of them as it has cells.
     #[test]
-    fn a_wide_input_wraps_at_its_chars_as_runs_and_at_its_glyphs_in_cells() {
+    fn a_wide_input_wraps_at_the_cells_of_its_glyphs() {
         let glyphs = |count: usize| "\u{65e5}".repeat(count);
         let framed_runs = framed(
             vec![
-                run_on(16, 220, &glyphs(38), TEXT, GROUND),
-                run_on(32, 220, &glyphs(2), TEXT, GROUND),
+                run_on(16, 220, &glyphs(19), TEXT, GROUND),
+                run_on(32, 220, &glyphs(1), TEXT, GROUND),
             ],
             [caret_bar(32, 252)],
         );
@@ -1403,17 +1402,45 @@ mod tests {
         let caret = buf[(14, 1)].modifier.contains(Modifier::REVERSED);
 
         assert_eq!(
-            (wrapped(&glyphs(40), 40), glyphs_on, caret, rows),
+            (wrapped(&input, 20), glyphs_on, caret, rows),
             ((framed_runs, 2), [19, 1], true, 2),
         );
     }
 
-    /// A row of a stack shows as many chars of its input as the row has cells
-    /// for, whatever their glyphs take in a grid.
+    /// The block caret is as wide as the glyph it stands on, and the marks on a
+    /// char draw with it.
     #[test]
-    fn a_row_of_runs_shows_a_wide_glyph_in_each_cell() {
+    fn a_caret_covers_the_cells_and_the_marks_of_its_char() {
+        let input = "\u{65e5}e\u{301}b";
+        let wide_bar = match caret_bar(16, 220) {
+            Command::Bar(bar) => Command::Bar(BarCommand { width: 32, ..bar }),
+            command => command,
+        };
+
+        assert_eq!(
+            [wrapped(input, 0).0, wrapped(input, 1).0],
+            [
+                framed(
+                    vec![run(252, "e\u{301}b", TEXT, GROUND)],
+                    [wide_bar, bare_run(16, 220, "\u{65e5}", GROUND)],
+                ),
+                framed(
+                    vec![
+                        run(220, "\u{65e5}", TEXT, GROUND),
+                        run(268, "b", TEXT, GROUND),
+                    ],
+                    [caret_bar(16, 252), bare_run(16, 252, "e\u{301}", GROUND)],
+                ),
+            ],
+        );
+    }
+
+    /// A row of a stack ends its input before the first glyph that does not fit
+    /// whole, a wide one with a single cell left.
+    #[test]
+    fn a_row_of_runs_ends_before_a_glyph_it_would_cut() {
         let theme = plate_theme();
-        let input = "\u{65e5}".repeat(20);
+        let input = format!("a{}", "\u{65e5}".repeat(20));
         let area = Rect::new(0, 0, 20, 1);
         let mut scene = ApcScene::new();
         with_line(("", &input, None, ""), &theme, |line| {
@@ -1431,7 +1458,7 @@ mod tests {
             commands(&scene),
             [
                 bare_run(0, 0, PROMPT_GLYPH, PROMPT),
-                bare_run(0, 32, &"\u{65e5}".repeat(18), TEXT),
+                bare_run(0, 32, &format!("a{}", "\u{65e5}".repeat(8)), TEXT),
             ],
         );
     }

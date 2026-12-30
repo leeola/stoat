@@ -287,9 +287,9 @@ struct PxColumn {
     /// text in.
     left: u32,
     width: u32,
-    /// The chars its box holds, fewer than the column's width in
+    /// The cells its box holds, fewer than the column's width in
     /// [`TableSides::widths`] where the half cuts it.
-    chars: u16,
+    cells: u16,
     /// Whether the column's text stands flush right, as a numeric column's
     /// does.
     right_aligned: bool,
@@ -397,14 +397,14 @@ impl<'a> Surface<'a> {
     fn text<S: AsRef<str>>(&mut self, at: [u32; 2], spans: &[(S, Style)], role: TypeRole) -> u32 {
         let col = self.cols(self.x(at[0]));
         self.emit(col, at[1], spans, role);
-        self.advance(span_chars(spans), role)
+        self.advance(span_cells(spans), role)
     }
 
     /// Draw `spans` as [`Self::text`] does, ending at `end` rather than
     /// starting there.
     fn text_right<S: AsRef<str>>(&mut self, end: [u32; 2], spans: &[(S, Style)], role: TypeRole) {
         let scale = self.theme.type_scale(role);
-        let advance = text_run::advance_sixteenths(span_chars(spans), scale);
+        let advance = text_run::advance_sixteenths(span_cells(spans), scale);
         let col = self.cols(self.x(end[0])) - i64::from(advance);
         self.emit(col, end[1], spans, role);
     }
@@ -423,24 +423,24 @@ impl<'a> Surface<'a> {
         }
     }
 
-    /// The px that `chars` chars advance at the size of `role`.
-    fn advance(&self, chars: usize, role: TypeRole) -> u32 {
-        let per_char = u64::from(self.theme.type_scale(role)) * u64::from(self.metrics.cell[0]);
-        let physical = (chars as u64 * per_char + 128) / 256;
+    /// The px that `cells` cells advance at the size of `role`.
+    fn advance(&self, cells: usize, role: TypeRole) -> u32 {
+        let per_cell = u64::from(self.theme.type_scale(role)) * u64::from(self.metrics.cell[0]);
+        let physical = (cells as u64 * per_cell + 128) / 256;
         (physical as f32 / self.metrics.scale).round() as u32
     }
 
-    /// The px of a Table Diff's column whose box holds `chars` chars, a Ui
+    /// The px of a Table Diff's column whose box holds `cells` cells, a Ui
     /// advance for each and a pad each side.
-    fn column_px(&self, chars: u16) -> u32 {
-        self.advance(usize::from(chars), TypeRole::Ui) + 2 * CELL_PAD_PX
+    fn column_px(&self, cells: u16) -> u32 {
+        self.advance(usize::from(cells), TypeRole::Ui) + 2 * CELL_PAD_PX
     }
 
-    /// The most chars whose advance at the size of `role` fits in `room` px.
-    fn chars_in(&self, room: u32, role: TypeRole) -> usize {
-        let per_char = u64::from(self.theme.type_scale(role)) * u64::from(self.metrics.cell[0]);
+    /// The most cells whose advance at the size of `role` fits in `room` px.
+    fn cells_in(&self, room: u32, role: TypeRole) -> usize {
+        let per_cell = u64::from(self.theme.type_scale(role)) * u64::from(self.metrics.cell[0]);
         let room = u64::try_from(self.px(room)).unwrap_or(0);
-        usize::try_from(room * 256 / per_char.max(1)).unwrap_or(usize::MAX)
+        usize::try_from(room * 256 / per_cell.max(1)).unwrap_or(usize::MAX)
     }
 
     /// Return the scene to the nudge the surface started under, for the
@@ -482,7 +482,7 @@ impl<'a> Surface<'a> {
     /// Draw `spans` from `col` sixteenths of a cell past the area's left, on
     /// the line whose top stands at `y`.
     ///
-    /// Each span goes out at the advance of the chars before it, in its color
+    /// Each span goes out at the advance of the spans before it, in its color
     /// faded, so the whole line keeps one advance.
     fn emit<S: AsRef<str>>(&mut self, col: i64, y: u32, spans: &[(S, Style)], role: TypeRole) {
         let scale = self.theme.type_scale(role);
@@ -491,17 +491,17 @@ impl<'a> Surface<'a> {
         let fallback = self.faded(text_fg);
         let col = u16::try_from(col.max(0)).unwrap_or(u16::MAX);
 
-        let mut chars = 0;
+        let mut cells = 0;
         for (text, style) in spans {
             let text = text.as_ref();
             let fg = style_rgb(style.fg).map(|rgb| {
                 let [r, g, b] = self.faded(rgb);
                 Color::Rgb(r, g, b)
             });
-            let start = col.saturating_add(text_run::advance_sixteenths(chars, scale));
+            let start = col.saturating_add(text_run::advance_sixteenths(cells, scale));
             let span = [(text, Style { fg, ..*style })];
             pixel_rows::emit_spans(&span, start, scale, anchor, fallback, self.buf, self.scene);
-            chars += text.chars().count();
+            cells += text::text_width(text);
         }
     }
 
@@ -608,8 +608,8 @@ pub(crate) fn render(
                 let halves = px_halves(&surface, wide);
                 let room = halves.width().saturating_sub(LEAD_PX);
                 state.first_column =
-                    sides.first_shown(state.first_column, state.cursor.1, room, |chars| {
-                        surface.column_px(chars)
+                    sides.first_shown(state.first_column, state.cursor.1, room, |cells| {
+                        surface.column_px(cells)
                     });
                 let grid = PxGrid {
                     sides,
@@ -1245,7 +1245,7 @@ fn paint_tree_half(
         return;
     };
     let tints = &row.tints[side.index()];
-    let runs = line_runs(doc, bytes, tints, &grid.styles, text::char_width);
+    let runs = line_runs(doc, bytes, tints, &grid.styles);
     let tint = theme.get(changed_scope(side));
     paint_runs(&runs, tints, tint, rule.saturating_add(2)..end, y, buf);
 }
@@ -1287,20 +1287,13 @@ fn paint_fold_half(
 
     let scale = theme.type_scale(TypeRole::Caption);
     let room = (end - x).saturating_mul(16);
-    let fits = (1..=label.chars().count())
-        .take_while(|&chars| text_run::advance_sixteenths(chars, scale) <= room)
-        .count();
-    let cut = label
-        .char_indices()
-        .nth(fits)
-        .map_or(label.len(), |(at, _)| at);
     TextRun {
         col: 0,
         row: 0,
         scale,
         color,
         bg: None,
-        text: &label[..cut],
+        text: text::clip_to_cols(&label, pixel_rows::cells_within(room, scale)),
         bold: false,
         italic: false,
         follow: 0,
@@ -1332,15 +1325,14 @@ fn fold_label(sides: &TreeSides, fold: &Fold, side: Side) -> String {
 /// style `styles` gives its token.
 ///
 /// The line splits wherever a token or one of `tints` starts or ends. Each
-/// char takes the columns `columns_of` gives it, its cells in a cell row and
-/// one advance in a pixel row. A tab runs out to its next stop every
-/// [`DEFAULT_TAB_SIZE`] columns in blanks.
+/// char takes the columns [`text::char_width`] gives it, in cells and in a run
+/// alike. A tab runs out to its next stop every [`DEFAULT_TAB_SIZE`] columns in
+/// blanks.
 fn line_runs<'a>(
     doc: &'a Doc,
     bytes: Range<usize>,
     tints: &[Range<usize>],
     styles: &TokenStyles,
-    columns_of: fn(char) -> usize,
 ) -> Vec<LineRun<'a>> {
     let tokens = doc.tokens_in(bytes.clone());
     let token_bounds = tokens
@@ -1371,7 +1363,7 @@ fn line_runs<'a>(
             .filter(|token| token.span().start <= start)
             .map(|token| token.kind);
 
-        let (text, width) = tabs_run_out(text, column, columns_of);
+        let (text, width) = tabs_run_out(text, column);
         runs.push(LineRun {
             text,
             columns: column..column + width,
@@ -1385,10 +1377,10 @@ fn line_runs<'a>(
 
 /// `text`, which starts at `column` of its line, with each tab run out in
 /// blanks to its next stop every [`DEFAULT_TAB_SIZE`] columns, and the columns
-/// it takes, each other char taking those `columns_of` gives it.
-fn tabs_run_out(text: &str, column: usize, columns_of: fn(char) -> usize) -> (Cow<'_, str>, usize) {
+/// it takes.
+fn tabs_run_out(text: &str, column: usize) -> (Cow<'_, str>, usize) {
     if !text.contains('\t') {
-        return (Cow::Borrowed(text), text.chars().map(columns_of).sum());
+        return (Cow::Borrowed(text), text::text_width(text));
     }
 
     let stop = DEFAULT_TAB_SIZE as usize;
@@ -1403,7 +1395,7 @@ fn tabs_run_out(text: &str, column: usize, columns_of: fn(char) -> usize) -> (Co
             },
             _ => {
                 shown.push(ch);
-                at += columns_of(ch);
+                at += text::char_width(ch);
             },
         }
     }
@@ -1639,11 +1631,11 @@ fn paint_tree_half_px(
         return;
     };
     let tints = &row.tints[side.index()];
-    let runs = line_runs(doc, bytes, tints, &grid.styles, |_| 1);
+    let runs = line_runs(doc, bytes, tints, &grid.styles);
     let tint = theme.get(changed_scope(side));
     let left = xs.start + TEXT_LEFT_PX;
     let room = xs.end.saturating_sub(left);
-    let shown = surface.chars_in(room, TypeRole::Body);
+    let shown = surface.cells_in(room, TypeRole::Body);
     if let Some(fill) = style_rgb(tint.bg) {
         paint_tints_px(surface, &runs, tints, fill, left, shown, top);
     }
@@ -1684,12 +1676,12 @@ fn paint_tints_px(
             .next_back()
             .map_or(first.end, |last| last.end)
             .min(shown);
-        let Some(chars) = end.checked_sub(first.start).filter(|&chars| chars > 0) else {
+        let Some(cells) = end.checked_sub(first.start).filter(|&cells| cells > 0) else {
             continue;
         };
 
         let at = [left + surface.advance(first.start, TypeRole::Body), top];
-        let size = [surface.advance(chars, TypeRole::Body), ROW_PX];
+        let size = [surface.advance(cells, TypeRole::Body), ROW_PX];
         surface.fill(at, size, fill, CHANGED_RADIUS, 0);
     }
 }
@@ -1781,7 +1773,7 @@ fn paint_strip_px(
         Halves::Narrow(xs) => {
             let start = xs.start + STRIP_PAD_PX;
             let end = xs.end.saturating_sub(STRIP_PAD_PX);
-            let after_path = start + surface.advance(span_chars(path), TypeRole::Ui) + STRIP_GAP_PX;
+            let after_path = start + surface.advance(span_cells(path), TypeRole::Ui) + STRIP_GAP_PX;
             paint_counts_px(surface, counts, after_path.min(end)..end);
             (start, end)
         },
@@ -1804,7 +1796,7 @@ fn paint_counts_px(surface: &mut Surface<'_>, runs: &[(String, Style)], room: Ra
             Some(_) => (run.trim(), CHIP_PAD_PX),
             None => (run.as_str(), 0),
         };
-        let width = surface.advance(text.chars().count(), TypeRole::Ui) + 2 * pad;
+        let width = surface.advance(text::text_width(text), TypeRole::Ui) + 2 * pad;
         let Some(left) = end.checked_sub(width).filter(|&left| left >= room.start) else {
             break;
         };
@@ -1822,27 +1814,27 @@ fn paint_counts_px(surface: &mut Surface<'_>, runs: &[(String, Style)], room: Ra
 /// The columns of `sides` from column `first` on that fit a half with `room` px
 /// past its [`LEAD_PX`], laid from there.
 ///
-/// Each takes a char for each cell of [`TableSides::widths`]. The first takes
-/// what chars fit, by [`table_view::shown_chars`], so a cursor on a column wider
-/// than the half stands on a cell. A later column that would cross the half's
-/// end drops with every column after it.
+/// Each takes the cells of [`TableSides::widths`]. The first takes what cells
+/// fit, by [`table_view::shown_cells`], so a cursor on a column wider than the
+/// half stands on a cell. A later column that would cross the half's end drops
+/// with every column after it.
 fn px_columns(surface: &Surface<'_>, sides: &TableSides, first: usize, room: u32) -> Vec<PxColumn> {
     let end = LEAD_PX + room;
     let mut left = LEAD_PX;
     let mut shown = Vec::new();
     let columns = sides.diff.columns.iter().zip(&sides.widths).enumerate();
-    for (index, (column, &chars)) in columns.skip(first) {
-        let fits = |chars| left + surface.column_px(chars) <= end;
-        let Some(chars) = table_view::shown_chars(chars, index == first, fits) else {
+    for (index, (column, &cells)) in columns.skip(first) {
+        let fits = |cells| left + surface.column_px(cells) <= end;
+        let Some(cells) = table_view::shown_cells(cells, index == first, fits) else {
             break;
         };
 
-        let width = surface.column_px(chars);
+        let width = surface.column_px(cells);
         shown.push(PxColumn {
             index,
             left,
             width,
-            chars,
+            cells,
             right_aligned: sides.numeric(column),
         });
         left += width;
@@ -1875,15 +1867,15 @@ fn paint_header_px(surface: &mut Surface<'_>, grid: &PxGrid<'_>, left: u32) {
             (column.touched, TOUCHED_MARK, touched_style),
         ];
         let marks = marks.iter().filter(|(shown, ..)| *shown);
-        let name_px = surface.advance(column.name.chars().count(), TypeRole::Ui);
+        let name_px = surface.advance(text::text_width(&column.name), TypeRole::Ui);
         let marks_px: u32 = marks
             .clone()
             .map(|(_, mark, _)| {
-                MARK_GAP_PX + surface.advance(mark.chars().count(), TypeRole::Small)
+                MARK_GAP_PX + surface.advance(text::text_width(mark), TypeRole::Small)
             })
             .sum();
         if name_px + marks_px > span.end - span.start {
-            let name = table_view::fitted(&column.name, usize::from(px.chars));
+            let name = paint::fitted_cells(&column.name, usize::from(px.cells));
             paint_text_px(surface, &name, span, px.right_aligned, name_style, top);
             continue;
         }
@@ -1964,7 +1956,7 @@ fn paint_half_px(
             false => text_style,
         };
         let column = &grid.sides.diff.columns[px.index];
-        let text = table_view::fitted(grid.sides.cell(side, pair, column), usize::from(px.chars));
+        let text = paint::fitted_cells(grid.sides.cell(side, pair, column), usize::from(px.cells));
         let span = xs.start + px.left + CELL_PAD_PX..xs.start + px.left + px.width - CELL_PAD_PX;
         paint_text_px(surface, &text, span, px.right_aligned, fg_only(style), top);
     }
@@ -1989,30 +1981,15 @@ fn paint_text_px(
     }
 }
 
-/// `spans` cut to the chars whose advance at the size of `role` fits in
-/// `room` px.
+/// `spans` cut to the start whose advance at the size of `role` fits in `room`
+/// px.
 fn clipped<'s, S: AsRef<str>>(
     surface: &Surface<'_>,
     spans: &'s [(S, Style)],
     room: u32,
     role: TypeRole,
 ) -> Vec<(&'s str, Style)> {
-    let mut left = surface.chars_in(room, role);
-    spans
-        .iter()
-        .map_while(|(text, style)| {
-            if left == 0 {
-                return None;
-            }
-            let text = text.as_ref();
-            let end = text
-                .char_indices()
-                .nth(left)
-                .map_or(text.len(), |(at, _)| at);
-            left = left.saturating_sub(text.chars().count());
-            Some((&text[..end], *style))
-        })
-        .collect()
+    pixel_rows::clip_spans(spans, surface.cells_in(room, role))
 }
 
 /// How the two records of `pair` relate.
@@ -2115,11 +2092,11 @@ fn text_cells(text: &str) -> u16 {
     u16::try_from(text::text_width(text)).unwrap_or(u16::MAX)
 }
 
-/// The chars of `spans` end to end, which set how far they advance.
-fn span_chars<S: AsRef<str>>(spans: &[(S, Style)]) -> usize {
+/// The cells of `spans` end to end, which set how far they advance.
+fn span_cells<S: AsRef<str>>(spans: &[(S, Style)]) -> usize {
     spans
         .iter()
-        .map(|(text, _)| text.as_ref().chars().count())
+        .map(|(text, _)| text::text_width(text.as_ref()))
         .sum()
 }
 

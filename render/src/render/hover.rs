@@ -4,7 +4,7 @@ use crate::{
     render::{
         TypeScale, cursor_popup,
         pane::OverlayRise,
-        text::{char_width, text_width},
+        text::{char_width, clip_to_cols, text_width},
     },
 };
 use ratatui::{
@@ -258,29 +258,29 @@ pub(crate) fn render_hover(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcS
     let popup = stoat.pending_hover.as_ref().expect("layout placed a popup");
     // Clipped where it is painted rather than gathered first, so the visible
     // text stays borrowed from the popup for a repaint that only reads it.
-    let visible = |columns: fn(char) -> usize| {
-        popup
-            .lines
-            .iter()
-            .skip(scroll)
-            .take(inner.height as usize)
-            .map(move |line| clip_line(line, inner.width as usize, columns))
-    };
+    let visible = popup
+        .lines
+        .iter()
+        .skip(scroll)
+        .take(inner.height as usize)
+        .map(|line| clip_line(line, inner.width as usize));
 
     match rich {
         Some((body_fg, run_bg)) => {
-            for (row_idx, line) in visible(|_| 1).enumerate() {
+            for (row_idx, line) in visible.enumerate() {
                 let row = inner.y + row_idx as u16;
+                let line_at = scroll + row_idx;
                 let selection = sel_rgb.and_then(|rgb| {
-                    hover_line_selection(popup, scroll + row_idx).map(|(c0, c1)| (c0, c1, rgb))
+                    hover_line_selection(popup, line_at).map(|(c0, c1)| (c0, c1, rgb))
                 });
 
                 // Patch the cell bg behind the 0.85x glyph boxes so the selection
-                // band spans full cell height. Chars map to cells through the
-                // scale, floored at the start and ceiled at the end.
+                // band spans full cell height. The run's cells map to the grid's
+                // through the scale, floored at the start and ceiled at the end.
                 if let Some((c0, c1, rgb)) = selection {
-                    let cell0 = c0 * body_scale as usize / 256;
-                    let cell1 = (c1 * body_scale as usize).div_ceil(256);
+                    let [run0, run1] = [c0, c1].map(|chars| cells_before(popup, line_at, chars));
+                    let cell0 = run0 * body_scale as usize / 256;
+                    let cell1 = (run1 * body_scale as usize).div_ceil(256);
                     let x0 = inner.x + (cell0 as u16).min(inner.width);
                     let x1 = inner.x + (cell1 as u16).min(inner.width);
                     let color = Color::Rgb(rgb[0], rgb[1], rgb[2]);
@@ -289,7 +289,7 @@ pub(crate) fn render_hover(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcS
                     }
                 }
 
-                let mut chars_before = 0usize;
+                let (mut chars_before, mut cells) = (0usize, 0usize);
                 for (text, style) in line {
                     let color = crate::render::paint::style_rgb(style.fg).unwrap_or(body_fg);
                     let span_end = chars_before + text.chars().count();
@@ -307,15 +307,16 @@ pub(crate) fn render_hover(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcS
                     // resolved to byte offsets so each segment stays a slice.
                     let byte0 = char_to_byte(text, b0 - chars_before);
                     let byte1 = char_to_byte(text, b1 - chars_before);
-                    for (seg_start, seg_text, selected) in [
-                        (chars_before, &text[..byte0], false),
-                        (b0, &text[byte0..byte1], true),
-                        (b1, &text[byte1..], false),
+                    for (seg_text, selected) in [
+                        (&text[..byte0], false),
+                        (&text[byte0..byte1], true),
+                        (&text[byte1..], false),
                     ] {
                         if seg_text.is_empty() {
                             continue;
                         }
-                        let col = text_run::advance_sixteenths(seg_start, body_scale) as i16;
+                        let col = text_run::advance_sixteenths(cells, body_scale) as i16;
+                        cells += text_width(seg_text);
                         let bg = if selected {
                             selection.map_or(run_bg, |(_, _, rgb)| rgb)
                         } else {
@@ -347,7 +348,7 @@ pub(crate) fn render_hover(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcS
             }
         },
         None => {
-            for (row_idx, line) in visible(char_width).enumerate() {
+            for (row_idx, line) in visible.enumerate() {
                 let row = inner.y + row_idx as u16;
                 let mut x = inner.x;
                 for (text, style) in line {
@@ -387,9 +388,7 @@ pub(crate) fn render_hover(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcS
 /// runs in, or `None` where it draws in cells.
 ///
 /// A terminal other than stoatty draws no run, and neither does a theme whose
-/// colors have no RGB value. A run steps one column for each char, and cells
-/// take the width of each glyph, so the box, the cut of a line and the char
-/// under a pointer all go by this.
+/// colors have no RGB value.
 ///
 /// A run paints its ground above the frame's fill, so the ground is that fill,
 /// the modal's own or a card's. Any other color shows as a band behind each
@@ -486,9 +485,9 @@ fn paint_footer(
         }
         if !text.trim().is_empty() {
             let color = if is_key { key_rgb } else { word_rgb };
-            emit(x, text.chars().take(room).collect(), scale, color);
+            emit(x, clip_to_cols(text, room).to_owned(), scale, color);
         }
-        x += text.chars().count() as u16;
+        x += text_width(text) as u16;
     }
 }
 
@@ -552,10 +551,7 @@ fn highlight_grid_selection(
         let Some((c0, c1)) = hover_line_selection(popup, line) else {
             continue;
         };
-        let cell = |chars| {
-            let cells: usize = line_chars(popup, line).take(chars).map(char_width).sum();
-            inner.x + (cells as u16).min(inner.width)
-        };
+        let cell = |chars| inner.x + (cells_before(popup, line, chars) as u16).min(inner.width);
         let y = inner.y + row_idx;
         for x in cell(c0)..cell(c1) {
             buf[(x, y)].set_bg(bg);
@@ -569,12 +565,17 @@ fn line_chars(popup: &HoverPopup, line: usize) -> impl Iterator<Item = char> {
     spans.flat_map(|(text, _)| text.chars())
 }
 
+/// The cells that the first `chars` characters of content `line` take.
+fn cells_before(popup: &HoverPopup, line: usize, chars: usize) -> usize {
+    line_chars(popup, line).take(chars).map(char_width).sum()
+}
+
 /// Map a screen pointer over the hover body to a `(content line, char column)`
 /// position, clamped to the popup interior and the target line's length.
 ///
-/// Replays [`render_hover`]'s scroll clamp to resolve the line. The column
-/// inverts `scale`, as [`run_scale`] answers it, and a body in cells answers the
-/// character whose glyph covers the pointer's cell.
+/// Replays [`render_hover`]'s scroll clamp to resolve the line. The column is
+/// the character whose glyph covers the middle of the pointer's cell, in a body
+/// that draws at `scale`, as [`run_scale`] answers it.
 pub fn hover_hit_test(
     popup: &HoverPopup,
     col: u16,
@@ -594,19 +595,18 @@ pub fn hover_hit_test(
         .min(popup.scroll_half_pages * half_page);
     let line = (scroll + (clamped_row - inner.y) as usize).min(popup.lines.len().saturating_sub(1));
 
-    let cell = (clamped_col - inner.x) as usize;
-    let char_col = match scale {
-        Some(scale) => (cell * 256 + 128) / scale as usize,
-        None => line_chars(popup, line)
-            .scan(0, |end, ch| {
-                *end += char_width(ch);
-                Some(*end)
-            })
-            .take_while(|&end| end <= cell)
-            .count(),
-    };
-    let max_col = popup.lines.get(line).map(|l| line_width(l)).unwrap_or(0);
-    (line, char_col.min(max_col))
+    let screen_cell = (clamped_col - inner.x) as usize;
+    let cell = scale.map_or(screen_cell, |scale| {
+        (screen_cell * 256 + 128) / scale as usize
+    });
+    let char_col = line_chars(popup, line)
+        .scan(0, |end, ch| {
+            *end += char_width(ch);
+            Some(*end)
+        })
+        .take_while(|&end| end <= cell)
+        .count();
+    (line, char_col)
 }
 
 /// The focused pane's pool id and current top row, when `popup_area` sits
@@ -694,14 +694,13 @@ pub fn hover_popup_layout(stoat: &mut Stoat) -> Option<(Rect, Rect)> {
     // as capping each line and taking the widest. A footer counts as one more
     // line.
     let popup = stoat.pending_hover.as_ref()?;
-    let (body_width, columns): (usize, fn(&str) -> usize) = match run_colors(stoat) {
-        Some(_) => (popup.max_line_width, |text| text.chars().count()),
-        None => (popup.max_line_cells, text_width),
-    };
     let footer_width = footer_pieces(&popup.footer)
-        .map(|(text, _)| columns(text))
+        .map(|(text, _)| text_width(text))
         .sum();
-    let content_width = body_width.max(footer_width).min(interior_width as usize) as u16;
+    let content_width = popup
+        .max_line_cells
+        .max(footer_width)
+        .min(interior_width as usize) as u16;
     let content_rows = popup.lines.len() + usize::from(!popup.footer.is_empty());
 
     let popup_width = (content_width + 2).clamp(3, frame.width.clamp(3, MAX_WIDTH));
@@ -817,10 +816,9 @@ pub(crate) fn render_hover_page(
         let Some(line) = popup.lines.get(start_row + row_idx as usize) else {
             break;
         };
-        let line = truncate_line(line, region_width as usize);
-        let mut chars_before = 0u16;
-        for (text, style) in &line {
-            let col = text_run::advance_sixteenths(chars_before.into(), body_scale) as i16;
+        let mut cells = 0;
+        for (text, style) in clip_line(line, region_width as usize) {
+            let col = text_run::advance_sixteenths(cells, body_scale) as i16;
             let color = crate::render::paint::style_rgb(style.fg).unwrap_or(body_fg);
             TextRun {
                 col,
@@ -835,7 +833,7 @@ pub(crate) fn render_hover_page(
                 anchor: None,
             }
             .render(Rect::new(0, row_idx, 1, 1), &mut scratch, &mut scene);
-            chars_before += text.chars().count() as u16;
+            cells += text_width(text);
         }
     }
 
@@ -866,17 +864,12 @@ fn char_to_byte(s: &str, char_idx: usize) -> usize {
         .unwrap_or(s.len())
 }
 
-/// The spans of `line` that fit in `width` columns, as `columns` counts a
-/// character's, borrowed from it.
+/// The spans of `line` that fit in `width` cells, borrowed from it.
 ///
 /// The span crossing the limit is sliced at a character boundary and the ones
 /// past it are dropped. Nothing is copied, which is what lets a hover repaint
 /// without rebuilding the text it is showing.
-fn clip_line(
-    line: &[(String, Style)],
-    width: usize,
-    columns: fn(char) -> usize,
-) -> impl Iterator<Item = (&str, Style)> {
+fn clip_line(line: &[(String, Style)], width: usize) -> impl Iterator<Item = (&str, Style)> {
     let mut room = width;
     line.iter().map_while(move |(text, style)| {
         if room == 0 {
@@ -888,7 +881,7 @@ fn clip_line(
         // them into a string of their own.
         let cut = text
             .char_indices()
-            .find(|&(_, ch)| match room.checked_sub(columns(ch)) {
+            .find(|&(_, ch)| match room.checked_sub(char_width(ch)) {
                 Some(rest) => {
                     room = rest;
                     false
@@ -901,28 +894,6 @@ fn clip_line(
         room = 0;
         Some((&text[..end], *style))
     })
-}
-
-/// Truncate a styled line to `width` characters, clipping the span that crosses
-/// the limit and dropping the rest.
-fn truncate_line(line: &[(String, Style)], width: usize) -> Vec<(String, Style)> {
-    let mut out = Vec::new();
-    let mut used = 0;
-    for (text, style) in line {
-        if used >= width {
-            break;
-        }
-        let remaining = width - used;
-        let chars = text.chars().count();
-        if chars <= remaining {
-            out.push((text.clone(), *style));
-            used += chars;
-        } else {
-            out.push((text.chars().take(remaining).collect(), *style));
-            break;
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -947,7 +918,7 @@ mod tests {
     }
 
     fn clipped(spans: &[&str], width: usize) -> Vec<String> {
-        clip_line(&line(spans), width, |_| 1)
+        clip_line(&line(spans), width)
             .map(|(text, _)| text.to_owned())
             .collect()
     }
@@ -999,7 +970,7 @@ mod tests {
     #[test]
     fn styles_ride_along_with_the_spans_they_came_from() {
         let spans = line(&["ab", "cdef"]);
-        let styles: Vec<Option<Color>> = clip_line(&spans, 4, |_| 1).map(|(_, s)| s.fg).collect();
+        let styles: Vec<Option<Color>> = clip_line(&spans, 4).map(|(_, s)| s.fg).collect();
         assert_eq!(
             styles,
             [Some(Color::Red), Some(Color::Blue)],
@@ -1114,6 +1085,30 @@ mod tests {
         assert_eq!(
             [run_colors(r##"ui.text.fg = "#0a0b0c";"##), run_colors("")],
             [vec![[0x0a, 0x0b, 0x0c]], vec![[0xf0, 0xf1, 0xf2]]],
+        );
+    }
+
+    /// Each span of a page starts behind the cells of the spans before it, 3
+    /// here for a wide glyph and a char with a mark.
+    #[test]
+    fn a_hover_page_places_a_span_behind_the_cells_before_it() {
+        let popup = HoverPopup::new(
+            vec![line(&["\u{65e5}e\u{301}", "b"])],
+            0,
+            EditorId::default(),
+        );
+        let page = render_hover_page(&popup, 0, &Theme::empty(), 12, 3);
+        let runs: Vec<(i16, String)> = command::decode_stream(&page)
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                Command::TextRun(run) => Some((run.col, run.text)),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            runs,
+            [(0, "\u{65e5}e\u{301}".to_owned()), (48, "b".to_owned())]
         );
     }
 

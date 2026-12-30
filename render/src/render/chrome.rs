@@ -1125,9 +1125,8 @@ pub(crate) fn text(
 /// or `None` where it writes cells.
 ///
 /// It writes cells when `scene` is dead, when `style`'s foreground does not
-/// resolve to RGB, and without a `bg`. A run steps by chars at its scale, and
-/// cells take the width of each glyph, so a caller that fits a text asks this
-/// first.
+/// resolve to RGB, and without a `bg`. A run fits as much text as its scale
+/// leaves room for, so a caller that fits a text asks this first.
 pub(crate) fn run_colors(
     style: Style,
     bg: Option<[u8; 3]>,
@@ -1154,7 +1153,7 @@ pub(crate) fn labeled_ring(
 ) {
     ring(area, spec, scene);
 
-    let chip_width = spec.label.chars().count() as u16 + 2;
+    let chip_width = render::text::text_width(spec.label) as u16 + 2;
     let Some(x) = area
         .right()
         .checked_sub(chip_width + spec.label_inset)

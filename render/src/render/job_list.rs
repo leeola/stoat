@@ -18,7 +18,7 @@ use crate::render::{
     paint::{paint_matches, style_rgb},
     picker::{self, FILTER_PROMPT, FilterHeader, Footer},
     pixel_rows::{self, PixelBar, Placer, ROW_GAP, ROW_PAD, RowMetrics, row_metrics_of},
-    text::{write_str, write_str_clipped},
+    text::{self, write_str, write_str_clipped},
     workspace_picker,
 };
 use ratatui::{buffer::Buffer, layout::Rect, style::Style, widgets::StatefulWidget};
@@ -601,10 +601,10 @@ fn paint_pixel_rows(
     let row_style = theme.get(scope::UI_TEXT);
     let selected_style = theme.list_selected(scope::UI_SELECTION);
     let match_style = theme.list_match();
-    let line_chars = usize::try_from((layout.line_end - layout.line).max(0) / 16).unwrap_or(0);
+    let line_cells = usize::try_from((layout.line_end - layout.line).max(0) / 16).unwrap_or(0);
     if list.filtered().is_empty() {
         let anchor = placer.line(&m, body, down(row_px(&m, 0)) + m.px(ROW_PAD), scene);
-        let text: String = "no jobs".chars().take(line_chars).collect();
+        let text = text::clip_to_cols("no jobs", line_cells);
         let disabled = theme.get(scope::UI_TEXT_DISABLED);
         layout.runs(
             &[(text, disabled)],
@@ -654,9 +654,9 @@ fn paint_pixel_rows(
         let state_style = base.patch(jobs::state_style(theme, state));
         layout.mark(state, state_style, anchor, buf, scene);
 
-        let line: String = entry.line.chars().take(line_chars).collect();
+        let line = text::clip_to_cols(&entry.line, line_cells);
         let indices = list.row_indices(i, &mut derived, &mut matching);
-        let spans = command_palette::match_spans(&line, 0, indices, base, match_style);
+        let spans = command_palette::match_spans(line, 0, indices, base, match_style);
         layout.runs(&spans, layout.line, FULL_CELL_SCALE, anchor, buf, scene);
 
         let word = state.word();
@@ -664,12 +664,11 @@ fn paint_pixel_rows(
             (JobState::Running, Some((done, total))) => format!("{done}/{total}"),
             _ => jobs::time_text(cmd),
         };
-        let room = usize::from(STATE_COLS).saturating_sub(word.chars().count() + 1);
-        let detail: String = detail.chars().take(room).collect();
+        let room = usize::from(STATE_COLS).saturating_sub(text::text_width(word) + 1);
         let status = [
             (word, state_style),
             (" ", base),
-            (detail.as_str(), base.patch(muted)),
+            (text::clip_to_cols(&detail, room), base.patch(muted)),
         ];
         layout.runs(&status, layout.state, FULL_CELL_SCALE, anchor, buf, scene);
 

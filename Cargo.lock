@@ -5089,6 +5089,7 @@ dependencies = [
  "base64 0.23.1",
  "libc",
  "memchr",
+ "unicode-width",
 ]
 
 [[package]]

@@ -13,7 +13,7 @@ use crate::render::{
     picker,
     pixel_rows::{RowMetrics, row_metrics_of},
     popout::{
-        paint_popout_card, popout_area, popout_card_bg, popout_inset, scaled_char_capacity,
+        paint_popout_card, popout_area, popout_card_bg, popout_inset, scaled_cell_capacity,
         wrap_popout_lines,
     },
     query_head::{self, message::Foot},
@@ -652,18 +652,17 @@ pub(crate) fn render_pane(
             let content = paint_popout_card(buf, area, bg, border, theme, &mut *scene);
 
             let scale = theme.type_scale(TypeRole::Ui);
-            let cap = scaled_char_capacity(content.width as usize, scale);
+            let cap = scaled_cell_capacity(content.width as usize, scale);
             let style = theme
                 .get(stoat_state::theme::scope::UI_STATUSBAR_FOCUSED)
                 .add_modifier(Modifier::ITALIC);
             for (i, row) in rows.iter().enumerate() {
-                let text: String = row.chars().take(cap).collect();
                 chrome::text(
                     buf,
                     content.x,
                     content.y + i as u16,
                     content.x + content.width,
-                    &text,
+                    text::clip_to_cols(row, cap),
                     style,
                     style_rgb(Some(bg)),
                     scale,
@@ -689,13 +688,11 @@ pub(crate) fn render_pane(
         let style = theme
             .get(stoat_state::theme::scope::UI_STATUSBAR_FOCUSED)
             .patch(theme.get(stoat_state::theme::scope::UI_ERROR));
-        let lines = match chrome::run_colors(style, style_rgb(Some(bg)), scene) {
-            Some(_) => {
-                let width = scaled_char_capacity(cell_width, scale);
-                wrap_popout_lines(msg, width, 4, text::clip_to_width)
-            },
-            None => wrap_popout_lines(msg, cell_width, 4, text::clip_to_cols),
+        let width = match chrome::run_colors(style, style_rgb(Some(bg)), scene) {
+            Some(_) => scaled_cell_capacity(cell_width, scale),
+            None => cell_width,
         };
+        let lines = wrap_popout_lines(msg, width, 4);
         if !lines.is_empty()
             && let Some(area) = popout_area(anchor, content_area, lines.len() as u16, status_rows)
         {
@@ -1982,11 +1979,11 @@ pub enum BoxShape {
     /// it, with its label at [`TypeRole::Small`].
     Tag,
     /// The Data View chip, as [`data_chip_panel`] draws it around a segment
-    /// `chars` chars long, with its label at [`TypeRole::Caption`].
-    Data { chars: u16 },
-    /// The Window Chip, as [`window_chip_panel`] draws it around a run `chars`
-    /// chars long, with its text at [`TypeRole::Caption`].
-    Window { chars: u16 },
+    /// of `cells` cells, with its label at [`TypeRole::Caption`].
+    Data { cells: u16 },
+    /// The Window Chip, as [`window_chip_panel`] draws it around a run of
+    /// `cells` cells, with its text at [`TypeRole::Caption`].
+    Window { cells: u16 },
 }
 
 /// The box a run that leads with the mode chip draws it in, or none for a run
@@ -2044,12 +2041,12 @@ fn kind_tag_panel(fill: [u8; 3]) -> Panel {
 }
 
 /// The Data View chip's panel in `fill`, inside the box of whole cells that a
-/// `chars`-char segment takes at `scale`, where a cell is `cell_width`
+/// segment of `cells` cells takes at `scale`, where a cell is `cell_width`
 /// logical px wide.
 ///
 /// The boards draw the chip 16 px tall on an 18 px row, with 6 px of pad at
-/// each side of its label. The segment's first and last chars are pad blanks,
-/// so its label is the chars between them. The panel stands the label's px
+/// each side of its label. The segment's first and last cells are pad blanks,
+/// so its label is the text between them. The panel stands the label's px
 /// plus both pads wide, centered in the box, and the box centers the segment,
 /// so the label keeps its 6 px at each side. An odd spare leaves the end one
 /// px more than the start, as the mode chip's does. A box narrower than the
@@ -2057,16 +2054,16 @@ fn kind_tag_panel(fill: [u8; 3]) -> Panel {
 ///
 /// Without a cell width the label's px are unknown, so the chip draws as a
 /// File Kind Tag's panel does.
-fn data_chip_panel(fill: [u8; 3], chars: u16, scale: u16, cell_width: Option<u16>) -> Panel {
+fn data_chip_panel(fill: [u8; 3], cells: u16, scale: u16, cell_width: Option<u16>) -> Panel {
     let Some(cell_width) = cell_width else {
         return kind_tag_panel(fill);
     };
 
-    let advance = |chars: u16| i64::from(text_run::advance_sixteenths(usize::from(chars), scale));
+    let advance = |cells: u16| i64::from(text_run::advance_sixteenths(usize::from(cells), scale));
     let cell = i64::from(cell_width);
-    let label = (advance(chars.saturating_sub(2)) * cell + 8) / 16;
-    let cells = (advance(chars) + 15) / 16;
-    let spare = cells * cell - (label + 12);
+    let label = (advance(cells.saturating_sub(2)) * cell + 8) / 16;
+    let box_cells = (advance(cells) + 15) / 16;
+    let spare = box_cells * cell - (label + 12);
     let start = spare / 2;
     let edge = |px: i64| {
         let magnitude = u8::try_from(px.unsigned_abs()).unwrap_or(u8::MAX);
@@ -2087,15 +2084,15 @@ fn data_chip_panel(fill: [u8; 3], chars: u16, scale: u16, cell_width: Option<u16
     }
 }
 
-/// The Window Chip's panel in `fill`, inside the box of whole cells that a
-/// `chars`-char run takes at `scale`, where a cell is `cell_width` logical px
+/// The Window Chip's panel in `fill`, inside the box of whole cells that a run
+/// of `cells` cells takes at `scale`, where a cell is `cell_width` logical px
 /// wide.
 ///
 /// The boards draw the chip 18 px tall, the whole of the bar's 18 px row, with
 /// 6 px of pad at each side of its label. So it keeps the Data View chip's
 /// sides and stands flush with the row's top and bottom.
-fn window_chip_panel(fill: [u8; 3], chars: u16, scale: u16, cell_width: Option<u16>) -> Panel {
-    let chip = data_chip_panel(fill, chars, scale, cell_width);
+fn window_chip_panel(fill: [u8; 3], cells: u16, scale: u16, cell_width: Option<u16>) -> Panel {
+    let chip = data_chip_panel(fill, cells, scale, cell_width);
     Panel {
         edges: [Edge::Inset(0), chip.edges[1], Edge::Inset(0), chip.edges[3]],
         ..chip
@@ -2339,11 +2336,11 @@ fn render_status_runs(
                         BoxShape::Chip => vec![mode_chip_panel(first.bg)],
                         BoxShape::Tab => vec![tab_pill_panel(first.bg, frame.chrome_bands)],
                         BoxShape::Tag => vec![kind_tag_panel(first.bg)],
-                        BoxShape::Data { chars } => {
-                            vec![data_chip_panel(first.bg, chars, caption, cell_width)]
+                        BoxShape::Data { cells } => {
+                            vec![data_chip_panel(first.bg, cells, caption, cell_width)]
                         },
-                        BoxShape::Window { chars } => {
-                            vec![window_chip_panel(first.bg, chars, caption, cell_width)]
+                        BoxShape::Window { cells } => {
+                            vec![window_chip_panel(first.bg, cells, caption, cell_width)]
                         },
                     }),
                 scale: match run_box.shape {
@@ -2709,14 +2706,14 @@ pub fn tab_segments(
         let style = inactive.patch(theme.try_get(scope).unwrap_or(fallback));
         let order = format!(" W{}", chip.order);
         let label = format!(" {} ", chip.name);
-        let chars = (order.chars().count() + label.chars().count()) as u16;
+        let cells = (text::text_width(&order) + text::text_width(&label)) as u16;
 
         let first = left.len();
         left.push((order, style.add_modifier(Modifier::BOLD)));
         left.push((label, style));
         boxes.push(RunBox {
             segments: first..left.len(),
-            shape: Some(BoxShape::Window { chars }),
+            shape: Some(BoxShape::Window { cells }),
         });
         if main {
             left.push((" ".to_string(), inactive));
@@ -2984,7 +2981,7 @@ fn draw_conflict_chip(
 }
 
 /// Paint the tab bar's layout `chips` over `row`, packed leftward from its
-/// right edge in slice order, one cell per character.
+/// right edge in slice order, each in the cells of its text.
 ///
 /// With a `scale`, each chip's text draws as a run at `scale`, centered in the
 /// chip's cells. A chip whose background differs from `base`'s also draws as a
@@ -3011,7 +3008,7 @@ fn draw_layout_chips(
     let base_bg = style_rgb(base.bg);
     let mut right = row.right();
     for segment in &segments {
-        let cells = segment.text.chars().count() as u16;
+        let cells = text::text_width(segment.text) as u16;
         let Some(left) = right.checked_sub(cells).filter(|&left| left >= row.x) else {
             break;
         };
@@ -3440,10 +3437,10 @@ fn status_segments(
         let segments = named(pad, status.dirty && !in_facts);
         if let Some(text) = chip {
             let style = theme.get(stoat_state::theme::scope::UI_DATA_CHIP);
-            let chars = text.chars().count() as u16;
+            let cells = text::text_width(text) as u16;
             data_box = Some(RunBox {
                 segments: left.len()..left.len() + 1,
-                shape: style.bg.is_some().then_some(BoxShape::Data { chars }),
+                shape: style.bg.is_some().then_some(BoxShape::Data { cells }),
             });
             push_left(&mut left, &mut cursor, pane_end, text.to_owned(), style);
         }
@@ -4631,8 +4628,7 @@ fn push_prompt(
     let label = prompt.label;
     let room = usize::from(end_x.saturating_sub(*cursor)).saturating_sub(text::text_width(label));
     let caret = prompt.text[..prompt.cursor].chars().count();
-    let (before, at_caret, after) =
-        picker::query_window(&prompt.text, caret, room, text::char_width);
+    let (before, at_caret, after) = picker::query_window(&prompt.text, caret, room);
 
     push_left(left, cursor, end_x, format!("{label}{before}"), base_style);
     if let Some(at_caret) = at_caret {
@@ -6019,9 +6015,9 @@ mod tests {
 
     /// The Data View chip's panel stands 6 px inside each end of its label.
     ///
-    /// At the board's 9 px cell and caption scale, the 19 chars of
+    /// At the board's 9 px cell and caption scale, the 19 cells of
     /// ` data view · table ` take 17 cells, 153 px, around a 129 px label and
-    /// its 141 px chip. The 8 chars of a narrower label take 7 cells, 63 px,
+    /// its 141 px chip. The 8 cells of a narrower label take 7 cells, 63 px,
     /// around a 46 px label, so the 58 px chip leaves 5 px, 2 at the start and
     /// 3 at the end. Under a 4 px cell at a full-cell scale the 68 px label
     /// and its 80 px chip outgrow the 76 px box by 2 px at each end. Without a
@@ -6029,7 +6025,7 @@ mod tests {
     #[test]
     fn the_data_chip_panel_is_the_label_plus_its_pad() {
         let edges =
-            |chars, scale, cell_width| data_chip_panel([1, 2, 3], chars, scale, cell_width).edges;
+            |cells, scale, cell_width| data_chip_panel([1, 2, 3], cells, scale, cell_width).edges;
 
         assert_eq!(
             [

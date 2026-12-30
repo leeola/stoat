@@ -137,18 +137,13 @@ pub struct HoverPopup {
     /// built, so a new hover gets a new stamp and the per-frame version is O(1)
     /// instead of a walk of every line's text.
     pub generation: u64,
-    /// Characters in the widest of [`Self::lines`], measured at construction on
-    /// the same immutability the generation stamp relies on.
+    /// Cells of the widest of [`Self::lines`], where a wide glyph takes two,
+    /// measured at construction on the same immutability the generation stamp
+    /// relies on.
     ///
     /// The popup's box is sized from this every frame, twice, and measuring it
     /// there would walk every span of every line for a body that cannot have
     /// changed since the last frame asked.
-    pub max_line_width: usize,
-    /// Cells of the widest of [`Self::lines`], where a wide glyph takes two,
-    /// measured with [`Self::max_line_width`].
-    ///
-    /// A body that draws as text runs steps by characters, and one that draws
-    /// in cells takes these.
     pub max_line_cells: usize,
     /// Whether an incidental key press leaves this popup up.
     ///
@@ -174,17 +169,15 @@ impl HoverPopup {
     /// stamp before anything paints.
     ///
     /// The measurement is why this exists rather than a struct literal.
-    /// [`Self::max_line_width`] and [`Self::max_line_cells`] have to agree with
-    /// [`Self::lines`], and a caller free to set them all can silently disagree,
-    /// which mis-sizes the box without failing anything. The fields a render
-    /// stamps later start empty.
+    /// [`Self::max_line_cells`] has to agree with [`Self::lines`], and a caller
+    /// free to set both can silently disagree, which mis-sizes the box without
+    /// failing anything. The fields a render stamps later start empty.
     pub fn new(
         lines: Vec<Vec<(String, Style)>>,
         anchor_offset: usize,
         editor_id: EditorId,
     ) -> Self {
         Self {
-            max_line_width: lines.iter().map(|line| line_width(line)).max().unwrap_or(0),
             max_line_cells: lines.iter().map(|line| line_cells(line)).max().unwrap_or(0),
             lines,
             footer: Vec::new(),

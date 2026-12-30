@@ -297,9 +297,9 @@ impl RowAt {
         }
     }
 
-    /// The chars, or the columns of a grid, that the row has room for.
-    fn chars(&self) -> usize {
-        pixel_rows::chars_within(self.room, self.scale)
+    /// The cells that the row has room for.
+    fn cells(&self) -> usize {
+        pixel_rows::cells_within(self.room, self.scale)
     }
 }
 
@@ -615,9 +615,9 @@ fn paint_pixel_stack(
 /// right.
 ///
 /// They come from one rounding of the px between the two, so a line has room
-/// for as many chars as [`RunBox::columns`] counts. The difference of the
+/// for as many cells as [`RunBox::columns`] counts. The difference of the
 /// content's width and the line's start, each in rounded sixteenths, holds one
-/// char less at some widths, and a full row would lose its last char.
+/// cell less at some widths, and a full row would lose its last char.
 fn body_room(b: &RunBox) -> u16 {
     let m = b.metrics;
     m.px_cols(b.width.saturating_sub(m.px(10)))
@@ -633,9 +633,9 @@ fn body_room(b: &RunBox) -> u16 {
 /// its run in `colors.surface`, as a reversed cell draws in cells.
 ///
 /// A row holds only the cells written to it, and a selection also covers the
-/// columns past them. A cell advances as one char at `at.scale`, so a row's
-/// runs stand on its grid columns. A wide char ends its run, so the blank cell
-/// after it, its covered half, starts no run of its own.
+/// columns past them. A cell takes its advance at `at.scale`, so a row's runs
+/// stand on its grid columns. A wide char ends its run, so the blank cell after
+/// it, its covered half, starts no run of its own.
 ///
 /// The runs and the bars end after the columns that fit the room of `at`. A
 /// wide char with room for its first column alone draws no glyph, as it would
@@ -652,7 +652,7 @@ pub(super) fn paint_pixel_grid_row(
     scene: &mut stoat_widgets::ApcScene,
 ) {
     let row = grid.row(row_idx);
-    let fits = at.chars();
+    let fits = at.cells();
     let width = usize::from(grid.width()).min(fits);
     let cols = match selection {
         Some(_) => width,
@@ -791,7 +791,7 @@ fn paint_pixel_spans(
     scene: &mut stoat_widgets::ApcScene,
 ) {
     pen.ink(None, scene);
-    let shown = pixel_rows::clip_spans(spans, at.chars());
+    let shown = pixel_rows::clip_spans(spans, at.cells());
     pixel_rows::emit_spans(&shown, at.col, at.scale, at.anchor, fallback, buf, scene);
 }
 
@@ -1401,7 +1401,7 @@ mod tests {
                     scale: 1.0,
                 };
                 let b = RunBox::of(metrics, scale, Rect::new(0, 0, width, 24), [0; 4]);
-                pixel_rows::chars_within(body_room(&b), scale) < usize::from(b.columns())
+                pixel_rows::cells_within(body_room(&b), scale) < usize::from(b.columns())
             })
             .collect();
         assert_eq!(short, Vec::new());

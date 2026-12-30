@@ -12,7 +12,6 @@ use crate::render::{
     line_marks::FixChip,
     paint, pane,
     pixel_rows::{self, Placer},
-    table_view,
 };
 use ratatui::{
     buffer::Buffer,
@@ -46,7 +45,7 @@ const NOTE_CELLS: u16 = 4;
 /// middle of the line's pitch.
 const LINE_PX: u16 = 18;
 
-/// The chars between the end of a line's words and its chip, as the JsonQueryErrors
+/// The cells between the end of a line's words and its chip, as the JsonQueryErrors
 /// board spaces them.
 const CHIP_GAP: u16 = 2;
 
@@ -270,8 +269,8 @@ pub(super) fn line_px(
         let [r, g, b] = faded(paint::style_rgb(theme.get(&scope).fg).unwrap_or(fallback));
         (text, Style::default().fg(Color::Rgb(r, g, b)))
     };
-    let chars = pixel_rows::chars_within(words, scale);
-    let spans: Vec<_> = fitted_runs(line.runs.clone(), chars, table_view::fitted)
+    let cells = pixel_rows::cells_within(words, scale);
+    let spans: Vec<_> = fitted_runs(line.runs.clone(), cells)
         .into_iter()
         .map(inked)
         .collect();
@@ -327,7 +326,7 @@ pub(super) fn line_cells(line: &MessageLine, row: Rect, theme: &Theme, buf: &mut
         .filter(|&(reach, _)| reach <= room);
     let words = room - chip.as_ref().map_or(0, |&(reach, _)| reach);
 
-    for (text, scope) in fitted_runs(line.runs.clone(), usize::from(words), paint::fitted_cells) {
+    for (text, scope) in fitted_runs(line.runs.clone(), usize::from(words)) {
         paint::write_cells(&text, x..end, row.y, ink(&scope), buf);
         x = x.saturating_add(cells(&text));
     }
@@ -340,17 +339,13 @@ pub(super) fn line_cells(line: &MessageLine, row: Rect, theme: &Theme, buf: &mut
     }
 }
 
-/// `runs` as `fit` cuts their joined text to `room`.
-///
-/// `fit` is the row's cutter. A row of cells passes [`paint::fitted_cells`],
-/// which gives a wide char two cells, and a pixel row passes
-/// [`table_view::fitted`], since it places one char an advance.
+/// `runs` as [`paint::fitted_cells`] cuts their joined text to `room` cells.
 ///
 /// The cut text hands its chars back to the runs in order, so the U+2026 that
 /// ends it takes the scope of the run it lands in, and the runs past it drop.
-fn fitted_runs(runs: Vec<Run>, room: usize, fit: fn(&str, usize) -> Cow<'_, str>) -> Vec<Run> {
+fn fitted_runs(runs: Vec<Run>, room: usize) -> Vec<Run> {
     let whole: String = runs.iter().map(|(text, _)| text.as_ref()).collect();
-    let fitted = fit(&whole, room);
+    let fitted = paint::fitted_cells(&whole, room);
     if fitted == whole.as_str() {
         return runs;
     }
@@ -368,7 +363,6 @@ fn fitted_runs(runs: Vec<Run>, room: usize, fit: fn(&str, usize) -> Cow<'_, str>
 #[cfg(test)]
 mod tests {
     use super::{fitted_runs, line_cells, line_top};
-    use crate::render::{paint, table_view};
     use ratatui::{
         buffer::{Buffer, Cell},
         layout::Rect,
@@ -450,8 +444,8 @@ mod tests {
     /// A row of runs that fits stays whole. A cut one ends in U+2026 in the
     /// run the cut lands in, and drops the runs past it.
     ///
-    /// The cell cutter measures a wide char as two cells, so a row whose
-    /// chars fit its room can still be cut.
+    /// A wide char takes two cells, so a row of as many chars as its room has
+    /// cells can still be cut.
     #[test]
     fn a_cut_row_ends_in_the_run_it_lands_in() {
         let row = runs(&[("ab", "x"), ("cd", "y"), ("ef", "z")]);
@@ -459,8 +453,8 @@ mod tests {
 
         assert_eq!(
             (
-                [6, 4, 3, 0].map(|room| fitted_runs(row.clone(), room, table_view::fitted)),
-                [6, 5, 4].map(|room| fitted_runs(wide.clone(), room, paint::fitted_cells)),
+                [6, 4, 3, 0].map(|room| fitted_runs(row.clone(), room)),
+                [6, 5, 4].map(|room| fitted_runs(wide.clone(), room)),
             ),
             (
                 [

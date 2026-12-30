@@ -272,8 +272,8 @@ pub struct TrayLayout {
     /// The commits that draw, a window over [`TrayModel::recent`].
     pub commits: Range<usize>,
     /// The room that a file row has for its path between its tag and its
-    /// counts, in chars where the path draws as a run, and in cells otherwise.
-    pub path_chars: usize,
+    /// counts, in cells at the size the path draws at.
+    pub path_cells: usize,
     /// The tray in px, or `None` in cells.
     pub pixels: Option<TrayPixels>,
 }
@@ -492,7 +492,7 @@ impl PixelColumn<'_> {
         let text = self.inks.text;
         let end = pixel_rows::emit_spans(&title, start, scale, line, text, buf, scene);
 
-        let width = text_run::advance_sixteenths(span_chars(meta), scale);
+        let width = text_run::advance_sixteenths(span_cells(meta), scale);
         let start = self.col(self.right - pad).saturating_sub(width);
         if start >= end.saturating_add(m.cols(GAP_PX)) {
             pixel_rows::emit_spans(meta, start, scale, line, text, buf, scene);
@@ -534,8 +534,7 @@ impl PixelColumn<'_> {
         let room = age_col.saturating_sub(gap).saturating_sub(subject_col);
         let subject = cut_spans(
             &subject_spans(commit, first, self.inks),
-            pixel_rows::chars_within(room, ui),
-            |_| 1,
+            pixel_rows::cells_within(room, ui),
         );
         let text = self.inks.text;
         pixel_rows::emit_spans(&subject, subject_col, ui, line, text, buf, scene);
@@ -550,7 +549,7 @@ impl PixelColumn<'_> {
     /// `starts` holds the char each line of the path starts at, and the file
     /// draws its first `rows` lines. The first row holds the tag, the path's
     /// first line, and the counts. Each later row holds the Wrap Mark two
-    /// chars past the path's start and its line [`picker::WRAP_INDENT`] chars
+    /// cells past the path's start and its line [`picker::WRAP_INDENT`] cells
     /// past it.
     ///
     /// A selected file's box stands under the text of every row it draws,
@@ -774,22 +773,16 @@ pub fn tray_layout(model: &TrayModel, area: Rect, look: TrayLook) -> Option<Tray
             .unwrap_or(0),
         }),
     };
-    let (path_chars, columns): (_, fn(char) -> usize) = match &island {
-        None => (
-            cell_path_chars((area.width / 2).saturating_sub(1)),
-            text::char_width,
-        ),
+    let path_cells = match &island {
+        None => cell_path_room((area.width / 2).saturating_sub(1)),
         Some(p) => {
             let (left, right) = files_column(p);
-            (
-                pixel_row_columns(&p.metrics, left, right, p.scales).chars,
-                |_| 1,
-            )
+            pixel_row_columns(&p.metrics, left, right, p.scales).path_cells
         },
     };
 
     let fit = u32::try_from(fit).unwrap_or(0);
-    let window = file_window(model, path_chars, columns, fit);
+    let window = file_window(model, path_cells, fit);
     let file_rows = window.heights.iter().sum::<u32>().min(fit);
     let least = want.min(usize::try_from((room - section).div_euclid(cell)).unwrap_or(0));
     let columns = (fixed + i64::from(file_rows) * cell).max(section + least as i64 * cell);
@@ -811,30 +804,25 @@ pub fn tray_layout(model: &TrayModel, area: Rect, look: TrayLook) -> Option<Tray
         files: window.first..window.first + window.heights.len(),
         file_rows: u16::try_from(file_rows).unwrap_or(u16::MAX),
         commits: first..first + shown,
-        path_chars,
+        path_cells,
         pixels,
     })
 }
 
 /// The window of `model`'s files in `fit` rows around the selected file,
-/// each file taking the rows its path wraps to at `path_chars`, as
+/// each file taking the rows its path wraps to at `path_cells`, as
 /// [`path_lines`] breaks it.
 ///
 /// The window holds whole files. A file after the selected one joins only
 /// when all its rows fit, and a selected file taller than `fit` stands alone.
-fn file_window(
-    model: &TrayModel,
-    path_chars: usize,
-    columns: fn(char) -> usize,
-    fit: u32,
-) -> ListWindow {
+fn file_window(model: &TrayModel, path_cells: usize, fit: u32) -> ListWindow {
     let mut starts = Vec::new();
     let heights: Vec<u32> = model
         .staged
         .iter()
         .chain(&model.left_out)
         .map(|file| {
-            path_lines(file, path_chars, columns, &mut starts);
+            path_lines(file, path_cells, &mut starts);
             u32::try_from(starts.len()).unwrap_or(u32::MAX)
         })
         .collect();
@@ -1052,7 +1040,7 @@ fn pixel_files(
         column.head(section.title, &meta_spans(&section, inks), y, buf, scene);
         y += m.px(HEAD_PX);
         for (index, file) in section.rows(&layout.files) {
-            path_lines(file, layout.path_chars, |_| 1, &mut starts);
+            path_lines(file, layout.path_cells, &mut starts);
             let rows = u32::try_from(starts.len()).unwrap_or(u32::MAX).min(budget);
             budget -= rows;
 
@@ -1168,7 +1156,7 @@ fn pixel_keys(
     let mut start = col(x0 + i64::from(px(PAD_PX)));
     for &(key, word) in &model.keys {
         let entry = key_spans(key, word, inks);
-        let width = text_run::advance_sixteenths(span_chars(&entry), scale);
+        let width = text_run::advance_sixteenths(span_cells(&entry), scale);
         if start.saturating_add(width) > end {
             break;
         }
@@ -1264,7 +1252,7 @@ fn cell_files(
         cell_head(section.title, &meta_spans(&section, inks), row, inks, buf);
         row.y += 1;
         for (index, file) in section.rows(&layout.files) {
-            path_lines(file, layout.path_chars, text::char_width, &mut starts);
+            path_lines(file, layout.path_cells, &mut starts);
             let rows = u16::try_from(starts.len()).unwrap_or(u16::MAX).min(budget);
             budget -= rows;
 
@@ -1321,7 +1309,7 @@ fn cell_keys(model: &TrayModel, area: Rect, inks: &Inks<'_>, buf: &mut Buffer) {
     let mut x = row.x + 1;
     for &(key, word) in &model.keys {
         let entry = key_spans(key, word, inks);
-        let width = u16::try_from(span_chars(&entry)).unwrap_or(u16::MAX);
+        let width = u16::try_from(span_cells(&entry)).unwrap_or(u16::MAX);
         if x.saturating_add(width) > end {
             break;
         }
@@ -1344,7 +1332,7 @@ fn cell_head<S: AsRef<str>>(
     let title = [(title, in_color(inks.text).add_modifier(Modifier::BOLD))];
     let end = write_spans(&title, row.x + 1, row, surface, buf);
 
-    let width = u16::try_from(span_chars(meta)).unwrap_or(u16::MAX);
+    let width = u16::try_from(span_cells(meta)).unwrap_or(u16::MAX);
     let start = row.right().saturating_sub(1).saturating_sub(width);
     if start > end {
         write_spans(meta, start, row, surface, buf);
@@ -1439,7 +1427,7 @@ fn cell_commit_row(commit: &TrayCommit, first: bool, row: Rect, inks: &Inks<'_>,
         .saturating_sub(1)
         .saturating_sub(cell_count(&commit.age));
     let fit = usize::from(age_x.saturating_sub(1).saturating_sub(subject_x));
-    let subject = cut_spans(&subject_spans(commit, first, inks), fit, text::char_width);
+    let subject = cut_spans(&subject_spans(commit, first, inks), fit);
     write_spans(&subject, subject_x, row, surface, buf);
     let age = [(commit.age.as_str(), in_color(inks.age))];
     write_spans(&age, age_x, row, surface, buf);
@@ -1478,11 +1466,11 @@ fn in_color(rgb: [u8; 3]) -> Style {
     Style::default().fg(rgb_color(rgb))
 }
 
-/// The chars of `spans` in all.
-fn span_chars<S: AsRef<str>>(spans: &[(S, Style)]) -> usize {
+/// The cells that `spans` take in all.
+fn span_cells<S: AsRef<str>>(spans: &[(S, Style)]) -> usize {
     spans
         .iter()
-        .map(|(text, _)| text.as_ref().chars().count())
+        .map(|(text, _)| text::text_width(text.as_ref()))
         .sum()
 }
 
@@ -1557,19 +1545,9 @@ fn key_spans<'a>(key: &'a str, word: &'a str, inks: &Inks<'_>) -> [(&'a str, Sty
     ]
 }
 
-/// `spans` cut to `fit` columns in all, as `columns` counts a char's, ending in
-/// U+2026 where any char is cut.
-fn cut_spans(
-    spans: &[(String, Style)],
-    fit: usize,
-    columns: impl Fn(char) -> usize,
-) -> Vec<(String, Style)> {
-    let whole: usize = spans
-        .iter()
-        .flat_map(|(text, _)| text.chars())
-        .map(&columns)
-        .sum();
-    if whole <= fit {
+/// `spans` cut to `fit` cells in all, ending in U+2026 where any char is cut.
+fn cut_spans(spans: &[(String, Style)], fit: usize) -> Vec<(String, Style)> {
+    if span_cells(spans) <= fit {
         return spans.to_vec();
     }
 
@@ -1579,7 +1557,7 @@ fn cut_spans(
         let part: String = text
             .chars()
             .take_while(|&ch| {
-                left = left.and_then(|left| left.checked_sub(columns(ch)));
+                left = left.and_then(|left| left.checked_sub(text::char_width(ch)));
                 left.is_some()
             })
             .collect();
@@ -1601,20 +1579,14 @@ fn path_label(file: &TrayFile) -> String {
     format!("{}{}{}", file.dir, file.stem, file.suffix)
 }
 
-/// Break `file`'s path into the lines a file row shows it on, at `path_chars`
-/// columns a first line, as `columns` counts a char's, and write the char each
-/// line starts at into `starts`.
+/// Break `file`'s path into the lines a file row shows it on, at `path_cells`
+/// cells a first line, and write the char each line starts at into `starts`.
 ///
 /// The path breaks as the finder's does. A later line holds
-/// [`picker::WRAP_INDENT`] columns fewer, and a name longer than a line breaks
+/// [`picker::WRAP_INDENT`] cells fewer, and a name longer than a line breaks
 /// at the line's last cell.
-fn path_lines(
-    file: &TrayFile,
-    path_chars: usize,
-    columns: impl Fn(char) -> usize,
-    starts: &mut Vec<usize>,
-) {
-    picker::label_lines(&path_label(file), true, path_chars, columns, starts);
+fn path_lines(file: &TrayFile, path_cells: usize, starts: &mut Vec<usize>) {
+    picker::label_lines(&path_label(file), true, path_cells, starts);
 }
 
 /// The chars `chars` of `file`'s path as the spans a row draws them in, the
@@ -1660,7 +1632,7 @@ fn files_column(p: &TrayPixels) -> (i64, i64) {
 }
 
 /// Where the parts of a pixel tray's file row stand, in sixteenths across
-/// from the area's left, and how many chars its path has room for.
+/// from the area's left, and how many cells its path has room for.
 #[derive(Clone, Copy)]
 struct RowColumns {
     tag: u16,
@@ -1672,9 +1644,9 @@ struct RowColumns {
     plus_end: u16,
     /// Where the minus count ends, the column's pad inside its right edge.
     minus_end: u16,
-    /// How many chars at the Ui scale fit from the path's start to the gap
+    /// How many cells at the Ui scale fit from the path's start to the gap
     /// before the plus count.
-    chars: usize,
+    path_cells: usize,
 }
 
 /// The parts of a file row of the pixel column between `left` and `right`
@@ -1699,16 +1671,16 @@ fn pixel_row_columns(m: &RowMetrics, left: i64, right: i64, [small, ui]: [u16; 2
         path,
         plus_end,
         minus_end,
-        chars: pixel_rows::chars_within(room, ui),
+        path_cells: pixel_rows::cells_within(room, ui),
     }
 }
 
-/// How many chars a cell tray's file row gives its path in a column
+/// How many cells a cell tray's file row gives its path in a column
 /// `column_width` cells wide.
 ///
 /// A pad cell, the three tag cells, and a blank lead the path, and a blank,
 /// two four-cell counts with a blank between them, and a pad cell follow it.
-fn cell_path_chars(column_width: u16) -> usize {
+fn cell_path_room(column_width: u16) -> usize {
     usize::from(column_width.saturating_sub(16))
 }
 
@@ -1873,7 +1845,7 @@ mod tests {
         TrayUpstream, count, cut_spans, files_label, model_of, path_lines, recent_meta, tray_file,
         tray_layout,
     };
-    use crate::render::{pixel_rows::RowMetrics, text::char_width};
+    use crate::render::pixel_rows::RowMetrics;
     use ratatui::{
         layout::Rect,
         style::{Color, Style},
@@ -2175,7 +2147,7 @@ mod tests {
                 files: 0..6,
                 file_rows: 6,
                 commits: 0..7,
-                path_chars: 45,
+                path_cells: 45,
                 pixels: Some(pixels(513, 164, 1, 1024, M1)),
             }),
         );
@@ -2183,7 +2155,7 @@ mod tests {
 
     /// At scale two the cell doubles with the px, so a file row's tag starts
     /// at s16(22) = 20 and its minus count ends at s16(1004) = 892, and its
-    /// path keeps the board's 657 sixteenths, 45 chars.
+    /// path keeps the board's 657 sixteenths, 45 cells.
     #[test]
     fn the_same_tray_at_scale_two_is_twice_the_px() {
         let m2 = RowMetrics {
@@ -2205,7 +2177,7 @@ mod tests {
                 files: 0..6,
                 file_rows: 6,
                 commits: 0..7,
-                path_chars: 45,
+                path_cells: 45,
                 pixels: Some(pixels(1026, 328, 2, 2048, m2)),
             }),
         );
@@ -2241,7 +2213,7 @@ mod tests {
                 files: 0..6,
                 file_rows: 9,
                 commits: 0..10,
-                path_chars: 23,
+                path_cells: 23,
                 pixels: Some(pixels(573, 218, -1, 668, M1)),
             }),
         );
@@ -2259,7 +2231,7 @@ mod tests {
                 files: 0..6,
                 file_rows: 6,
                 commits: 0..7,
-                path_chars: 40,
+                path_cells: 40,
                 pixels: None,
             }),
         );
@@ -2287,7 +2259,7 @@ mod tests {
                     files: 0..4,
                     file_rows: 4,
                     commits: 0..5,
-                    path_chars: 40,
+                    path_cells: 40,
                     pixels: None,
                 }),
                 Some(TrayLayout {
@@ -2295,7 +2267,7 @@ mod tests {
                     files: 2..6,
                     file_rows: 4,
                     commits: 0..5,
-                    path_chars: 40,
+                    path_cells: 40,
                     pixels: None,
                 }),
             ],
@@ -2304,7 +2276,7 @@ mod tests {
 
     /// The message keeps six rows, so a pane of ten rows has no room for a
     /// file row and draws no tray, and one of eleven draws a tray of five.
-    /// Its 114 cells leave a path 56 - 16 = 40 chars.
+    /// Its 114 cells leave a path 56 - 16 = 40 cells.
     #[test]
     fn the_message_keeps_six_rows_and_a_pane_under_eleven_rows_has_no_tray() {
         let tray = model(&board(NOW));
@@ -2321,7 +2293,7 @@ mod tests {
                     files: 0..1,
                     file_rows: 1,
                     commits: 0..2,
-                    path_chars: 40,
+                    path_cells: 40,
                     pixels: None,
                 }),
             ],
@@ -2330,7 +2302,7 @@ mod tests {
 
     /// A detached HEAD drops the branch row and its rule, and a tray with
     /// nothing left out and no commit draws one section. Both stand in the
-    /// board's island, so a path keeps the board's 657 sixteenths, 45 chars.
+    /// board's island, so a path keeps the board's 657 sixteenths, 45 cells.
     #[test]
     fn a_tray_with_no_branch_row_and_one_section_is_shorter() {
         let look = TrayLook::Pixels {
@@ -2356,7 +2328,7 @@ mod tests {
                     files: 0..6,
                     file_rows: 6,
                     commits: 0..7,
-                    path_chars: 45,
+                    path_cells: 45,
                     pixels: Some(pixels(536, 164, 1, 1024, M1)),
                 }),
                 Some(TrayLayout {
@@ -2364,7 +2336,7 @@ mod tests {
                     files: 0..4,
                     file_rows: 4,
                     commits: 0..0,
-                    path_chars: 45,
+                    path_cells: 45,
                     pixels: Some(pixels(577, 100, 1, 1024, M1)),
                 }),
             ],
@@ -2392,19 +2364,19 @@ mod tests {
                     files: 0..0,
                     file_rows: 0,
                     commits: 0..3,
-                    path_chars: 40,
+                    path_cells: 40,
                     pixels: None,
                 }),
             ],
         );
     }
 
-    /// The fifth staged file's 50 char path passes the 45 chars a path has.
+    /// The fifth staged file's 50 char path passes the 45 cells a path has.
     /// Its 24 char directory stays on the first line and its 26 char name
-    /// fits the 41 chars of a later line, so seven files take eight rows. The
+    /// fits the 41 cells of a later line, so seven files take eight rows. The
     /// columns are 56 + 8 * 18 = 200 px, so the tray's 49 + 200 = 249 px stand
     /// 726 - 249 = 477 px down, and (249 - 6) / 18 rounds up to 14 rows. In
-    /// cells the path has 40 chars and breaks the same, so the columns take
+    /// cells the path has 40 of them and breaks the same, so the columns take
     /// 2 + 8 = 10 rows and the tray 12.
     #[test]
     fn the_board_s_wrapped_path_adds_a_row() {
@@ -2426,7 +2398,7 @@ mod tests {
                     files: 0..7,
                     file_rows: 8,
                     commits: 0..9,
-                    path_chars: 45,
+                    path_cells: 45,
                     pixels: Some(pixels(477, 200, 1, 1024, M1)),
                 }),
                 Some(TrayLayout {
@@ -2434,33 +2406,35 @@ mod tests {
                     files: 0..7,
                     file_rows: 8,
                     commits: 0..9,
-                    path_chars: 40,
+                    path_cells: 40,
                     pixels: None,
                 }),
             ],
         );
     }
 
-    /// A run steps one cell for each char, so a path of 38 chars keeps its line
-    /// in px. In cells its 34 wide glyphs take two each, and it breaks.
+    /// A wide glyph of a path takes two cells in px and in cells. A line has 45
+    /// cells in px and 40 in cells, so a path of 46 breaks in both and one of 44
+    /// only in cells.
     #[test]
-    fn a_wide_path_wraps_by_its_chars_in_px_and_by_its_glyphs_in_cells() {
-        let glyphs = |count: usize| "\u{65e5}".repeat(count);
-        let mut context = board(NOW);
-        context.staged.push(file(
-            &format!("{}/{}.rs", glyphs(18), glyphs(16)),
-            KindTag::New,
-            26,
-            0,
-        ));
-        let tray = model(&context);
+    fn a_wide_path_wraps_at_the_cells_of_its_glyphs() {
         let px = TrayLook::Pixels {
             metrics: M1,
             reach: [2, -1, 6, -1],
             scales: SCALES,
         };
-        let rows = |look| tray_layout(&tray, ISLAND, look).map(|layout| layout.file_rows);
-        assert_eq!([rows(px), rows(TrayLook::Cells)], [Some(7), Some(8)]);
+        let rows = |dir: usize| {
+            let path = format!("{}/{}.rs", "\u{65e5}".repeat(dir), "\u{65e5}".repeat(10));
+            let mut context = board(NOW);
+            context.staged.push(file(&path, KindTag::New, 26, 0));
+            let tray = model(&context);
+            [px, TrayLook::Cells]
+                .map(|look| tray_layout(&tray, ISLAND, look).map(|layout| layout.file_rows))
+        };
+        assert_eq!(
+            [rows(11), rows(10)],
+            [[Some(8), Some(8)], [Some(7), Some(8)]],
+        );
     }
 
     /// A 17 row pane has room for four file rows, and the window holds whole
@@ -2482,7 +2456,7 @@ mod tests {
                 files,
                 file_rows,
                 commits,
-                path_chars: 40,
+                path_cells: 40,
                 pixels: None,
             })
         };
@@ -2505,7 +2479,7 @@ mod tests {
         );
     }
 
-    /// At 40 cells a path has 3 chars, so the fifth file's path takes more
+    /// At 40 cells a path has 3 of them, so the fifth file's path takes more
     /// rows than the four a 17 row pane has. Selected, it stands alone in the
     /// window and draws the four rows that fit.
     #[test]
@@ -2522,7 +2496,7 @@ mod tests {
                 files: 4..5,
                 file_rows: 4,
                 commits: 0..5,
-                path_chars: 3,
+                path_cells: 3,
                 pixels: None,
             }),
         );
@@ -2678,9 +2652,9 @@ mod tests {
             41,
             18,
         ));
-        let starts = |path_chars| {
+        let starts = |path_cells| {
             let mut starts = Vec::new();
-            path_lines(&path, path_chars, char_width, &mut starts);
+            path_lines(&path, path_cells, &mut starts);
             starts
         };
 
@@ -2690,10 +2664,10 @@ mod tests {
         );
     }
 
-    /// A subject that fits stays whole. One char over, it keeps a char less
+    /// A subject that fits stays whole. One cell over, it keeps a cell less
     /// than its room and an ellipsis in the style of the last kept span. A
     /// room of one holds the ellipsis alone, and a room of none holds nothing.
-    /// In cells a glyph that does not fit whole is cut.
+    /// A glyph that does not fit whole is cut.
     #[test]
     fn a_subject_cuts_to_its_room_ending_in_an_ellipsis() {
         let (prefix, rest) = (Style::new().fg(Color::Red), Style::new().fg(Color::Blue));
@@ -2706,11 +2680,11 @@ mod tests {
 
         let wide = [span("\u{65e5}\u{672c}", prefix), span("b", rest)];
         assert_eq!(
-            [5, 4].map(|fit| cut_spans(&wide, fit, char_width)),
+            [5, 4].map(|fit| cut_spans(&wide, fit)),
             [wide.to_vec(), vec![span("\u{65e5}\u{2026}", prefix)]],
         );
         assert_eq!(
-            [14, 13, 11, 1, 0].map(|fit| cut_spans(&spans, fit, |_| 1)),
+            [14, 13, 11, 1, 0].map(|fit| cut_spans(&spans, fit)),
             [
                 spans.to_vec(),
                 vec![

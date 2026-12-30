@@ -253,8 +253,7 @@ pub(crate) fn paint_matches(
 
 /// `text` as it fits `room` cells, ending in U+2026 when it takes more.
 ///
-/// A wide char takes two of the cells, where [`super::table_view::fitted`]
-/// counts it as one.
+/// A wide char takes two of the cells.
 pub(crate) fn fitted_cells(text: &str, room: usize) -> Cow<'_, str> {
     if text::text_width(text) <= room {
         return Cow::Borrowed(text);

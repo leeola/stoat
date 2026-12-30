@@ -23,9 +23,9 @@ though, the renderer already draws at a fractional size and a sub-cell position.
 A text run carries a `u16` scale in 256ths of a cell and a signed `i16` col/row
 in sixteenths (`TextRunCommand`). `shape_char` rasterizes each glyph at that
 fractional `f32` scale into its own atlas entry, and `text_run_origin` anchors
-the run at a fractional cell, advancing one scaled cell width per glyph and
-centering it in its row. Those off-grid text runs, and thin color bars, are the
-primitives the gutter is built from.
+the run at a fractional cell, advancing one scaled cell width for each cell of
+its text and centering it in its row. Those off-grid text runs, and thin color
+bars, are the primitives the gutter is built from.
 
 The floating-overlay layer already points the way out. Overlays anchor at a
 signed sub-cell pixel offset, there is a grid-level list beside the cells

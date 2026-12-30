@@ -2610,9 +2610,9 @@ mod tests {
         ];
 
         let popup = HoverPopup::new(lines.clone(), 0, EditorId::default());
-        assert_eq!(popup.max_line_width, 14);
+        assert_eq!(popup.max_line_cells, 14);
         assert_eq!(
-            popup.max_line_width,
+            popup.max_line_cells,
             lines
                 .iter()
                 .map(|line| hover::line_width(line))
@@ -2621,7 +2621,7 @@ mod tests {
         );
 
         assert_eq!(
-            HoverPopup::new(Vec::new(), 0, EditorId::default()).max_line_width,
+            HoverPopup::new(Vec::new(), 0, EditorId::default()).max_line_cells,
             0,
             "an empty body measures zero rather than panicking"
         );
@@ -2630,7 +2630,7 @@ mod tests {
     /// The widest line in chars is not the widest in cells, where a wide glyph
     /// takes two and a mark none.
     #[test]
-    fn a_popup_measures_its_lines_in_chars_and_in_cells() {
+    fn a_popup_measures_its_lines_in_cells() {
         use crate::{editor_state::EditorId, lsp::hover::HoverPopup};
 
         let span = |text: &str| (text.to_string(), Style::default());
@@ -2640,6 +2640,6 @@ mod tests {
         ];
 
         let popup = HoverPopup::new(lines, 0, EditorId::default());
-        assert_eq!((popup.max_line_width, popup.max_line_cells), (6, 4));
+        assert_eq!(popup.max_line_cells, 4);
     }
 }

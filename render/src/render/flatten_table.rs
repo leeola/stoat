@@ -128,8 +128,8 @@ pub(crate) fn paint(
 struct Col {
     /// The column's index in the result.
     index: usize,
-    /// The chars it has room for, which a longer text is cut to.
-    chars: u16,
+    /// The cells it has room for, which a longer text is cut to.
+    cells: u16,
     /// The left of its first pad.
     left: u32,
     /// Whether its values are fields of the items that a `flatten` took.
@@ -139,7 +139,7 @@ struct Col {
 impl Col {
     /// The left and the right of the column, its pads included.
     fn span(&self, ruler: &Ruler) -> Range<u32> {
-        self.left..self.left + ruler.width(self.chars)
+        self.left..self.left + ruler.width(self.cells)
     }
 }
 
@@ -150,22 +150,20 @@ struct Ruler {
     span: Range<u32>,
     /// The width between each side of a column and its text.
     pad: u32,
-    /// The width of a char, in 256ths.
+    /// The width of a cell of text, in 256ths.
     advance: u32,
-    /// The chars that a text counts as.
-    measure: fn(&str) -> usize,
 }
 
 impl Ruler {
-    /// The width of a column of `chars` chars with its pads.
-    fn width(&self, chars: u16) -> u32 {
-        (u32::from(chars) * self.advance + 128) / 256 + 2 * self.pad
+    /// The width of a column of `cells` cells with its pads.
+    fn width(&self, cells: u16) -> u32 {
+        (u32::from(cells) * self.advance + 128) / 256 + 2 * self.pad
     }
 
-    /// The most chars of a column that takes `room` with its pads.
-    fn chars_in(&self, room: u32) -> u16 {
-        let chars = room.saturating_sub(2 * self.pad) * 256 / self.advance.max(1);
-        u16::try_from(chars).unwrap_or(u16::MAX)
+    /// The most cells of a column that takes `room` with its pads.
+    fn cells_in(&self, room: u32) -> u16 {
+        let cells = room.saturating_sub(2 * self.pad) * 256 / self.advance.max(1);
+        u16::try_from(cells).unwrap_or(u16::MAX)
     }
 }
 
@@ -215,7 +213,6 @@ fn paint_px(
             span: left + margin..right.saturating_sub(margin),
             pad: m.px(PAD_PX),
             advance: u32::from(scale) * u32::from(m.cell[0]),
-            measure: |text| text.chars().count(),
         }
     };
     let cols = place(table, &ruler);
@@ -248,7 +245,7 @@ fn paint_px(
         let anchor = placer.line(m, area, y, scene);
         for Text { col, text, scope } in texts {
             let spans = [(
-                table_view::fitted(&text, usize::from(col.chars)),
+                paint::fitted_cells(&text, usize::from(col.cells)),
                 styled(scope),
             )];
             let start = m.px_cols(col.left + ruler.pad);
@@ -264,7 +261,7 @@ fn paint_px(
             height: ROW_PX,
             line: top + m.px((ROW_PX - LINE_PX) / 2),
             text: m.px_cols(col.left + ruler.pad),
-            chars: col.chars,
+            cells: col.cells,
         };
         slot.draw(
             edit,
@@ -283,10 +280,10 @@ fn paint_px(
         let scale = theme.type_scale(TypeRole::Caption);
         let start = m.px_cols(left + m.px(FOOTER_SIDE_PX));
         let end = m.px_cols(right.saturating_sub(m.px(FOOTER_SIDE_PX)));
-        let room = pixel_rows::chars_within(end.saturating_sub(start), scale);
+        let room = pixel_rows::cells_within(end.saturating_sub(start), scale);
 
         let spans = [(
-            table_view::fitted(&text, room),
+            paint::fitted_cells(&text, room),
             styled(scope::UI_TEXT_MUTED),
         )];
         let y = body + u32::from(rows) * m.px(ROW_PX) + footer_top;
@@ -337,7 +334,6 @@ fn paint_cells(
         span: u32::from(under.left())..u32::from(under.right()),
         pad: 1,
         advance: 256,
-        measure: cell_text::text_width,
     };
     let cols = place(table, &ruler);
     let room = u32::from(under.height.saturating_sub(1));
@@ -355,7 +351,7 @@ fn paint_cells(
     for (y, texts) in (under.top()..under.bottom()).zip(lines(table, &cols)) {
         for Text { col, text, scope } in texts {
             let start = u16::try_from(col.left + ruler.pad).unwrap_or(u16::MAX);
-            let text = paint::fitted_cells(&text, usize::from(col.chars));
+            let text = paint::fitted_cells(&text, usize::from(col.cells));
             let style = text_style(theme, scope);
             paint::write_cells(&text, start..under.right(), y, style, buf);
         }
@@ -490,7 +486,7 @@ fn place(table: &mut TableState, ruler: &Ruler) -> Vec<Col> {
     let Some(last) = result.columns.len().checked_sub(1) else {
         return Vec::new();
     };
-    let chars = |index: usize| widest(&result.columns[index], &result.rows, ruler.measure);
+    let cells = |index: usize| widest(&result.columns[index], &result.rows);
 
     let cursor = table.cursor.1.min(last);
     let first = {
@@ -499,7 +495,7 @@ fn place(table: &mut TableState, ruler: &Ruler) -> Vec<Col> {
         (table.scroll.1..=cursor)
             .rev()
             .take_while(|&index| {
-                taken += ruler.width(chars(index));
+                taken += ruler.width(cells(index));
                 taken <= room
             })
             .last()
@@ -510,17 +506,17 @@ fn place(table: &mut TableState, ruler: &Ruler) -> Vec<Col> {
     let mut whole = 0;
     let mut left = ruler.span.start;
     for index in first..=last {
-        let text = chars(index);
+        let text = cells(index);
         let room = ruler.span.end.saturating_sub(left);
         let fits = ruler.width(text) <= room;
         let shown = match fits {
             true => text,
-            false => ruler.chars_in(room),
+            false => ruler.cells_in(room),
         };
         if fits || shown > 0 {
             cols.push(Col {
                 index,
-                chars: shown,
+                cells: shown,
                 left,
                 item: table.reads_items(index),
             });
@@ -537,16 +533,15 @@ fn place(table: &mut TableState, ruler: &Ruler) -> Vec<Col> {
     cols
 }
 
-/// The chars of the widest text in `column`, its name or one of its cells in the
-/// first [`WIDTH_SAMPLE`] of `rows`, as `measure` counts them, at most
-/// [`MAX_WIDTH`].
-fn widest(column: &Column, rows: &[Row], measure: fn(&str) -> usize) -> u16 {
+/// The cells of the widest text in `column`, its name or one of its cells in the
+/// first [`WIDTH_SAMPLE`] of `rows`, at most [`MAX_WIDTH`].
+fn widest(column: &Column, rows: &[Row]) -> u16 {
     let cells = rows
         .iter()
         .take(WIDTH_SAMPLE)
         .filter_map(|row| shape::cell(row, column))
-        .map(|value| measure(&shape::cell_text(&value, true)));
-    let widest = cells.fold(measure(&column.name), usize::max);
+        .map(|value| cell_text::text_width(&shape::cell_text(&value, true)));
+    let widest = cells.fold(cell_text::text_width(&column.name), usize::max);
     u16::try_from(widest).unwrap_or(u16::MAX).min(MAX_WIDTH)
 }
 

@@ -16,7 +16,7 @@ use crate::render::{
     chrome::{self, PlateColors},
     paint::style_rgb,
     pane, picker,
-    text::{clip_to_width, write_str, write_str_clipped},
+    text::{clip_to_cols, write_str, write_str_clipped},
 };
 use ratatui::{
     buffer::Buffer,
@@ -276,7 +276,7 @@ fn plate_header_row(
         .first()
         .map_or(end, |&first| first.saturating_sub(picker::PLATE_HEADER_GAP));
     let room = usize::from(title_end.saturating_sub(title_x)) * 16 / usize::from(ui.max(1));
-    let title = clip_to_width(header.title, room);
+    let title = clip_to_cols(header.title, room);
 
     scene.nudge(fit.header_nudge());
     if let (Some(width), Some(fill)) = (chip_width, chip_fill) {

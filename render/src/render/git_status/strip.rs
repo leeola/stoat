@@ -7,7 +7,10 @@
 //! parts of the lowest rank still shown leave until the rest fit.
 
 use super::{PAD, Painter};
-use crate::render::{paint::style_rgb, text::write_str};
+use crate::render::{
+    paint::style_rgb,
+    text::{text_width, write_str},
+};
 use ratatui::{layout::Rect, style::Style, widgets::StatefulWidget};
 use stoat_state::{
     git_status::{StatusDials, StatusView},
@@ -82,7 +85,7 @@ struct Metrics {
     pad: u16,
     /// The room the right parts leave after them, short of the row's end.
     edge: u16,
-    /// The text runs' scale, or `None` for cell text at a cell a char.
+    /// The text runs' scale, or `None` for text in cells.
     scale: Option<u16>,
 }
 
@@ -121,10 +124,9 @@ impl Metrics {
 
     /// The sixteenths `text` advances.
     fn advance(&self, text: &str) -> u16 {
-        let chars = text.chars().count();
         match self.scale {
-            Some(scale) => text_run::advance_sixteenths(chars, scale),
-            None => u16::try_from(chars * 16).unwrap_or(u16::MAX),
+            Some(scale) => text_run::text_advance(text, scale),
+            None => u16::try_from(text_width(text) * 16).unwrap_or(u16::MAX),
         }
     }
 

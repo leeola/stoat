@@ -1441,20 +1441,19 @@ fn paint_fold_row(
     }
 
     let scale = rich.as_ref().map(|rg| rg.number_scale);
-    let advance = |chars: usize| {
-        scale.map_or(chars as u16 * 16, |scale| {
-            text_run::advance_sixteenths(chars, scale)
+    let advance = |cells: usize| {
+        scale.map_or(cells as u16 * 16, |scale| {
+            text_run::advance_sixteenths(cells, scale)
         })
     };
-    let count_chars = text[..count_len].chars().count();
+    let count_cells = text_width(&text[..count_len]);
     let places = fold_places(
         sep_x.map(|sep| (sep - inner.x) * 16 + DIVIDER_RULE_X),
         inner.width * 16,
         (
-            advance(count_chars),
-            advance(count_chars + FOLD_SEPARATOR.chars().count()) - advance(count_chars),
-            gap.as_ref()
-                .map(|_| advance(text[range_at..].chars().count())),
+            advance(count_cells),
+            advance(count_cells + text_width(FOLD_SEPARATOR)) - advance(count_cells),
+            gap.as_ref().map(|_| advance(text_width(&text[range_at..]))),
         ),
         match scale {
             Some(_) => RUN_SPACING,
@@ -1773,9 +1772,8 @@ pub(crate) fn paint_count_row(
     let (surface, cells) = paint_fold_surface(row, row.y, theme, &mut rich, buf, false);
     let scale = rich.as_ref().map(|rg| rg.number_scale);
     let advance = |text: &str| {
-        let chars = text.chars().count();
-        scale.map_or(chars as u16 * 16, |scale| {
-            text_run::advance_sixteenths(chars, scale)
+        scale.map_or(text_width(text) as u16 * 16, |scale| {
+            text_run::text_advance(text, scale)
         })
     };
     let spacing = match scale {
@@ -1966,7 +1964,7 @@ pub(crate) fn paint_note_row(
                 None => [Some((left, row.x..row.right())), None],
             };
             for (text, span) in spans.into_iter().flatten() {
-                let width = text.chars().count() as u16;
+                let width = text_width(text) as u16;
                 let x = span.start + (span.end - span.start).saturating_sub(width) / 2;
                 write_str_clipped(buf, x, row.y, text, style, span.end);
             }

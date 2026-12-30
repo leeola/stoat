@@ -7,6 +7,7 @@ use crate::{
 };
 use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
 use std::ops::Range;
+use stoatty_protocol::command;
 
 /// A status bar composed of left- and right-anchored scaled text segments and a
 /// top hairline separator that reads across the background between them.
@@ -421,10 +422,12 @@ fn clip_to_room(text: &str, room: u16, scale: u16) -> &str {
     }
 
     let fits = (u32::from(room) * 16 / u32::from(scale)) as usize;
-    match text.char_indices().nth(fits) {
-        Some((byte, _)) => &text[..byte],
-        None => text,
-    }
+    let mut cells = 0;
+    let end = text.char_indices().find_map(|(at, ch)| {
+        cells += command::text_run::char_cells(ch);
+        (cells > fits).then_some(at)
+    });
+    &text[..end.unwrap_or(text.len())]
 }
 
 #[cfg(test)]
@@ -451,7 +454,7 @@ mod tests {
     fn left_segments_pack_from_the_left_edge() {
         let left = [
             StatusSegment {
-                text: "ab",
+                text: "\u{65e5}",
                 fg: [1, 2, 3],
                 bg: [4, 5, 6],
                 bold: false,
@@ -477,7 +480,8 @@ mod tests {
 
         status.draw_components(area, &mut buf, &mut scene);
 
-        // advance("ab") = 2 * 160 / 16 = 20, advance("c") = 1 * 160 / 16 = 10.
+        // The wide glyph takes two cells, 2 * 160 / 16 = 20, and "c" takes one,
+        // 1 * 160 / 16 = 10.
         let first_bar = encode_bar(&BarCommand {
             x: 0,
             y: 0,
@@ -499,7 +503,7 @@ mod tests {
             italic: false,
             follow: 0,
             anchor: None,
-            text: "ab".to_owned(),
+            text: "\u{65e5}".to_owned(),
         });
         let second_bar = encode_bar(&BarCommand {
             x: 20,

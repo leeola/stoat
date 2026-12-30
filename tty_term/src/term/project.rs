@@ -7,7 +7,9 @@
 
 use super::{Cursor, CursorShape, PALETTE_LEN, ResponseSink};
 use crate::{
-    grid::{BorderId, Cell, Flags, Grid, MarkId, Rgb, RowDamage, Scale, UnderlineStyle, whole_row},
+    grid::{
+        self, BorderId, Cell, Flags, Grid, MarkId, Rgb, RowDamage, Scale, UnderlineStyle, whole_row,
+    },
     theme::Theme,
 };
 use alacritty_terminal::{
@@ -267,11 +269,8 @@ pub(super) fn project_cell(
     }
 }
 
-/// The combining marks `cell` draws over its character.
-///
-/// Joiners and variation selectors stay out. They change how an emoji
-/// sequence presents rather than draw a mark, and a cell draws the base glyph
-/// of such a sequence.
+/// The combining marks `cell` draws over its character, without the joiners
+/// and the selectors that [`grid::is_joiner_or_selector`] finds.
 fn marks_of(cell: &TermCell) -> MarkId {
     let Some(zerowidth) = cell.zerowidth() else {
         return MarkId::NONE;
@@ -279,12 +278,7 @@ fn marks_of(cell: &TermCell) -> MarkId {
     let marks: Vec<char> = zerowidth
         .iter()
         .copied()
-        .filter(|ch| {
-            !matches!(
-                ch,
-                '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'
-            )
-        })
+        .filter(|&ch| !grid::is_joiner_or_selector(ch))
         .collect();
     MarkId::intern(&marks)
 }

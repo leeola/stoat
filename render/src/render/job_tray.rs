@@ -333,17 +333,17 @@ impl ChipPx {
     /// The parts of the chip of `view` under `m`, each run of its text at
     /// `scale` as wide as its advance, to the nearest px.
     fn of(view: &JobView, m: RowMetrics, scale: u16) -> ChipPx {
-        let run = |chars: usize| {
-            let sixteenths = u32::from(text_run::advance_sixteenths(chars, scale));
+        let run = |cells: usize| {
+            let sixteenths = u32::from(text_run::advance_sixteenths(cells, scale));
             (sixteenths * u32::from(m.cell[0]) + 8) / 16
         };
-        let meta = chip_meta(view).chars().count();
+        let meta = text::text_width(&chip_meta(view));
         ChipPx {
             mark: match view.state {
                 JobState::Running => m.px(DOT_PX),
                 _ => run(1),
             },
-            name: run(view.name.chars().count()),
+            name: run(text::text_width(&view.name)),
             meta: (meta > 0).then(|| run(meta)),
         }
     }
@@ -546,12 +546,12 @@ fn chip_meta(view: &JobView) -> String {
 /// then a space and the meta when the meta holds any, and one more cell for a
 /// `spaced` chip.
 fn chip_cells(view: &JobView, scale: Option<u16>, spaced: bool) -> u16 {
-    let meta = chip_meta(view).chars().count();
+    let meta = text::text_width(&chip_meta(view));
     let Some(scale) = scale else {
         let name = text::text_width(&view.name) as u16;
         let meta = match meta {
             0 => 0,
-            chars => 1 + chars as u16,
+            cells => 1 + cells as u16,
         };
         return 4 + name + meta + u16::from(spaced);
     };
@@ -562,7 +562,7 @@ fn chip_cells(view: &JobView, scale: Option<u16>, spaced: bool) -> u16 {
     };
     let meta = match meta {
         0 => 0,
-        chars => TRAY_GAP + text_run::advance_sixteenths(chars, scale),
+        cells => TRAY_GAP + text_run::advance_sixteenths(cells, scale),
     };
     let name = text_run::text_advance(&view.name, scale);
     (2 * CHIP_PAD + mark + TRAY_GAP + name + meta + trailing_space(spaced)).div_ceil(16)

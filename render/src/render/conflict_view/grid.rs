@@ -15,7 +15,9 @@ use super::{BAND_TINT, GridPaint};
 use crate::render::{
     TypeScale, diff_changes, editor,
     paint::{dim_rgb, fill_line_tint, render_side_text, style_rgb},
+    pixel_rows,
     review::{DiffDials, paint_highlighted_row},
+    text,
 };
 use ratatui::{
     buffer::Buffer,
@@ -1360,14 +1362,7 @@ fn header_cell(cell: HeaderCell<'_>, buf: &mut Buffer, scene: &mut ApcScene) {
 /// The longest leading part of `text` whose run at `scale` fits in `room`
 /// sixteenths.
 fn fit(text: &str, room: u16, scale: u16) -> &str {
-    let mut end = 0;
-    for (count, (index, ch)) in text.char_indices().enumerate() {
-        if text_run::advance_sixteenths(count + 1, scale) > room {
-            break;
-        }
-        end = index + ch.len_utf8();
-    }
-    &text[..end]
+    text::clip_to_cols(text, pixel_rows::cells_within(room, scale))
 }
 
 /// Push the two hairlines on the merged column's edges, over `rows` rows from

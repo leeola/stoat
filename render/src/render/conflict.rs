@@ -2,7 +2,7 @@ use crate::render::{
     FrameCtx,
     paint::{render_empty_num, render_side_num, render_side_text},
     picker::{PathStyles, WRAP_INDENT},
-    text::{char_width, truncate_to_cols, write_str, write_str_clipped},
+    text::{truncate_to_cols, write_str, write_str_clipped},
 };
 use ratatui::{buffer::Buffer, layout::Rect, style::Style};
 use std::path::Path;
@@ -346,7 +346,7 @@ fn file_starts(
     if room > WRAP_INDENT {
         label.push_str(&stoat_state::paths::display_relative(path, workspace_root));
     }
-    crate::render::picker::label_lines(label, true, usize::from(room), char_width, starts);
+    crate::render::picker::label_lines(label, true, usize::from(room), starts);
 }
 
 /// Paint one column of a merge row. A present side renders a muted line number

@@ -9,6 +9,7 @@ use crate::render::{
         self, BufferNumbering, DIFF_TWO_COLUMN_MIN, DiffColumns, DiffDials, DiffLayout,
         render_diff_view,
     },
+    text::clip_to_cols,
     undercurl::{UndercurlBatch, UnderlineKind},
 };
 use lsp_types::DiagnosticSeverity;
@@ -1979,7 +1980,7 @@ pub(crate) fn paint_hidden_run_rows(
                 let mut col = inset;
                 for (text, fg) in parts {
                     let room = (row.width * 16).saturating_sub(col);
-                    let text = clip_chars(text, pixel_rows::chars_within(room, scale));
+                    let text = clip_to_cols(text, pixel_rows::cells_within(room, scale));
                     TextRun {
                         col: col as i16,
                         row: 0,

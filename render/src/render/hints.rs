@@ -1,4 +1,7 @@
-use crate::render::{TypeScale, text};
+use crate::render::{
+    TypeScale,
+    text::{self, text_width},
+};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -92,18 +95,16 @@ pub(crate) fn render_hints_grouped(
     let modal_style = theme.get(stoat_state::theme::scope::UI_MODAL_HINTS_CARD);
     let run_bg = crate::render::modal_fill(theme, modal_style);
     let docked = run_bg.filter(|_| scene.live());
-    let cells = docked.is_none();
 
     let right = footer_runs(&cache.footer_keys);
-    let right_width = right.iter().map(|(text, _)| columns(text, cells)).sum();
+    let right_width = right.iter().map(|(text, _)| text_width(text)).sum();
     let key = LayoutKey {
         rows: cache.key,
         area_width: area.width,
         area_height: area.height,
-        cells,
-        title_len: columns(title, cells),
-        subtitle_len: columns(subtitle, cells),
-        footer_len: footer.map_or(0, |footer| columns(&footer.text, cells)),
+        title_len: text_width(title),
+        subtitle_len: text_width(subtitle),
+        footer_len: footer.map_or(0, |footer| text_width(&footer.text)),
         right_len: right_width,
     };
     if cache.layout.as_ref().map(|layout| &layout.key) != Some(&key) {
@@ -182,7 +183,7 @@ pub(crate) fn render_hints_grouped(
         let subtitle = format!(" {subtitle} ");
         crate::render::chrome::text(
             buf,
-            end_x.saturating_sub(columns(&subtitle, cells) as u16),
+            end_x.saturating_sub(text_width(&subtitle) as u16),
             help_area.y,
             end_x,
             &subtitle,
@@ -266,7 +267,7 @@ pub(crate) fn render_hints_grouped(
             inner.x + 1,
             text_row,
             end_x,
-            &clip(&footer.text, room, cells),
+            &clip(&footer.text, room),
             footer.style,
             run_bg,
             row_scale,
@@ -290,7 +291,7 @@ pub(crate) fn render_hints_grouped(
             row_scale,
             &mut *scene,
         );
-        x += columns(text, cells) as u16;
+        x += text_width(text) as u16;
     }
 }
 
@@ -370,15 +371,6 @@ fn footer_runs(keys: &FooterKeys) -> [(&str, bool); 5] {
     ]
 }
 
-/// The columns that `text` takes in the box, by the width of each glyph where
-/// it goes into `cells`, and one for each char where it draws as a run.
-fn columns(text: &str, cells: bool) -> usize {
-    match cells {
-        true => text::text_width(text),
-        false => text.chars().count(),
-    }
-}
-
 /// Arrange `rows` into columns that fit `key`'s area, padding every cell.
 ///
 /// `None` when the area leaves no room for a single row, which is the one case
@@ -448,18 +440,17 @@ fn lay_out(rows: &[HintRow], key: LayoutKey) -> Option<HintsLayout> {
 /// on screen. If the keys leave too little room for text, the columns keep
 /// their text whole and lay out too wide.
 fn lay_out_columns(rows: &[HintRow], rows_cap: usize, key: &LayoutKey) -> (Vec<LaidColumn>, Fit) {
-    let cells = key.cells;
     let col_count = rows.len().div_ceil(rows_cap);
     let rows_per_col = rows.len().div_ceil(col_count);
 
     let chunks: Vec<&[HintRow]> = rows.chunks(rows_per_col).collect();
     let key_widths: Vec<usize> = chunks
         .iter()
-        .map(|chunk| widest(chunk.iter().map(|row| &row.keys), cells))
+        .map(|chunk| widest(chunk.iter().map(|row| &row.keys)))
         .collect();
     let action_widths: Vec<usize> = chunks
         .iter()
-        .map(|chunk| widest(chunk.iter().map(|row| &row.action), cells))
+        .map(|chunk| widest(chunk.iter().map(|row| &row.action)))
         .collect();
 
     let caps = action_caps(&key_widths, &action_widths, key.area_width as usize);
@@ -478,10 +469,10 @@ fn lay_out_columns(rows: &[HintRow], rows_cap: usize, key: &LayoutKey) -> (Vec<L
             let laid = chunk
                 .iter()
                 .map(|row| {
-                    let pad = " ".repeat(key_width - columns(&row.keys, cells));
+                    let pad = " ".repeat(key_width - text_width(&row.keys));
                     LaidCell {
                         key: format!("{pad}{}", row.keys),
-                        action: format!("   {}", clip(&row.action, cap, cells)),
+                        action: format!("   {}", clip(&row.action, cap)),
                         toggle: row.toggle,
                         submenu: row.submenu,
                     }
@@ -497,9 +488,9 @@ fn lay_out_columns(rows: &[HintRow], rows_cap: usize, key: &LayoutKey) -> (Vec<L
     (columns, fit)
 }
 
-/// The columns that the widest of `texts` takes, as [`columns`] counts them.
-fn widest<'a>(texts: impl Iterator<Item = &'a String>, cells: bool) -> usize {
-    texts.map(|text| columns(text, cells)).max().unwrap_or(0)
+/// The cells that the widest of `texts` takes.
+fn widest<'a>(texts: impl Iterator<Item = &'a String>) -> usize {
+    texts.map(|text| text_width(text)).max().unwrap_or(0)
 }
 
 /// The widest action text each column keeps, so a box of these columns fits
@@ -535,17 +526,12 @@ fn action_caps(
         .then_some(caps)
 }
 
-/// `text` cut to `cap` columns, as [`columns`] counts them, ending in an
-/// ellipsis when it was longer.
-fn clip(text: &str, cap: usize, cells: bool) -> String {
-    if columns(text, cells) <= cap {
+/// `text` cut to `cap` cells, ending in an ellipsis when it takes more.
+fn clip(text: &str, cap: usize) -> String {
+    if text_width(text) <= cap {
         return text.to_string();
     }
-    let room = cap.saturating_sub(1);
-    let kept = match cells {
-        true => text::clip_to_cols(text, room),
-        false => text::clip_to_width(text, room),
-    };
+    let kept = text::clip_to_cols(text, cap.saturating_sub(1));
     format!("{kept}\u{2026}")
 }
 
@@ -733,7 +719,6 @@ mod tests {
             rows: 0,
             area_width: width,
             area_height: height,
-            cells: true,
             title_len: 5,
             subtitle_len: 7,
             footer_len: 0,
@@ -1036,11 +1021,10 @@ mod tests {
         assert_eq!(widths, [Some(44), Some(48), Some(44)]);
     }
 
-    /// The card's texts draw as runs, which step one column for each char. So a
-    /// box laid out for cells is laid out again for the card, narrower by a
-    /// column for each wide glyph.
+    /// The card's texts draw as runs, which step by the cells of each glyph. So
+    /// the card is as wide as the box of the same texts in cells.
     #[test]
-    fn a_card_of_runs_counts_a_column_for_each_char() {
+    fn a_card_of_runs_is_as_wide_as_a_box_of_cells() {
         let theme = theme_t(
             r##"ui.modal.hints.card = { fg: "#010203", bg: "#040506" };
                 ui.text.fg = "#0a0b0c";"##,
@@ -1066,7 +1050,7 @@ mod tests {
             );
             cache.layout.as_ref().map(|layout| layout.box_width)
         });
-        assert_eq!(widths, [Some(32), Some(20)]);
+        assert_eq!(widths, [Some(32), Some(32)]);
     }
 
     /// The theme `t` that `body` defines.

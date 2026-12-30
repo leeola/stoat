@@ -1354,6 +1354,143 @@ fn an_italic_text_run_keys_its_glyphs_in_the_italic_face() {
     );
 }
 
+/// The glyphs of a run that draws `text` at a fraction of the cell size, from a
+/// column between two cells, with the run's background rect.
+fn draw_run(
+    (device, queue, pass): &mut (Device, Queue, TextPass),
+    text: &str,
+) -> (Vec<TextInstance>, RectInstance) {
+    let mut grid = Grid::new(1, 16);
+    grid.set_text_runs(vec![TextRun {
+        col: 3 * 16 + 5,
+        row: 0,
+        scale: 200,
+        color: Rgb::new(255, 255, 255),
+        bg: Some(Rgb::new(4, 5, 6)),
+        bold: false,
+        italic: false,
+        follow: 0,
+        anchor: None,
+        text: text.into(),
+        seq: 0,
+        nudge: [0, 0],
+    }]);
+    let glyphs = pass.build_text_run_instances(device, queue, &grid, [0.0; 2], 0);
+    (glyphs, pass.build_run_rects(&grid)[0])
+}
+
+/// A run steps by the cells of each char, as the text grid does. A wide char
+/// takes two, and a mark, a joiner, and a variation selector take none. So the
+/// last char stands where it stands behind as many narrow chars, and the
+/// background ends behind it.
+#[test]
+fn a_run_steps_by_the_cells_of_each_char() {
+    let mut pass = bundled_text_pass();
+    let mut ends = |text: &str| {
+        let (glyphs, rect) = draw_run(&mut pass, text);
+        (glyphs.last().map(|glyph| glyph.pos), rect.pos, rect.dim)
+    };
+
+    for (text, narrow) in [
+        ("a\u{65e5}b", "axxb"),
+        ("cafe\u{301}b", "cafeb"),
+        ("x\u{301}\u{323}b", "xb"),
+        ("\u{2764}\u{fe0f}b", "xb"),
+        ("a\u{200d}b", "ab"),
+        ("\u{301}b", "b"),
+    ] {
+        assert_eq!(
+            ends(text),
+            ends(narrow),
+            "{text:?} should step as {narrow:?}"
+        );
+    }
+}
+
+/// A mark draws over the char it follows, and a joiner between the two changes
+/// nothing. The font composes the two where it has a glyph for them. A mark
+/// that starts a run draws all of its own glyphs.
+#[test]
+fn a_mark_in_a_run_shapes_with_its_char() {
+    let mut pass = bundled_text_pass();
+    let mut drawn =
+        |text: &str| bytemuck::cast_slice::<_, u8>(&draw_run(&mut pass, text).0).to_vec();
+    for (text, same) in [
+        ("ae\u{301}b", "a\u{e9}b"),
+        ("ae\u{200d}\u{301}b", "a\u{e9}b"),
+        ("\u{344}b", "\u{308}\u{301}b"),
+    ] {
+        assert_eq!(drawn(text), drawn(same), "{text:?} should draw as {same:?}");
+    }
+}
+
+/// A mark that the font cannot compose stands above its char, inside the char's
+/// own cell. The box of a mark that no font has stands over the char.
+#[test]
+fn a_mark_in_a_run_stands_in_the_cell_of_its_char() {
+    let mut pass = bundled_text_pass();
+    let mut place = |text: &str| {
+        let (glyphs, _) = draw_run(&mut pass, text);
+        let [before, base, mark] = glyphs[..] else {
+            panic!("{text:?} should draw 3 glyphs, not {}", glyphs.len());
+        };
+        let size = |glyph: &TextInstance| glyph.dim.map(|side| f32::from(side) / 8.0);
+        let center = |glyph: &TextInstance| glyph.pos[0] + size(glyph)[0] / 2.0;
+        let step = base.pos[0] - before.pos[0];
+
+        let inside = (center(&mark) - center(&base)).abs() < step / 4.0;
+        let above = mark.pos[1] + size(&mark)[1] <= base.pos[1] + 1.0;
+        (inside, above)
+    };
+    assert_eq!(
+        [place("aX\u{305}"), place("aX\u{20e3}")],
+        [(true, true), (true, false)],
+    );
+}
+
+/// A cluster shapes once for each scale and each style that a run draws it in.
+#[test]
+fn a_cluster_shapes_for_each_scale_and_style() {
+    let regular = font::FaceStyle::REGULAR;
+    let bold = font::FaceStyle {
+        bold: true,
+        ..regular
+    };
+    let mut cache = font::ClusterCache::default();
+    let mut shaped = Vec::new();
+    for (scale, style) in [(1.0, regular), (0.5, regular), (1.0, bold), (1.0, regular)] {
+        cache.glyphs(scale, style, "x\u{301}", |_| {
+            shaped.push((scale, style));
+            Vec::new()
+        });
+    }
+    assert_eq!(shaped, [(1.0, regular), (0.5, regular), (1.0, bold)]);
+}
+
+/// The cache of shaped clusters starts over once it is full, so a stream of
+/// distinct ones cannot grow it.
+#[test]
+fn a_full_cluster_cache_starts_over() {
+    let mut cache = font::ClusterCache::default();
+    let mut shaped = 0;
+    let mut ask = |index: usize| {
+        let glyphs = cache.glyphs(1.0, font::FaceStyle::REGULAR, &index.to_string(), |_| {
+            shaped += 1;
+            Vec::new()
+        });
+        assert_eq!(glyphs, []);
+    };
+
+    (0..font::CLUSTER_CACHE_CAP).chain([0]).for_each(&mut ask);
+    ask(font::CLUSTER_CACHE_CAP);
+    ask(0);
+    assert_eq!(
+        shaped,
+        font::CLUSTER_CACHE_CAP + 2,
+        "the first cluster should shape twice"
+    );
+}
+
 /// A wide emoji draws from a color face, so its glyph lands in the color atlas
 /// rather than as a monochrome mask. A system with no emoji face installed has
 /// nothing to check.

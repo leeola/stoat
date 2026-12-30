@@ -314,17 +314,17 @@ fn a_table_loads_every_record_of_its_buffer() {
     );
 }
 
-/// A wide char counts two cells in the cell grid's column widths and one char
-/// in the pixel grid's, which places one char an advance.
+/// The pixel grid steps a run by the cells of its chars, so a wide char counts
+/// two cells in its column widths as in the cell grid's.
 #[test]
-fn a_wide_char_counts_two_cells_in_a_cell_width_and_one_in_a_pixel_width() {
+fn a_wide_char_counts_two_cells_in_both_widths_of_a_column() {
     let city = format!("{}x", "\u{6771}\u{4eac}".repeat(3));
     let h = shown_table("cities.csv", &format!("city\n{city}\n"), 24);
     let result = &focused_table(&h).result;
 
     assert_eq!(
         (result.widths.clone(), result.pixel_widths.clone()),
-        (vec![13], vec![7]),
+        (vec![13], vec![13]),
     );
 }
 

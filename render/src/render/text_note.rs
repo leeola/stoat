@@ -156,21 +156,21 @@ impl TextNote {
 
     /// The note's lines as they wrap in a box over `content`.
     fn lines(&self, content: Rect, metrics: Option<RowMetrics>, theme: &Theme) -> Vec<Line> {
-        let chars = match metrics {
+        let cells = match metrics {
             Some(m) => {
                 let width = u32::from(content.width) * u32::from(m.cell[0]);
                 let inset = m.px(MARGIN_PX + self.pad[0]);
                 let room = m.px_cols(width.saturating_sub(2 * inset));
-                pixel_rows::chars_within(room, theme.type_scale(TypeRole::Ui))
+                pixel_rows::cells_within(room, theme.type_scale(TypeRole::Ui))
             },
             None => usize::from(content.width.saturating_sub(2 * TEXT_CELLS)),
         };
-        self.wrapped(chars, theme)
+        self.wrapped(cells, theme)
     }
 
-    /// The runs broken between words into lines of at most `chars` cells, each
+    /// The runs broken between words into lines of at most `cells` cells, each
     /// word in its run's ink.
-    fn wrapped(&self, chars: usize, theme: &Theme) -> Vec<Line> {
+    fn wrapped(&self, cells: usize, theme: &Theme) -> Vec<Line> {
         let inked: Line = self
             .runs
             .iter()
@@ -182,7 +182,7 @@ impl TextNote {
                 (text.to_string(), ink)
             })
             .collect();
-        cell_text::wrap_styled(&inked, chars)
+        cell_text::wrap_styled(&inked, cells)
     }
 
     /// The board px of a box of `lines` lines, its pads included.

@@ -488,9 +488,9 @@ impl Gutter<'_> {
             let bg = line.bg.unwrap_or(self.bg);
 
             let (head, column) = split_column(text);
-            let column_left =
-                number_right.saturating_sub(self.number_advance(column.chars().count()));
-            let head_left = column_left.saturating_sub(self.number_advance(head.chars().count()));
+            let advance = |text| text_run::text_advance(text, self.number_scale);
+            let column_left = number_right.saturating_sub(advance(column));
+            let head_left = column_left.saturating_sub(advance(head));
             for (left, text, color) in [
                 (head_left, head, self.number_color(line)),
                 (column_left, column, self.column_color(line)),

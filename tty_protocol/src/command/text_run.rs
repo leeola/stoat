@@ -7,6 +7,7 @@
 
 use crate::{frame, plain};
 use std::io::{self, Write};
+use unicode_width::UnicodeWidthChar;
 
 /// The bit of a run's flags byte that draws its glyphs in the bold face.
 const BOLD: u8 = 1;
@@ -25,8 +26,9 @@ const TEXT_RUN_HEAD: usize = 27;
 /// full-size rows. `col` and `row` are the anchor in **sixteenths of a cell**
 /// (16 = one cell), so the run can sit at a fractional position; `scale` is the
 /// glyph size in **256ths of the cell size** (256 = grid size), so it can be
-/// fractional. The run advances one scaled cell width per character and is
-/// vertically centered within the target row.
+/// fractional. The run advances one scaled cell width for each cell of its
+/// text, as [`run_cells`] counts them, and is vertically centered within the
+/// target row.
 ///
 /// `bg`, when `Some`, is an opaque background box the renderer paints across the
 /// run's full width (spaces included) before the glyphs alpha-blend over it, so
@@ -49,8 +51,7 @@ pub struct TextRunCommand<S = String> {
     pub color: [u8; 3],
     pub bg: Option<[u8; 3]>,
     /// Whether the glyphs draw in the bold face, the face a cell's bold
-    /// attribute draws in. The run advances one scaled cell width per
-    /// character in either face.
+    /// attribute draws in. The run advances as far in either face.
     pub bold: bool,
     /// Whether the glyphs draw in the italic face, the face a cell's italic
     /// attribute draws in. A terminal before [`crate::ITALIC_RUN_PROTOCOL`]
@@ -95,9 +96,9 @@ pub fn encode_text_run<S: AsRef<str>>(command: &TextRunCommand<S>) -> Vec<u8> {
 /// and keeps only what came before. Each control char goes out as its picture
 /// instead, a C0 control or DEL as its Control Pictures glyph and a C1 control
 /// as U+FFFD, the way a cell draws one. One char stands for one, so the run
-/// advances as far as its text measures. An emitter that wants a styled run
-/// sets `color` and `bg`, since an escape sequence in the text draws as
-/// pictures.
+/// advances as far as [`run_cells`] counts for the text as given. An emitter
+/// that wants a styled run sets `color` and `bg`, since an escape sequence in
+/// the text draws as pictures.
 pub fn encode_text_run_into<S: AsRef<str>>(out: &mut Vec<u8>, command: &TextRunCommand<S>) {
     let text = command.text.as_ref();
     encode_text_run_scope(out, command, |out| out.extend_from_slice(text.as_bytes()));
@@ -145,6 +146,28 @@ pub fn encode_text_run_scope<S>(
     text(out);
     plain::picture_tail(out, start, None);
     encode_text_run_end_into(out);
+}
+
+/// The cells that a run of `text` advances by, before its scale.
+///
+/// The terminal places the chars of a run by this count and an emitter measures
+/// the run by it, so what an emitter puts behind a run stands clear of the
+/// run's last glyph.
+///
+/// See also:
+/// - [`char_cells`] for what each char adds.
+pub fn run_cells(text: &str) -> usize {
+    text.chars().map(char_cells).sum()
+}
+
+/// The cells that `ch` takes in a run, which are the cells that it takes in the
+/// text grid.
+///
+/// An East Asian wide char takes two. A combining mark, a joiner, and a
+/// variation selector take none, since each changes the char that it follows.
+/// A control char takes the one cell of the picture it streams as.
+pub fn char_cells(ch: char) -> usize {
+    plain::picture(ch).width().unwrap_or(0)
 }
 
 /// The flags byte of a run, or of a batch's shared style, with the bit of each
@@ -406,6 +429,23 @@ mod tests {
             ],
             "each control char should stream as its picture",
         );
+    }
+
+    /// A run takes the cells of its text in the text grid. The marks, the
+    /// joiner and the selector add none, and a control char counts as the
+    /// picture it streams as.
+    #[test]
+    fn a_run_takes_the_cells_of_its_chars() {
+        let cells = [
+            "",
+            "ab",
+            "a\u{65e5}b",
+            "e\u{301}\u{323}",
+            "\u{2764}\u{fe0f}\u{200d}",
+            "\u{1b}\u{7f}\u{9b}\n",
+        ]
+        .map(run_cells);
+        assert_eq!(cells, [0, 2, 4, 1, 1, 4]);
     }
 
     /// The text a streaming closure writes goes out as plain as a string's, a

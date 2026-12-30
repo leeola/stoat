@@ -381,6 +381,15 @@ and a margin of zero draws no shadow. A terminal below version 48 reads the
 code as a drop shadow, still finds the anchor, and ignores the last four bytes,
 so a program sends the code to any terminal.
 
+From protocol version 49, a text run steps by the cells of each char, as the
+text grid does. An East Asian wide char takes two scaled cells. A combining mark
+takes none and draws over the char before it. A joiner and a variation selector
+take none and draw nothing. The run's background spans the same cells. Measure a
+run with `run_cells`, so that what stands behind it stays clear of it. A
+terminal below version 49 steps one scaled cell per char, so a wide glyph covers
+the char behind it. The frames are the same, so a program sends a run to any
+terminal.
+
 `ident` travels the other way, terminal to program, and arrives as input bytes
 on stdin. `decode` never yields it; use `decode_ident_reply`.
 

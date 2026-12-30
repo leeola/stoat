@@ -259,7 +259,7 @@ fn paint_px(
                 continue;
             };
             let room = layout.width.saturating_sub(m.px(px + END_PX));
-            let part = table_view::fitted(&part, pixel_rows::chars_within(m.px_cols(room), scale));
+            let part = paint::fitted_cells(&part, pixel_rows::cells_within(m.px_cols(room), scale));
             TextRun {
                 col: m.px_cols(dx + m.px(px)) as i16,
                 row: 0,

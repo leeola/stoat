@@ -1,4 +1,8 @@
-use crate::render::{TypeScale, paint::style_rgb};
+use crate::render::{
+    TypeScale,
+    paint::style_rgb,
+    text::{clip_to_cols, text_width},
+};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -250,13 +254,13 @@ fn paint_components(
 
         if starts {
             let room = usize::from(LABEL_END - LABEL_START) * 16 / usize::from(colors.scale.max(1));
-            let mut chars = 0;
+            let mut cells = 0;
             for (text, color, italic) in label_parts(lines, *commit, &palette, colors, room) {
-                let len = text.chars().count();
-                if chars + len > room {
+                let width = text_width(&text);
+                if cells + width > room {
                     break;
                 }
-                let col = LABEL_START + text_run::advance_sixteenths(chars, colors.scale);
+                let col = LABEL_START + text_run::advance_sixteenths(cells, colors.scale);
                 labels.push(
                     area,
                     TextRun {
@@ -272,7 +276,7 @@ fn paint_components(
                         anchor: None,
                     },
                 );
-                chars += len + 1;
+                cells += width + 1;
             }
         }
     }
@@ -385,7 +389,7 @@ fn run_color(lines: &BlameLines<'_>, commit: Option<u32>, colors: &BlameColors) 
 }
 
 /// The texts of a run's label in order, each with its color and whether it
-/// slants, within `room` characters at one gap between two texts.
+/// slants, within `room` cells at one gap between two texts.
 ///
 /// A commit reads its short sha, the first word of its author, and its date,
 /// in the colors of the line's `palette`. The author takes the room that the
@@ -410,15 +414,15 @@ fn label_parts(
 
     let sha = entry.info.short_sha.clone();
     let date = blame::short_date(entry.info.time, entry.utc_offset_minutes, lines.now_epoch);
-    let used = sha.chars().count() + date.chars().count() + 2;
-    let author: String = blame::author_word(&entry.info.author_name)
-        .chars()
-        .take(room.saturating_sub(used))
-        .collect();
+    let used = text_width(&sha) + text_width(&date) + 2;
+    let author = clip_to_cols(
+        blame::author_word(&entry.info.author_name),
+        room.saturating_sub(used),
+    );
 
     let mut parts = vec![(sha, palette.bar, false)];
     if !author.is_empty() {
-        parts.push((author, palette.author, false));
+        parts.push((author.to_owned(), palette.author, false));
     }
     parts.push((date, palette.date, false));
     parts

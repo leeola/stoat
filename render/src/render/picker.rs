@@ -12,7 +12,7 @@ use crate::render::{
     input_view,
     paint::style_rgb,
     pixel_rows::{self, PixelBar, Placer, ROW_PAD, RowMetrics, RunsAt},
-    text::{char_width, clip_to_cols, clip_to_width, text_width, write_str, write_str_clipped},
+    text::{char_width, clip_to_cols, text_width, write_str, write_str_clipped},
 };
 use ratatui::{
     buffer::Buffer,
@@ -327,7 +327,7 @@ fn paint_plate_header(
         theme.type_scale(TypeRole::Caption),
     );
     let advance = text_run::text_advance;
-    let chars_in = |room: u16| usize::from(room) * 16 / usize::from(ui.max(1));
+    let cells_in = |room: u16| usize::from(room) * 16 / usize::from(ui.max(1));
     let label = label_style(theme);
     let muted = theme.get(scope::UI_TEXT_MUTED);
     let text = style_rgb(theme.get(scope::UI_TEXT).fg);
@@ -343,8 +343,8 @@ fn paint_plate_header(
     query_x = query_x
         .saturating_add(advance(header.prompt, ui))
         .saturating_add(PLATE_HEADER_GAP);
-    let label_text = clip_to_width(header.label, chars_in(end));
-    let prompt_text = clip_to_width(header.prompt, chars_in(end.saturating_sub(prompt_x)));
+    let label_text = clip_to_cols(header.label, cells_in(end));
+    let prompt_text = clip_to_cols(header.prompt, cells_in(end.saturating_sub(prompt_x)));
 
     let count = header
         .count
@@ -357,8 +357,8 @@ fn paint_plate_header(
         query_x.saturating_add(MIN_QUERY_COLUMNS * 16),
         caption,
     );
-    let room = chars_in(trailing.query_end.saturating_sub(query_x));
-    let (before, at_caret, after) = query_window(&query, caret, room, |_| 1);
+    let room = cells_in(trailing.query_end.saturating_sub(query_x));
+    let (before, at_caret, after) = query_window(&query, caret, room);
 
     scene.nudge(PLATE_HEADER_NUDGE);
     if let Some(fill) = fill {
@@ -388,8 +388,10 @@ fn paint_plate_header(
         bold(muted),
     );
     run(query_x, before, ui, (text, ground), false);
-    let caret_x = query_x + text_run::text_advance(before, ui);
-    let after_x = query_x + text_run::advance_sixteenths(before.chars().count() + 1, ui);
+    let before_cells = text_width(before);
+    let caret_x = query_x + text_run::advance_sixteenths(before_cells, ui);
+    let after_cells = before_cells + at_caret.map_or(0, text_width);
+    let after_x = query_x + text_run::advance_sixteenths(after_cells, ui);
     run(after_x, after, ui, (text, ground), false);
 
     if let (Some(col), Some(count), Some((shown, _))) = (trailing.count, &count, header.count) {
@@ -534,29 +536,24 @@ pub(super) fn plate_trailing(
     place(None, &[])
 }
 
-/// The part of `query` that a row of `room` columns shows, in three parts around
+/// The part of `query` that a row of `room` cells shows, in three parts around
 /// the caret on char `caret`.
 ///
-/// A char takes the columns that `width` gives it. A run takes one for each
-/// char, and cells take [`char_width`](crate::render::text::char_width). A char
-/// that takes none stays with the char before it.
+/// A char takes the cells that [`char_width`] gives it, in cells and in a run
+/// alike. A char that takes none stays with the char before it.
 ///
 /// The parts are the chars before the caret, the caret's own char, and the
-/// chars after it. A caret past the query's end covers a space. The window keeps the query's
-/// tail, but it starts at the caret when the caret stands left of that tail,
-/// so the caret stays in view. A window too narrow for the caret shows nothing.
-pub(super) fn query_window(
-    query: &str,
-    caret: usize,
-    room: usize,
-    width: impl Fn(char) -> usize,
-) -> (&str, Option<&str>, &str) {
+/// chars after it. A caret past the query's end covers a space. The window keeps
+/// the query's tail, but it starts at the caret when the caret stands left of
+/// that tail, so the caret stays in view. A window too narrow for the caret
+/// shows nothing.
+pub(super) fn query_window(query: &str, caret: usize, room: usize) -> (&str, Option<&str>, &str) {
     let mut glyphs: Vec<(usize, usize)> = Vec::new();
     let mut caret_glyph = None;
     for (index, (at, ch)) in query.char_indices().enumerate() {
-        let columns = width(ch);
-        if columns > 0 || glyphs.is_empty() {
-            glyphs.push((at, columns));
+        let cells = char_width(ch);
+        if cells > 0 || glyphs.is_empty() {
+            glyphs.push((at, cells));
         }
         if index == caret {
             caret_glyph = Some(glyphs.len() - 1);
@@ -568,8 +565,8 @@ pub(super) fn query_window(
 
     let crosses_room = || {
         let mut used = 0;
-        move |&(_, columns): &(usize, usize)| {
-            used += columns;
+        move |&(_, cells): &(usize, usize)| {
+            used += cells;
             used > room
         }
     };
@@ -754,7 +751,7 @@ fn paint_plate_title_row(
         theme.type_scale(TypeRole::Caption),
     );
     let advance = text_run::text_advance;
-    let chars_in = |room: u16| usize::from(room) * 16 / usize::from(ui.max(1));
+    let cells_in = |room: u16| usize::from(room) * 16 / usize::from(ui.max(1));
     let label = label_style(theme);
     let chip = theme.try_get(scope::UI_PREVIEW_CHIP);
     let fill = chip.and_then(|style| style_rgb(style.bg));
@@ -774,7 +771,7 @@ fn paint_plate_title_row(
         title_x.saturating_add(MIN_QUERY_COLUMNS * 16),
         caption,
     );
-    let label_text = clip_to_width(header.label, chars_in(end));
+    let label_text = clip_to_cols(header.label, cells_in(end));
 
     scene.nudge(PLATE_HEADER_NUDGE);
     if let Some(fill) = fill {
@@ -798,7 +795,7 @@ fn paint_plate_title_row(
     );
     let mut col = title_x;
     for (part, style) in header.title {
-        let part = clip_to_width(part, chars_in(trailing.query_end.saturating_sub(col)));
+        let part = clip_to_cols(part, cells_in(trailing.query_end.saturating_sub(col)));
         if part.is_empty() {
             break;
         }
@@ -1044,9 +1041,11 @@ pub(super) fn plate_run(
 /// Draw a plate row's block caret `col` sixteenths into the row of `origin`,
 /// over `at_caret`, the char it covers, at `scale`.
 ///
-/// The caret is a bar in `text`, one char's advance wide, [`CARET_TOP`] under
+/// The caret is a bar in `text`, the char's advance wide, [`CARET_TOP`] under
 /// the row's top and [`CARET_HEIGHT`] high. The char draws over it in `ground`
 /// with no background of its own, and a caret over a blank draws the bar alone.
+/// A mark that starts a query takes no cell of its own, and the caret on it is
+/// one cell wide.
 pub(super) fn plate_caret(
     col: u16,
     at_caret: &str,
@@ -1060,7 +1059,7 @@ pub(super) fn plate_caret(
     Bar {
         x,
         y: CARET_TOP,
-        width: text_run::advance_sixteenths(1, scale),
+        width: text_run::advance_sixteenths(text_width(at_caret).max(1), scale),
         height: CARET_HEIGHT,
         color: text,
         radius: 0,
@@ -1408,7 +1407,7 @@ impl PathRows<'_> {
         let Some(is_path) = self.label(result, label) else {
             return 0;
         };
-        label_lines(label, is_path, width, char_width, starts);
+        label_lines(label, is_path, width, starts);
         starts.len() as u16
     }
 }
@@ -1804,13 +1803,7 @@ impl<'r, 'a> RowPainter<'r, 'a> {
         let rows = self.rows;
         let is_path = rows.label(result, &mut self.label)?;
         let path = rows.path(result)?;
-        label_lines(
-            &self.label,
-            is_path,
-            self.width,
-            char_width,
-            &mut self.starts,
-        );
+        label_lines(&self.label, is_path, self.width, &mut self.starts);
         Some(Measured {
             result,
             is_path,
@@ -2181,27 +2174,18 @@ fn dirty_dot(color: [u8; 3]) -> Bar {
 }
 
 /// Break `label` into the lines that a list row shows it on, where the first
-/// line holds `width` columns, and write the char index each line starts at
-/// into `starts`.
+/// line holds `width` cells, and write the char index each line starts at into
+/// `starts`.
 ///
-/// `columns` gives the columns a char takes. That is [`char_width`] for a label
-/// in cells, and one for a label in runs, which step by chars.
-///
-/// Each later line holds [`WRAP_INDENT`] columns fewer, at least one. A path
+/// Each later line holds [`WRAP_INDENT`] cells fewer, at least one. A path
 /// breaks only after a `/`. A line takes the segments that fit whole, where a
 /// segment ends after its `/`. A segment longer than a whole line starts on a
-/// fresh line and breaks at the last column of each line, so no char is cut. A
-/// relative entry is one segment, so it breaks at the last column of each line.
-pub(crate) fn label_lines(
-    label: &str,
-    is_path: bool,
-    width: usize,
-    columns: impl Fn(char) -> usize,
-    starts: &mut Vec<usize>,
-) {
+/// fresh line and breaks at the last cell of each line, so no char is cut. A
+/// relative entry is one segment, so it breaks at the last cell of each line.
+pub(crate) fn label_lines(label: &str, is_path: bool, width: usize, starts: &mut Vec<usize>) {
     starts.clear();
     starts.push(0);
-    if label.chars().map(&columns).sum::<usize>() <= width {
+    if text_width(label) <= width {
         return;
     }
 
@@ -2209,7 +2193,7 @@ pub(crate) fn label_lines(
     let (mut budget, mut used) = (width.max(1), 0);
     let (mut segment_start, mut segment_byte, mut segment_width) = (0, 0, 0);
     for (index, (byte, ch)) in label.char_indices().enumerate() {
-        segment_width += columns(ch);
+        segment_width += char_width(ch);
         let end_byte = byte + ch.len_utf8();
         if end_byte < label.len() && !(is_path && ch == '/') {
             continue;
@@ -2223,7 +2207,7 @@ pub(crate) fn label_lines(
                 (budget, used) = (later, 0);
             }
             for (at, ch) in (segment_start..).zip(label[segment_byte..end_byte].chars()) {
-                let width = columns(ch);
+                let width = char_width(ch);
                 if used > 0 && used + width > budget {
                     starts.push(at);
                     (budget, used) = (later, 0);
@@ -3374,26 +3358,8 @@ mod tests {
     /// the caret draw as their own run one char further right.
     #[test]
     fn a_caret_over_a_char_draws_that_char_in_the_ground() {
-        let header = FilterHeader {
-            label: "",
-            prompt: FILTER_PROMPT,
-            count: None,
-            chips: &[],
-        };
-        let mut scene = stoat_widgets::ApcScene::new();
-        scene.set_nudge_protocol(true);
-        paint_plate_header(
-            &mut Buffer::empty(Rect::new(0, 0, 64, 6)),
-            Rect::new(2, 1, 60, 4),
-            &header,
-            ("ab".to_owned(), 0),
-            PLATE_GROUND,
-            &plate_header_theme(),
-            &mut scene,
-        );
-
         assert_eq!(
-            plate_commands(&scene),
+            painted_query("ab", 0),
             vec![
                 Command::Nudge([1, 7]),
                 plate_run(32, FILTER_PROMPT, PLATE_MUTED, PLATE_GROUND, false),
@@ -3416,6 +3382,54 @@ mod tests {
         );
     }
 
+    /// A caret over a wide glyph covers both its cells, and the chars after it
+    /// draw behind them.
+    #[test]
+    fn a_caret_over_a_wide_glyph_covers_both_its_cells() {
+        let drawn: Vec<(i16, Option<u16>, String)> = painted_query("\u{65e5}\u{672c}b", 1)
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::TextRun(run) => Some((run.col, None, run.text)),
+                Command::Bar(bar) => Some((bar.x, Some(bar.width), String::new())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            drawn,
+            [
+                (32, None, FILTER_PROMPT),
+                (62, None, "\u{65e5}"),
+                (126, None, "b"),
+                (94, Some(32), ""),
+                (94, None, "\u{672c}"),
+            ]
+            .map(|(col, width, text)| (col, width, text.to_owned())),
+        );
+    }
+
+    /// The commands of a plate header that shows nothing but its prompt and
+    /// `query`, with the caret on the query's char `caret`.
+    fn painted_query(query: &str, caret: usize) -> Vec<Command> {
+        let header = FilterHeader {
+            label: "",
+            prompt: FILTER_PROMPT,
+            count: None,
+            chips: &[],
+        };
+        let mut scene = stoat_widgets::ApcScene::new();
+        scene.set_nudge_protocol(true);
+        paint_plate_header(
+            &mut Buffer::empty(Rect::new(0, 0, 64, 6)),
+            Rect::new(2, 1, 60, 4),
+            &header,
+            (query.to_owned(), caret),
+            PLATE_GROUND,
+            &plate_header_theme(),
+            &mut scene,
+        );
+        plate_commands(&scene)
+    }
+
     /// The query's end tells which parts stayed. At 47 cells every part fits
     /// with the query past its floor, at 46 only the count does, at 30 the
     /// count fits again, and at 29 no part does.
@@ -3434,14 +3448,13 @@ mod tests {
     /// of that tail. A caret past the end covers a space.
     #[test]
     fn the_plate_query_keeps_its_tail_and_its_caret_in_view() {
-        let window = |query, caret, room| query_window(query, caret, room, |_| 1);
         assert_eq!(
             [
-                window("abc", 3, 10),
-                window("abc", 1, 10),
-                window("abcdef", 6, 4),
-                window("abcdef", 1, 4),
-                window("abc", 3, 0),
+                query_window("abc", 3, 10),
+                query_window("abc", 1, 10),
+                query_window("abcdef", 6, 4),
+                query_window("abcdef", 1, 4),
+                query_window("abc", 3, 0),
             ],
             [
                 ("abc", Some(" "), ""),
@@ -3453,12 +3466,12 @@ mod tests {
         );
     }
 
-    /// A query in cells is cut between its glyphs, and a caret on a mark covers
-    /// the glyph the mark is on.
+    /// A query is cut between its glyphs, and a caret on a mark covers the
+    /// glyph the mark is on.
     #[test]
-    fn a_query_in_cells_counts_the_cells_of_its_glyphs() {
+    fn a_query_counts_the_cells_of_its_glyphs() {
         let query = "\u{65e5}a\u{672c}e\u{301}b";
-        let window = |caret, room| query_window(query, caret, room, char_width);
+        let window = |caret, room| query_window(query, caret, room);
         assert_eq!(
             [
                 window(6, 8),
@@ -4829,7 +4842,7 @@ mod tests {
     fn a_path_breaks_into_lines_at_its_slashes() {
         let lines = |label: &str| {
             let mut starts = Vec::new();
-            label_lines(label, true, 55, char_width, &mut starts);
+            label_lines(label, true, 55, &mut starts);
             starts
         };
 
@@ -4855,7 +4868,7 @@ mod tests {
                     tree-sitter-markdown-inline/src/generated/scanner/\
                     scene_external_scanner_state_serialization_tables.c";
         let mut starts = Vec::new();
-        label_lines(path, true, 47, char_width, &mut starts);
+        label_lines(path, true, 47, &mut starts);
 
         assert_eq!((path.len(), starts), (161, vec![0, 39, 60, 102, 110, 153]));
     }
@@ -4867,7 +4880,7 @@ mod tests {
     fn a_label_that_is_no_path_breaks_at_the_last_cell_of_each_line() {
         let lines = |label: &str| {
             let mut starts = Vec::new();
-            label_lines(label, false, 17, char_width, &mut starts);
+            label_lines(label, false, 17, &mut starts);
             starts
         };
 
@@ -4880,25 +4893,23 @@ mod tests {
         );
     }
 
-    /// A line of cells holds the glyphs that fit whole, so it breaks a cell
-    /// early before a wide one that would cross its end. A mark stays on the
-    /// line of its glyph. The same label in runs breaks after each line's chars.
+    /// A line holds the glyphs that fit whole, so it breaks a cell early before
+    /// a wide one that would cross its end. A mark stays on the line of its
+    /// glyph.
     #[test]
-    fn a_label_in_cells_breaks_between_its_glyphs() {
-        let lines = |label: &str, columns: fn(char) -> usize| {
+    fn a_label_breaks_between_its_glyphs() {
+        let lines = |label: &str| {
             let mut starts = Vec::new();
-            label_lines(label, true, 7, columns, &mut starts);
+            label_lines(label, true, 7, &mut starts);
             starts
         };
-        let label = "\u{65e5}\u{672c}/a\u{8a9e}\u{8a9e}\u{8a9e}e\u{301}.rs";
 
         assert_eq!(
             [
-                lines(label, char_width),
-                lines(label, |_| 1),
-                lines("\u{65e5}\u{672c}\u{8a9e}b", char_width),
+                lines("\u{65e5}\u{672c}/a\u{8a9e}\u{8a9e}\u{8a9e}e\u{301}.rs"),
+                lines("\u{65e5}\u{672c}\u{8a9e}b"),
             ],
-            [vec![0, 3, 5, 6, 9], vec![0, 3, 6, 9], vec![0]],
+            [vec![0, 3, 5, 6, 9], vec![0]],
         );
     }
 
@@ -5190,6 +5201,25 @@ mod tests {
                 ],
                 true,
             )
+        );
+    }
+
+    /// A run steps two cells for a wide char and none for a mark, so a name
+    /// stands behind the six cells of its directory, whose chars are five.
+    #[test]
+    fn a_pixel_name_stands_behind_the_cells_of_its_directory() {
+        let dir = "\u{65e5}\u{672c}e\u{301}/";
+        let path = PathBuf::from(format!("/r/{dir}b.rs"));
+        let list = list_of(vec![path], vec![vec![]]);
+
+        let (mut commands, _) = pixel_paint(&list, Rect::new(0, 0, 40, 1), from_result(0));
+        commands.retain(|command| matches!(command, Command::TextRun(_)));
+        assert_eq!(
+            commands,
+            [
+                pixel_run(16, 0, dir, UNTHEMED, false),
+                pixel_run(16 + 6 * 16, 0, "b.rs", UNTHEMED, true),
+            ],
         );
     }
 

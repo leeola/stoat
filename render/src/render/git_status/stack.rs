@@ -23,7 +23,7 @@ use crate::render::{
     diff_changes::{self, HeaderLeft, TAG_HEIGHT, TAG_INSET, TAG_RADIUS},
     paint, picker,
     review::{self, DiffColumns, DiffLayout},
-    text::write_str_clipped,
+    text::{text_width, write_str_clipped},
 };
 use ratatui::{
     buffer::Buffer,
@@ -315,7 +315,7 @@ pub fn render_stack_above(
             ..Style::default()
         };
         write_str_clipped(buf, x, row.y, text, fg, row.right());
-        x = x.saturating_add(text.chars().count() as u16 + 1);
+        x = x.saturating_add(text_width(text) as u16 + 1);
     }
 }
 
@@ -335,13 +335,13 @@ fn above_advance(items: &[AboveItem<'_>], (caption, small): (u16, u16)) -> u16 {
 
 /// The cells `items` take in a row over the stack, each a space apart.
 fn above_cells(items: &[AboveItem<'_>]) -> usize {
-    let chars: usize = items
+    let texts: usize = items
         .iter()
         .map(|item| match item {
-            AboveItem::Text(text, _) | AboveItem::Chip(text, _) => text.chars().count(),
+            AboveItem::Text(text, _) | AboveItem::Chip(text, _) => text_width(text),
         })
         .sum();
-    chars + items.len().saturating_sub(1)
+    texts + items.len().saturating_sub(1)
 }
 
 /// Draw `items` as runs centered in `row` a gap apart, each chip's text over

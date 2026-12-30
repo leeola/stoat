@@ -8,7 +8,7 @@ use crate::render::{
         DiffColumns, DiffDials, DiffLayout, paint_base_row, paint_marked_row, resolve_blend_bg,
     },
     text::{
-        char_width, clip_to_cols, text_width, truncate_to_cols, wrap_text, write_cell, write_str,
+        clip_to_cols, text_width, truncate_to_cols, wrap_text, write_cell, write_str,
         write_str_clipped,
     },
 };
@@ -1280,7 +1280,7 @@ fn file_path_lines(
         let name = label.rfind('/').map_or(0, |at| at + 1);
         *label = fitted_cells(&label[name..], room).into_owned();
     }
-    crate::render::picker::label_lines(label, true, room, char_width, starts);
+    crate::render::picker::label_lines(label, true, room, starts);
     label
         .rfind('/')
         .map_or(0, |at| label[..=at].chars().count())
@@ -1870,7 +1870,7 @@ fn chunk_label<'a>(
         0 => "",
         _ => file.rel_path.as_str(),
     };
-    crate::render::picker::label_lines(path, true, room, char_width, starts);
+    crate::render::picker::label_lines(path, true, room, starts);
     path
 }
 

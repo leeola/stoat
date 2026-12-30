@@ -2717,10 +2717,10 @@ fn a_moved_comma_is_tinted_on_its_side() {
     );
 }
 
-/// A pixel row draws each char one advance past the last, a wide char too, so
-/// a value's tint stands one advance in for each char before it.
+/// A wide char takes two cells of a pixel row, so a value's tint stands the
+/// cells of the text before it in, not its chars.
 #[test]
-fn a_tint_past_a_wide_char_stands_one_advance_a_char_in() {
+fn a_tint_past_a_wide_char_stands_its_cells_in() {
     let file = ("data/t.json", "{\"\u{6771}\": 1}\n", "{\"\u{6771}\": 2}\n");
     let h = diff_in(pixel_harness(160, 40, ""), file);
     let m = marks(&h, focused_area(&h));
@@ -2728,8 +2728,8 @@ fn a_tint_past_a_wide_char_stands_one_advance_a_char_in() {
     assert_eq!(
         tints_on(&m, &[29]),
         [
-            (29, 54 + 9 * 6, 9, 18, 2, CELL_REMOVED),
-            (29, 54 + 9 * 6, 9, 18, 2, CELL_ADDED),
+            (29, 54 + 9 * 7, 9, 18, 2, CELL_REMOVED),
+            (29, 54 + 9 * 7, 9, 18, 2, CELL_ADDED),
         ],
     );
 }

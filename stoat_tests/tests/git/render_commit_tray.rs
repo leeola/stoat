@@ -1372,19 +1372,20 @@ fn a_long_subject_is_cut_before_its_age() {
     assert_eq!((cells.0, runs.0), (cells.1, runs.1));
 }
 
-/// A run steps one cell for each char, so the live tray breaks a path and cuts
-/// a subject of wide glyphs where it does so with as many narrow chars.
+/// A run steps by the cells of its chars, so the live tray breaks a path and
+/// cuts a subject of wide glyphs where it does so with twice as many narrow
+/// chars.
 #[test]
-fn the_live_tray_counts_a_wide_glyph_as_one_char() {
+fn the_live_tray_lays_out_a_wide_glyph_as_two_narrow_ones() {
     let runs = |glyph: &str| {
-        let path = format!("{}/{}.txt", glyph.repeat(24), glyph.repeat(22));
+        let path = format!("{}/{}.txt", glyph.repeat(12), glyph.repeat(11));
         let mut h = tray_harness(true);
         h.fake_git()
             .add_repo("/repo")
             .with_fs(h.fake_fs())
             .staged_file(&path, "x\n")
             .lines(&path, 26, 0)
-            .set_message("c3", &glyph.repeat(200));
+            .set_message("c3", &format!("a{}", glyph.repeat(100)));
         reread(&mut h);
         float_commands(&h)
             .into_iter()
@@ -1396,7 +1397,7 @@ fn the_live_tray_counts_a_wide_glyph_as_one_char() {
             })
             .collect::<Vec<_>>()
     };
-    let narrow = runs("x");
+    let narrow = runs("xx");
     let broken = |run: &([i16; 2], i16, i16, String)| run.3 == "\u{21b3}";
     assert!(narrow.iter().any(broken), "the path should take two rows");
     assert_eq!(runs("\u{65e5}"), narrow);

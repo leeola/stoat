@@ -128,11 +128,11 @@ impl PopoutPaint<'_> {
     /// Draw the header, the title, the typed text with its caret, and how many queries the
     /// workspace saves, over a rule on its last pixel row.
     ///
-    /// A popout with less than [`picker::MIN_QUERY_COLUMNS`] chars for the typed text beside
+    /// A popout with less than [`picker::MIN_QUERY_COLUMNS`] cells for the typed text beside
     /// the count drops the count. A char under the caret draws in `fill`.
     fn paint_header(&mut self, finder: &QueryFinder, ws: &Workspace, fill: [u8; 3]) {
         let (m, scale) = (self.m, self.scale);
-        let advance = |chars| text_run::advance_sixteenths(chars, scale);
+        let advance = |cells| text_run::advance_sixteenths(cells, scale);
         let line = self.line(0, HEADER_PX);
         let title = self.col(m.px(PAD_PX));
         let title_end = self.text(line, title, TITLE, scope::UI_DATA_STRIP_KEY);
@@ -141,7 +141,7 @@ impl PopoutPaint<'_> {
         let input = title_end + gap;
         let end = self.col(self.layout.width.saturating_sub(m.px(PAD_PX)));
         let count = count_text(finder);
-        let count_at = end.saturating_sub(advance(count.chars().count()));
+        let count_at = end.saturating_sub(text_run::text_advance(&count, scale));
         let least = advance(usize::from(picker::MIN_QUERY_COLUMNS));
         let input_end = match count_at >= input + least + gap {
             true => {
@@ -152,10 +152,13 @@ impl PopoutPaint<'_> {
         };
 
         let (typed, caret) = finder.picker.input.caret(ws);
-        let room = pixel_rows::chars_within(input_end.saturating_sub(input), scale);
-        let (before, at_caret, after) = picker::query_window(&typed, caret, room, |_| 1);
+        let room = pixel_rows::cells_within(input_end.saturating_sub(input), scale);
+        let (before, at_caret, after) = picker::query_window(&typed, caret, room);
         let caret_at = self.text(line, input, before, scope::UI_TEXT);
-        let after_at = input + advance(before.chars().count() + 1);
+        let after_at = {
+            let cells = text_width(before) + at_caret.map_or(0, text_width);
+            input + advance(cells)
+        };
         self.text(line, after_at, after, scope::UI_TEXT);
         if let Some(at_caret) = at_caret {
             let colors = (self.ink(scope::UI_TEXT), fill);
@@ -199,9 +202,9 @@ impl PopoutPaint<'_> {
             let parts = row_parts(&picker.entries()[entry], selected);
             for ((part, scope), (left, width)) in parts.into_iter().zip(COLUMNS_PX) {
                 let room = m.px(width).min(end.saturating_sub(m.px(left)));
-                let chars = pixel_rows::chars_within(m.px_cols(room), self.scale);
+                let cells = pixel_rows::cells_within(m.px_cols(room), self.scale);
                 let col = self.col(m.px(left));
-                self.text(line, col, &table_view::fitted(part, chars), scope);
+                self.text(line, col, &paint::fitted_cells(part, cells), scope);
             }
         }
     }

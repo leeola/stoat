@@ -1,4 +1,4 @@
-use crate::render::{self, chrome, paint};
+use crate::render::{self, chrome, paint, text};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -108,23 +108,13 @@ pub(crate) fn paint_popout_card(
     )
 }
 
-/// Greedy char-wrap `msg` into at most `max_rows` rows of `width` columns each.
+/// Greedy char-wrap `msg` into at most `max_rows` rows of `width` cells each.
 ///
-/// `clip` cuts a text to its first columns. That is
-/// [`clip_to_cols`](crate::render::text::clip_to_cols) for rows in cells, and
-/// [`clip_to_width`](crate::render::text::clip_to_width) for rows of runs, which
-/// step by chars.
-///
-/// Each row is filled to `width` columns before breaking, so a long word
+/// Each row is filled to `width` cells before breaking, so a long word
 /// splits across rows rather than pushing past the edge. When the message needs
 /// more than `max_rows` rows, the last row ends with a `...` ellipsis to mark the
 /// truncation. Returns an empty vector when `width` or `max_rows` is zero.
-pub(crate) fn wrap_popout_lines(
-    msg: &str,
-    width: usize,
-    max_rows: usize,
-    clip: fn(&str, usize) -> &str,
-) -> Vec<String> {
+pub(crate) fn wrap_popout_lines(msg: &str, width: usize, max_rows: usize) -> Vec<String> {
     if width == 0 {
         return Vec::new();
     }
@@ -132,7 +122,7 @@ pub(crate) fn wrap_popout_lines(
     let mut rows = Vec::new();
     let mut rest = msg;
     while !rest.is_empty() && rows.len() < max_rows {
-        let row = clip(rest, width);
+        let row = text::clip_to_cols(rest, width);
         rest = &rest[row.len()..];
         rows.push(row.to_owned());
     }
@@ -140,31 +130,28 @@ pub(crate) fn wrap_popout_lines(
     if !rest.is_empty()
         && let Some(last) = rows.last_mut()
     {
-        *last = format!("{}...", clip(last, width.saturating_sub(3)));
+        *last = format!("{}...", text::clip_to_cols(last, width.saturating_sub(3)));
     }
     rows
 }
 
-/// The number of glyphs a row of `cells` cells fits at `scale`.
+/// The number of cells at `scale` that a row of `cells` cells fits.
 ///
-/// A glyph at `scale` (256ths of a cell) advances `scale`/[`FULL_CELL_SCALE`] of a
-/// cell, so a sub-cell scale fits more glyphs than the row has cells. Popout text
+/// A cell at `scale` (256ths of a cell) advances `scale`/[`FULL_CELL_SCALE`] of a
+/// cell, so a sub-cell scale fits more of them than the row has cells. Popout text
 /// derives its wrap width and truncation from this so scaled lines fill the card
 /// rather than stopping short at the cell count.
-pub(crate) fn scaled_char_capacity(cells: usize, scale: u16) -> usize {
+pub(crate) fn scaled_cell_capacity(cells: usize, scale: u16) -> usize {
     cells * FULL_CELL_SCALE as usize / scale as usize
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        paint_popout_card, popout_area, popout_card_bg, popout_inset, scaled_char_capacity,
+        paint_popout_card, popout_area, popout_card_bg, popout_inset, scaled_cell_capacity,
         wrap_popout_lines,
     };
-    use crate::render::{
-        paint,
-        text::{clip_to_cols, clip_to_width},
-    };
+    use crate::render::paint;
     use ratatui::{buffer::Buffer, layout::Rect, style::Color};
     use stoat_state::theme::Theme;
     use stoat_widgets::ApcScene;
@@ -281,14 +268,14 @@ mod tests {
     }
 
     #[test]
-    fn scaled_char_capacity_grows_with_a_sub_cell_scale() {
+    fn scaled_cell_capacity_grows_with_a_sub_cell_scale() {
         assert_eq!(
-            scaled_char_capacity(10, 160),
+            scaled_cell_capacity(10, 160),
             16,
             "160/256 fits 1.6x per cell"
         );
         assert_eq!(
-            scaled_char_capacity(10, 256),
+            scaled_cell_capacity(10, 256),
             10,
             "full-cell glyphs map 1:1"
         );
@@ -296,16 +283,13 @@ mod tests {
 
     #[test]
     fn wrap_popout_lines_short_message_fits_one_row() {
-        assert_eq!(
-            wrap_popout_lines("oops", 10, 4, clip_to_width),
-            vec!["oops"]
-        );
+        assert_eq!(wrap_popout_lines("oops", 10, 4), vec!["oops"]);
     }
 
     #[test]
     fn wrap_popout_lines_wraps_at_the_width() {
         assert_eq!(
-            wrap_popout_lines("aaaaabbbbbccc", 5, 4, clip_to_width),
+            wrap_popout_lines("aaaaabbbbbccc", 5, 4),
             vec!["aaaaa", "bbbbb", "ccc"]
         );
     }
@@ -313,18 +297,18 @@ mod tests {
     #[test]
     fn wrap_popout_lines_caps_overflow_with_an_ellipsis() {
         assert_eq!(
-            wrap_popout_lines("abcdefghijklm", 5, 2, clip_to_width),
+            wrap_popout_lines("abcdefghijklm", 5, 2),
             vec!["abcde", "fg..."]
         );
     }
 
-    /// A row in cells breaks before a wide glyph that crosses its end, and the
-    /// ellipsis takes the room of the glyphs it stands for.
+    /// A row breaks before a wide glyph that crosses its end, and the ellipsis
+    /// takes the room of the glyphs it stands for.
     #[test]
     fn wrap_popout_lines_wraps_wide_glyphs_by_their_cells() {
         let wide = "a\u{65e5}\u{672c}\u{8a9e}bcd\u{8a9e}";
         assert_eq!(
-            [4, 2].map(|rows| wrap_popout_lines(wide, 5, rows, clip_to_cols)),
+            [4, 2].map(|rows| wrap_popout_lines(wide, 5, rows)),
             [
                 vec!["a\u{65e5}\u{672c}", "\u{8a9e}bcd", "\u{8a9e}"],
                 vec!["a\u{65e5}\u{672c}", "\u{8a9e}..."],
@@ -334,6 +318,6 @@ mod tests {
 
     #[test]
     fn wrap_popout_lines_zero_width_is_empty() {
-        assert!(wrap_popout_lines("anything", 0, 4, clip_to_width).is_empty());
+        assert!(wrap_popout_lines("anything", 0, 4).is_empty());
     }
 }

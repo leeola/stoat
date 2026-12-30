@@ -3,7 +3,7 @@ use crate::render::{
     chrome::{ISLAND_BOTTOM, ISLAND_SIDE, ISLAND_TOP},
     paint::{paint_matches, style_rgb},
     picker::{FILTER_PROMPT, FOOTER_ROWS, FilterHeader, Footer, ListWindow, PathStyles},
-    text::{char_width, text_width, write_str, write_str_clipped},
+    text::{text_width, write_str, write_str_clipped},
 };
 use ratatui::{
     buffer::Buffer,
@@ -148,7 +148,7 @@ fn root_label(entry: &PickerEntry, label: &mut String) -> usize {
 fn entry_lines(entry: &PickerEntry, path_w: u16) -> u32 {
     let (mut label, mut starts) = (String::new(), Vec::new());
     root_label(entry, &mut label);
-    crate::render::picker::label_lines(&label, true, usize::from(path_w), char_width, &mut starts);
+    crate::render::picker::label_lines(&label, true, usize::from(path_w), &mut starts);
     u32::try_from(starts.len()).unwrap_or(u32::MAX)
 }
 
@@ -324,13 +324,7 @@ pub(crate) fn render_workspace_picker(
         let entry = &entries[idx];
         let indices = picker.row_indices(i, &mut derived, &mut matching);
         let host_chars = root_label(entry, &mut root);
-        crate::render::picker::label_lines(
-            &root,
-            true,
-            usize::from(path_w),
-            char_width,
-            &mut starts,
-        );
+        crate::render::picker::label_lines(&root, true, usize::from(path_w), &mut starts);
         let lines = u16::try_from(starts.len())
             .unwrap_or(u16::MAX)
             .min(list.bottom() - row);
@@ -422,13 +416,7 @@ pub(crate) fn render_workspace_picker(
 
     if creating {
         let root = stoat_state::paths::display_relative(&ws.git_root, Path::new(""));
-        crate::render::picker::label_lines(
-            &root,
-            true,
-            usize::from(path_w),
-            char_width,
-            &mut starts,
-        );
+        crate::render::picker::label_lines(&root, true, usize::from(path_w), &mut starts);
         let lines = u16::try_from(starts.len())
             .unwrap_or(u16::MAX)
             .min(list.height);

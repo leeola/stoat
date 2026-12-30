@@ -309,9 +309,16 @@
 /// code as its own drop shadow, still finds the anchor, and ignores those bytes,
 /// so a program states a shadow to any terminal.
 ///
+/// Version 49 steps a text run by the cells of each char, as the text grid
+/// does. A wide char takes two scaled cells, and a combining mark none, since it
+/// draws over the char before it. A terminal that predates it steps one scaled
+/// cell per char, so a wide glyph covers the char behind it and a mark leaves a
+/// hole. The frame is the same, so a program sends a run to any terminal and
+/// measures it with [`command::text_run::run_cells`].
+///
 /// Zero is reserved for a peer whose handshake carries no version at all, which
 /// is every build from before the field existed.
-pub const PROTOCOL_VERSION: u32 = 48;
+pub const PROTOCOL_VERSION: u32 = 49;
 
 /// The first [`PROTOCOL_VERSION`] whose terminal reads the `text_runs` and
 /// `bars` batches.

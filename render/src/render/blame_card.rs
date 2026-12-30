@@ -12,6 +12,7 @@ use crate::render::{
     paint::style_rgb,
     pane::{self, OverlayRise},
     popout, screen,
+    text::{clip_to_cols, text_width},
 };
 use ratatui::{
     buffer::Buffer,
@@ -394,22 +395,22 @@ fn card_rows(card: &BlameCard, theme: &Theme, now_epoch: i64) -> Vec<CardRow> {
     rows
 }
 
-/// The parts of `parts` that fit in `room` characters, the last that fits
-/// cut short and the rest left out.
+/// The parts of `parts` that fit in `room` cells, the last that fits cut short
+/// and the rest left out.
 fn fit(parts: &[(String, Style)], room: usize) -> Vec<(String, Style)> {
     let mut used = 0;
     let mut fitted = Vec::new();
     for (text, style) in parts {
-        let len = text.chars().count();
-        if used + len <= room {
-            used += len;
+        let width = text_width(text);
+        if used + width <= room {
+            used += width;
             fitted.push((text.clone(), *style));
             continue;
         }
 
-        let kept: String = text.chars().take(room - used).collect();
+        let kept = clip_to_cols(text, room - used);
         if !kept.is_empty() {
-            fitted.push((kept, *style));
+            fitted.push((kept.to_owned(), *style));
         }
         break;
     }

@@ -13,7 +13,11 @@
 //!
 //! [`PAGE_NUDGE_PROTOCOL`]: stoatty_protocol::PAGE_NUDGE_PROTOCOL
 
-use crate::render::{chrome, paint::style_rgb, text::clip_to_width};
+use crate::render::{
+    chrome,
+    paint::style_rgb,
+    text::{clip_to_cols, text_width},
+};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -28,7 +32,6 @@ use stoat_widgets::{
     bar::Bar,
     text_run::{self, TextRun},
 };
-use unicode_width::UnicodeWidthStr;
 
 /// A bar of a pixel list, placed on the line that holds its top pixel row.
 pub(crate) struct PixelBar {
@@ -153,8 +156,8 @@ pub(crate) fn row_metrics_of(theme: &Theme, scene: &ApcScene) -> Option<RowMetri
 /// Each longest stretch of cells with one foreground, weight, and slant is one
 /// run with no background, which starts at `at.col` plus the advance of the
 /// cells before it. The blank cells at the ends of a stretch draw nothing, and
-/// a stretch of blanks draws no run. A wide cell ends its run, since a run
-/// advances a char a cell.
+/// a stretch of blanks draws no run. The cell that a wide char covers belongs
+/// to the char, whatever its style.
 pub(crate) fn emit_cells(
     painted: &Buffer,
     row: u16,
@@ -177,20 +180,18 @@ pub(crate) fn emit_cells(
             if cell.fg != fg || face(cell.modifier) != modifier {
                 break;
             }
-            x += 1;
-            // The cell after a wide char holds no symbol of its own, and a
-            // blank before the first char starts no run.
             let symbol = cell.symbol();
+            let start = x;
+            x += (text_width(symbol) as u16).max(1);
+
+            // A blank before the first char starts no run.
             if symbol.is_empty() || (symbol == " " && first.is_none()) {
                 continue;
             }
-            first.get_or_insert(x - 1);
+            first.get_or_insert(start);
             text.push_str(symbol);
             if symbol != " " {
                 kept = text.len();
-            }
-            if symbol.width() > 1 {
-                break;
             }
         }
         text.truncate(kept);
@@ -219,7 +220,7 @@ pub(crate) fn emit_cells(
 /// `scale`, and answer the sixteenth that the last span's advance ends at.
 ///
 /// Each span is one run with no background, which starts at `col` plus the
-/// advance of the chars before it, in its style's foreground, weight, and
+/// advance of the spans before it, in its style's foreground, weight, and
 /// slant. A foreground with no RGB value takes `fallback`, and a blank span
 /// draws no run.
 pub(crate) fn emit_spans<S: AsRef<str>>(
@@ -231,11 +232,11 @@ pub(crate) fn emit_spans<S: AsRef<str>>(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) -> u16 {
-    let mut chars = 0;
+    let mut cells = 0;
     for (text, style) in spans {
         let text = text.as_ref();
         if !text.trim().is_empty() {
-            let start = col.saturating_add(text_run::advance_sixteenths(chars, scale));
+            let start = col.saturating_add(text_run::advance_sixteenths(cells, scale));
             TextRun {
                 col: i16::try_from(start).unwrap_or(i16::MAX),
                 row: 0,
@@ -250,26 +251,33 @@ pub(crate) fn emit_spans<S: AsRef<str>>(
             }
             .render(anchor, buf, scene);
         }
-        chars += text.chars().count();
+        cells += text_width(text);
     }
-    col.saturating_add(text_run::advance_sixteenths(chars, scale))
+    col.saturating_add(text_run::advance_sixteenths(cells, scale))
 }
 
-/// The most chars whose advance at `scale` fits in `room` sixteenths, as
+/// The most cells whose advance at `scale` fits in `room` sixteenths, as
 /// [`text_run::advance_sixteenths`] rounds an advance.
-pub(crate) fn chars_within(room: u16, scale: u16) -> usize {
+pub(crate) fn cells_within(room: u16, scale: u16) -> usize {
     (usize::from(room) * 16 + 7) / usize::from(scale.max(1))
 }
 
-/// The spans of `spans` cut to their first `chars` chars.
-pub(crate) fn clip_spans<S: AsRef<str>>(spans: &[(S, Style)], chars: usize) -> Vec<(&str, Style)> {
-    let mut left = chars;
+/// The start of `spans` that fits in `cells` cells.
+///
+/// The first char that does not fit ends it, so a narrow char behind a wide one
+/// never takes the cell that the wide one left.
+pub(crate) fn clip_spans<S: AsRef<str>>(spans: &[(S, Style)], cells: usize) -> Vec<(&str, Style)> {
+    let mut left = cells;
     spans
         .iter()
         .map_while(|(text, style)| {
             (left > 0).then(|| {
-                let shown = clip_to_width(text.as_ref(), left);
-                left -= shown.chars().count();
+                let text = text.as_ref();
+                let shown = clip_to_cols(text, left);
+                left = match shown.len() < text.len() {
+                    true => 0,
+                    false => left - text_width(shown),
+                };
                 (shown, *style)
             })
         })
@@ -408,42 +416,40 @@ mod tests {
         );
     }
 
-    /// The cell after a wide char takes its style and starts no text of the
-    /// run, so `x` draws from its own cell 3, and the `y` of a plain foreground
-    /// draws in the fallback.
+    /// A run steps two cells for a wide char, so one run draws the `x` in cell
+    /// 3 behind the char of cells 1 and 2. The blank style of the covered cell
+    /// ends no run. The `y` of a plain foreground draws in the fallback.
     #[test]
-    fn a_wide_cell_ends_its_run_and_a_plain_foreground_takes_the_fallback() {
+    fn a_run_goes_on_behind_a_wide_cell_and_a_plain_foreground_takes_the_fallback() {
         let mut painted = Buffer::empty(Rect::new(0, 0, 8, 1));
         let style = Style::default().fg(Color::Rgb(1, 2, 3));
         painted.set_string(1, 0, "\u{5b57}x", style);
-        painted[(2, 0)].set_style(style);
         painted.set_string(5, 0, "y", Style::default());
 
         assert_eq!(
             runs_of(&painted, 1),
             [
-                run(64, "\u{5b57}", [1, 2, 3], false),
-                run(96, "x", [1, 2, 3], false),
+                run(64, "\u{5b57}x", [1, 2, 3], false),
                 run(128, "y", [9, 9, 9], false),
             ]
         );
     }
 
-    /// Each span draws one run from the advance of the chars before it, in its
-    /// own colors, and a blank span draws none. At the scale of 232 a char
+    /// Each span draws one run from the advance of the cells before it, in its
+    /// own colors, and a blank span draws none. At the scale of 232 a cell
     /// advances 14.5 sixteenths, so the runs after `ab` start where the
-    /// rounded advance of 3 and 5 chars ends. A foreground with no RGB value
-    /// takes the fallback, and the answer is where the advance of all 6 chars
-    /// ends.
+    /// rounded advance of 3 cells ends, and of 5 behind the wide char. A
+    /// foreground with no RGB value takes the fallback, and the answer is where
+    /// the advance of all 6 cells ends.
     #[test]
-    fn spans_draw_one_run_each_after_the_chars_before_them() {
+    fn spans_draw_one_run_each_after_the_cells_before_them() {
         let bold = Style::default()
             .fg(Color::Rgb(1, 2, 3))
             .add_modifier(Modifier::BOLD);
         let spans = [
             ("ab", bold),
             (" ", Style::default()),
-            ("cd", Style::default().fg(Color::Rgb(4, 5, 6))),
+            ("\u{5b57}", Style::default().fg(Color::Rgb(4, 5, 6))),
             ("e", Style::default()),
         ];
         let mut scene = ApcScene::new();
@@ -466,7 +472,7 @@ mod tests {
             (
                 vec![
                     at_232(8, "ab", [1, 2, 3], true),
-                    at_232(52, "cd", [4, 5, 6], false),
+                    at_232(52, "\u{5b57}", [4, 5, 6], false),
                     at_232(81, "e", [9, 9, 9], false),
                 ],
                 95,

@@ -442,14 +442,14 @@ struct PxColumn {
     index: usize,
     left: u32,
     width: u32,
-    /// The chars of the column's values and name that its px hold, all of them
+    /// The cells of the column's values and name that its px hold, all of them
     /// but in a column that shows cut.
     ///
-    /// Text fits to these chars by [`Self::fit`] rather than to the px, since
-    /// rounding the chars' width to whole px and then to sixteenths can leave
+    /// Text fits to these cells by [`Self::fit`] rather than to the px, since
+    /// rounding the cells' width to whole px and then to sixteenths can leave
     /// the span a sixteenth short of the very value or name the column was
     /// sized for.
-    chars: u16,
+    cells: u16,
 }
 
 impl PxColumn {
@@ -460,12 +460,10 @@ impl PxColumn {
         m.px_cols(self.left + pad)..m.px_cols(self.left + self.width - pad)
     }
 
-    /// `text` as the column draws it, cut to the column's chars.
-    ///
-    /// A text longer than the chars shows one char fewer and U+2026, as the
-    /// cell form fits a cell.
+    /// `text` as the column draws it, cut to the column's cells and ending in
+    /// U+2026 when it takes more, as the cell form fits a cell.
     fn fit<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        fitted(text, usize::from(self.chars))
+        paint::fitted_cells(text, usize::from(self.cells))
     }
 }
 
@@ -692,8 +690,8 @@ impl Scratch<'_> {
     /// place, as a bar under each stretch of cells off `span.bare`, a line under
     /// each underlined stretch, and their text as runs on the row's line.
     ///
-    /// Each cell takes one char's advance at `span.scale`, so a bar spans the
-    /// text above it at any scale.
+    /// Each cell takes its advance at `span.scale`, so a bar spans the text above
+    /// it at any scale.
     ///
     /// The line under a stretch is a 1 px bar in the text's color. Cells that give
     /// their underline an RGB color of its own take a [`Self::wave`] in it.
@@ -987,12 +985,16 @@ impl QueryText {
     /// Give the line of an empty query to `ghost`, which shares it.
     ///
     /// The ghost draws the line's number, and the caret's block covers the char
-    /// of the ghost that it stands on.
+    /// of the ghost whose glyph starts in its cell.
     fn share_line(&mut self, ghost: &GhostLine) {
         self.numbered.clear();
         if let Some(((x, _), covered)) = &mut self.caret {
-            let under = ghost.text.chars().nth(usize::from(*x - self.rect.x));
-            *covered = under.map_or_else(String::new, String::from);
+            let offset = usize::from(*x - self.rect.x);
+            let before = text::clip_to_cols(&ghost.text, offset);
+            let under = ghost.text[before.len()..].chars().next();
+            *covered = under
+                .filter(|_| text::text_width(before) == offset)
+                .map_or_else(String::new, String::from);
         }
     }
 }
@@ -1457,7 +1459,7 @@ fn paint_catalog(
     }
 
     let inner = area.width.saturating_sub(2);
-    let lines = foot_lines(&catalog.hints, usize::from(inner), text::text_width);
+    let lines = foot_lines(&catalog.hints, usize::from(inner));
     let rows = u16::try_from(catalog.rows.len()).unwrap_or(u16::MAX);
     let foot = u16::try_from(lines.len())
         .unwrap_or(u16::MAX)
@@ -1555,12 +1557,19 @@ fn paint_catalog_px(
 
         let (_, indent) = catalog_indent(row.kind);
         let name_col = signed_cols(&m, left + i64::from(m.px(indent)));
-        let name = fitted(&row.name, pixel_rows::chars_within(room(name_col), caption));
+        let name =
+            paint::fitted_cells(&row.name, pixel_rows::cells_within(room(name_col), caption));
         let label_col = i32::from(name_col)
             + i32::from(text_run::text_advance(&name, caption))
             + i32::from(m.cols(CATALOG_LABEL_GAP_PX));
         let label_col = i16::try_from(label_col).unwrap_or(i16::MAX);
-        let label = fitted(&row.label, pixel_rows::chars_within(room(label_col), small));
+        // A name cut short of the room by a wide char leaves up to a cell over,
+        // which the label would fill with a second U+2026.
+        let label_room = match name == row.name.as_str() {
+            true => room(label_col),
+            false => 0,
+        };
+        let label = paint::fitted_cells(&row.label, pixel_rows::cells_within(label_room, small));
 
         let anchor = placer.line(&m, area, y, scene);
         let runs = [
@@ -1582,8 +1591,7 @@ fn paint_catalog_px(
     let foot_col = signed_cols(&m, left + i64::from(m.px(CATALOG_FOOT_INSET_PX)));
     let lines = foot_lines(
         &catalog.hints,
-        pixel_rows::chars_within(room(foot_col), small),
-        |text| text.chars().count(),
+        pixel_rows::cells_within(room(foot_col), small),
     );
     let rule_top = y + m.px(CATALOG_FOOT_MARGIN_PX);
     let first = rule_top + m.px(1) + m.px(CATALOG_FOOT_PAD_PX);
@@ -1611,16 +1619,16 @@ fn paint_catalog_px(
             .zip(iter::successors(Some(first), |top| Some(top + pitch)))
         {
             let anchor = placer.line(&m, area, (top + pitch / 2).saturating_sub(row / 2), scene);
-            let mut chars = 0;
+            let mut cells = 0;
             for (text, key) in line {
                 let col =
-                    i32::from(foot_col) + i32::from(text_run::advance_sixteenths(chars, small));
+                    i32::from(foot_col) + i32::from(text_run::advance_sixteenths(cells, small));
                 TextRun {
                     col: i16::try_from(col).unwrap_or(i16::MAX),
                     ..strip_run(0, text, ink(colors.foot_text(*key)), small)
                 }
                 .render(anchor, buf, scene);
-                chars += text.chars().count();
+                cells += text::text_width(text);
             }
         }
     }
@@ -1634,17 +1642,12 @@ fn paint_catalog_px(
 }
 
 /// The lines of a catalog panel's foot, each a list of texts with whether the
-/// text is a key, wrapped by whole hint at `room` columns, as `columns` counts
-/// a text's.
+/// text is a key, wrapped by whole hint at `room` cells.
 ///
 /// Each hint reads its key, a space, and its label, and the hints join with
 /// ` · `. A line that breaks keeps the ` ·` after its last hint, and a hint
 /// wider than `room` stands on a line of its own.
-fn foot_lines(
-    hints: &[(String, String)],
-    room: usize,
-    columns: fn(&str) -> usize,
-) -> Vec<Vec<(String, bool)>> {
+fn foot_lines(hints: &[(String, String)], room: usize) -> Vec<Vec<(String, bool)>> {
     let mut lines: Vec<Vec<(String, bool)>> = Vec::new();
     let mut width = 0;
     for (index, (key, label)) in hints.iter().enumerate() {
@@ -1652,7 +1655,7 @@ fn foot_lines(
             true => format!(" {label} \u{b7}"),
             false => format!(" {label}"),
         };
-        let hint = columns(key) + columns(&words);
+        let hint = text::text_width(key) + text::text_width(&words);
         match lines.last_mut() {
             Some(line) if width + 1 + hint <= room => {
                 if let Some((last, _)) = line.last_mut() {
@@ -2431,8 +2434,8 @@ pub(crate) fn paint_hosted_px(
 /// that [`QueryText::corner_row`] gives, by [`paint_query_corner`].
 ///
 /// A focused query's caret is the board's block in `ui.table.query.cursor`'s
-/// background, one char wide and 15 px tall under 1 px of its line, with the
-/// char it covers over it in the scope's foreground.
+/// background, as wide as the char it covers and 15 px tall under 1 px of its
+/// line, with that char over it in the scope's foreground.
 fn paint_query_px(
     scratch: &Scratch<'_>,
     query: Option<&QueryText>,
@@ -2495,8 +2498,8 @@ fn paint_query_px(
     }
 
     if let Some((placed, words)) = corner_line.zip(query.corner.as_deref()) {
-        let chars = usize::from(query.corner_end.saturating_sub(text.x));
-        let after = col.saturating_add(text_run::advance_sixteenths(chars + 1, scale));
+        let cells = usize::from(query.corner_end.saturating_sub(text.x));
+        let after = col.saturating_add(text_run::advance_sixteenths(cells + 1, scale));
         paint_query_corner(scratch, words, placed, after, theme, placer, buf, scene);
     }
 
@@ -2534,7 +2537,7 @@ fn paint_query_px(
 /// A 2 px bar in `ui.text.disabled`'s foreground marks the line's left edge,
 /// where a clause's tint draws its accent, and the line's number draws in the
 /// gutter's muted color. The text draws where the query's text does, italic
-/// in `ui.text.disabled`'s foreground, cut at the chars of the query's lines
+/// in `ui.text.disabled`'s foreground, cut at the cells of the query's lines
 /// that fit the frame. Each color fades as the pane's colors do.
 ///
 /// A `corner`, the query's corner label, ends the line past its text, which
@@ -2574,7 +2577,7 @@ fn paint_ghost_px(
     gutter.number(ghost.number, muted, anchor, buf, scene);
 
     let (col, fit, scale) = query_text_at(look, theme);
-    let text = text::clip_to_width(&ghost.text, fit);
+    let text = text::clip_to_cols(&ghost.text, fit);
     TextRun {
         col: i16::try_from(col).unwrap_or(i16::MAX),
         row: 0,
@@ -2590,14 +2593,14 @@ fn paint_ghost_px(
     .render(anchor, buf, scene);
 
     if let Some(words) = corner {
-        let chars = text.chars().count();
-        let after = col.saturating_add(text_run::advance_sixteenths(chars + 1, scale));
+        let cells = text::text_width(text);
+        let after = col.saturating_add(text_run::advance_sixteenths(cells + 1, scale));
         paint_query_corner(scratch, words, placed, after, theme, placer, buf, scene);
     }
 }
 
 /// Where the text of `look`'s query lines starts, in sixteenths from the
-/// pane's left, the chars of it that fit the frame from there, and the scale
+/// pane's left, the cells of it that fit the frame from there, and the scale
 /// it draws at.
 ///
 /// The text draws at the Ui size from 43 px into a table view's frame, and at
@@ -2614,7 +2617,7 @@ fn query_text_at(look: &TableBox, theme: &Theme) -> (u16, usize, u16) {
 
     (
         m.px_cols(left + text_left),
-        pixel_rows::chars_within(room, scale),
+        pixel_rows::cells_within(room, scale),
         scale,
     )
 }
@@ -2666,7 +2669,7 @@ fn tint_clause_px(
 /// The words draw at the Small size in `ui.table.chip.close`'s foreground,
 /// faded as the pane's colors are, and end 8 px inside the frame's inner
 /// right, or 10 px inside a hosted head's. They draw only where they start at
-/// or past `after`, which stands one char of the query's text past the line's
+/// or past `after`, which stands one cell of the query's text past the line's
 /// text, so a frame too narrow to hold them draws none.
 #[allow(clippy::too_many_arguments)]
 fn paint_query_corner(
@@ -2717,7 +2720,7 @@ fn paint_query_corner(
 /// the frame, 6 px apart, and the word `sort` stands a further 8 px off the
 /// piece before it. A word and the count draw in `ui.text.muted`. A table
 /// view's strip draws the chips that its cell form fit, and the count keeps the
-/// chars that end 6 px short of the grid's cell where the cell form's view
+/// digits that end 6 px short of the grid's cell where the cell form's view
 /// switch starts. A structured table's view switch follows them by
 /// [`paint_view_px`] when the cell form fit it.
 ///
@@ -2825,7 +2828,7 @@ fn paint_strip_px(
             ChipFit::Before(edge) => m.px_cols(edge),
         };
         let room = room_end.saturating_sub(m.px_cols(pen + gap));
-        let fits = pixel_rows::chars_within(room, scale);
+        let fits = pixel_rows::cells_within(room, scale);
         let count: String = format!("+{more}").chars().take(fits).collect();
         if !count.is_empty() {
             let anchor = placer.line(m, area, placed.line, scene);
@@ -2980,9 +2983,9 @@ pub(crate) fn chip_box(
 ///
 /// The hint ends 6 px left of the pieces, at the Small size in
 /// `ui.table.chip.close`'s foreground, with a key in `ui.data.strip.key`'s
-/// foreground, as [`strip_hint`] gives it. It keeps as many chars as fit from
-/// px `left_end`, where the strip's opening pieces leave off, and draws only
-/// when [`HINT_MIN`] or more of them fit. Each color fades as the pane's colors
+/// foreground, as [`strip_hint`] gives it. It keeps what fits from px
+/// `left_end`, where the strip's opening pieces leave off, and draws only when
+/// [`HINT_MIN`] or more of its cells fit. Each color fades as the pane's colors
 /// do, and a rule with no RGB value draws no bar.
 #[allow(clippy::too_many_arguments)]
 fn paint_strip_end_px(
@@ -3000,8 +3003,8 @@ fn paint_strip_end_px(
     let look = scratch.look;
     let (m, area) = (&look.metrics, look.area);
     let cell = u32::from(m.cell[0]);
-    let advance_px = |chars: usize, scale: u16| {
-        (u32::from(text_run::advance_sixteenths(chars, scale)) * cell).div_ceil(16)
+    let advance_px = |cells: usize, scale: u16| {
+        (u32::from(text_run::advance_sixteenths(cells, scale)) * cell).div_ceil(16)
     };
     let fg = |style: Style| scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
     let rule = paint::style_rgb(strip_rule_style(theme).fg).map(|rgb| scratch.faded(rgb));
@@ -3045,11 +3048,11 @@ fn paint_strip_end_px(
             theme.type_scale(TypeRole::Caption),
             theme.type_scale(TypeRole::Small),
         );
-        let counted = count.chars().count();
-        let count_px = advance_px(counted + notes.chars().count(), scale);
+        let counted = text::text_width(&count);
+        let count_px = advance_px(counted + text::text_width(&notes), scale);
         let time_px = time
             .as_ref()
-            .map_or(0, |time| gap + advance_px(time.chars().count(), small));
+            .map_or(0, |time| gap + advance_px(text::text_width(time), small));
 
         let right_rule = pen.saturating_sub(m.px(1));
         let start = right_rule
@@ -3079,13 +3082,13 @@ fn paint_strip_end_px(
 
     let scale = theme.type_scale(TypeRole::Small);
     let room = m.px_cols(pen).saturating_sub(m.px_cols(left_end));
-    let fit = pixel_rows::chars_within(room, scale);
+    let fit = pixel_rows::cells_within(room, scale);
     if fit < usize::from(HINT_MIN) {
         return rings;
     }
     let (key_chars, hint) = strip_hint(state);
-    let hint = fitted(&hint, fit);
-    let start = pen.saturating_sub(advance_px(hint.chars().count(), scale));
+    let hint = paint::fitted_cells(&hint, fit);
+    let start = pen.saturating_sub(advance_px(text::text_width(&hint), scale));
     let style = theme
         .get(scope::UI_TEXT_DISABLED)
         .patch(theme.get(scope::UI_TABLE_CHIP_CLOSE));
@@ -3227,13 +3230,13 @@ fn strip_run(col: u16, text: &str, color: [u8; 3], scale: u16) -> TextRun<'_> {
 /// flush right in a column of numbers. Each color fades as the pane's colors
 /// do.
 ///
-/// A cell's text fits its column by [`PxColumn::fit`], so a text longer than
-/// the column's chars ends in U+2026 at the column's right pad. The cell under
+/// A cell's text fits its column by [`PxColumn::fit`], so a text wider than
+/// the column's cells ends in U+2026 at the column's right pad. The cell under
 /// an open cell editor draws no text, since stoatty draws every run after every
 /// bar and [`paint_cell_edit_px`] draws the typed value there.
 ///
 /// A record or a list in a grid that [`TableState::previews`] them draws its
-/// [`shape::preview`] in the column's chars instead, a run per part in the
+/// [`shape::preview`] in the column's cells instead, a run per part in the
 /// style of its role, the first 6 px inside the column and each next where the
 /// one before it ends.
 ///
@@ -3351,8 +3354,8 @@ fn paint_grid_px(
             let value = shape::cell(row, column);
             if let Some(value) = previewed(value.as_ref(), previews) {
                 let mut col = px.text_span(m).start;
-                let room = usize::from(px.chars);
-                for run in shape::preview(value, room, |text| text.chars().count()) {
+                let room = usize::from(px.cells);
+                for run in shape::preview(value, room, text::text_width) {
                     let style = cells.preview(run.role);
                     grid_run(col, &run.text, fg(style), style, scale).render(anchor, buf, scene);
                     let advance = text_run::text_advance(&run.text, scale);
@@ -3512,8 +3515,8 @@ fn draw_detail_px(
     };
     let mut col = m.px_cols(at(DETAIL_VALUE_PX));
     let end = m.px_cols(bound);
-    let room = pixel_rows::chars_within(end.saturating_sub(col), ui);
-    for run in shape::preview(value, room, |text| text.chars().count()) {
+    let room = pixel_rows::cells_within(end.saturating_sub(col), ui);
+    for run in shape::preview(value, room, text::text_width) {
         let style = styles.preview(run.role);
         let color = scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
         grid_run(col, &run.text, color, style, ui).render(anchor, buf, scene);
@@ -3632,7 +3635,7 @@ fn paint_cell_edit_px(
         height: ROW_PX,
         line: top,
         text: px.text_span(&look.metrics).start,
-        chars: px.chars,
+        cells: px.cells,
     };
     let faded = |rgb| scratch.faded(rgb);
     slot.draw(
@@ -3652,8 +3655,8 @@ pub(crate) struct EditBox {
     pub(crate) line: u32,
     /// The sixteenths from the pane's left to the text.
     pub(crate) text: u16,
-    /// The chars that the column shows, which the text is cut to.
-    pub(crate) chars: u16,
+    /// The cells that the column shows, which the text is cut to.
+    pub(crate) cells: u16,
 }
 
 impl EditBox {
@@ -3695,7 +3698,7 @@ impl EditBox {
         }
 
         let (text, caret) = edit.input.caret_in(editors);
-        let (shown, caret) = caret_window(&text, caret, usize::from(self.chars));
+        let (shown, caret) = caret_window(&text, caret, usize::from(self.cells));
 
         let scale = theme.type_scale(TypeRole::Ui);
         let style = theme.get(scope::UI_TEXT);
@@ -3714,11 +3717,12 @@ impl EditBox {
             return;
         };
 
-        let covered = shown
-            .char_indices()
-            .nth(caret)
-            .map_or("", |(at, ch)| &shown[at..at + ch.len_utf8()]);
-        let advance = text_run::advance_sixteenths(caret, scale);
+        let (before, at_caret) = shown.split_at(caret);
+        let covered = {
+            let cells = at_caret.chars().next().map_or(0, text::char_width);
+            text::clip_to_cols(at_caret, cells)
+        };
+        let advance = text_run::text_advance(before, scale);
         picker::plate_caret(
             self.text.saturating_add(advance),
             covered,
@@ -3731,27 +3735,28 @@ impl EditBox {
     }
 }
 
-/// The chars of `text` that a column of `room` chars shows for a caret on char
-/// `caret`, and the caret's place in them.
+/// The part of `text` that a column of `room` cells shows for a caret on char
+/// `caret`, and the byte of it that the caret stands on.
 ///
-/// They are chars of the line that the caret stands on. A line that fits the
-/// column shows whole. A caret behind one that fills it stands in the cell's right
-/// pad, so the widest value of a column opens whole. A longer line shows from its
-/// start while the caret's cell fits the column, and past that from the first char
-/// that leaves the cell inside.
+/// It is a part of the line that the caret stands on. A line that fits the column
+/// shows whole. A caret behind one that fills it stands in the cell's right pad,
+/// so the widest value of a column opens whole. A longer line shows from its start
+/// while the caret's cells fit the column, and past that from the first char that
+/// leaves them inside.
 fn caret_window(text: &str, caret: usize, room: usize) -> (&str, usize) {
     let room = room.max(1);
     let (before, _) = split_at_char(text, caret);
     let start = before.rfind('\n').map_or(0, |at| at + 1);
     let line = text[start..].split('\n').next().unwrap_or_default();
-    let caret = before[start..].chars().count();
+    let (before, rest) = line.split_at(before.len() - start);
 
-    let first = match line.chars().count() <= room {
-        true => 0,
-        false => (caret + 1).saturating_sub(room),
-    };
-    let (_, rest) = split_at_char(line, first);
-    (split_at_char(rest, room).0, caret - first)
+    if text::text_width(line) <= room {
+        return (line, before.len());
+    }
+    let covered = rest.chars().next().map_or(1, text::char_width);
+    let kept = text::clip_to_last_cols(before, room.saturating_sub(covered)).len();
+    let shown = &line[before.len() - kept..];
+    (text::clip_to_cols(shown, room), kept)
 }
 
 /// Draw why `result` holds no rows on the pixel grid's first body row `first`,
@@ -3773,9 +3778,9 @@ fn paint_no_rows_px(
     let [left, _, width, _] = look.inner();
     let at = m.px_cols(left + m.px(TableBox::LEAD_PX));
     let room = m.px_cols(left + width).saturating_sub(at);
-    let message = text::clip_to_width(
+    let message = text::clip_to_cols(
         no_rows_message(result),
-        pixel_rows::chars_within(room, scale),
+        pixel_rows::cells_within(room, scale),
     );
 
     let muted = theme.get(scope::UI_TEXT_MUTED);
@@ -3790,7 +3795,7 @@ fn paint_no_rows_px(
 /// A band fills the row across the frame by [`paint_header_band_px`].
 /// Each column's name draws on it at the Ui size, bold in the header's
 /// foreground, 6 px inside the column and flush right in a column of numbers,
-/// and ends in U+2026 past the column's chars by [`PxColumn::fit`], as a cell
+/// and ends in U+2026 past the column's cells by [`PxColumn::fit`], as a cell
 /// does.
 ///
 /// A column with a [`table::engine_type`] follows its name with the type 5 px
@@ -3945,7 +3950,7 @@ fn grid_run(col: u16, text: &str, color: [u8; 3], style: Style, scale: u16) -> T
 ///
 /// The box paints by [`paint_menu_box`] into a grid of its own, which fades as
 /// the pane's cells do. Each of its rows draws on a body row, and each of its
-/// cells takes a char's advance at the full cell's size. The box is at most
+/// cells takes its advance at the full cell's size. The box is at most
 /// the frame's inner width wide and the body's rows tall, and moves left as
 /// far as it must to end inside the frame. A column the grid does not show
 /// hangs the box from the frame's inner left.
@@ -4064,7 +4069,7 @@ fn paint_menu_px(
 /// [`TREE_INDENT_PX`] further in per level of depth and past the root's, its
 /// type and schema note at the Small size, and its value at the Ui size, each
 /// in its [`TreeStyles`] color. A value draws a run per piece [`value_pieces`]
-/// cuts it into, each at the advance of the chars before it, and a row's
+/// cuts it into, each at the advance of the pieces before it, and a row's
 /// [`TreeRow::comment`] follows it [`TREE_COMMENT_GAP_PX`] after its end, as
 /// [`draw_tree_value_px`] draws them. The row of a record in a tree of
 /// records leads with its number from 1, as a grid row does, and no other row
@@ -4246,8 +4251,8 @@ fn paint_tree_px(
         }
         if let (Some(note), TreeRoot::Record | TreeRoot::Stream) = (&row.note, state.tree_root) {
             let start = end.saturating_add(m.px_cols(m.px(TREE_NOTE_GAP_PX)));
-            let room = pixel_rows::chars_within(cols.end.saturating_sub(start), small);
-            let note = fitted(note, room);
+            let room = pixel_rows::cells_within(cols.end.saturating_sub(start), small);
+            let note = paint::fitted_cells(note, room);
             if !note.is_empty() {
                 let style = styles.format_note;
                 grid_run(start, &note, fg(style), style, small).render(anchor, buf, scene);
@@ -4286,8 +4291,8 @@ fn draw_tree_value_px(
         style.fg(Color::Rgb(r, g, b))
     };
 
-    let room = pixel_rows::chars_within(cols.end.saturating_sub(cols.start), scale);
-    let pieces: Vec<_> = value_pieces(row, room, styles, fitted)
+    let room = pixel_rows::cells_within(cols.end.saturating_sub(cols.start), scale);
+    let pieces: Vec<_> = value_pieces(row, room, styles)
         .into_iter()
         .map(|(piece, style)| (piece, faded(style)))
         .collect();
@@ -4305,8 +4310,8 @@ fn draw_tree_value_px(
         return end;
     };
     let start = end.saturating_add(m.px_cols(m.px(TREE_COMMENT_GAP_PX)));
-    let room = pixel_rows::chars_within(cols.end.saturating_sub(start), scale);
-    let Some(comment) = fitted_comment(comment, room, fitted) else {
+    let room = pixel_rows::cells_within(cols.end.saturating_sub(start), scale);
+    let Some(comment) = fitted_comment(comment, room) else {
         return end;
     };
     let run = [(comment, faded(styles.comment))];
@@ -4405,10 +4410,10 @@ fn draw_tree_texts(
 }
 
 /// Where a pixel tree's text starts in `span`, px from the area's left, and
-/// `text` cut to the chars at `scale` that fit the span, ending in U+2026 when
-/// it is longer.
+/// `text` cut to the cells at `scale` that fit the span, ending in U+2026 when
+/// it takes more.
 ///
-/// Answers [`None`] for an empty text, or a span with room for no char.
+/// Answers [`None`] for an empty text, or a span with room for no cell.
 fn tree_fit<'a>(
     m: &RowMetrics,
     span: Range<u32>,
@@ -4417,7 +4422,7 @@ fn tree_fit<'a>(
 ) -> Option<(u16, Cow<'a, str>)> {
     let col = m.px_cols(span.start);
     let room = m.px_cols(span.end).saturating_sub(col);
-    let text = fitted(text, pixel_rows::chars_within(room, scale));
+    let text = paint::fitted_cells(text, pixel_rows::cells_within(room, scale));
     (!text.is_empty()).then_some((col, text))
 }
 
@@ -4748,7 +4753,7 @@ fn paint_tree(
             at(1),
             body.y,
             ends[1],
-            &fitter(styles.kind, bg, scene)(&root.kind, room(1)),
+            &paint::fitted_cells(&root.kind, room(1)),
             styles.kind,
             bg,
             scale,
@@ -4791,21 +4796,21 @@ fn paint_tree(
             at(1),
             y,
             ends[1],
-            &fitter(styles.kind, bg, scene)(&row.kind, room(1)),
+            &paint::fitted_cells(&row.kind, room(1)),
             styles.kind,
             bg,
             scale,
             scene,
         );
         let mut x = at(2);
-        for (piece, style) in value_pieces(row, room(2), &styles, paint::fitted_cells) {
+        for (piece, style) in value_pieces(row, room(2), &styles) {
             paint::write_cells(&piece, x..ends[2], y, style, buf);
             x = x.saturating_add(text_cells(&piece));
         }
         if let Some(comment) = &row.comment {
             let start = x.saturating_add(1);
             let room = usize::from(ends[2].saturating_sub(start));
-            if let Some(comment) = fitted_comment(comment, room, paint::fitted_cells) {
+            if let Some(comment) = fitted_comment(comment, room) {
                 paint::write_cells(&comment, start..ends[2], y, styles.comment, buf);
                 x = start.saturating_add(text_cells(&comment));
             }
@@ -4821,8 +4826,7 @@ fn paint_tree(
             TreeRoot::Record | TreeRoot::Stream => Some((x.saturating_add(2), body.right())),
         };
         if let (Some(note), Some((start, end))) = (&row.note, place) {
-            let fit = fitter(styles.format_note, bg, scene);
-            let note = fit(note, usize::from(end.saturating_sub(start)));
+            let note = paint::fitted_cells(note, usize::from(end.saturating_sub(start)));
             if !note.is_empty() {
                 chrome::text(
                     buf,
@@ -4837,15 +4841,6 @@ fn paint_tree(
                 );
             }
         }
-    }
-}
-
-/// How a text that [`chrome::text`] draws in `style` over `bg` is cut to its
-/// room, by the chars that a run steps by or by the cells of its glyphs.
-fn fitter(style: Style, bg: Option<[u8; 3]>, scene: &ApcScene) -> fn(&str, usize) -> Cow<'_, str> {
-    match chrome::run_colors(style, bg, scene) {
-        Some(_) => fitted,
-        None => paint::fitted_cells,
     }
 }
 
@@ -4873,26 +4868,22 @@ fn write_tag(
     text::write_str_clipped(buf, column(start), y, word, style, column(end));
 }
 
-/// The pieces of `row`'s value that fit `room` as `fit` cuts a text, each in
-/// the style it reads in.
-///
-/// The cell tree passes [`paint::fitted_cells`], which counts the cells a char
-/// takes, and the pixel tree passes [`fitted`], since it places one char an
-/// advance.
+/// The pieces of `row`'s value that fit `room` cells, each in the style it
+/// reads in.
 ///
 /// A value with no [`TreeRow::spans`] is one piece in the style of its kind,
 /// and any other a piece per span in the style of the span's ink. A value
-/// wider than `room` keeps what `fit` keeps of it, so the U+2026 that ends it
-/// takes the style of the piece it lands in, and the pieces past that one
-/// drop.
+/// wider than `room` keeps what [`paint::fitted_cells`] keeps of it, so the
+/// U+2026 that ends it takes the style of the piece it lands in, and the pieces
+/// past that one drop.
 fn value_pieces<'a>(
     row: &'a TreeRow,
     room: usize,
     styles: &TreeStyles,
-    fit: fn(&str, usize) -> Cow<'_, str>,
 ) -> Vec<(Cow<'a, str>, Style)> {
+    let fitted = paint::fitted_cells(&row.value, room);
     if row.spans.is_empty() {
-        return vec![(fit(&row.value, room), styles.value(row.value_kind))];
+        return vec![(fitted, styles.value(row.value_kind))];
     }
 
     let mut start = 0;
@@ -4901,7 +4892,6 @@ fn value_pieces<'a>(
         start = span.end;
         Some((piece, styles.ink(span.ink)))
     });
-    let fitted = fit(&row.value, room);
     if fitted == row.value.as_str() {
         return pieces
             .map(|(piece, style)| (Cow::Borrowed(piece), style))
@@ -4917,16 +4907,10 @@ fn value_pieces<'a>(
         .collect()
 }
 
-/// `comment` cut to `room` as `fit` cuts a text, or `None` when `room` is
-/// under two, since a lone U+2026 would tell nothing of the comment.
-///
-/// `fit` is the cell or pixel tree's fitter, as [`value_pieces`] takes it.
-fn fitted_comment(
-    comment: &str,
-    room: usize,
-    fit: fn(&str, usize) -> Cow<'_, str>,
-) -> Option<Cow<'_, str>> {
-    (room >= 2).then(|| fit(comment, room))
+/// `comment` as it fits `room` cells, or `None` when `room` is under two, since
+/// a lone U+2026 would tell nothing of the comment.
+fn fitted_comment(comment: &str, room: usize) -> Option<Cow<'_, str>> {
+    (room >= 2).then(|| paint::fitted_cells(comment, room))
 }
 
 /// Where each of the four columns of a tree whose root holds `root` starts,
@@ -5961,8 +5945,7 @@ fn paint_label(
     let [left, top, width, _] = look.inner();
     let cell = u32::from(m.cell[0]);
     let pad = m.px(LABEL_PAD_PX);
-    let chars = spec.label.chars().count();
-    let text = (u32::from(text_run::advance_sixteenths(chars, scale)) * cell).div_ceil(16);
+    let text = (u32::from(text_run::text_advance(spec.label, scale)) * cell).div_ceil(16);
     let end = (left + width).saturating_sub(m.px(LABEL_RIGHT_PX));
     let Some(start) = end
         .checked_sub(text + 2 * pad)
@@ -6063,7 +6046,7 @@ fn edge(inset: i32) -> Edge {
 ///
 /// Its lines stand 8 px inside its sides at the Caption size, 14 px apart from
 /// 6 px under its top, with 4 px more after the heading and after the body. The
-/// heading and the body wrap at the chars that fit 344 px. The heading reads
+/// heading and the body wrap at the cells that fit 344 px. The heading reads
 /// bold in `ui.text`, the body in `ui.text.dim`, and the last line holds both
 /// of [`table::NOTICE_KEYS`], each key in `ui.data.strip.key`'s foreground and
 /// its words in `ui.text.dim`. Each color fades as the pane's colors do.
@@ -6086,7 +6069,7 @@ fn paint_notice_px(
     let (m, area) = (&look.metrics, look.area);
     let scale = theme.type_scale(TypeRole::Caption);
     let room = m.cols(NOTICE_WIDTH_PX - 2 * NOTICE_PAD_X_PX);
-    let room = pixel_rows::chars_within(room, scale);
+    let room = pixel_rows::cells_within(room, scale);
     let (heading, body) = (
         text::wrap_text(&heading, room),
         text::wrap_text(&body, room),
@@ -6157,16 +6140,16 @@ fn paint_notice_px(
     let [(import_key, import_words), (stay_key, stay_words)] = table::NOTICE_KEYS;
     let (import_words, stay_words) = (format!(" {import_words} \u{b7} "), format!(" {stay_words}"));
     let anchor = placer.line(m, area, anchor_y(top), scene);
-    let mut chars = 0;
+    let mut cells = 0;
     for (text, color) in [
         (import_key, key),
         (import_words.as_str(), dim),
         (stay_key, key),
         (stay_words.as_str(), dim),
     ] {
-        let start = col.saturating_add(text_run::advance_sixteenths(chars, scale));
+        let start = col.saturating_add(text_run::advance_sixteenths(cells, scale));
         strip_run(start, text, color, scale).render(anchor, buf, scene);
-        chars += text.chars().count();
+        cells += text::text_width(text);
     }
 }
 
@@ -6265,14 +6248,14 @@ fn paint_join_px(
     let tops = iter::successors(Some(first), |top| Some(top + pitch));
     for (line, top) in lines.iter().zip(tops) {
         let anchor = placer.line(m, area, (top + line_px / 2).saturating_sub(row / 2), scene);
-        let (mut chars, mut apart) = (0, 0);
+        let (mut cells, mut apart) = (0, 0);
         for run in line {
             if run.apart {
                 apart = gap.saturating_add(apart);
             }
-            let start = text_run::advance_sixteenths(chars, caption).saturating_add(apart);
-            let fits = pixel_rows::chars_within(room.saturating_sub(start), caption);
-            let text = fitted(&run.text, fits);
+            let start = text_run::advance_sixteenths(cells, caption).saturating_add(apart);
+            let fits = pixel_rows::cells_within(room.saturating_sub(start), caption);
+            let text = paint::fitted_cells(&run.text, fits);
             if text.is_empty() {
                 break;
             }
@@ -6281,7 +6264,13 @@ fn paint_join_px(
                 ..strip_run(col.saturating_add(start), &text, ink(run.scope), caption)
             }
             .render(anchor, buf, scene);
-            chars += text.chars().count();
+            cells += text::text_width(&text);
+
+            // A run cut short of the room by a wide char leaves a cell over,
+            // which the next run would fill with a second U+2026.
+            if text != run.text.as_str() {
+                break;
+            }
         }
     }
 }
@@ -6376,14 +6365,14 @@ fn join_lines(state: &TableState) -> Option<[Vec<JoinRun>; 3]> {
 }
 
 /// The columns of `widths` from column `first` that fit the grid, from the
-/// cell after the gutter, each as wide as [`shown_chars`] answers.
+/// cell after the gutter, each as wide as [`shown_cells`] answers.
 fn placed_columns(widths: &[u16], first: usize, regions: TableRegions) -> Vec<Placed> {
     let right = regions.header.right();
     let mut columns = Vec::new();
     let mut x = regions.header.x.saturating_add(regions.gutter);
     for (index, &width) in widths.iter().enumerate().skip(first) {
         let fits = |width: u16| x.saturating_add(width).saturating_add(2) <= right;
-        let Some(width) = shown_chars(width, index == first, fits) else {
+        let Some(width) = shown_cells(width, index == first, fits) else {
             break;
         };
 
@@ -6397,42 +6386,42 @@ fn placed_columns(widths: &[u16], first: usize, regions: TableRegions) -> Vec<Pl
     columns
 }
 
-/// The columns of `widths`, in chars at `scale`, from column `first` that fit
+/// The columns of `widths`, in cells at `scale`, from column `first` that fit
 /// `look`'s pixel grid, from the rows' lead to the frame's inner right, each in
-/// the chars that [`shown_chars`] answers.
+/// the cells that [`shown_cells`] answers.
 fn placed_px(widths: &[u16], first: usize, look: &TableBox, scale: u16) -> Vec<PxColumn> {
     let [left, _, inner_width, _] = look.inner();
     let right = left + inner_width;
     let mut x = left + look.metrics.px(TableBox::LEAD_PX);
     let mut columns = Vec::new();
-    for (index, &chars) in widths.iter().enumerate().skip(first) {
-        let fits = |chars: u16| x + look.column_px(chars, scale) <= right;
-        let Some(chars) = shown_chars(chars, index == first, fits) else {
+    for (index, &cells) in widths.iter().enumerate().skip(first) {
+        let fits = |cells: u16| x + look.column_px(cells, scale) <= right;
+        let Some(cells) = shown_cells(cells, index == first, fits) else {
             break;
         };
 
-        let width = look.column_px(chars, scale);
+        let width = look.column_px(cells, scale);
         columns.push(PxColumn {
             index,
             left: x,
             width,
-            chars,
+            cells,
         });
         x += width;
     }
     columns
 }
 
-/// The chars that a grid shows of a column `chars` wide, or `None` for a column
+/// The cells that a grid shows of a column `cells` wide, or `None` for a column
 /// it leaves off.
 ///
-/// The `first` column a grid shows takes the most chars that `fits` allows, at
+/// The `first` column a grid shows takes the most cells that `fits` allows, at
 /// least one, so that a cursor on a column wider than the grid still stands on
 /// a cell. Every later column shows whole or not at all.
-pub(crate) fn shown_chars(chars: u16, first: bool, fits: impl Fn(u16) -> bool) -> Option<u16> {
+pub(crate) fn shown_cells(cells: u16, first: bool, fits: impl Fn(u16) -> bool) -> Option<u16> {
     match first {
-        true => (1..=chars).rev().find(|&chars| fits(chars)),
-        false => fits(chars).then_some(chars),
+        true => (1..=cells).rev().find(|&cells| fits(cells)),
+        false => fits(cells).then_some(cells),
     }
 }
 
@@ -6542,13 +6531,9 @@ fn paint_header(
             false => 0,
         };
         let tag_bg = paint::style_rgb(style.bg);
-        let tag_columns: fn(&str) -> usize = match chrome::run_colors(tag_style, tag_bg, scene) {
-            Some(_) => |tag| tag.chars().count(),
-            None => text::text_width,
-        };
         let tag = table::type_tag(state, column)
-            .filter(|tag| name_cells + mark_cells + 1 + tag_columns(tag) <= room);
-        let label_cells = name_cells + mark_cells + tag.map_or(0, |tag| 1 + tag_columns(tag));
+            .filter(|tag| name_cells + mark_cells + 1 + text::text_width(tag) <= room);
+        let label_cells = name_cells + mark_cells + tag.map_or(0, |tag| 1 + text::text_width(tag));
 
         let at = aligned(placed, column, label_cells, previews);
         paint::write_cells(&name, at..placed.end, header.y, style, buf);
@@ -6684,17 +6669,6 @@ fn previewed(value: Option<&Value>, previews: bool) -> Option<&Value> {
     value.filter(|value| previews && matches!(value.kind(), Kind::List | Kind::Record))
 }
 
-/// `text` as it fits `room` cells, ending in U+2026 when it is longer.
-pub(crate) fn fitted(text: &str, room: usize) -> Cow<'_, str> {
-    if text.chars().count() <= room {
-        return Cow::Borrowed(text);
-    }
-    match room {
-        0 => Cow::Borrowed(""),
-        _ => Cow::Owned(format!("{}\u{2026}", text::clip_to_width(text, room - 1))),
-    }
-}
-
 /// The chip strip's hint for `state`, as the count of its first chars that
 /// read as a key and the whole hint, before [`paint::fitted_cells`] cuts it to
 /// the strip.
@@ -6721,10 +6695,9 @@ fn split_at_char(text: &str, chars: usize) -> (&str, &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        ROW_NUMBER_PAD_PX, TREE_CLOSED, TreeStyles, caret_window, fitted, foot_lines, frame_edges,
-        placed_px, shown_chars, value_pieces, write_lead_number,
+        ROW_NUMBER_PAD_PX, TREE_CLOSED, TreeStyles, caret_window, foot_lines, frame_edges,
+        placed_px, shown_cells, value_pieces, write_lead_number,
     };
-    use crate::render::{paint, text::text_width};
     use ratatui::{layout::Rect, style::Style};
     use std::borrow::Cow;
     use stoat_state::{
@@ -6759,9 +6732,9 @@ mod tests {
 
         assert_eq!(
             [
-                foot_lines(&hints, 30, text_width),
-                foot_lines(&hints, 29, text_width),
-                foot_lines(&hints, 4, text_width),
+                foot_lines(&hints, 30),
+                foot_lines(&hints, 29),
+                foot_lines(&hints, 4),
             ],
             [
                 vec![line(&[
@@ -6785,18 +6758,13 @@ mod tests {
         );
     }
 
-    /// A key of a wide glyph takes two columns of a foot in cells, and one of a
-    /// foot in runs.
+    /// A key of a wide glyph takes two cells of a foot.
     #[test]
-    fn a_wide_key_wraps_a_foot_by_its_measure() {
+    fn a_wide_key_wraps_a_foot_by_its_cells() {
         let hints = [("\u{65e5}", "grid"), ("Ret", "open")]
             .map(|(key, label)| (key.to_string(), label.to_string()));
-        let counts = [18, 17, 16].map(|room| {
-            let lines = |columns: fn(&str) -> usize| foot_lines(&hints, room, columns).len();
-            [lines(text_width), lines(|text| text.chars().count())]
-        });
 
-        assert_eq!(counts, [[1, 1], [2, 1], [2, 2]]);
+        assert_eq!([18, 17].map(|room| foot_lines(&hints, room).len()), [1, 2]);
     }
 
     /// A pixel table's ring stands at the board's margins inside the Island at
@@ -6821,9 +6789,10 @@ mod tests {
     }
 
     /// A pixel cell editor's column shows its caret's line around the caret, for
-    /// each place of the caret. The caret stands past the column's chars behind a
+    /// each place of the caret. The caret stands past the column's cells behind a
     /// line that fills them, and inside them on every other line. A column with no
-    /// room for a char takes one.
+    /// room for a cell takes one, and a wide char that does not fit whole stays
+    /// out.
     #[test]
     fn a_caret_window_shows_the_chars_around_the_caret() {
         let windows = |text, room| [0, 1, 2, 3, 4, 5].map(|caret| caret_window(text, caret, room));
@@ -6834,6 +6803,7 @@ mod tests {
                 windows("ab\ncd", 3),
                 windows("\nabc\n", 3),
                 windows("abcde", 0),
+                windows("\u{65e5}\u{672c}ab", 3),
             ],
             [
                 [
@@ -6861,6 +6831,14 @@ mod tests {
                     ("", 0),
                 ],
                 [("a", 0), ("b", 0), ("c", 0), ("d", 0), ("e", 0), ("", 0)],
+                [
+                    ("\u{65e5}", 0),
+                    ("\u{672c}a", 0),
+                    ("\u{672c}a", 3),
+                    ("ab", 1),
+                    ("ab", 2),
+                    ("ab", 2),
+                ],
             ],
         );
     }
@@ -6868,9 +6846,9 @@ mod tests {
     /// A pixel column fits the name it was sized for whole, though its text
     /// span rounds a sixteenth short of the name.
     ///
-    /// At the Ui scale 232 on an 8 by 17 px cell, a 5-char column's span is 72
-    /// sixteenths for the name's advance of 73. A 6-char name still ends in
-    /// U+2026 within the column's 5 chars.
+    /// At the Ui scale 232 on an 8 by 17 px cell, a 5-cell column's span is 72
+    /// sixteenths for the name's advance of 73. A 6-cell name still ends in
+    /// U+2026 within the column's 5 cells.
     #[test]
     fn a_column_fits_the_name_it_was_sized_for() {
         let metrics = RowMetrics {
@@ -6894,12 +6872,12 @@ mod tests {
         );
     }
 
-    /// A grid's first column shows the chars that fit, at least one of them, and
+    /// A grid's first column shows the cells that fit, at least one of them, and
     /// a later one shows whole or not at all.
     #[test]
     fn only_the_first_column_shows_cut() {
         let shown =
-            |first, room| [2, 5].map(|chars| shown_chars(chars, first, |chars| chars <= room));
+            |first, room| [2, 5].map(|cells| shown_cells(cells, first, |cells| cells <= room));
 
         assert_eq!(
             [shown(true, 3), shown(true, 0), shown(false, 3)],
@@ -6941,16 +6919,15 @@ mod tests {
     /// one with no span reads whole in the style of its kind. A value cut
     /// short keeps its first chars in the styles of their pieces, and the
     /// U+2026 that ends it takes the style of the piece it lands in, so the
-    /// pieces past that one drop. A value whose chars fit but whose cells do
-    /// not is cut by a fitter that counts cells.
+    /// pieces past that one drop. A value of wide chars is cut by their cells.
     #[test]
     fn a_value_reads_a_piece_per_ink_and_a_cut_ends_in_its_piece_s_style() {
         let (config, _) = stoat_config::parse(DEFAULT_KEYMAP);
         let theme = Theme::from_config(&config.expect("the shipped config parses"), "ermine_night")
             .expect("ermine_night loads");
         let styles = TreeStyles::new(&theme);
-        let pieces = |row: TreeRow, room, fit: fn(&str, usize) -> Cow<'_, str>| {
-            value_pieces(&row, room, &styles, fit)
+        let pieces = |row: TreeRow, room| {
+            value_pieces(&row, room, &styles)
                 .into_iter()
                 .map(|(piece, style)| (piece.into_owned(), style))
                 .collect::<Vec<(String, Style)>>()
@@ -6997,10 +6974,10 @@ mod tests {
 
         assert_eq!(
             [
-                pieces(every, 18, fitted),
-                pieces(drop, 7, fitted),
-                pieces(string, 4, fitted),
-                pieces(wide, 10, paint::fitted_cells),
+                pieces(every, 18),
+                pieces(drop, 7),
+                pieces(string, 4),
+                pieces(wide, 10),
             ],
             [
                 vec![

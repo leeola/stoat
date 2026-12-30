@@ -1,15 +1,20 @@
-//! Text with wide glyphs and marks beside the file, in the cells of a terminal without stoatty.
+//! Text with wide glyphs and marks beside the file, in the cells of a terminal without stoatty and
+//! in stoatty's text runs.
 //!
 //! A wide glyph takes two cells, and a terminal shows nothing of the second. So each glyph of a
 //! text shows only where the second cell is blank, and what stands behind the text starts at the
-//! cell after its last glyph.
+//! cell after its last glyph. Stoatty steps a run by the same cells.
 
 use crate::{
     render_control_chars::{CURSOR_POPUPS, in_cells, open_seeded},
+    render_data_text::{host_query, open_value_menu},
     render_table::{pixel_stoatty, ran_query, themed},
 };
 use crossterm::event::{MouseButton, MouseEventKind};
-use lsp_types::{Diagnostic, HoverProviderCapability, MessageType, Position, ServerCapabilities};
+use lsp_types::{
+    Diagnostic, HoverProviderCapability, MessageType, NumberOrString, Position, ServerCapabilities,
+    WorkDoneProgress, WorkDoneProgressBegin,
+};
 use ratatui::{
     buffer::Cell,
     style::{Modifier, Style},
@@ -29,7 +34,7 @@ use stoat::{
     commit_picker,
     completion::{CompletionItem, CompletionPopup},
     debounce::CODE_SEARCH_DEBOUNCE,
-    host::ShellOutput,
+    host::{LspNotification, ShellOutput},
     keymap::Keymap,
     location_picker::LocationEntry,
     lsp::{hover::HoverPopup, signature_help::SignatureHelpPopup},
@@ -40,8 +45,9 @@ use stoat::{
 };
 use stoat_action::{
     Conflict, DiffPair, Hover, NewTab, OpenCodeSearch, OpenFileFinder, OpenHelp,
-    OpenJumplistPicker, OpenPaneFinder, OpenWalkthroughPicker, OpenWorkspaceDiagnosticsPicker,
-    QuitAll, SaveSelection, SplitRight, SwitchWorkspace, TableView,
+    OpenJumplistPicker, OpenPaneFinder, OpenQueryFinder, OpenWalkthroughPicker,
+    OpenWorkspaceDiagnosticsPicker, QuitAll, SaveSelection, SplitRight, SwitchWorkspace, TableView,
+    ToggleLspStatus,
 };
 use stoat_config::{LineNumbers, TabBarMode, WrapMode};
 use stoatty_protocol::command::{Command, decode_stream};
@@ -60,7 +66,7 @@ const WIDE: &str = "\u{65e5}";
 const NARROW: &str = "\u{e4}\u{e4}";
 
 /// The bars of the window and of its panes, with a name or a message in each.
-const BARS: [Surface; 13] = [
+const BARS: [Surface; 14] = [
     ("the tabs, a file name and a message", |h, glyph| {
         h.stoat.active_workspace_mut().name = format!("w{glyph}");
         open_seeded(h, &format!("{glyph}a.txt"), "a\n");
@@ -90,6 +96,18 @@ const BARS: [Surface; 13] = [
         let message = format!("{glyph}oad of the workspace{glyph} failed {glyph}");
         h.stoat.lsp_message = Some((MessageType::ERROR, message));
     }),
+    ("the progress of a server", |h, glyph| {
+        let begin = WorkDoneProgressBegin {
+            title: format!("{glyph}oad of the {glyph}workspace{glyph}"),
+            ..Default::default()
+        };
+        h.fake_lsp().push_notification(LspNotification::Progress {
+            token: NumberOrString::Number(1),
+            value: WorkDoneProgress::Begin(begin),
+        });
+        h.drain_lsp();
+        dispatch(&mut h.stoat, &ToggleLspStatus);
+    }),
     ("the bar of a commits list", |h, glyph| {
         h.seed_linear_history("/repo", &[("c1", "first", &[("a.rs", "fn a() {}\n")])]);
         h.open_commits("/repo");
@@ -104,14 +122,14 @@ const BARS: [Surface; 13] = [
     }),
     ("the directory of a run", |h, glyph| {
         h.open_run();
-        h.stoat.active_workspace_mut().git_root = PathBuf::from(format!("/home/{glyph}/a{glyph}"));
+        h.stoat.active_workspace_mut().git_root = PathBuf::from(format!("/home/b{glyph}/a{glyph}"));
     }),
     ("the commit of a blamed line", |h, glyph| {
         h.seed_linear_history("/repo", &[("c1aaaaaaaa", "one", &[("a.rs", "one\n")])]);
         let now = commit_picker::now_epoch(&h.stoat.executor);
         h.fake_git().add_repo("/repo").authored(
             "c1aaaaaaaa",
-            &format!("{glyph}da Lovelace"),
+            &format!("A{glyph}da Lovelace"),
             now - 86_400,
         );
         h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
@@ -148,7 +166,7 @@ const BARS: [Surface; 13] = [
             .add_repo("/repo")
             .with_fs(h.fake_fs())
             .conflicted_file(
-                format!("{glyph}.txt"),
+                format!("a{glyph}/{glyph}b.txt"),
                 Some("a\n"),
                 Some(&ours),
                 Some(&theirs),
@@ -213,7 +231,7 @@ const BARS: [Surface; 13] = [
 /// matches the start of the word `value` behind it.
 const LISTS: [Surface; 12] = [
     ("the files of a tree", |h, glyph| {
-        let nested = format!("src/{glyph}of_the_crate/in{glyph}/{glyph}name{glyph}value.txt");
+        let nested = format!("src/{glyph}of_the_crate/in{glyph}/{glyph}name{glyph}value.md");
         let table = format!("{glyph}c/data_of_{glyph}value.csv");
         seed(h, &[(&nested, ""), (&table, "")]);
         dispatch(&mut h.stoat, &OpenFileFinder);
@@ -328,10 +346,10 @@ const LISTS: [Surface; 12] = [
     }),
 ];
 
-/// The palette over each of its lists, the prompt of a run, and the box of the
-/// key hints, with a glyph in each text that a config, a tool or the reader
-/// gives them.
-const PLATES: [Surface; 7] = [
+/// The palette over each of its lists, the prompts of a list and of a run, and
+/// the box of the key hints, with a glyph in each text that a config, a tool or
+/// the reader gives them.
+const PLATES: [Surface; 9] = [
     ("a command and its doc", |h, glyph| {
         h.stoat.active_workspace_mut().git_root = PathBuf::from(format!("/a{glyph}/b{glyph}"));
         greet_command(h, glyph);
@@ -378,6 +396,25 @@ const PLATES: [Surface; 7] = [
         let _ = h.snapshot();
         h.settle();
         h.type_text("val");
+    }),
+    ("the prompt of a list", |h, glyph| {
+        seed(h, &[("a.txt", "")]);
+        dispatch(&mut h.stoat, &OpenFileFinder);
+        h.settle();
+        h.type_text(&format!(
+            "a{glyph}b of a {glyph}name{glyph} and the {glyph}value of it{glyph}x"
+        ));
+        h.type_keys("left");
+    }),
+    ("the saved queries", |h, glyph| {
+        let query =
+            format!("from \"{glyph}b.json\"\nfilter `a{glyph}` == \"{glyph}name{glyph}\"\n");
+        let path = format!(".stoat/queries/{glyph}b_of_a{glyph}_long_name{glyph}xy.kit");
+        seed(h, &[(&path, &query)]);
+        dispatch(&mut h.stoat, &OpenQueryFinder);
+        h.settle();
+        h.type_text(&format!("{glyph}name{glyph}xy"));
+        h.type_keys("left left");
     }),
     ("the prompt of a run", |h, glyph| {
         h.open_run();
@@ -534,7 +571,7 @@ const MESSAGES: [Surface; 5] = [
 
 /// The views of a data file, with a glyph in each name and each value that the
 /// file gives them.
-const DATA: [Surface; 6] = [
+const DATA: [Surface; 11] = [
     ("the strip of a document", |h, glyph| {
         let notes = "// A line over the document.\n".repeat(40);
         let text = format!("{notes}Theme{glyph}s_of_a{glyph}(\n    a: 1,\n    b: 2,\n)\n");
@@ -558,8 +595,12 @@ const DATA: [Surface; 6] = [
     ("the type of a column", |h, glyph| {
         let fields =
             format!("\"c{glyph}\" INTEGER, \"the_second{glyph}\" INTEGER, the_last INTEGER");
+        let name = format!("\"a{glyph}\"");
         let columns = format!("b STRUCT({fields}), e INTEGER");
-        open_database(h, &format!("a({columns}); INSERT INTO a VALUES (NULL, 1);"));
+        open_database(
+            h,
+            &format!("{name}({columns}); INSERT INTO {name} VALUES (NULL, 1);"),
+        );
     }),
     ("the keys of a catalog", |h, glyph| {
         let keys = format!(
@@ -569,9 +610,42 @@ const DATA: [Surface; 6] = [
         bind(h, "table_focus == catalog", &keys);
         open_database(h, "a(b INTEGER);");
     }),
+    ("the join of two tables", |h, glyph| {
+        open_nested(h, glyph);
+        h.type_keys("End J");
+    }),
+    ("the parts of a value", |h, glyph| {
+        open_nested(h, glyph);
+        h.type_keys("h l j j");
+    }),
+    ("the editor over a cell", |h, glyph| {
+        let note = format!("a {glyph}lamp with{glyph} a crack {glyph}along its base{glyph} x");
+        let rows: String = (1..10).map(|row| format!("{row},{note},7\n")).collect();
+        let text = format!("id,the_{glyph}note{glyph},qty\n{rows}10,b,x{glyph}\n");
+        open_seeded(h, "a.csv", &text);
+        h.type_keys("l Enter left");
+    }),
+    ("the table of a flatten", |h, glyph| {
+        let value = format!("the {glyph}value of{glyph} it which takes{glyph} more than a column");
+        let rows = format!(
+            "{{\"n{glyph}ame\": \"{value}\", \"the_name_of{glyph}_it\": 1}}, {{\"n{glyph}ame\": 2}}"
+        );
+        let text = format!("[{{\"id\": 1, \"{glyph}b\": \"a{glyph}b\", \"rows\": [{rows}]}}]\n");
+        open_seeded(h, "a.json", &text);
+        host_query(h, "flatten rows");
+        h.type_keys("Tab");
+    }),
+    ("the menu of a value", |h, glyph| {
+        let value = format!("\"the {glyph}value of{glyph} it{glyph}\"");
+        let text = format!("[{{\"n{glyph}ame\": {{\n\"b\": {value}}}}}]\n");
+        open_seeded(h, "a.json", &text);
+        open_value_menu(h, text.find("\"the").expect("the value"));
+    }),
     ("the two sides of a file", |h, glyph| {
         let path = format!("a{glyph}/the_{glyph}name{glyph}/of_a{glyph}/file.csv");
-        h.stage_review_scenario("/repo", &[(&path, "a,b\n1,2\n", "a,b\n1,3\n")]);
+        let value = format!("the {glyph}value of{glyph} it which takes{glyph} more than a column");
+        let text = |count| format!("{glyph}b_of_a{glyph}_long_name,b{glyph}\n{value},{count}\n");
+        h.stage_review_scenario("/repo", &[(&path, &text(2), &text(3))]);
         h.stoat.active_workspace_mut().repo_root = Some(PathBuf::from("/repo"));
         h.open_file(&Path::new("/repo").join(&path));
         h.settle();
@@ -581,9 +655,6 @@ const DATA: [Surface; 6] = [
 ];
 
 /// The strips of tables whose query reads a name with a glyph.
-///
-/// Stoatty draws the query from the cells of its editor, so its runs end at each
-/// wide glyph.
 const QUERIES: [Surface; 2] = [
     ("the notes of a run", |h, glyph| {
         let text = format!("a{glyph}\n1\n2\n3\n4\n5\n6\n7\n8\n9\nx\n");
@@ -631,12 +702,14 @@ const BOXES: [TextBox; 5] = [
 #[test]
 fn the_bars_lay_out_a_wide_glyph_as_two_narrow_ones() {
     assert_same_cells(&BARS, 24..=110);
+    assert_same_runs(&BARS);
 }
 
 /// Every list cuts and wraps its columns by their cells.
 #[test]
 fn the_lists_lay_out_a_wide_glyph_as_two_narrow_ones() {
     assert_same_cells(&LISTS, 40..=130);
+    assert_same_runs(&LISTS);
 }
 
 /// The palette and the key hints place, cut and wrap their texts by their
@@ -644,6 +717,7 @@ fn the_lists_lay_out_a_wide_glyph_as_two_narrow_ones() {
 #[test]
 fn the_plates_lay_out_a_wide_glyph_as_two_narrow_ones() {
     assert_same_cells(&PLATES, 40..=130);
+    assert_same_runs(&PLATES);
 }
 
 /// The screens over a repository place, cut and wrap its names, its paths and
@@ -651,6 +725,7 @@ fn the_plates_lay_out_a_wide_glyph_as_two_narrow_ones() {
 #[test]
 fn the_git_screens_lay_out_a_wide_glyph_as_two_narrow_ones() {
     assert_same_cells(&GIT, 60..=130);
+    assert_same_runs(&GIT);
 }
 
 /// The runs, the box of a Job, the question before a quit, and a hover place
@@ -659,6 +734,7 @@ fn the_git_screens_lay_out_a_wide_glyph_as_two_narrow_ones() {
 #[test]
 fn the_messages_lay_out_a_wide_glyph_as_two_narrow_ones() {
     assert_same_cells(&MESSAGES, 40..=130);
+    assert_same_runs(&MESSAGES);
 }
 
 /// The views of a data file place, cut and wrap its names, its notes and its
@@ -667,34 +743,8 @@ fn the_messages_lay_out_a_wide_glyph_as_two_narrow_ones() {
 fn the_data_views_lay_out_a_wide_glyph_as_two_narrow_ones() {
     assert_same_cells(&DATA, 40..=130);
     assert_same_cells(&QUERIES, 40..=160);
-}
-
-/// A text run steps one cell for each char, so a surface that stoatty draws in
-/// runs cuts and wraps wide glyphs where it does so with as many narrow ones.
-#[test]
-fn a_run_counts_a_wide_glyph_as_one_char() {
-    let tables: [&[Surface]; 4] = [&PLATES, &GIT, &MESSAGES, &DATA];
-    for &(surface, open) in tables.into_iter().flatten() {
-        for rows in ["cell", "pixel"] {
-            let mut frames = [WIDE, "\u{e4}"].map(|glyph| {
-                let h = TestHarness::with_size(120, 30);
-                let mut h = themed(h, DEFAULT_KEYMAP, "ermine_night");
-                if rows == "pixel" {
-                    h = pixel_stoatty(h);
-                }
-                open(&mut h, glyph);
-                (h, glyph)
-            });
-            for width in (40..=130).step_by(3) {
-                let [wide, narrow] = frames.each_mut().map(|(h, glyph)| {
-                    h.resize(width, 30);
-                    h.rendered_buffer();
-                    glyph_runs(h, glyph)
-                });
-                assert_eq!(wide, narrow, "{surface} in {rows} rows at width {width}");
-            }
-        }
-    }
+    assert_same_runs(&DATA);
+    assert_same_runs(&QUERIES);
 }
 
 /// A terminal shows no half of a glyph, so a box takes the whole of a glyph
@@ -936,6 +986,21 @@ fn open_database(h: &mut TestHarness, table: &str) {
     h.settle();
 }
 
+/// Open a database whose one table has a glyph in its name, in the names of its
+/// columns and in the values of its row, one of them a value of parts.
+fn open_nested(h: &mut TestHarness, glyph: &str) {
+    let name = format!("\"{glyph}b_of_a{glyph}_long_name{glyph}\"");
+    let columns = format!(
+        "\"n{glyph}ame\" VARCHAR, \"p{glyph}\" STRUCT(\"k{glyph}ey\" VARCHAR), \"e{glyph}\" INTEGER"
+    );
+    let part = format!("a {glyph}part{glyph} of it which takes{glyph} more than a column");
+    let row = format!("'the {glyph}value of{glyph} it', {{'k{glyph}ey': '{part}'}}, 1");
+    open_database(
+        h,
+        &format!("{name}({columns}); INSERT INTO {name} VALUES ({row});"),
+    );
+}
+
 /// Bind `keys` while `place` holds, and no other key.
 fn bind(h: &mut TestHarness, place: &str, keys: &str) {
     let (config, errors) = stoat_config::parse(&format!("on key {{ {place} {{ {keys} }} }}"));
@@ -1032,19 +1097,80 @@ fn painted_rows(h: &mut TestHarness, width: u16) -> (Vec<Vec<Cell>>, Vec<Range<u
     )
 }
 
-/// The runs over the status bar that hold `glyph`, each at its row and column in
-/// sixteenths, with an `x` for the glyph.
-fn glyph_runs(h: &TestHarness, glyph: &str) -> Vec<(i16, i16, String)> {
-    let bar = 29 * 16;
-    decode_stream(&h.stoat.surface.apc_scene.all_bytes())
-        .into_iter()
-        .filter_map(|command| match command {
-            Command::TextRun(run) if run.row < bar && run.text.contains(glyph) => {
-                Some((run.row, run.col, run.text.replace(glyph, "x")))
-            },
-            _ => None,
-        })
-        .collect()
+/// Check that each of `surfaces` lays out a wide glyph as it does two narrow
+/// ones where stoatty draws it in runs, panels and bars, in rows of cells and in
+/// rows of pixels.
+///
+/// A frame that cuts a narrow pair in half is left out, because no wide glyph
+/// draws there.
+fn assert_same_runs(surfaces: &[Surface]) {
+    for &(surface, open) in surfaces {
+        for rows in ["cell", "pixel"] {
+            let mut frames = [WIDE, NARROW].map(|glyph| {
+                let h = TestHarness::with_size(120, 30);
+                let mut h = themed(h, DEFAULT_KEYMAP, "ermine_night");
+                if rows == "pixel" {
+                    h = pixel_stoatty(h);
+                }
+                open(&mut h, glyph);
+                h
+            });
+
+            let widths = (40..=130).step_by(3);
+            let compared = widths.filter(|&width| {
+                let [wide, mut narrow] = frames.each_mut().map(|h| painted_commands(h, width));
+                if !narrow
+                    .iter_mut()
+                    .flat_map(texts)
+                    .all(|text| whole_pairs(text))
+                {
+                    return false;
+                }
+
+                let differs = wide
+                    .iter()
+                    .zip(&narrow)
+                    .find(|(wide, narrow)| wide != narrow);
+                assert_eq!(
+                    (differs, wide.len()),
+                    (None, narrow.len()),
+                    "{surface} in {rows} rows at width {width}",
+                );
+                true
+            });
+            assert!(
+                compared.count() > 20,
+                "most frames of {surface} in {rows} rows should cut no pair",
+            );
+        }
+    }
+}
+
+/// The commands of `h`'s frame at `width`, with a wide glyph read as the two
+/// narrow ones that take its cells.
+fn painted_commands(h: &mut TestHarness, width: u16) -> Vec<Command> {
+    h.resize(width, 30);
+    h.rendered_buffer();
+    let mut commands = decode_stream(&h.stoat.surface.apc_scene.all_bytes());
+    for text in commands.iter_mut().flat_map(texts) {
+        *text = text.replace(WIDE, NARROW);
+    }
+    commands
+}
+
+/// The texts that `command` draws.
+fn texts(command: &mut Command) -> Vec<&mut String> {
+    match command {
+        Command::TextRun(run) => vec![&mut run.text],
+        Command::TextRuns(batch) => batch.runs.iter_mut().map(|(_, _, text)| text).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `text` cuts no [`NARROW`] in half.
+fn whole_pairs(text: &str) -> bool {
+    text.split(|ch| ch != '\u{e4}')
+        .all(|pairs| pairs.chars().count() % 2 == 0)
 }
 
 /// The text is the widest line of its popup, so the right border stands behind

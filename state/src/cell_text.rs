@@ -304,10 +304,6 @@ pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
 /// cells, one row at least, as CSS `white-space: pre-wrap` with
 /// `overflow-wrap: anywhere` wraps a line of text.
 ///
-/// `width` counts the cells of a char, which is [`char_width`] for a text in
-/// cells. A scaled run steps by chars, so a text that draws as one counts a
-/// cell for each.
-///
 /// With `caret_cell`, one more cell follows the last char, the cell of a caret
 /// past the text's end. A break stands after each space and before the caret
 /// cell. When the chars left fit in `room`, they are the last row. Otherwise a
@@ -319,12 +315,7 @@ pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
 /// The ranges keep every char, its spaces among them, so a caller places each
 /// char and the caret in its row, which [`wrap_text`] and [`wrap_styled`]
 /// lose when they drop the spaces at a break.
-pub fn pre_wrap_rows(
-    chars: &[char],
-    room: usize,
-    caret_cell: bool,
-    width: impl Fn(char) -> usize,
-) -> Vec<Range<usize>> {
+pub fn pre_wrap_rows(chars: &[char], room: usize, caret_cell: bool) -> Vec<Range<usize>> {
     let room = room.max(1);
     let total = chars.len() + usize::from(caret_cell);
     let breaks_at = |end: usize| {
@@ -334,7 +325,7 @@ pub fn pre_wrap_rows(
     let first_past_room = |start: usize| {
         let mut used = 0;
         (start..total).find(|&at| {
-            used += chars.get(at).map_or(1, |&ch| width(ch));
+            used += chars.get(at).map_or(1, |&ch| char_width(ch));
             used > room && at > start
         })
     };
@@ -353,13 +344,12 @@ pub fn pre_wrap_rows(
     rows
 }
 
-/// Borrow the first `width` characters of `line`.
+/// Borrow the first `chars` characters of `line`.
 ///
 /// Counts characters, not display columns, so a wide glyph still counts once.
-/// A scaled run steps by characters, so its text is cut this way. See
-/// [`clip_to_cols`] for text that goes into cells.
-pub fn clip_to_width(line: &str, width: usize) -> &str {
-    match line.char_indices().nth(width) {
+/// See [`clip_to_cols`] to cut a text to the room it draws in.
+pub fn clip_to_chars(line: &str, chars: usize) -> &str {
+    match line.char_indices().nth(chars) {
         Some((end, _)) => &line[..end],
         None => line,
     }
@@ -419,7 +409,7 @@ pub fn grouped(count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        char_width, clip_to_cols, clip_to_last_cols, clip_to_width, pre_wrap_rows, text_width,
+        char_width, clip_to_chars, clip_to_cols, clip_to_last_cols, pre_wrap_rows, text_width,
         truncate_to_cols, wrap_styled, write_cell, write_cells, write_str, write_str_clipped,
     };
     use ratatui::{
@@ -427,6 +417,7 @@ mod tests {
         layout::Rect,
         style::Style,
     };
+    use stoatty_protocol::command::text_run;
 
     /// The rows that `text` wraps onto at `room`, with a caret cell past its end
     /// where `caret` holds, each as its first cell and the cell past its last.
@@ -434,7 +425,7 @@ mod tests {
     /// Tuples in place of ranges keep a one-row answer clear of clippy's
     /// `single_range_in_vec_init`.
     fn rows(text: &str, room: usize, caret: bool) -> Vec<(usize, usize)> {
-        pre_wrap_rows(&text.chars().collect::<Vec<_>>(), room, caret, char_width)
+        pre_wrap_rows(&text.chars().collect::<Vec<_>>(), room, caret)
             .into_iter()
             .map(|row| (row.start, row.end))
             .collect()
@@ -500,16 +491,24 @@ mod tests {
         assert_eq!(rows("ab", 0, true), [(0, 1), (1, 2), (2, 3)]);
     }
 
+    /// Stoatty steps a text run by the protocol's count of cells, and a caller
+    /// lays the run out by the count here.
+    #[test]
+    fn a_char_takes_the_cells_that_a_text_run_steps_by() {
+        let differs = ('\0'..=char::MAX).find(|&ch| char_width(ch) != text_run::char_cells(ch));
+        assert_eq!(differs, None);
+    }
+
     /// The clip is a byte slice of its input, so a width landing inside a
     /// multi-byte character has to cut on the character boundary rather than
     /// the byte the count arrives at. Getting that wrong panics rather than
     /// merely painting the wrong text.
     #[test]
     fn a_clip_cuts_on_a_character_boundary() {
-        assert_eq!(clip_to_width("héllo", 3), "hél", "counts characters");
-        assert_eq!(clip_to_width("héllo", 0), "", "an empty clip is empty");
-        assert_eq!(clip_to_width("hé", 9), "hé", "a short line is whole");
-        assert_eq!(clip_to_width("hé", 2), "hé", "and so is an exact fit");
+        assert_eq!(clip_to_chars("héllo", 3), "hél", "counts characters");
+        assert_eq!(clip_to_chars("héllo", 0), "", "an empty clip is empty");
+        assert_eq!(clip_to_chars("hé", 9), "hé", "a short line is whole");
+        assert_eq!(clip_to_chars("hé", 2), "hé", "and so is an exact fit");
     }
 
     /// The narration arrives as styled spans, so a break has to fall between
