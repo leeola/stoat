@@ -64,6 +64,7 @@ tracing.workspace = true
 etcetera.workspace = true
 git2 = { version = "0.21", default-features = false }
 pulldown-cmark.workspace = true
+unicode-normalization.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 slotmap.workspace = true

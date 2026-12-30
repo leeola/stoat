@@ -13,11 +13,13 @@ use nucleo::{
     pattern::{AtomKind, CaseMatching, Normalization},
 };
 use std::{
+    borrow::Cow,
     cell::RefCell,
     cmp::Ordering,
     mem,
     sync::atomic::{AtomicBool, Ordering as AtomicOrdering},
 };
+use unicode_normalization::{IsNormalized, UnicodeNormalization};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// How many candidates one [`score_candidates`] pass scores between reads of
@@ -58,11 +60,14 @@ fn with_matcher<R>(f: impl FnOnce(&mut Matcher) -> R) -> R {
 /// `Normalization::Smart`): all-lowercase queries are
 /// case-insensitive; queries containing uppercase trigger
 /// case-sensitive matching against that atom.
+///
+/// An accent matches whether it is part of its letter's char or a char of its
+/// own, in `text` and in the haystack.
 pub fn parse_query(text: &str) -> Option<Pattern> {
     if text.is_empty() {
         return None;
     }
-    let pattern = Pattern::parse(text, CaseMatching::Smart, Normalization::Smart);
+    let pattern = Pattern::parse(&composed(text), CaseMatching::Smart, Normalization::Smart);
     if pattern.atoms.is_empty() {
         return None;
     }
@@ -76,7 +81,7 @@ pub fn parse_query(text: &str) -> Option<Pattern> {
 /// an operator.
 pub fn parse_literal(text: &str) -> Option<Pattern> {
     let pattern = Pattern::new(
-        text,
+        &composed(text),
         CaseMatching::Smart,
         Normalization::Smart,
         AtomKind::Fuzzy,
@@ -102,8 +107,13 @@ pub fn parse_literal(text: &str) -> Option<Pattern> {
 /// Smart case is not one of them. Appending an uppercase character flips an
 /// atom to case-sensitive, but every haystack matching it case-sensitively
 /// already matched case-insensitively.
+///
+/// A mark at the end can make another letter of the last one, as U+0306 makes
+/// U+0439 of U+0438. Such a query does not extend `previous`, so the two are
+/// compared as the matcher reads them.
 pub(crate) fn extension_narrows(previous: &str, query: &str) -> bool {
-    let Some(appended) = query.strip_prefix(previous) else {
+    let [previous, query] = [previous, query].map(composed);
+    let Some(appended) = query.strip_prefix(&*previous) else {
         return false;
     };
 
@@ -112,7 +122,7 @@ pub(crate) fn extension_narrows(previous: &str, query: &str) -> bool {
         return false;
     }
 
-    parse_query(query).is_none_or(|pattern| !pattern.atoms.iter().any(|atom| atom.negative))
+    parse_query(&query).is_none_or(|pattern| !pattern.atoms.iter().any(|atom| atom.negative))
 }
 
 /// One scored match returned by [`match_and_rank`].
@@ -144,7 +154,7 @@ pub fn match_and_rank<'a, T>(
 ) -> Option<Vec<RankedMatch<'a, T>>> {
     let pattern = parse_query(query)?;
     let out = with_matcher(|matcher| {
-        let mut hay_buf = UnitBuf::default();
+        let mut hay_buf = Vec::new();
         let mut scratch = Scratch::default();
         let mut out: Vec<RankedMatch<'a, T>> = Vec::new();
 
@@ -189,7 +199,7 @@ pub(crate) fn score_only<'a, T>(
     items: impl IntoIterator<Item = (T, &'a str)>,
 ) -> Vec<(T, u32)> {
     with_matcher(|matcher| {
-        let mut hay_buf = UnitBuf::default();
+        let mut hay_buf = Vec::new();
         let mut out: Vec<(T, u32)> = Vec::new();
 
         for (item, haystack) in items {
@@ -270,7 +280,7 @@ pub(crate) fn score_candidates<'a, T>(
     cancel: Option<&AtomicBool>,
 ) -> Option<Vec<RankedMatch<'a, T>>> {
     with_matcher(|matcher| {
-        let mut hay_buf = UnitBuf::default();
+        let mut hay_buf = Vec::new();
 
         let mut scored: Vec<RankedMatch<'a, T>> = Vec::new();
         for (seen, (item, haystack)) in items.into_iter().enumerate() {
@@ -306,7 +316,7 @@ pub(crate) fn rank_scored<'a, T>(
     indexed: usize,
 ) -> Ranked<'a, T> {
     let indexed = with_matcher(|matcher| {
-        let mut hay_buf = UnitBuf::default();
+        let mut hay_buf = Vec::new();
 
         // The block is a set before it is an order, and a partition names that
         // set for a linear pass. Sorting the whole list to find it costs a
@@ -373,7 +383,7 @@ pub fn indices_of_parsed(
     out.clear();
 
     with_matcher(|matcher| {
-        let mut hay_buf = UnitBuf::default();
+        let mut hay_buf = Vec::new();
         let hay = matcher_units(haystack, &mut hay_buf);
 
         match score_with_bonuses(pattern, haystack, hay, matcher, scratch) {
@@ -433,38 +443,36 @@ pub struct Scratch {
     combined: Vec<u32>,
 }
 
-/// What [`matcher_units`] reads a text into, reused across candidates.
-#[derive(Default)]
-struct UnitBuf {
-    /// The units of a text that is not ASCII.
-    chars: Vec<char>,
-    /// The same units as bytes, where each of them is ASCII.
-    ascii: Vec<u8>,
+/// `text` with each letter and its marks as the one char that Unicode has for
+/// them, where it has one.
+///
+/// A file name from macOS holds an accent as a char of its own, and a keyboard
+/// gives the one char. The two are the same letter to a reader.
+fn composed(text: &str) -> Cow<'_, str> {
+    match unicode_normalization::is_nfc_quick(text.chars()) {
+        IsNormalized::Yes => Cow::Borrowed(text),
+        IsNormalized::No | IsNormalized::Maybe => Cow::Owned(text.nfc().collect()),
+    }
 }
 
-/// `text` as the matcher reads it, the first char of each grapheme.
+/// `text` as the matcher reads it, the first char of each grapheme of its
+/// [`composed`] form.
 ///
-/// The matcher reads a query this way too, so a text matches as it does without
-/// its marks. An accent that is a char of its own, as in a file name from
-/// macOS, then parts no word. An index of a match counts these units, and
-/// [`to_char_offsets`] turns it into chars.
+/// The matcher reads a query this way too. An accent then parts no word, and a
+/// mark that goes into no char is left out on both sides. An index of a match
+/// counts these units, and [`to_char_offsets`] turns it into chars.
 ///
-/// [`Utf32Str::new`] gives the same units but for a text where each of them is
-/// ASCII. There it gives the bytes of the text, those of its marks included.
-fn matcher_units<'a>(text: &'a str, buf: &'a mut UnitBuf) -> Utf32Str<'a> {
+/// The units of a text past ASCII are chars, even where each of them is ASCII.
+/// The matcher takes a query past ASCII for chars as well, and finds none of
+/// them in a text of bytes.
+fn matcher_units<'a>(text: &'a str, buf: &'a mut Vec<char>) -> Utf32Str<'a> {
     if text.is_ascii() {
         return Utf32Str::Ascii(text.as_bytes());
     }
 
-    buf.chars.clear();
-    buf.chars.extend(chars::graphemes(text));
-    if !buf.chars.iter().all(char::is_ascii) {
-        return Utf32Str::Unicode(&buf.chars);
-    }
-
-    buf.ascii.clear();
-    buf.ascii.extend(buf.chars.iter().map(|&unit| unit as u8));
-    Utf32Str::Ascii(&buf.ascii)
+    buf.clear();
+    buf.extend(chars::graphemes(&composed(text)));
+    Utf32Str::Unicode(buf)
 }
 
 /// Turn `indices`, which count the units of [`matcher_units`] in ascending
@@ -732,6 +740,67 @@ mod tests {
                 vec!["Vi\u{1ec7}t"],
             ],
         );
+    }
+
+    /// File names from macOS hold an accent as a char of its own, and a keyboard
+    /// gives it as part of its letter.
+    #[test]
+    fn an_accent_matches_in_either_spelling() {
+        let names = ["caf\u{e9}s.rs", "cafe\u{301}s.rs", "cafe\u{e4}.rs"];
+
+        for (query, last) in [
+            ("caf\u{e9}", None),
+            ("cafe\u{301}", None),
+            ("cafe", Some(4)),
+        ] {
+            let found = [Some(4), Some(5), last].map(|chars| Some((0..chars?).collect()));
+            assert_eq!(
+                names.map(|name| matched(query, name)),
+                found,
+                "{query:?} should find the names with its letters",
+            );
+
+            let typed = parse_literal(query).expect("a literal");
+            assert_eq!(
+                names.map(|name| !score_only(&typed, [((), name)]).is_empty()),
+                found.map(|chars| chars.is_some()),
+                "{query:?} should complete to the names it finds",
+            );
+        }
+    }
+
+    /// Every Latin letter that Unicode takes apart into an ASCII letter and marks
+    /// is found by that letter and by itself.
+    #[test]
+    fn each_accented_letter_matches_in_either_spelling() {
+        for letter in '\u{80}'..='\u{2fff}' {
+            let apart: String = letter.nfd().collect();
+            let bare = apart.get(..1);
+            let Some(bare) = bare.filter(|bare| bare.starts_with(char::is_alphabetic)) else {
+                continue;
+            };
+
+            let whole = letter.to_string();
+            let names = [whole.as_str(), &apart];
+            for query in [whole.as_str(), &apart, bare] {
+                assert_eq!(kept(query, &names), names, "{query:?} should find both");
+            }
+        }
+    }
+
+    /// A mark over an `x` and those of a keycap go into no char, the chars of flags
+    /// pair up, and a syllable can come in its parts.
+    #[test]
+    fn a_pasted_name_finds_its_file() {
+        for name in [
+            "x\u{304}.md",
+            "1\u{fe0f}\u{20e3}.md",
+            "\u{1f1e9}\u{1f1ea}\u{1f1eb}\u{1f1f7}.md",
+            "\u{1112}\u{1161}\u{11ab}.md",
+        ] {
+            let chars = name.chars().count() as u32;
+            assert_eq!(matched(name, name), Some((0..chars).collect()), "{name:?}");
+        }
     }
 
     #[test]

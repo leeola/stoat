@@ -3422,6 +3422,24 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_that_makes_another_letter_rescans_the_base() {
+        let mut base = narrowing_base();
+        base.push(p("/repo/docs/\u{439}.md"));
+        let mut list = list_over(&base);
+
+        let found = ["\u{438}", "\u{438}\u{306}"].map(|query| {
+            list.refilter(query, &p("/repo"));
+            list.filtered.clone()
+        });
+
+        assert_eq!(
+            found,
+            [vec![], vec![base.len() - 1]],
+            "the letter with its mark should find the name that holds it"
+        );
+    }
+
+    #[test]
     fn a_word_behind_an_end_mark_scores_only_the_rows_that_matched() {
         let mut list = list_over(&narrowing_base());
         list.refilter("rs$", &p("/repo"));
