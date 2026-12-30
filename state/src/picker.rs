@@ -1047,8 +1047,8 @@ impl PickList {
     /// one behind them, since a shorter or divergent one can match rows they
     /// dropped. The `./` anchor has to have stayed absent or grown, a longer
     /// root prefix keeping strictly fewer rows. The pattern after the anchor
-    /// has to extend the previous pattern and to be one that narrows at all,
-    /// which [`fuzzy::extension_narrows`] decides.
+    /// has to extend the previous pattern in a way that narrows at all, which
+    /// [`fuzzy::extension_narrows`] decides.
     fn narrows_previous(&self, query: &str, anchor: Option<&str>, pattern: &str) -> bool {
         let Some((previous, _)) = self.last_filter.as_ref() else {
             return false;
@@ -1064,7 +1064,7 @@ impl PickList {
             _ => false,
         };
 
-        anchor_narrows && pattern.starts_with(previous_pattern) && fuzzy::extension_narrows(pattern)
+        anchor_narrows && fuzzy::extension_narrows(previous_pattern, pattern)
     }
 
     /// Point the list at a different candidate set, so the next
@@ -3307,13 +3307,15 @@ mod tests {
 
     #[test]
     fn typing_a_query_out_matches_filtering_it_from_scratch() {
-        // Covers the anchor, negation, and escape characters alongside ordinary
-        // text, so the queries that must refuse to narrow are exercised too.
-        const ALPHABET: [char; 14] = [
-            'm', 'a', 'i', 'n', 'r', 's', 'd', 'M', '.', '/', ' ', '!', '\\', '\'',
+        // Covers the anchor, negation, escape, start and end characters alongside
+        // ordinary text, so the queries that must refuse to narrow are exercised
+        // too.
+        const ALPHABET: [char; 16] = [
+            'm', 'a', 'i', 'n', 'r', 's', 'd', 'M', '.', '/', ' ', '!', '\\', '\'', '^', '$',
         ];
 
-        let base = narrowing_base();
+        let mut base = narrowing_base();
+        base.push(p("/repo/src/main.$id.rs"));
         let mut seed = 0x243F_6A88_85A3_08D3u64;
         let mut next = || {
             seed = seed
@@ -3397,6 +3399,42 @@ mod tests {
             list.filtered,
             from_scratch(&base, "!mai").0,
             "and the result is the full-scan one"
+        );
+    }
+
+    #[test]
+    fn extending_a_query_past_an_end_mark_rescans_the_base() {
+        let mut base = narrowing_base();
+        base.push(p("/repo/app/routes/users.$userId.tsx"));
+        let mut list = list_over(&base);
+
+        let found = ["users.", "users.$", "users.$u"].map(|query| {
+            list.refilter(query, &p("/repo"));
+            list.filtered.clone()
+        });
+
+        let route = vec![base.len() - 1];
+        assert_eq!(
+            found,
+            [route.clone(), Vec::new(), route],
+            "a character behind the `$` should find the names that hold both"
+        );
+    }
+
+    #[test]
+    fn a_word_behind_an_end_mark_scores_only_the_rows_that_matched() {
+        let mut list = list_over(&narrowing_base());
+        list.refilter("rs$", &p("/repo"));
+        list.extend_base([p("/repo/src/late.rs")]);
+
+        let scored = ["rs$", "rs$ ", "rs$ m"].map(|query| {
+            list.refilter(query, &p("/repo"));
+            (list.scored, list.filtered.len())
+        });
+        assert_eq!(
+            scored,
+            [(31, 31), (31, 31), (31, 20)],
+            "the rows of a `$` that still ends its word should seed the query"
         );
     }
 

@@ -84,23 +84,31 @@ pub fn parse_literal(text: &str) -> Option<Pattern> {
     (!pattern.atoms.is_empty()).then_some(pattern)
 }
 
-/// Whether appending to `query` can only shrink the set of haystacks it
-/// matches.
+/// Whether `query` extends `previous` and can only match haystacks that
+/// `previous` matches too.
 ///
 /// A picker that knows this holds can answer the longer query by re-scoring
 /// only the rows the shorter one matched. An ordinary atom gets harder as
 /// characters arrive, so the subset relation normally falls out for free.
 ///
-/// Two constructs invert it. A negated atom rejects what it matches, so `!ab`
+/// Three constructs invert it. A negated atom rejects what it matches, so `!ab`
 /// excludes strictly more than `!abc` does and extending it widens the result.
 /// A trailing backslash escapes the space that follows it, joining two atoms
-/// into one whose needle is not an extension of either.
+/// into one whose needle is not an extension of either. A `$` at the end of an
+/// atom asks for haystacks that end there. A character behind it makes it one
+/// to look for, so `users.$` rejects a `users.$id.rs` that `users.$i` matches.
+/// Only a space behind it ends the atom and leaves the `$` as it is.
 ///
 /// Smart case is not one of them. Appending an uppercase character flips an
 /// atom to case-sensitive, but every haystack matching it case-sensitively
 /// already matched case-insensitively.
-pub(crate) fn extension_narrows(query: &str) -> bool {
-    if query.contains('\\') {
+pub(crate) fn extension_narrows(previous: &str, query: &str) -> bool {
+    let Some(appended) = query.strip_prefix(previous) else {
+        return false;
+    };
+
+    let reopens_atom = previous.ends_with('$') && appended.starts_with(|next| next != ' ');
+    if reopens_atom || query.contains('\\') {
         return false;
     }
 
