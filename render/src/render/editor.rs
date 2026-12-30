@@ -1418,11 +1418,8 @@ pub(crate) fn paint_chunk_rows(
     // the base sits depends on how wide it was.
     //
     // Cleared at a row's start, where a mark has nothing before it to join,
-    // and after a base too wide for the room left. Only a base that did not
-    // fit puts `x` past the edge, so the skip at the top of the loop
-    // swallows anything after it and that second case is unreachable, but
-    // reading a cell no character went into is not a thing to leave resting
-    // on a guard elsewhere.
+    // and at a base that the right edge leaves out, whose marks would
+    // otherwise join the last one that fit.
     let mut base_cell: Option<u16> = None;
     'chunks: for chunk in chunks {
         let style = if chunk.is_wrap_mark {
@@ -1457,18 +1454,6 @@ pub(crate) fn paint_chunk_rows(
 
         let mut rest: &str = &chunk.text;
         while let Some(ch) = rest.chars().next() {
-            // `x` only grows within a line and only resets on a newline, so
-            // once it reaches the right edge nothing on the rest of the line
-            // can paint. Jump straight to the newline rather than stepping
-            // an over-wide line's remainder every frame. A chunk holding no
-            // newline ends here, and the line's next chunk repeats the check.
-            if x >= right && ch != '\n' {
-                match memchr::memchr(b'\n', rest.as_bytes()) {
-                    Some(nl) => rest = &rest[nl..],
-                    None => break,
-                }
-                continue;
-            }
             rest = &rest[ch.len_utf8()..];
             if ch == '\n' {
                 y += 1;
@@ -1486,6 +1471,19 @@ pub(crate) fn paint_chunk_rows(
             if w == 0 {
                 if let Some(base) = base_cell {
                     join_mark(buf, base, y, ch);
+                }
+                continue;
+            }
+            // `x` only grows within a line and only resets on a newline, so
+            // once it reaches the right edge no glyph on the rest of the line
+            // can paint. Jump straight to the newline rather than stepping
+            // an over-wide line's remainder every frame. A chunk holding no
+            // newline ends here, and the line's next chunk repeats the check.
+            if x >= right {
+                base_cell = None;
+                match memchr::memchr(b'\n', rest.as_bytes()) {
+                    Some(nl) => rest = &rest[nl..],
+                    None => break,
                 }
                 continue;
             }
@@ -4322,7 +4320,7 @@ mod tests {
         diff_map::{DiffHunkStatus, GutterMark},
         display_map::{
             BlockPlacement, BlockProperties, BlockStyle, Crease, FoldPlaceholder, GutterNumbering,
-            InlayKind, PreviewPart, PreviewText,
+            HighlightKey, HighlightLayer, HighlightStyle, InlayKind, PreviewPart, PreviewText,
         },
         editor_state::EditorState,
         multi_buffer::ShownRange,
@@ -6198,5 +6196,75 @@ mod tests {
             (styles(2), Color::Rgb(2, 2, 2)),
             "the inlay's blanks and b paint as the real blanks and c below them",
         );
+    }
+
+    /// The two rows of `text`, painted three cells wide, each with the cell
+    /// past the edge at its end.
+    ///
+    /// With `split`, a highlight puts each mark into a chunk of its own.
+    fn painted_three_wide(text: &str, split: bool) -> [String; 2] {
+        let mut editor = editor_over(text);
+        if split {
+            let buffer = editor.display_map.buffer_snapshot();
+            let marks = text
+                .match_indices(['\u{301}', '\u{302}'])
+                .map(|(at, mark)| {
+                    buffer.anchor_at(at, Bias::Right)..buffer.anchor_at(at + mark.len(), Bias::Left)
+                })
+                .collect();
+            let italic = HighlightStyle {
+                italic: Some(true),
+                ..HighlightStyle::default()
+            };
+            editor.display_map.highlight_text(
+                HighlightKey::layer(HighlightLayer::DocumentHighlightRead),
+                marks,
+                italic,
+            );
+        }
+        let snapshot = editor.display_map.snapshot();
+
+        let style = Style::new();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 2));
+        super::paint_chunk_rows(
+            snapshot.highlighted_chunks(0..2),
+            0,
+            3,
+            0,
+            2,
+            style,
+            style,
+            style,
+            style,
+            &mut Vec::new(),
+            &[style; PreviewPart::ALL.len()],
+            &mut buf,
+        );
+        [0, 1].map(|y| (0..4).map(|x| buf[(x, y)].symbol()).collect())
+    }
+
+    /// A mark takes no cell, so one after the glyph in the last cell of a row
+    /// still joins it. The mark of a glyph that the edge leaves out joins
+    /// nothing, and neither does a mark at the start of a row.
+    #[test]
+    fn a_mark_joins_the_glyph_in_the_last_cell_of_a_row() {
+        for split in [false, true] {
+            let texts = [
+                "abe\u{301}\n\u{302}x",
+                "a\u{65e5}\u{301}\nx",
+                "abe\u{301}c\u{302}d\nxyz",
+                "ab\u{65e5}\u{301}c\nx",
+            ];
+            assert_eq!(
+                texts.map(|text| painted_three_wide(text, split)),
+                [
+                    ["abe\u{301} ", "x   "],
+                    ["a\u{65e5}\u{301}  ", "x   "],
+                    ["abe\u{301} ", "xyz "],
+                    ["ab  ", "x   "],
+                ],
+                "marks in chunks of their own: {split}",
+            );
+        }
     }
 }
