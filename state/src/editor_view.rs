@@ -1578,6 +1578,9 @@ fn cursor_anchor(editor: &EditorState) -> Anchor {
 /// later cursor motion has no stranded view to snap back. Self-gates to a no-op
 /// when the primary cursor already sits inside the band.
 ///
+/// No row stands above a view at the top of its text, so the band there starts
+/// at the view's first row and a cursor on the first lines stays.
+///
 /// Every selection shifts by the primary cursor's band-correction delta, the way
 /// a count `j`/`k` moves them together, preserving each goal column and clipping
 /// block rows toward the direction of travel. Extends the selection in select
@@ -1594,7 +1597,11 @@ pub fn clamp_cursor_to_view(editor: &mut EditorState, scrolloff: u32) -> bool {
     let buffer_snapshot = snapshot.buffer_snapshot();
     let rope = buffer_snapshot.rope();
 
-    let top = scrolloff.min(viewport.saturating_sub(1) / 2);
+    let at_top = editor.scroll_row == 0 && editor.scroll_frac == 0.0;
+    let top = match at_top {
+        true => 0,
+        false => scrolloff.min(viewport.saturating_sub(1) / 2),
+    };
     let bottom = scrolloff.min(viewport / 2);
     let max_row = snapshot.max_point().row;
 

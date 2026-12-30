@@ -1111,6 +1111,35 @@ fn clamp_cursor_to_view_is_a_noop_inside_the_band() {
     );
 }
 
+/// No row stands above a view at the top of its text, so the cursor needs no
+/// margin there and stays on any of the first rows. A view that rests one row
+/// further down, or a part of one, keeps the margin. Each keeps the one at its
+/// bottom.
+#[test]
+fn clamp_cursor_to_view_keeps_no_upper_margin_at_the_top() {
+    let clamped = |scroll_row: u32, scroll_frac: f32| {
+        [0, 1, 2, 3, 50].map(|row| {
+            let mut h = TestHarness::with_size(40, 12);
+            open_hundred_lines(&mut h);
+            let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+            editor.viewport_rows = Some(10);
+            place_cursor(editor, row, 5);
+            (editor.scroll_row, editor.scroll_frac) = (scroll_row, scroll_frac);
+            clamp_cursor_to_view(editor, 3).then(|| focused_cursor_point(&mut h.stoat))
+        })
+    };
+
+    let pulled = |row: u32| Some(Point::new(row, 5));
+    assert_eq!(
+        [clamped(0, 0.0), clamped(0, 0.5), clamped(1, 0.0)],
+        [
+            [None, None, None, None, pulled(6)],
+            [pulled(3), pulled(3), pulled(3), None, pulled(6)],
+            [pulled(4), pulled(4), pulled(4), pulled(4), pulled(7)],
+        ],
+    );
+}
+
 #[test]
 fn clamp_cursor_to_view_extends_in_select_mode() {
     let mut h = TestHarness::with_size(40, 12);
