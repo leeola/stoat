@@ -1,12 +1,12 @@
 use super::{
     DIM_FRACTION_BITS, FOLLOW_SHIFT, GlyphSource, GridBuild, KIND_COLOR, KIND_MASK,
     OVERLAY_RING_PX, OverlayContent, PendingGlyph, RectInstance, RowRotation, RowShaping,
-    STYLE_DOTTED, TextGlobals, TextInstance, TextPass, UnderlineInstance, build_underline_row,
-    build_underline_row_into, cell_box, cell_box_rect, cell_glyph_scale, cell_rect_scissor,
-    cursor_cell, fill_cell_box, fit_glyph_box, follow_slot, font, glyph_origin, grid_build,
-    inset_scissor, is_cell_fill, overlay_center_px, overlay_content_cells, pack_dim, pack_fg,
-    region_split, row_len, row_slot, slots_of_rows, text_run_origin, underline_rows_to_build,
-    visible_lines,
+    STYLE_DOTTED, STYLE_STRAIGHT, STYLE_STRIKE, TextGlobals, TextInstance, TextPass,
+    UnderlineInstance, build_underline_row, build_underline_row_into, cell_box, cell_box_rect,
+    cell_glyph_scale, cell_rect_scissor, cursor_cell, fill_cell_box, fit_glyph_box, follow_slot,
+    font, glyph_origin, grid_build, inset_scissor, is_cell_fill, overlay_center_px,
+    overlay_content_cells, pack_dim, pack_fg, region_split, row_len, row_slot, slots_of_rows,
+    text_run_origin, underline_rows_to_build, visible_lines,
 };
 use crate::{
     atlas::{AtlasKind, GlyphInfo},
@@ -644,8 +644,50 @@ fn underline_instances_cover_styled_cells_only() {
     assert_eq!(instances[0].style, STYLE_DOTTED);
 }
 
+/// A struck cell draws a line in its text color, beside the underline it may
+/// have. A faint cell draws both as faint as its text, and a hidden cell draws
+/// neither.
 #[test]
-fn cell_glyph_scale_skips_blank_and_covered() {
+fn a_struck_cell_draws_a_line_in_its_text_color() {
+    let mut grid = Grid::new(1, 4);
+    for (col, flags, underline) in [
+        (0, Flags::STRIKEOUT, UnderlineStyle::None),
+        (
+            1,
+            Flags::STRIKEOUT | Flags::DIM | Flags::INVERSE,
+            UnderlineStyle::Dotted,
+        ),
+        (2, Flags::STRIKEOUT | Flags::HIDDEN, UnderlineStyle::Dotted),
+    ] {
+        *grid.get_mut(0, col) = Cell {
+            fg: Rgb::new(255, 0, 0),
+            bg: Rgb::new(0, 0, 255),
+            flags,
+            underline,
+            underline_color: Rgb::new(0, 255, 0),
+            ..Cell::default()
+        };
+    }
+
+    let metrics = CellMetrics::from_font_size(30, 1.0);
+    let lines: Vec<_> = build_underline_row(&grid, 0, metrics, RowRotation::unrotated())
+        .iter()
+        .map(|line| (line.cell_pos, line.style, line.color.map(|c| c * 255.0)))
+        .collect();
+
+    let second = [metrics.width, 0.0];
+    assert_eq!(
+        lines,
+        [
+            ([0.0; 2], STYLE_STRIKE, [255.0, 0.0, 0.0]),
+            (second, STYLE_DOTTED, [85.0, 170.0, 0.0]),
+            (second, STYLE_STRIKE, [85.0, 0.0, 170.0]),
+        ]
+    );
+}
+
+#[test]
+fn cell_glyph_scale_skips_blank_hidden_and_covered() {
     let glyph = |scale| Cell {
         ch: 'a',
         scale,
@@ -660,6 +702,12 @@ fn cell_glyph_scale_skips_blank_and_covered() {
         "covered cell draws no glyph"
     );
     assert_eq!(cell_glyph_scale(&Cell::default()), None, "blank cell");
+
+    let hidden = Cell {
+        flags: Flags::HIDDEN,
+        ..glyph(Scale::Single)
+    };
+    assert_eq!(cell_glyph_scale(&hidden), None, "hidden cell");
 }
 
 #[test]
@@ -1774,6 +1822,58 @@ fn a_risen_underline_stands_its_rise_higher() {
     assert_eq!(
         (rise, instance_bytes(&risen)),
         (32.0, instance_bytes(&[raised]))
+    );
+}
+
+/// Under a held cell a strike line draws nothing once the rise lifts its own
+/// band above the cell's top, while the underline further down still draws.
+#[test]
+fn a_risen_strike_line_follows_its_own_band() {
+    let metrics = CellMetrics::from_font_size(30, 1.0);
+    let lines = |inset| {
+        let mut grid = Grid::new(3, 2);
+        for col in 0..2 {
+            let cell = grid.get_mut(1, col);
+            cell.flags = Flags::STRIKEOUT;
+            cell.underline = UnderlineStyle::Straight;
+        }
+        grid.set_insets(&[GridInset {
+            top: 0,
+            left: 0,
+            width: 2,
+            height: 3,
+            inset,
+            seq: 0,
+        }]);
+        let mut lifts = CellLifts::of(&grid, metrics);
+        lifts.holes[0] = [0.0, 0.0, 1.0, 1.0];
+        lifts.hole_count = 1;
+
+        let mut lines = Vec::new();
+        let rotation = RowRotation::unrotated();
+        build_underline_row_into(&grid, 1, metrics, rotation, lifts, &mut lines);
+        lines
+            .iter()
+            .map(|line| (line.cell_pos, line.style))
+            .collect::<Vec<_>>()
+    };
+
+    let free = metrics.width;
+    assert_eq!(
+        [lines(18), lines(17)],
+        [
+            vec![
+                ([0.0, -18.0], STYLE_STRAIGHT),
+                ([0.0, -18.0], STYLE_STRIKE),
+                ([free, -18.0], STYLE_STRAIGHT),
+                ([free, -18.0], STYLE_STRIKE),
+            ],
+            vec![
+                ([0.0, -19.0], STYLE_STRAIGHT),
+                ([free, -19.0], STYLE_STRAIGHT),
+                ([free, -19.0], STYLE_STRIKE),
+            ],
+        ]
     );
 }
 

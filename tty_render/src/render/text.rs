@@ -70,13 +70,15 @@ const KIND_COLOR: u32 = 1;
 /// per-run seq) occludable.
 const UNOCCLUDED_SEQ: u32 = u32::MAX;
 
-/// Underline style packed into each decoration instance, matching the shader's
-/// constants.
+/// Line style packed into each decoration instance, matching the shader's
+/// constants. [`STYLE_STRIKE`] is the line through a struck cell, and the
+/// others are underlines.
 const STYLE_STRAIGHT: u32 = 0;
 const STYLE_DOUBLE: u32 = 1;
 const STYLE_CURLY: u32 = 2;
 const STYLE_DOTTED: u32 = 3;
 const STYLE_DASHED: u32 = 4;
+const STYLE_STRIKE: u32 = 5;
 
 /// Fraction of a physical pixel [`TextInstance::dim`] is stored in, as a shift.
 ///
@@ -157,19 +159,19 @@ struct TextInstance {
     row: u32,
 }
 
-/// Per-underlined-cell decoration instance.
+/// Decoration instance of one line on a cell, an underline or a strike line.
 ///
-/// One quad per underlined cell, covering the whole cell; the fragment paints
-/// only the underline shape selected by `style`.
+/// One quad per line, covering the whole cell. The fragment paints only the
+/// line shape selected by `style`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct UnderlineInstance {
     /// Top-left of the cell in physical pixels, with the vertical measured from
     /// the top of [`Self::row`] rather than from the surface.
     cell_pos: [f32; 2],
-    /// Underline color, normalized sRGB.
+    /// Line color, normalized sRGB.
     color: [f32; 3],
-    /// Underline shape: one of the `STYLE_*` constants.
+    /// Line shape, one of the `STYLE_*` constants.
     style: u32,
     /// Grid row [`Self::cell_pos`] is measured from, as on [`TextInstance`].
     row: u32,
@@ -5571,11 +5573,15 @@ fn cut_above_row_top(instance: &mut TextInstance) -> bool {
 
 /// The integer scale to rasterize a cell's glyph at, or `None` to draw no glyph.
 ///
-/// A blank cell and a [`Scale::Covered`] cell (inside a scaled glyph's block but
-/// not its origin) draw nothing; every other cell draws at its own scale, with
-/// [`Scale::Single`] meaning the normal cell size.
+/// A blank cell, a hidden cell, and a [`Scale::Covered`] cell (inside a scaled
+/// glyph's block but not its origin) draw nothing. Every other cell draws at
+/// its own scale, with [`Scale::Single`] meaning the normal cell size.
+///
+/// A hidden cell's text color is not enough to hide its glyph. An emoji has
+/// colors of its own, and the cursor draws the glyph it covers in the cell's
+/// background color, the very color that hides text elsewhere.
 fn cell_glyph_scale(cell: &Cell) -> Option<u8> {
-    if cell.ch == ' ' {
+    if cell.ch == ' ' || cell.flags.contains(Flags::HIDDEN) {
         return None;
     }
     match cell.scale {
@@ -5864,8 +5870,8 @@ fn slots_of_rows(rotation: RowRotation, rows: &[usize], out: &mut Vec<usize>) {
     out.sort_unstable();
 }
 
-/// One underline instance per underlined cell in `row`, in column order, with
-/// no cell risen.
+/// The underline and strike instances of the cells in `row`, in column order,
+/// with no cell risen.
 #[cfg(test)]
 fn build_underline_row(
     grid: &Grid,
@@ -5878,16 +5884,22 @@ fn build_underline_row(
     out
 }
 
-/// Append one underline instance per underlined cell in `row` to `out`, in
-/// column order. `out` is not cleared, so a caller reusing one buffer across
-/// rows accumulates them and a single-row caller clears first.
+/// Append the underline and strike instances of the cells in `row` to `out`, in
+/// column order.
+///
+/// An underlined cell adds one instance, and a struck cell adds one in its text
+/// color. A hidden cell adds none. A line in its background color would still
+/// show on a box, since a cell of the clear color paints no background there.
+///
+/// `out` is not cleared, so a caller reusing one buffer across rows accumulates
+/// them and a single-row caller clears first.
 ///
 /// `rotation` must be the one the globals of the draw these are bound to
 /// carry, since each instance stores its slot rather than its row.
 ///
-/// `lifts` raises each underline by its cell's rise. A cell risen under a held
-/// cell keeps its top where the held cell ends, so its underline draws nothing
-/// once the rise lifts the underline's band above that top.
+/// `lifts` raises each line by its cell's rise. A cell risen under a held cell
+/// keeps its top where the held cell ends, so a line of it draws nothing once
+/// the rise lifts the line's band above that top.
 fn build_underline_row_into(
     grid: &Grid,
     row: usize,
@@ -5896,31 +5908,40 @@ fn build_underline_row_into(
     lifts: CellLifts,
     out: &mut Vec<UnderlineInstance>,
 ) {
-    // The band that `underline_coverage` in shaders/text.wgsl draws centers
-    // 0.87 of a cell down and reaches less than 3 px above that center, so a
-    // rise past this depth lifts the band above its cell's top. The floor of
-    // zero keeps the underline of a cell that does not rise.
-    let band_depth = (metrics.height * 0.87 - 3.0).max(0.0);
+    // A rise past a line's depth lifts its band above its cell's top. The band
+    // that `underline_coverage` in shaders/text.wgsl draws for an underline
+    // centers 0.87 of a cell down and reaches less than 3 px above that center.
+    // The band of a strike line centers 0.57 down and reaches less than 2 px. The
+    // floor of zero keeps the lines of a cell that does not rise.
+    let underline_depth = (metrics.height * 0.87 - 3.0).max(0.0);
+    let strike_depth = (metrics.height * 0.57 - 2.0).max(0.0);
 
     for col in 0..grid.cols() {
         let cell = grid.get(row, col);
-        let Some(style) = underline_style_flag(cell.underline) else {
-            continue;
-        };
-
-        let rise = lifts.rise_at(row, col);
-        if rise > band_depth && lifts.held_above(row, col) {
+        if cell.flags.contains(Flags::HIDDEN) {
             continue;
         }
 
-        // Taken from zero rather than negated, which would give a cell that
-        // does not rise -0.0 rather than the +0.0 of its row top.
-        out.push(UnderlineInstance {
-            cell_pos: [col as f32 * metrics.width, 0.0 - rise],
-            color: rgb_f32(cell.underline_color),
-            style,
-            row: rotation.slot(row) as u32,
-        });
+        let underline = underline_style_flag(cell.underline)
+            .map(|style| (style, cell.draw_underline_color(), underline_depth));
+        let struck = cell.flags.contains(Flags::STRIKEOUT);
+        let strike = struck.then(|| (STYLE_STRIKE, cell.draw_colors().0, strike_depth));
+
+        for (style, color, band_depth) in underline.into_iter().chain(strike) {
+            let rise = lifts.rise_at(row, col);
+            if rise > band_depth && lifts.held_above(row, col) {
+                continue;
+            }
+
+            // Taken from zero rather than negated, which would give a cell that
+            // does not rise -0.0 rather than the +0.0 of its row top.
+            out.push(UnderlineInstance {
+                cell_pos: [col as f32 * metrics.width, 0.0 - rise],
+                color: rgb_f32(color),
+                style,
+                row: rotation.slot(row) as u32,
+            });
+        }
     }
 }
 

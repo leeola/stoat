@@ -3223,8 +3223,8 @@ mod tests {
     use stoatty_protocol::command::Edge;
     use stoatty_term::{
         grid::{
-            BorderStyle, BoxShadow, Cell, Grid, GridInset, Icon, IconKind, Panel, PanelShadow, Rgb,
-            Scrim, ScrollRegion, UnderlineStyle,
+            BorderStyle, BoxShadow, Cell, Flags, Grid, GridInset, Icon, IconKind, Panel,
+            PanelShadow, Rgb, Scrim, ScrollRegion, UnderlineStyle,
         },
         term::Damage,
     };
@@ -4357,6 +4357,43 @@ mod tests {
         assert!(
             over_marks == over_blank,
             "the pool paints the same pixels over the marks as over a blank grid",
+        );
+    }
+
+    /// A struck cell's line crosses it at half the height of a lowercase
+    /// letter. A hidden cell shows neither its letter nor a line.
+    #[test]
+    fn a_strike_line_crosses_its_cell_at_half_the_height_of_a_letter() {
+        let (device, queue) = require_headless_device();
+        let ground = Rgb::new(0, 0, 90);
+        let (target, mut renderer) = readback_renderer(&device, ground);
+        let (rows, cols) = renderer.grid_size();
+        let mut grid = filled_grid(rows, cols, ground);
+        grid.get_mut(1, 1).ch = 'x';
+        grid.get_mut(1, 2).flags = Flags::STRIKEOUT;
+        let hidden = grid.get_mut(1, 3);
+        hidden.ch = 'x';
+        hidden.flags = Flags::STRIKEOUT | Flags::HIDDEN;
+        hidden.underline = UnderlineStyle::Straight;
+
+        let shot = draw_covered(&device, &queue, &mut renderer, &target, &grid, &[]);
+        let [w, h] = CELL;
+        let inked_pixels = |col: u32| -> Vec<(u32, usize)> {
+            (0..h)
+                .map(|y| {
+                    let inked =
+                        |x: &u32| pixel(&shot, TARGET_WIDTH, col * w + x, h + y) != [0, 0, 90];
+                    (y, (0..w).filter(inked).count())
+                })
+                .filter(|&(_, count)| count > 0)
+                .collect()
+        };
+
+        let letter = inked_pixels(1);
+        let ends = |lines: &[(u32, usize)]| (lines[0].0, lines[lines.len() - 1].0);
+        assert_eq!(
+            (ends(&letter), inked_pixels(2), inked_pixels(3)),
+            ((12, 28), vec![(19, 18), (20, 18), (21, 18)], vec![]),
         );
     }
 

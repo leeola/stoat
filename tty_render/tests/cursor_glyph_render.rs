@@ -16,7 +16,7 @@ use stoatty_render::{
     },
 };
 use stoatty_term::{
-    grid::{Grid, Rgb},
+    grid::{Flags, Grid, Rgb},
     term::Damage,
 };
 use wgpu::{Device, Queue, Texture, TextureView};
@@ -137,6 +137,22 @@ fn a_solid_cursor_is_opaque_and_draws_its_glyph_in_the_cell_background() {
         [at(&on_glyph, 1.5, 1.5), at(&on_blank, 3.5, 1.5)],
         [rgb(CELL), CURSOR],
         "the glyph's cell, then a blank cell, under a settled block",
+    );
+}
+
+/// A hidden glyph leaves its cell bare, and the block over it opaque.
+#[test]
+fn a_hidden_glyph_stays_hidden_under_the_block() {
+    let mut scene = Scene::new();
+    let mut grid = scene.glyphs();
+    grid.get_mut(1, 1).flags = Flags::HIDDEN;
+    let beside = scene.inline(&grid, [3.0, 1.0], Some(block([3.0, 1.0])), 0.0);
+    let covered = scene.inline(&grid, [1.0, 1.0], Some(block([1.0, 1.0])), 0.0);
+
+    assert_eq!(
+        [at(&beside, 1.5, 1.5), at(&covered, 1.5, 1.5)],
+        [rgb(CELL), CURSOR],
+        "the hidden glyph's cell, then the block over it",
     );
 }
 

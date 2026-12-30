@@ -1652,10 +1652,13 @@ pub struct Cell {
     pub bg: Rgb,
     pub flags: Flags,
     pub underline: UnderlineStyle,
-    /// Color the underline is drawn in, independent of [`Self::fg`].
+    /// Color of the underline, independent of [`Self::fg`].
     ///
     /// Defaults to the foreground when the program does not set one (SGR 58),
     /// so an underline with no explicit color matches the text.
+    ///
+    /// See also:
+    /// - [`Self::draw_underline_color`] for the color to draw the line in.
     pub underline_color: Rgb,
     /// This cell's border set, held in its grid's table rather than inline.
     ///
@@ -1679,12 +1682,45 @@ impl Cell {
     /// foreground color. Render passes draw with this pair rather than reading
     /// [`Self::fg`] and [`Self::bg`] directly, which is what makes a
     /// reverse-video cell (such as the editor's block cursor) visible.
+    ///
+    /// The text color of a [`Flags::DIM`] cell stands a third of the way to the
+    /// background it draws on, and that of a [`Flags::HIDDEN`] cell is that
+    /// background.
     pub fn draw_colors(&self) -> (Rgb, Rgb) {
-        if self.flags.contains(Flags::INVERSE) {
+        let (text, background) = if self.flags.contains(Flags::INVERSE) {
             (self.bg, self.fg)
         } else {
             (self.fg, self.bg)
+        };
+        (self.faded(text, background), background)
+    }
+
+    /// The color to draw this cell's underline in.
+    ///
+    /// This is [`Self::underline_color`], made faint or hidden as
+    /// [`Self::draw_colors`] makes the text, so a line never stands out over
+    /// the word above it.
+    pub fn draw_underline_color(&self) -> Rgb {
+        let (_, background) = self.draw_colors();
+        self.faded(self.underline_color, background)
+    }
+
+    /// `color`, a color of this cell's text or line, faded toward `background` as
+    /// far as the cell's flags ask.
+    fn faded(&self, color: Rgb, background: Rgb) -> Rgb {
+        if self.flags.contains(Flags::HIDDEN) {
+            return background;
         }
+        if !self.flags.contains(Flags::DIM) {
+            return color;
+        }
+
+        let third = |from: u8, to: u8| ((2 * u16::from(from) + u16::from(to)) / 3) as u8;
+        Rgb::new(
+            third(color.r, background.r),
+            third(color.g, background.g),
+            third(color.b, background.b),
+        )
     }
 }
 
@@ -2764,6 +2800,43 @@ mod tests {
             ..cell
         };
         assert_eq!(inverse.draw_colors(), (bg, fg));
+    }
+
+    /// Faint text and its underline stand a third of the way to the background
+    /// their cell draws on, which inverse swaps. Hidden ones take that
+    /// background's own color.
+    #[test]
+    fn faint_and_hidden_cells_draw_text_and_underline_toward_the_background() {
+        let (fg, bg) = (Rgb::new(10, 20, 30), Rgb::new(40, 50, 90));
+        let line = Rgb::new(70, 80, 0);
+        let drawn = |flags| {
+            let cell = Cell {
+                fg,
+                bg,
+                flags,
+                underline_color: line,
+                ..Cell::default()
+            };
+            (cell.draw_colors(), cell.draw_underline_color())
+        };
+
+        assert_eq!(
+            [
+                Flags::STRIKEOUT,
+                Flags::DIM,
+                Flags::DIM | Flags::INVERSE,
+                Flags::HIDDEN,
+                Flags::HIDDEN | Flags::INVERSE,
+            ]
+            .map(drawn),
+            [
+                ((fg, bg), line),
+                ((Rgb::new(20, 30, 50), bg), Rgb::new(60, 70, 30)),
+                ((Rgb::new(30, 40, 70), fg), Rgb::new(50, 60, 10)),
+                ((bg, bg), bg),
+                ((fg, fg), fg),
+            ]
+        );
     }
 
     #[test]

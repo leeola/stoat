@@ -317,16 +317,17 @@ fn glyph_color(in: VsOut) -> vec4<f32> {
     return vec4<f32>(in.fg * coverage, coverage);
 }
 
-// Decorated-underline pass. One instance per underlined cell draws a quad over
-// the whole cell; the fragment paints only the underline shape and leaves the
-// rest transparent, so it alpha-blends over the glyphs and background already
-// drawn underneath.
+// Decorated-underline pass. One instance per underline, and one per strike line,
+// draws a quad over the whole cell. The fragment paints only the line's shape
+// and leaves the rest transparent, so it alpha-blends over the glyphs and
+// background already drawn underneath.
 
 const STYLE_STRAIGHT: u32 = 0u;
 const STYLE_DOUBLE: u32 = 1u;
 const STYLE_CURLY: u32 = 2u;
 const STYLE_DOTTED: u32 = 3u;
 const STYLE_DASHED: u32 = 4u;
+const STYLE_STRIKE: u32 = 5u;
 
 const TAU: f32 = 6.2831853;
 
@@ -400,6 +401,12 @@ fn hline(pixel_y: f32, center: f32, half: f32) -> f32 {
 }
 
 fn underline_coverage(style: u32, pos: vec2<f32>, cell: vec2<f32>) -> f32 {
+    // Half the height of a lowercase letter up from the baseline, which the
+    // bundled face puts 0.8 of a cell down.
+    if style == STYLE_STRIKE {
+        return hline(pos.y, cell.y * 0.57, 0.75);
+    }
+
     let base = cell.y * 0.87;
 
     if style == STYLE_DOUBLE {
