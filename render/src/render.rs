@@ -1196,10 +1196,43 @@ pub(crate) fn modal_fill(theme: &stoat_state::theme::Theme, style: Style) -> Opt
 }
 
 fn fill_cells(area: Rect, buf: &mut Buffer, blank: &Cell) {
+    clear_overhang(area, buf);
     let area = area.intersection(buf.area);
     for y in area.top()..area.bottom() {
         for x in area.left()..area.right() {
             buf[(x, y)] = blank.clone();
+        }
+    }
+}
+
+/// Blank the wide glyph that reaches into `area` from the left, on each row
+/// that has one.
+///
+/// A box over text can start on the second cell of a glyph. The row diff steps
+/// over the cells that a glyph covers, so the box would lose its left edge
+/// there, and stoatty would draw the glyph above the box's panel. No terminal
+/// shows half a glyph, so the whole of it goes. Its cells left of `area` keep
+/// their style.
+///
+/// A glyph that reaches out of `area` on the right needs nothing, because the
+/// box takes its first cell.
+///
+/// [`clear_themed`], [`clear_surface`] and [`clear_modal`] do this for the
+/// area they clear. A painter that takes the cells of a box in another way
+/// calls this first.
+pub(crate) fn clear_overhang(area: Rect, buf: &mut Buffer) {
+    let area = area.intersection(buf.area);
+    if area.is_empty() {
+        return;
+    }
+
+    // The widest glyph takes three cells.
+    let nearest = area.left().saturating_sub(2).max(buf.area.left());
+    for y in area.top()..area.bottom() {
+        let cut = (nearest..area.left())
+            .find(|&x| x + undercurl::cells_taken(&buf[(x, y)]) > area.left());
+        if let Some(x) = cut {
+            buf[(x, y)].set_symbol(" ");
         }
     }
 }
@@ -3855,6 +3888,7 @@ fn render_pane_id_badges(stoat: &Stoat, buf: &mut Buffer, scene: &mut ApcScene) 
         if scene.live() {
             popover.draw_components(badge.rect, scene);
         } else {
+            clear_overhang(badge.rect, buf);
             popover.draw_fallback(badge.rect, buf);
         }
     }
@@ -3986,7 +4020,7 @@ mod perf_tests {
 mod themed_blank_tests {
     use super::{
         Hold, blank_buffer, clear_modal, clear_surface, clear_themed, modal_blank, modal_fill,
-        themed_blank,
+        text, themed_blank,
     };
     use ratatui::{
         buffer::{Buffer, Cell},
@@ -4096,6 +4130,45 @@ mod themed_blank_tests {
             [buf[(0u16, 0u16)].bg, buf[(1u16, 0u16)].bg],
             [Color::Rgb(1, 2, 3), Color::Rgb(0x10, 0x20, 0x30)],
             "the style's background, then the theme's for a style with none",
+        );
+    }
+
+    /// A clear takes the whole of a glyph that its left edge cuts, and the
+    /// cells of that glyph before the edge keep their style. A glyph that ends
+    /// at the edge stays, and so does one that starts behind the area.
+    #[test]
+    fn a_clear_blanks_the_glyph_that_its_left_edge_cuts() {
+        let texts = [
+            "\u{65e5}\u{65e5}\u{65e5}\u{65e5}",
+            "a\u{65e5}\u{65e5}\u{65e5}b",
+            "\u{17d8}\u{65e5}\u{17d8}",
+        ];
+        let cleared = |x: u16| -> [String; 3] {
+            let mut buf = Buffer::empty(Rect::new(4, 2, 8, 3));
+            for (y, line) in (2..).zip(texts) {
+                text::write_str(&mut buf, 4, y, line, Style::new().bg(Color::Blue));
+            }
+            clear_themed(Rect::new(x, 2, 2, 3), &mut buf, &Theme::empty());
+
+            let mark = |cell: &Cell| match (cell.symbol(), cell.bg) {
+                (" ", Color::Blue) => ".".to_owned(),
+                (" ", _) => "#".to_owned(),
+                (glyph, _) => glyph.replace('\u{65e5}', "w").replace('\u{17d8}', "k"),
+            };
+            [0, 8, 16].map(|row| buf.content[row..row + 8].iter().map(mark).collect())
+        };
+
+        assert_eq!(
+            [4, 5, 6, 7, 11, 20].map(cleared),
+            [
+                ["##w.w.w.", "##.w.w.b", "##.w.k.."],
+                [".##.w.w.", "a##w.w.b", ".##w.k.."],
+                ["w.##w.w.", "a.##.w.b", "..##.k.."],
+                ["w..##.w.", "aw.##w.b", "k..##k.."],
+                ["w.w.w..#", "aw.w.w.#", "k..w...#"],
+                ["w.w.w.w.", "aw.w.w.b", "k..w.k.."],
+            ],
+            "the area starts at columns 0 to 3, at the last one and past it"
         );
     }
 

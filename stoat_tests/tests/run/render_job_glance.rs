@@ -1,4 +1,7 @@
-use ratatui::{buffer::Buffer, layout::Rect};
+use ratatui::{
+    buffer::{Buffer, Cell},
+    layout::Rect,
+};
 use stoat::{
     jobs::TraySpan, picker::RowMetrics, render::OVERLAY_LANE, run::CmdId,
     test_fixture::render_job_glance::M1, test_harness::TestHarness,
@@ -120,6 +123,37 @@ fn pixel_paint(
         &mut scene,
     );
     command::decode_stream(&scene.all_bytes())
+}
+
+/// A glyph draws over a panel, so the box takes the whole of a glyph that its
+/// left edge cuts. In a band the box reaches a row past its cells.
+#[test]
+fn a_glance_takes_the_glyph_that_its_left_edge_cuts() {
+    let mut h = TestHarness::default();
+    let job = h.push_job("sleep 30");
+    let mut scene = ApcScene::new();
+    scene.set_live(true);
+    let lines = [
+        "\u{65e5}\u{65e5}\u{65e5}\u{65e5}",
+        "a\u{65e5}\u{65e5}\u{65e5}b",
+    ];
+    let mut buf = Buffer::with_lines([lines, lines, lines].concat());
+    stoat::render::job_glance::render_job_glance(
+        &h.stoat.active_workspace().cmds[job.cmd],
+        Rect::new(2, 2, 4, 3),
+        None,
+        true,
+        &h.stoat.theme,
+        &mut buf,
+        &mut scene,
+    );
+
+    let row = |y: usize| -> String {
+        let cells = &buf.content[y * 8..][..8];
+        cells.iter().map(Cell::symbol).collect()
+    };
+    let (whole, cut) = ("\u{65e5}     \u{65e5} ", "a      b");
+    assert_eq!([2, 3, 4, 5].map(row), [whole, cut, whole, cut]);
 }
 
 /// The left, the width, and the edges of each panel of `commands`.

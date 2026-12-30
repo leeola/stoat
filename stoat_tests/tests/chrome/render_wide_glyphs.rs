@@ -32,13 +32,16 @@ use stoat::{
 use stoat_action::{
     Conflict, DiffPair, Hover, NewTab, OpenCodeSearch, OpenFileFinder, OpenHelp,
     OpenJumplistPicker, OpenPaneFinder, OpenWalkthroughPicker, OpenWorkspaceDiagnosticsPicker,
-    SaveSelection, SwitchWorkspace,
+    SaveSelection, SplitRight, SwitchWorkspace,
 };
-use stoat_config::TabBarMode;
+use stoat_config::{LineNumbers, TabBarMode, WrapMode};
 
 /// What a surface shows, and what opens it with a glyph in its names and its
 /// messages.
 type Surface = (&'static str, fn(&mut TestHarness, &str));
+
+/// A box over the text of a file, and what opens it over the file at a path.
+type TextBox = (&'static str, fn(&mut TestHarness, &Path));
 
 /// A glyph of two cells.
 const WIDE: &str = "\u{65e5}";
@@ -472,6 +475,33 @@ const GIT: [Surface; 9] = [
     }),
 ];
 
+/// The boxes over text that a plain terminal shows, one for each painter that
+/// takes the cells under its box.
+const BOXES: [TextBox; 5] = [
+    ("the key hints", |h, _| h.type_keys("space")),
+    ("the number of a pane", |h, _| h.type_keys("space a e")),
+    ("the glance of a job", |h, path| {
+        h.push_job("sleep 30");
+        h.open_file(path);
+        h.type_keys("space J k");
+    }),
+    ("three badges", |h, _| {
+        for _ in 0..3 {
+            h.stoat.active_workspace_mut().badges.insert(Badge {
+                source: BadgeSource::Review,
+                anchor: Anchor::BottomRight,
+                state: BadgeState::Complete,
+                label: "1/3".to_owned(),
+                detail: None,
+            });
+        }
+    }),
+    ("an error of a server", |h, _| {
+        let message = "no such crate, ".repeat(6);
+        h.stoat.lsp_message = Some((MessageType::ERROR, message));
+    }),
+];
+
 /// Every bar places and cuts its texts by their cells, and a press on a tab
 /// meets the cells the tab draws in.
 #[test]
@@ -497,6 +527,46 @@ fn the_plates_lay_out_a_wide_glyph_as_two_narrow_ones() {
 #[test]
 fn the_git_screens_lay_out_a_wide_glyph_as_two_narrow_ones() {
     assert_same_cells(&GIT, 60..=130);
+}
+
+/// A terminal shows no half of a glyph, so a box takes the whole of a glyph
+/// that its left edge cuts, and the blank it leaves beside the edge keeps the
+/// style of the text.
+///
+/// Every other row of the file starts one cell later. So a box starts on the
+/// first cell of a glyph in one row and cuts a glyph in the next.
+#[test]
+fn a_box_takes_the_whole_glyph_that_its_left_edge_cuts() {
+    let lines = format!("{0}\na{0}\n", WIDE.repeat(70));
+    for (name, open) in BOXES {
+        let mut h = in_cells();
+        h.stoat.settings.ui_tab_bar = Some(TabBarMode::Always);
+        h.stoat.settings.editor_line_numbers = Some(LineNumbers::Off);
+        h.stoat.settings.editor_wrap = Some(WrapMode::None);
+        let path = open_seeded(&mut h, "wide.txt", &lines.repeat(20));
+        dispatch(&mut h.stoat, &SplitRight);
+        h.snapshot();
+        let bare = h.rendered_buffer().clone();
+
+        open(&mut h, &path);
+        h.snapshot();
+
+        let width = usize::from(bare.area.width);
+        let boxed = h.rendered_buffer().content.chunks(width);
+        let starts: BTreeSet<(&str, bool)> = (bare.content.chunks(width).zip(boxed))
+            .filter(|(text, _)| text.iter().any(|cell| cell.symbol() == WIDE))
+            .filter_map(|(text, boxed)| text.iter().zip(boxed).find(|(old, new)| old != new))
+            .map(|(old, new)| {
+                let blanked = new.symbol() == " " && new.style() == old.style();
+                (old.symbol(), blanked)
+            })
+            .collect();
+        assert_eq!(
+            starts,
+            BTreeSet::from([(WIDE, false), (WIDE, true)]),
+            "the first cell of a row that {name} should change, and whether it is a blank of the text",
+        );
+    }
 }
 
 /// The help ends a wide key where it ends a narrow one, in its list and in the

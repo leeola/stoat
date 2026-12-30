@@ -723,12 +723,17 @@ fn clear_plate_ring(cells: Rect, edges: [Edge; 4], buf: &mut Buffer) {
         ring_reach(edges[2], height),
         ring_reach(edges[3], width),
     ];
-    let area = buf.area;
-    for y in cells.y.saturating_sub(top)..cells.bottom().saturating_add(bottom) {
-        for x in cells.x.saturating_sub(left)..cells.right().saturating_add(right) {
-            if !cells.contains((x, y).into()) && area.contains((x, y).into()) {
-                buf[(x, y)].set_char(' ');
-            }
+    let (x, y) = (cells.x.saturating_sub(left), cells.y.saturating_sub(top));
+    let plate = Rect {
+        x,
+        y,
+        width: cells.right().saturating_add(right) - x,
+        height: cells.bottom().saturating_add(bottom) - y,
+    };
+    render::clear_overhang(plate, buf);
+    for at in plate.intersection(buf.area).positions() {
+        if !cells.contains(at) {
+            buf[at].set_char(' ');
         }
     }
 }
@@ -1230,7 +1235,7 @@ mod tests {
     };
     use crate::render::{self, pixel_rows::RowMetrics};
     use ratatui::{
-        buffer::Buffer,
+        buffer::{Buffer, Cell},
         layout::Rect,
         style::{Color, Modifier, Style},
     };
@@ -1619,6 +1624,35 @@ mod tests {
                 "................",
                 "................",
                 "................",
+            ],
+        );
+    }
+
+    /// A glyph draws over a panel, so the ring takes the whole of a glyph that
+    /// its left edge cuts.
+    #[test]
+    fn a_plate_clears_the_glyph_that_its_ring_cuts() {
+        let glyphs = |count: usize| "\u{65e5}".repeat(count);
+        let lines = [glyphs(8), format!("a{}b", glyphs(7))];
+        let mut buf = Buffer::with_lines(lines.iter().cycle().take(10).cloned());
+        let modal = Rect::new(3, 2, 10, 6);
+        list_plate(
+            &mut buf,
+            modal,
+            rgb_style(),
+            &plate_theme(),
+            &mut nudge_scene(),
+        );
+
+        let row = |y: usize| -> String {
+            let cells = &buf.content[y * 16..][..16];
+            cells.iter().map(Cell::symbol).collect()
+        };
+        assert_eq!(
+            [row(3), row(4)],
+            [
+                format!("a{:14}b", ""),
+                format!("{0} {1:12}{0} ", glyphs(1), "")
             ],
         );
     }

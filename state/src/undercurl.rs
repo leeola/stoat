@@ -240,7 +240,7 @@ pub fn build(buf: &Buffer, spans: &[UndercurlSpan]) -> Vec<u8> {
 /// The row is laid out char by char, so the glyph's first char decides. The
 /// width of the whole symbol counts one cell more for an emoji that U+FE0F
 /// widens, and that cell holds the next char.
-fn cells_taken(cell: &Cell) -> u16 {
+pub fn cells_taken(cell: &Cell) -> u16 {
     let first = cell.symbol().chars().next();
     first.map_or(1, display_map::display_width).max(1) as u16
 }

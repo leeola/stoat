@@ -6,7 +6,7 @@
 //! cells and not their glyphs, so the glyphs under the box have to leave the
 //! cells.
 
-use crate::render::pixel_rows::RowMetrics;
+use crate::render::{self, pixel_rows::RowMetrics};
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use stoatty_protocol::command::Edge;
 
@@ -83,6 +83,7 @@ pub(crate) fn clear_px_cells(layout: &PxBox, m: RowMetrics, surface: Color, buf:
     let inside_x = layout.left.div_ceil(cell_w)..(layout.left + layout.width) / cell_w;
     let inside_y = layout.top.div_ceil(cell_h)..(layout.top + layout.height) / cell_h;
     let rect = layout.rect;
+    render::clear_overhang(rect, buf);
     for y in rect.top()..rect.bottom() {
         for x in rect.left()..rect.right() {
             let cell = &mut buf[(x, y)];
@@ -91,5 +92,36 @@ pub(crate) fn clear_px_cells(layout: &PxBox, m: RowMetrics, surface: Color, buf:
                 cell.set_bg(surface);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PxBox, clear_px_cells};
+    use crate::render::pixel_rows::RowMetrics;
+    use ratatui::{
+        buffer::{Buffer, Cell},
+        style::Color,
+    };
+
+    /// A glyph draws over a panel, so the box takes the whole of a glyph that
+    /// its left edge cuts.
+    #[test]
+    fn a_pixel_box_clears_the_glyph_that_its_left_edge_cuts() {
+        let m = RowMetrics {
+            cell: [9, 18],
+            scale: 1.0,
+        };
+        let layout = PxBox::new([20, 4], [30, 30], 0, m);
+        let mut buf = Buffer::with_lines([
+            "\u{65e5}\u{65e5}\u{65e5}\u{65e5}",
+            "a\u{65e5}\u{65e5}\u{65e5}b",
+        ]);
+        clear_px_cells(&layout, m, Color::Blue, &mut buf);
+
+        let rows: Vec<String> = (buf.content.chunks(8))
+            .map(|row| row.iter().map(Cell::symbol).collect())
+            .collect();
+        assert_eq!(rows, ["\u{65e5}     \u{65e5} ", "a      b"]);
     }
 }

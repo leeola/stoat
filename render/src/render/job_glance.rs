@@ -7,7 +7,7 @@
 //! A host that lays rows out by pixels draws the box at the board's px, which
 //! end on the last pixel of the chip, and sets its lines 16 px apart.
 
-use crate::render::{TypeScale, job_tray, paint::style_rgb, pixel_rows::RowMetrics, text};
+use crate::render::{self, TypeScale, job_tray, paint::style_rgb, pixel_rows::RowMetrics, text};
 use ratatui::{buffer::Buffer, layout::Rect, style::Style, widgets::StatefulWidget};
 use std::ops::Range;
 use stoat_state::{
@@ -207,6 +207,7 @@ pub fn render_job_glance(
     let Some(colors) = scene.live().then(|| glance_colors(theme)).flatten() else {
         let fill = job_tray::fill_bg(theme).map_or(Style::default(), |bg| Style::default().bg(bg));
         let tinted = |scope: &str| theme.get(scope).fg.map_or(fill, |fg| fill.fg(fg));
+        render::clear_overhang(rect, buf);
         for y in rect.y..rect.bottom() {
             for x in rect.x..rect.right() {
                 text::write_cell(buf, x, y, ' ', fill);
@@ -248,10 +249,13 @@ pub fn render_job_glance(
     };
     let rect = layout.rect;
 
-    for y in rect.y..(rect.bottom() + u16::from(band)).min(buf.area.bottom()) {
-        for x in rect.x..rect.right().min(buf.area.right()) {
-            buf[(x, y)].set_symbol(" ");
-        }
+    let cells = Rect {
+        height: rect.height + u16::from(band),
+        ..rect
+    };
+    render::clear_overhang(cells, buf);
+    for at in cells.intersection(buf.area).positions() {
+        buf[at].set_symbol(" ");
     }
     Panel {
         style: BorderStyle::None_,

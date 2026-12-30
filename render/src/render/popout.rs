@@ -1,4 +1,4 @@
-use crate::render::{chrome, paint};
+use crate::render::{self, chrome, paint};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -64,7 +64,7 @@ pub(crate) fn popout_card_bg(theme: &Theme) -> Color {
             let [r, g, b] = paint::dim_rgb(bar_rgb, editor_rgb, 0.35);
             Color::Rgb(r, g, b)
         },
-        _ => bar.unwrap_or_else(|| crate::render::themed_bg(theme)),
+        _ => bar.unwrap_or_else(|| render::themed_bg(theme)),
     }
 }
 
@@ -86,6 +86,7 @@ pub(crate) fn paint_popout_card(
     theme: &Theme,
     scene: &mut ApcScene,
 ) -> Rect {
+    render::clear_overhang(area, buf);
     let right = area.x + area.width.saturating_sub(1);
     for y in area.y..area.y + area.height {
         for x in area.x..area.x + area.width {

@@ -1,5 +1,5 @@
 use crate::render::{
-    TypeScale,
+    self, TypeScale,
     paint::{blend, style_rgb},
     text::{text_width, write_cell, write_str},
 };
@@ -325,6 +325,7 @@ fn render_single_badge(
         true => Style { bg: None, ..style },
         false => style,
     };
+    render::clear_overhang(Rect::new(x, y, w, h), buf);
     for col in x..x + w {
         write_cell(buf, col, y, ' ', blank);
     }
