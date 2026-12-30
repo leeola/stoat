@@ -187,7 +187,7 @@ impl StatusBar<'_> {
                     scale,
                 } => {
                     let seg = &self.left[index];
-                    let advance = advance(text, scale);
+                    let advance = text_run::text_advance(text, scale);
                     if !paneled.contains(&index) {
                         self.draw_backing(x, advance, seg.bg, area, buf, scene);
                     }
@@ -205,7 +205,7 @@ impl StatusBar<'_> {
 
         let mut anchor = limit;
         for seg in self.right {
-            let advance = advance(seg.text, self.scale);
+            let advance = text_run::text_advance(seg.text, self.scale);
             let start = anchor.saturating_sub(advance);
             if start < cursor {
                 continue;
@@ -362,7 +362,7 @@ fn layout_left<'t>(
                 text: fitted,
                 scale,
             });
-            cursor += advance(fitted, scale);
+            cursor += text_run::text_advance(fitted, scale);
             if fitted.len() < full.len() {
                 break;
             }
@@ -376,7 +376,7 @@ fn layout_left<'t>(
         }
         let run_scale = own.unwrap_or(scale);
         let natural = run.clone().fold(0u16, |sum, segment| {
-            sum.saturating_add(advance(text(segment), run_scale))
+            sum.saturating_add(text_run::text_advance(text(segment), run_scale))
         });
         let span = natural.div_ceil(16).saturating_mul(16);
         let end = start.saturating_add(span).min(limit);
@@ -398,7 +398,7 @@ fn layout_left<'t>(
                 text: fitted,
                 scale: run_scale,
             });
-            x += advance(fitted, run_scale);
+            x += text_run::text_advance(fitted, run_scale);
             if fitted.len() < full.len() {
                 return items;
             }
@@ -409,17 +409,12 @@ fn layout_left<'t>(
     items
 }
 
-/// Sixteenths a segment's `text` advances at `scale`.
-fn advance(text: &str, scale: u16) -> u16 {
-    text_run::advance_sixteenths(text.chars().count(), scale)
-}
-
 /// The prefix of `text` that advances no further than `room` sixteenths at
 /// `scale`.
 ///
-/// Inverts [`advance`], so the prefix ends on the last glyph that starts and
-/// finishes inside the room rather than one past it. A zero scale advances
-/// nothing, so every segment fits.
+/// Inverts [`text_run::text_advance`], so the prefix ends on the last glyph
+/// that starts and finishes inside the room rather than one past it. A zero
+/// scale advances nothing, so every segment fits.
 fn clip_to_room(text: &str, room: u16, scale: u16) -> &str {
     if scale == 0 {
         return text;

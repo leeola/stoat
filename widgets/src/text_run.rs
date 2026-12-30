@@ -64,6 +64,12 @@ pub fn advance_sixteenths(chars: usize, scale: u16) -> u16 {
     total.min(u64::from(u16::MAX)) as u16
 }
 
+/// Sixteenths a run of `text` advances at `scale`, as [`advance_sixteenths`]
+/// rounds them.
+pub fn text_advance(text: &str, scale: u16) -> u16 {
+    advance_sixteenths(text.chars().count(), scale)
+}
+
 impl StatefulWidget for TextRun<'_> {
     type State = ApcScene;
 
@@ -163,7 +169,7 @@ impl TextRunBatch {
     /// draws over what stands beside the area. It is left out whole, since the
     /// first digits of a number alone read as another number.
     pub fn push_within(&mut self, area: Rect, run: TextRun<'_>) {
-        let advance = advance_sixteenths(run.text.chars().count(), run.scale);
+        let advance = text_advance(run.text, run.scale);
         if cells::within_sides(area, run.col, advance) {
             self.push(area, run);
         }

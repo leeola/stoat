@@ -2150,10 +2150,7 @@ fn paint_history_rows(
                     let end = history_pixel_end(area, m);
                     let line_end = match &age {
                         Some(age) => end
-                            .saturating_sub(text_run::advance_sixteenths(
-                                age.chars().count(),
-                                caption,
-                            ))
+                            .saturating_sub(text_run::text_advance(age, caption))
                             .saturating_sub(PIXEL_COLUMN_GAP),
                         None => end,
                     };
@@ -2378,8 +2375,7 @@ fn paint_pixel_history_rows(
             let (col, scale) = (HISTORY_PIXEL_LINE, FULL_CELL_SCALE);
             pixel_rows::emit_spans(&row_spans, col, scale, anchor, fallback, buf, scene);
             if let (0, Some(age)) = (line, &laid.age) {
-                let age_x =
-                    end.saturating_sub(text_run::advance_sixteenths(age.chars().count(), caption));
+                let age_x = end.saturating_sub(text_run::text_advance(age, caption));
                 let age_span = [(age.as_str(), column(muted))];
                 pixel_rows::emit_spans(&age_span, age_x, caption, anchor, fallback, buf, scene);
             }
@@ -4241,7 +4237,7 @@ fn names_action_row(command: &PaletteCommand) -> bool {
 /// [`SOURCE_TAG_INSET`] on each side.
 pub(super) fn source_tag_width(label: &str, theme: &stoat_state::theme::Theme) -> u16 {
     let small = theme.type_scale(TypeRole::Small);
-    text_run::advance_sixteenths(label.chars().count(), small) + 2 * SOURCE_TAG_INSET
+    text_run::text_advance(label, small) + 2 * SOURCE_TAG_INSET
 }
 
 /// Paint the Source Tag `label` in `style` over `row`, its box from `start`

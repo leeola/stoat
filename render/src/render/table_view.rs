@@ -1557,7 +1557,7 @@ fn paint_catalog_px(
         let name_col = signed_cols(&m, left + i64::from(m.px(indent)));
         let name = fitted(&row.name, pixel_rows::chars_within(room(name_col), caption));
         let label_col = i32::from(name_col)
-            + i32::from(text_run::advance_sixteenths(name.chars().count(), caption))
+            + i32::from(text_run::text_advance(&name, caption))
             + i32::from(m.cols(CATALOG_LABEL_GAP_PX));
         let label_col = i16::try_from(label_col).unwrap_or(i16::MAX);
         let label = fitted(&row.label, pixel_rows::chars_within(room(label_col), small));
@@ -2685,7 +2685,7 @@ fn paint_query_corner(
     let scale = theme.type_scale(TypeRole::Small);
     let end = m.px_cols((left + width).saturating_sub(m.px(look.corner_right_px())));
     let Some(start) = end
-        .checked_sub(text_run::advance_sixteenths(words.chars().count(), scale))
+        .checked_sub(text_run::text_advance(words, scale))
         .filter(|&start| start >= after)
     else {
         return;
@@ -2755,7 +2755,7 @@ fn paint_strip_px(
     let (m, area) = (&look.metrics, look.area);
     let scale = theme.type_scale(TypeRole::Caption);
     let text_px = |text: &str| {
-        let advance = text_run::advance_sixteenths(text.chars().count(), scale);
+        let advance = text_run::text_advance(text, scale);
         (u32::from(advance) * u32::from(m.cell[0])).div_ceil(16)
     };
     let fg = |style: Style| scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
@@ -2880,7 +2880,7 @@ fn paint_view_px(
     let (m, area) = (&look.metrics, look.area);
     let scale = theme.type_scale(TypeRole::Caption);
     let text_px = |text: &str| {
-        let advance = text_run::advance_sixteenths(text.chars().count(), scale);
+        let advance = text_run::text_advance(text, scale);
         (u32::from(advance) * u32::from(m.cell[0])).div_ceil(16)
     };
     let fg = |style: Style| scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
@@ -3096,7 +3096,7 @@ fn paint_strip_end_px(
 
     let (key, words) = split_at_char(&hint, key_chars);
     let col = m.px_cols(start);
-    let words_col = col.saturating_add(text_run::advance_sixteenths(key.chars().count(), scale));
+    let words_col = col.saturating_add(text_run::text_advance(key, scale));
     let anchor = placer.line(m, area, placed.line, scene);
     for (col, text, style) in [(col, key, key_style), (words_col, words, style)] {
         if !text.is_empty() {
@@ -3152,7 +3152,7 @@ fn paint_capabilities_px(
     {
         let style = text_style.patch(theme.get(capability_scope(lit)));
         let color = scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
-        let advance = text_run::advance_sixteenths(name.chars().count(), scale);
+        let advance = text_run::text_advance(name, scale);
         let text = (u32::from(advance) * u32::from(m.cell[0])).div_ceil(16);
         start = end.saturating_sub(text + 2 * pad);
         let col = m.px_cols(start + pad);
@@ -3355,7 +3355,7 @@ fn paint_grid_px(
                 for run in shape::preview(value, room, |text| text.chars().count()) {
                     let style = cells.preview(run.role);
                     grid_run(col, &run.text, fg(style), style, scale).render(anchor, buf, scene);
-                    let advance = text_run::advance_sixteenths(run.text.chars().count(), scale);
+                    let advance = text_run::text_advance(&run.text, scale);
                     col = col.saturating_add(advance);
                 }
                 continue;
@@ -3364,7 +3364,7 @@ fn paint_grid_px(
             let key = result.keys[px.index];
             let (content, style) = cells.of(value.as_ref(), column, key);
             let content = px.fit(&content);
-            let advance = text_run::advance_sixteenths(content.chars().count(), scale);
+            let advance = text_run::text_advance(&content, scale);
             let col = aligned_px(px.text_span(m), column, advance, previews);
             grid_run(col, &content, fg(style), style, scale).render(anchor, buf, scene);
         }
@@ -3391,12 +3391,12 @@ fn write_lead_number(
     text.clear();
     text.push_str(mark.unwrap_or_default());
     write!(text, "{ordinal}").expect("writing to a String is infallible");
-    let advance = text_run::advance_sixteenths(text.chars().count(), scale);
+    let advance = text_run::text_advance(text, scale);
 
     match mark {
         Some(mark) if advance > room => {
             text.replace_range(..mark.len(), mark.trim_end());
-            text_run::advance_sixteenths(text.chars().count(), scale)
+            text_run::text_advance(text, scale)
         },
         _ => advance,
     }
@@ -3517,14 +3517,11 @@ fn draw_detail_px(
         let style = styles.preview(run.role);
         let color = scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
         grid_run(col, &run.text, color, style, ui).render(anchor, buf, scene);
-        col = col.saturating_add(text_run::advance_sixteenths(run.text.chars().count(), ui));
+        col = col.saturating_add(text_run::text_advance(&run.text, ui));
     }
 
     let add_col = col.saturating_add(m.cols(DETAIL_ADD_PX));
-    let add_end = add_col.saturating_add(text_run::advance_sixteenths(
-        DETAIL_ADD.chars().count(),
-        small,
-    ));
+    let add_end = add_col.saturating_add(text_run::text_advance(DETAIL_ADD, small));
     if offer && add_end <= end {
         let fg = theme.get(scope::UI_TABLE_DETAIL).fg;
         let color = scratch.faded(paint::style_rgb(fg).unwrap_or(scratch.fallback));
@@ -3837,11 +3834,11 @@ fn paint_header_px(
         let span = px.text_span(m);
         let room = span.end.saturating_sub(span.start);
         let name = px.fit(&column.name);
-        let name_advance = text_run::advance_sixteenths(name.chars().count(), scale);
+        let name_advance = text_run::text_advance(&name, scale);
 
         let tag = table::engine_type(state, column)
             .map(|tag| {
-                let advance = text_run::advance_sixteenths(tag.chars().count(), small);
+                let advance = text_run::text_advance(tag, small);
                 (tag, tag_gap.saturating_add(advance))
             })
             .filter(|&(_, advance)| name_advance.saturating_add(advance) <= room);
@@ -4339,7 +4336,7 @@ fn paint_tag_px(
     let look = scratch.look;
     let (m, area) = (&look.metrics, look.area);
     let text_px = |text: &str, role: TypeRole| {
-        let advance = text_run::advance_sixteenths(text.chars().count(), theme.type_scale(role));
+        let advance = text_run::text_advance(text, theme.type_scale(role));
         (u32::from(advance) * u32::from(m.cell[0])).div_ceil(16)
     };
     let word = tag.label();

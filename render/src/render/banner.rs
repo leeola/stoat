@@ -221,11 +221,11 @@ fn paint_band(
     for (part, style) in &texts.commit {
         let part = fit(part, end.saturating_sub(col), ui);
         run(part, *style, col, ui);
-        col = col.saturating_add(text_run::advance_sixteenths(part.chars().count(), ui) + 16);
+        col = col.saturating_add(text_run::text_advance(part, ui) + 16);
     }
 
     let caption = theme.type_scale(TypeRole::Caption);
-    let advance = |part: &str| text_run::advance_sixteenths(part.chars().count(), caption);
+    let advance = |part: &str| text_run::text_advance(part, caption);
     let width: u16 = texts.return_to.iter().map(|(part, _)| advance(part)).sum();
     let Some(mut col) = end.checked_sub(width).filter(|&start| start >= col) else {
         return;

@@ -230,7 +230,7 @@ fn paint_origin_label(
     };
 
     let scale = theme.type_scale(TypeRole::Caption);
-    let advance = text_run::advance_sixteenths(text.chars().count(), scale);
+    let advance = text_run::text_advance(&text, scale);
     TextRun {
         col: -(advance as i16),
         row: 0,

@@ -1545,7 +1545,7 @@ pub(crate) fn paint_fold_chips(
         }
 
         let label = spot.text.trim();
-        let advance = text_run::advance_sixteenths(label.chars().count(), scale);
+        let advance = text_run::text_advance(label, scale);
         Bar {
             x: metrics.cols(4) as i16,
             y: metrics.rows16(2) as i16,
@@ -1994,7 +1994,7 @@ pub(crate) fn paint_hidden_run_rows(
                     }
                     .render(row, buf, scene);
 
-                    col += text_run::advance_sixteenths(text.chars().count(), scale) + LEAD_GAP_COL;
+                    col += text_run::text_advance(text, scale) + LEAD_GAP_COL;
                 }
             },
             None => {

@@ -826,7 +826,7 @@ pub(super) fn paint_file_header(
         let color = style_rgb(style.fg).unwrap_or(colors.text);
         let bold = style.add_modifier.contains(Modifier::BOLD);
         header_text(col, text, ui, color, bold, fill).render(at, buf, scene);
-        col += advance(text, ui);
+        col += text_run::text_advance(text, ui);
     }
 
     let Some(position) = file.position else {
@@ -852,9 +852,9 @@ pub(super) fn paint_file_header(
     .collect();
 
     let small = cols.number_scale;
-    let tag_width = advance(&tag_text, small) + 2 * TAG_PAD;
+    let tag_width = text_run::text_advance(&tag_text, small) + 2 * TAG_PAD;
     let group = counts.iter().fold(tag_width, |width, (text, _)| {
-        width + HEADER_GAP + advance(text, caption)
+        width + HEADER_GAP + text_run::text_advance(text, caption)
     });
     let group_end = (cols.merged.x * 16).saturating_sub(HEADER_PAD);
     let ours_start = cols.ours.x * 16 + HEADER_PAD;
@@ -889,13 +889,14 @@ pub(super) fn paint_file_header(
         for (text, color) in &counts {
             col += HEADER_GAP;
             header_text(col, text, caption, *color, false, fill).render(at, buf, scene);
-            col += advance(text, caption);
+            col += text_run::text_advance(text, caption);
         }
     }
 
     let place = format!("file {} / {}", position.file_at, position.file_total);
     let disabled = style_rgb(theme.get(s::UI_TEXT_DISABLED).fg).unwrap_or(colors.muted);
-    let place_x = (cols.theirs.right() * 16).saturating_sub(HEADER_PAD + advance(&place, caption));
+    let place_x = (cols.theirs.right() * 16)
+        .saturating_sub(HEADER_PAD + text_run::text_advance(&place, caption));
     if place_x >= cols.theirs.x * 16 + HEADER_PAD {
         header_text(place_x, &place, caption, disabled, false, fill).render(at, buf, scene);
     }
@@ -922,11 +923,6 @@ fn header_text(
         follow: 0,
         anchor: None,
     }
-}
-
-/// The sixteenths `text` advances at `scale`.
-fn advance(text: &str, scale: u16) -> u16 {
-    text_run::advance_sixteenths(text.chars().count(), scale)
 }
 
 /// Paint the grid's rows over `body` from display row `scroll_row`.
@@ -1234,7 +1230,7 @@ fn draw_hover(area: Rect, pill: Pill, buf: &mut Buffer, scene: &mut ApcScene) {
     };
     stroke(RING_RADIUS, None, Edge::symmetric(0, 0)).draw_components(area, scene);
 
-    let advance = text_run::advance_sixteenths(pill.text.chars().count(), pill.scale);
+    let advance = text_run::text_advance(pill.text, pill.scale);
     let cells = (advance + 2 * PILL_PAD + PILL_END).div_ceil(16);
     if cells > area.width {
         return;
@@ -1321,8 +1317,6 @@ fn header_cell(cell: HeaderCell<'_>, buf: &mut Buffer, scene: &mut ApcScene) {
         text_scale,
         keys_scale,
     } = cell;
-    let advance =
-        |text: &str, scale: u16| text_run::advance_sixteenths(text.chars().count(), scale);
     let mut run = |col: u16, text: &str, scale: u16, color: [u8; 3], bold: bool| {
         TextRun {
             col: col as i16,
@@ -1341,14 +1335,14 @@ fn header_cell(cell: HeaderCell<'_>, buf: &mut Buffer, scene: &mut ApcScene) {
 
     let start = column.x * 16 + HEADER_PAD;
     let end = (column.right() * 16).saturating_sub(HEADER_PAD);
-    let name_end = start + advance(name, text_scale);
+    let name_end = start + text_run::text_advance(name, text_scale);
     if name_end > end {
         return;
     }
     run(start, name, text_scale, name_color, true);
 
     let label_x = name_end + HEADER_GAP;
-    let keys_x = end.saturating_sub(advance(keys, keys_scale));
+    let keys_x = end.saturating_sub(text_run::text_advance(keys, keys_scale));
     let keys_fit = !keys.is_empty() && keys_x >= label_x;
     let label_end = match keys_fit {
         true => keys_x.saturating_sub(HEADER_GAP),
@@ -1448,7 +1442,7 @@ fn draw_chip(
 /// The width of a chip's box reading `text` at `scale`, its text and the
 /// board's padding on each side, in sixteenths.
 fn chip_width(text: &str, scale: u16) -> u16 {
-    text_run::advance_sixteenths(text.chars().count(), scale) + 2 * CHIP_PAD
+    text_run::text_advance(text, scale) + 2 * CHIP_PAD
 }
 
 /// Draw the open chip menu's pick buttons over `area`, the last ending where a

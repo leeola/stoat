@@ -326,7 +326,7 @@ fn paint_plate_header(
         theme.type_scale(TypeRole::Ui),
         theme.type_scale(TypeRole::Caption),
     );
-    let advance = |text: &str, scale| text_run::advance_sixteenths(text.chars().count(), scale);
+    let advance = text_run::text_advance;
     let chars_in = |room: u16| usize::from(room) * 16 / usize::from(ui.max(1));
     let label = label_style(theme);
     let muted = theme.get(scope::UI_TEXT_MUTED);
@@ -388,7 +388,7 @@ fn paint_plate_header(
         bold(muted),
     );
     run(query_x, before, ui, (text, ground), false);
-    let caret_x = query_x + text_run::advance_sixteenths(before.chars().count(), ui);
+    let caret_x = query_x + text_run::text_advance(before, ui);
     let after_x = query_x + text_run::advance_sixteenths(before.chars().count() + 1, ui);
     run(after_x, after, ui, (text, ground), false);
 
@@ -493,7 +493,7 @@ pub(super) fn plate_trailing(
     query_min: u16,
     scale: u16,
 ) -> PlateTrailing {
-    let advance = |text: &str| text_run::advance_sixteenths(text.chars().count(), scale);
+    let advance = |text: &str| text_run::text_advance(text, scale);
     let place = |count: Option<&str>, chips: &[(&str, bool)]| {
         let mut right = end.saturating_sub(PLATE_END_INSET);
         let mut first_left = None;
@@ -753,7 +753,7 @@ fn paint_plate_title_row(
         theme.type_scale(TypeRole::Ui),
         theme.type_scale(TypeRole::Caption),
     );
-    let advance = |text: &str, scale| text_run::advance_sixteenths(text.chars().count(), scale);
+    let advance = text_run::text_advance;
     let chars_in = |room: u16| usize::from(room) * 16 / usize::from(ui.max(1));
     let label = label_style(theme);
     let chip = theme.try_get(scope::UI_PREVIEW_CHIP);
@@ -981,7 +981,7 @@ fn paint_plate_footer(
     blank_plate_row(buf, rect, ground);
 
     let caption = theme.type_scale(TypeRole::Caption);
-    let width = |text: &str| text_run::advance_sixteenths(text.chars().count(), caption);
+    let width = |text: &str| text_run::text_advance(text, caption);
     let places = place_footer(
         footer,
         rect.width.saturating_mul(16),

@@ -243,7 +243,7 @@ fn paint_nudged(
                 anchor: None,
             }
             .render(Rect::new(x, top + index as u16, 1, 1), buf, scene);
-            col += text_run::advance_sixteenths(part.chars().count(), scale);
+            col += text_run::text_advance(&part, scale);
         }
     }
     scene.nudge([0, 0]);

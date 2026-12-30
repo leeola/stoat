@@ -527,7 +527,7 @@ impl PixelColumn<'_> {
         let sha_end = pixel_rows::emit_spans(&sha, start, ui, line, self.inks.sha, buf, scene);
 
         let gap = m.cols(GAP_PX);
-        let age_width = text_run::advance_sixteenths(commit.age.chars().count(), caption);
+        let age_width = text_run::text_advance(&commit.age, caption);
         let age_end = self.right - i64::from(m.px(SCROLL_GUTTER_PX)) - pad;
         let age_col = self.col(age_end).saturating_sub(age_width);
         let subject_col = sha_end + gap;
@@ -614,7 +614,7 @@ impl PixelColumn<'_> {
             (&file.deleted, columns.minus_end, colors.deleted),
         ];
         for (count, end, color) in counts {
-            let start = end.saturating_sub(text_run::advance_sixteenths(count.chars().count(), ui));
+            let start = end.saturating_sub(text_run::text_advance(count, ui));
             let span = [(count, in_color(color))];
             pixel_rows::emit_spans(&span, start, ui, line, color, buf, scene);
         }
@@ -982,7 +982,7 @@ fn pixel_tray(
                 anchor: None,
             }
             .render(line, buf, scene);
-            col + i32::from(text_run::advance_sixteenths(text.chars().count(), scale))
+            col + i32::from(text_run::text_advance(text, scale))
         };
 
         let mut end = run(
@@ -1009,11 +1009,7 @@ fn pixel_tray(
             );
         }
         let note_end = i32::from(s16(x1 - i64::from(px(PAD_PX))));
-        let note = note_end
-            - i32::from(text_run::advance_sixteenths(
-                branch.note.chars().count(),
-                scale,
-            ));
+        let note = note_end - i32::from(text_run::text_advance(&branch.note, scale));
         if !branch.note.is_empty() && note >= end + gap {
             run(&branch.note, inks.muted, false, note);
         }

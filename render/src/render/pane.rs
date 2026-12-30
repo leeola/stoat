@@ -2606,10 +2606,7 @@ pub(crate) fn render_tab_bar(
     // middle of the blank cell, clear of the chip's rounded end.
     let rule = match window_chip {
         Some(_) => (!extents.is_empty()).then(|| extents.remove(0).end + 8),
-        None => Some(text_run::advance_sixteenths(
-            texts[0].chars().count(),
-            scale,
-        )),
+        None => Some(text_run::text_advance(texts[0], scale)),
     };
     if rich
         && main
@@ -2862,7 +2859,7 @@ fn conflict_chip(ws: &Workspace, frame: FrameCtx<'_>, live: bool) -> Option<Conf
     let cells = match rich {
         Some(_) => {
             let scale = theme.type_scale(TypeRole::Caption);
-            let advance = text_run::advance_sixteenths(text.chars().count(), scale);
+            let advance = text_run::text_advance(&text, scale);
             (2 * CHIP_PAD + advance).div_ceil(16)
         },
         None => text::text_width(&text) as u16 + 2,
@@ -4495,7 +4492,7 @@ fn merge_facts(
 ) -> (Vec<StatusSeg>, Vec<StatusSeg>) {
     let facts = merge_lead(position, labels, true);
     let scale = theme.type_scale(TypeRole::Ui);
-    let advance = |text: &str| u32::from(text_run::advance_sixteenths(text.chars().count(), scale));
+    let advance = |text: &str| u32::from(text_run::text_advance(text, scale));
     let room = u32::from(segments.width) * 16;
     let open = (position.chunks_open > 0)
         .then(|| format!(" {} left ", position.chunks_open))

@@ -287,7 +287,7 @@ impl Parts {
             _ => text_run::advance_sixteenths(1, scale),
         };
         let name = mark + mark_width + TRAY_GAP;
-        let meta = name + text_run::advance_sixteenths(view.name.chars().count(), scale) + TRAY_GAP;
+        let meta = name + text_run::text_advance(&view.name, scale) + TRAY_GAP;
         let span = u32::from(cells) * 16 - u32::from(trailing_space(spaced));
         Parts {
             mark,
@@ -564,7 +564,7 @@ fn chip_cells(view: &JobView, scale: Option<u16>, spaced: bool) -> u16 {
         0 => 0,
         chars => TRAY_GAP + text_run::advance_sixteenths(chars, scale),
     };
-    let name = text_run::advance_sixteenths(view.name.chars().count(), scale);
+    let name = text_run::text_advance(&view.name, scale);
     (2 * CHIP_PAD + mark + TRAY_GAP + name + meta + trailing_space(spaced)).div_ceil(16)
 }
 

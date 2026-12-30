@@ -88,7 +88,7 @@ impl FixChip<'_> {
     /// The sixteenths that the chip's box spans, its label's advance and a pad each
     /// side.
     pub(crate) fn width(&self) -> u16 {
-        text_run::advance_sixteenths(self.label.chars().count(), self.scale)
+        text_run::text_advance(self.label, self.scale)
             .saturating_add(self.metrics.cols(2 * CHIP_PAD_PX))
     }
 
@@ -984,7 +984,7 @@ fn note_run(
         .render(row, buf, scene);
     }
     if let Some(chip) = chip {
-        let end = col + u32::from(text_run::advance_sixteenths(text.chars().count(), scale));
+        let end = col + u32::from(text_run::text_advance(&text, scale));
         chip.render(end, row, buf, scene);
     }
 }

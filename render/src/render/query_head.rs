@@ -1233,7 +1233,7 @@ fn paint_head_end(
     };
 
     let scale = theme.type_scale(TypeRole::Caption);
-    let advance = |text: &str| text_run::advance_sixteenths(text.chars().count(), scale);
+    let advance = |text: &str| text_run::text_advance(text, scale);
     let faded = fader(frame, focused);
     let fallback = paint::style_rgb(Some(render::themed_fg(theme))).unwrap_or([0xff; 3]);
     let floor = m.px_cols(left + pad);

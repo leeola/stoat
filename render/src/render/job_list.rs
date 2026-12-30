@@ -677,7 +677,7 @@ fn paint_pixel_rows(
             JobPlace::Tray => "tray",
             JobPlace::RunPane(_) => "run pane",
         };
-        let width = text_run::advance_sixteenths(place.chars().count(), FULL_CELL_SCALE);
+        let width = text_run::text_advance(place, FULL_CELL_SCALE);
         let col = layout.place_end - i32::from(width);
         layout.runs(
             &[(place, base.patch(muted))],

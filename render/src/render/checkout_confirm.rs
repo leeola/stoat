@@ -191,7 +191,7 @@ pub(super) fn paint_runs(
             }
             .render(Rect::new(x, y, 1, 1), buf, scene);
         }
-        col += text_run::advance_sixteenths(part.chars().count(), scale);
+        col += text_run::text_advance(part, scale);
     }
 }
 

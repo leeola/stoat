@@ -254,7 +254,7 @@ fn plate_header_row(
         theme.type_scale(TypeRole::Ui),
         theme.type_scale(TypeRole::Caption),
     );
-    let advance = |text: &str, scale| text_run::advance_sixteenths(text.chars().count(), scale);
+    let advance = text_run::text_advance;
     let chip = theme.get(scope::UI_CHIP);
     let chip_fill = style_rgb(chip.bg);
     let number = header.number.map(String::from);

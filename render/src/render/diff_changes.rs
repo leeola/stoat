@@ -517,7 +517,7 @@ fn paint_no_base(
         Some(color) => {
             let scale = theme.type_scale(TypeRole::Caption);
             let divide = (divider - area.x) * 16 + review::DIVIDER_RULE_X;
-            let advance = text_run::advance_sixteenths(LABEL.chars().count(), scale);
+            let advance = text_run::text_advance(LABEL, scale);
             let mut runs = TextRunBatch::default();
             runs.push(
                 area,
@@ -1130,7 +1130,7 @@ fn emit_header_runs(
         theme.type_scale(TypeRole::Caption),
         theme.type_scale(TypeRole::Small),
     );
-    let advance = |text: &str, scale| text_run::advance_sixteenths(text.chars().count(), scale);
+    let advance = text_run::text_advance;
     let width = row.width * 16;
     let path_start = divide.map_or(HEADER_PAD, |divide| divide + HEADER_PAD);
 

@@ -846,7 +846,7 @@ fn paint_plate_preview_header(
     );
     let width = header.width.saturating_mul(16);
     let label_col = lines.map(|text| {
-        let advance = text_run::advance_sixteenths(text.chars().count(), caption);
+        let advance = text_run::text_advance(text, caption);
         width.saturating_sub(PREVIEW_HEADER_INSET + advance)
     });
     let path_end = label_col
@@ -881,7 +881,7 @@ fn paint_plate_preview_header(
                 let room = usize::from(path_end.saturating_sub(col)) * 16 / usize::from(ui.max(1));
                 let shown = clip_to_width(text, room);
                 run(col, shown, ui, style);
-                col = col.saturating_add(text_run::advance_sixteenths(shown.chars().count(), ui));
+                col = col.saturating_add(text_run::text_advance(shown, ui));
             }
         }
         if let (Some(text), Some(col)) = (lines, label_col) {

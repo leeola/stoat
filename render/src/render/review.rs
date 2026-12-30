@@ -1921,7 +1921,7 @@ pub(crate) fn paint_note_row(
                 None => [Some((left, 0..width)), None],
             };
             for (text, span) in spans.into_iter().flatten() {
-                let advance = text_run::advance_sixteenths(text.chars().count(), scale);
+                let advance = text_run::text_advance(text, scale);
                 let col = span.start + (span.end - span.start).saturating_sub(advance) / 2;
                 rg.numbers.push(
                     row,
@@ -2111,7 +2111,7 @@ fn paint_scope(
             let room = (inner.width * 16).saturating_sub(col + RUN_SPACING.edge);
             let row = ((y - inner.y) * 16) as i16;
             let scale = rg.number_scale;
-            let advance = |text: &str| text_run::advance_sixteenths(text.chars().count(), scale);
+            let advance = |text: &str| text_run::text_advance(text, scale);
             let mut col = col;
             for part in
                 diff_changes::scope_parts(scope, usize::from(room), |text| advance(text).into())
@@ -4948,7 +4948,7 @@ mod tests {
             })
             .collect();
         let scale = count_theme().type_scale(TypeRole::Small);
-        let advance = |text: &str| text_run::advance_sixteenths(text.chars().count(), scale);
+        let advance = |text: &str| text_run::text_advance(text, scale);
         let divide = 29 * 16 + DIVIDER_RULE_X;
         let range_at = divide - 20 - advance("70\u{2013}83");
         let count = "\u{22ef} 14 lines \u{b7} ";
@@ -5048,7 +5048,7 @@ mod tests {
             .iter()
             .scan(from, |col, (text, _)| {
                 let at = *col;
-                *col += text_run::advance_sixteenths(text.chars().count(), scale);
+                *col += text_run::text_advance(text, scale);
                 Some(at as i16)
             })
             .collect()
@@ -5202,8 +5202,8 @@ mod tests {
             _ => None,
         });
 
-        let range = text_run::advance_sixteenths(FOLD_RANGE.chars().count(), scale);
-        let count = text_run::advance_sixteenths(FOLD_COUNT.chars().count(), scale);
+        let range = text_run::text_advance(FOLD_RANGE, scale);
+        let count = text_run::text_advance(FOLD_COUNT, scale);
         assert_eq!(
             (fold_runs(&commands), range_col, divider_bars),
             (
@@ -5473,7 +5473,7 @@ mod tests {
         };
         let buf = plain_fold_paint_at(&mut fold_row_editor_with(Some(panel_scope())), &theme, 80);
 
-        let advance = |text: &str| text_run::advance_sixteenths(text.chars().count(), scale);
+        let advance = |text: &str| text_run::text_advance(text, scale);
         let range_at = FOLD_COUNT_COL + advance(FOLD_COUNT);
         let scope_at = range_at + advance(FOLD_RANGE) + 24;
         let scope: String = PANEL_PARTS.iter().map(|(text, _)| *text).collect();

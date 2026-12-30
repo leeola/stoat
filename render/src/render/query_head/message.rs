@@ -236,7 +236,7 @@ pub(super) fn line_px(
     let start = place(0);
     let end = m.px_cols((left + width).saturating_sub(m.px(NOTE_RIGHT_PX)));
     let count = line.count.as_ref().and_then(|count| {
-        let advance = text_run::advance_sixteenths(count.0.chars().count(), scale);
+        let advance = text_run::text_advance(&count.0, scale);
         let end = end.min(place(WORDS_PX + COUNT_GAP_PX + COUNT_PX));
         let at = end.checked_sub(advance).filter(|&at| at >= start)?;
         Some((at, count))

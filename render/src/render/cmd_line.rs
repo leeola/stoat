@@ -225,7 +225,7 @@ pub(crate) fn cmd_line_runs(
     scene: &mut ApcScene,
 ) {
     let ui = theme.type_scale(TypeRole::Ui);
-    let advance = |text: &str| text_run::advance_sixteenths(text.chars().count(), ui);
+    let advance = |text: &str| text_run::text_advance(text, ui);
     let parts = match line.status {
         CmdStatus::Parts(parts) => parts,
         _ => &[],
@@ -398,7 +398,7 @@ fn plate_measure(line: &CmdLine<'_>, width: u16, theme: &Theme) -> PlateMeasure 
         theme.type_scale(TypeRole::Ui),
         theme.type_scale(TypeRole::Caption),
     );
-    let advance = |text: &str, scale| text_run::advance_sixteenths(text.chars().count(), scale);
+    let advance = text_run::text_advance;
     let status: String = status_spans(&line.status)
         .iter()
         .map(|(text, _)| text.as_str())
@@ -729,7 +729,7 @@ fn paint_plate_rows(
                 (style_rgb(style.fg), ground),
                 bold(*style),
             );
-            col = col.saturating_add(text_run::advance_sixteenths(part.chars().count(), caption));
+            col = col.saturating_add(text_run::text_advance(part, caption));
         }
     }
     if let CmdStatus::Chip(chip) = line.status
@@ -827,10 +827,7 @@ fn parts_span(parts: &[StatusPart], theme: &Theme) -> u16 {
 fn part_width(part: &StatusPart, theme: &Theme) -> u16 {
     match part.chip {
         true => command_palette::source_tag_width(&part.text, theme),
-        false => text_run::advance_sixteenths(
-            part.text.chars().count(),
-            theme.type_scale(TypeRole::Caption),
-        ),
+        false => text_run::text_advance(&part.text, theme.type_scale(TypeRole::Caption)),
     }
 }
 

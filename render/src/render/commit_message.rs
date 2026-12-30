@@ -136,7 +136,7 @@ pub(crate) fn render_subject_count(
         );
         let fade = |rgb| surface.map_or(rgb, |surface| dim_rgb(rgb, surface, dim));
         let scale = theme.type_scale(TypeRole::Small);
-        let advance = text_run::advance_sixteenths(label.chars().count(), scale);
+        let advance = text_run::text_advance(&label, scale);
         TextRun {
             col: ((text_area.width - 1) * 16 - advance) as i16,
             row: ((y - text_area.y) * 16) as i16,

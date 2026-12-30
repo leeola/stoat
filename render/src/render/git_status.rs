@@ -858,7 +858,7 @@ impl Painter<'_> {
         head_bar(HEAD_EDGE, rgb(color)).render(row, self.buf, self.scene);
 
         let scale = self.caption;
-        let advance = |text: &str| text_run::advance_sixteenths(text.chars().count(), scale);
+        let advance = |text: &str| text_run::text_advance(text, scale);
         let mut right = self.head_totals(row, section);
         let mut keys_start = right;
         for &(name, does) in kind.keys().iter().rev() {
@@ -954,7 +954,7 @@ impl Painter<'_> {
             anchor: None,
         }
         .render(row, self.buf, self.scene);
-        col + text_run::advance_sixteenths(text.chars().count(), self.caption)
+        col + text_run::text_advance(text, self.caption)
     }
 
     /// A file's bar in its section's color down every row of `rect`, its File
@@ -1011,8 +1011,7 @@ impl Painter<'_> {
                 Bar {
                     x: TAG_X as i16,
                     y: TAG_TOP,
-                    width: 2 * TAG_PAD
-                        + text_run::advance_sixteenths(tag.chars().count(), self.small),
+                    width: 2 * TAG_PAD + text_run::text_advance(tag, self.small),
                     height: TAG_HEIGHT,
                     color,
                     radius: TAG_RADIUS,
@@ -1101,7 +1100,7 @@ impl Painter<'_> {
     fn caption(&mut self, row: Rect, col: u16, text: &str, style: Style) -> u16 {
         if self.live {
             self.run(row, col, self.caption, text, style, None);
-            return col + text_run::advance_sixteenths(text.chars().count(), self.caption);
+            return col + text_run::text_advance(text, self.caption);
         }
         let cell = col.div_ceil(16);
         write_str(self.buf, row.x + cell, row.y, text, style);
@@ -1112,7 +1111,7 @@ impl Painter<'_> {
     /// right edge, or as cell text ending in the row's last cell.
     fn caption_right(&mut self, row: Rect, text: &str, style: Style) {
         if self.live {
-            let width = text_run::advance_sixteenths(text.chars().count(), self.caption);
+            let width = text_run::text_advance(text, self.caption);
             let col = (row.width * 16).saturating_sub(PAD + width);
             self.run(row, col, self.caption, text, style, None);
             return;
@@ -1150,7 +1149,7 @@ impl Painter<'_> {
         down: i16,
     ) {
         if self.live {
-            let width = text_run::advance_sixteenths(text.chars().count(), self.caption);
+            let width = text_run::text_advance(text, self.caption);
             self.caption_run(row, end.saturating_sub(width), down, text, style);
             return;
         }

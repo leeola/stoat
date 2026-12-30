@@ -326,10 +326,8 @@ fn above_advance(items: &[AboveItem<'_>], (caption, small): (u16, u16)) -> u16 {
     items
         .iter()
         .map(|item| match item {
-            AboveItem::Text(text, _) => text_run::advance_sixteenths(text.chars().count(), caption),
-            AboveItem::Chip(text, _) => {
-                text_run::advance_sixteenths(text.chars().count(), small) + 2 * TAG_INSET
-            },
+            AboveItem::Text(text, _) => text_run::text_advance(text, caption),
+            AboveItem::Chip(text, _) => text_run::text_advance(text, small) + 2 * TAG_INSET,
         })
         .sum::<u16>()
         + gaps
