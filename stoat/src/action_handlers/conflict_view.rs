@@ -789,9 +789,12 @@ pub fn pick_chunk_row(stoat: &mut Stoat, chunk_idx: usize, merge_row: usize, sid
 /// In a pick-derived region the cursor's line maps to a merge row and side.
 /// Pressing the same side toggles that row's line in or out. Pressing the other
 /// side over an already-decided row adds it, and over a still-undecided marker
-/// line only hints. In a hand-edited (Manual or AutoIndent) region the mapping
-/// is gone, so the aligned side line is inserted above the cursor and the region
-/// stays hand-edited.
+/// line only hints. Where the other side has no line at the row, its key leaves
+/// the cursor's line out, so line picks alone can settle a chunk.
+///
+/// In a hand-edited (Manual or AutoIndent) region the mapping is gone, so the
+/// aligned side line is inserted above the cursor and the region stays
+/// hand-edited.
 fn pick_line(stoat: &mut Stoat, key_side: Side) {
     let Some((chunk_idx, region, region_text, row_in_region)) = current_chunk_and_row(stoat) else {
         return;
@@ -831,6 +834,12 @@ fn pick_line(stoat: &mut Stoat, key_side: Side) {
                     let decided = picks[local].ours || picks[local].theirs;
                     if key_side == mapped_side {
                         toggle_side(&mut picks[local], key_side);
+                        Outcome::Apply(chunk.partial_text(rows, &picks), picks)
+                    } else if side_text(&rows[row], key_side).is_none() {
+                        picks[local] = RowPick {
+                            ours: key_side == Side::Ours,
+                            theirs: key_side == Side::Theirs,
+                        };
                         Outcome::Apply(chunk.partial_text(rows, &picks), picks)
                     } else if decided {
                         set_side(&mut picks[local], key_side);

@@ -69,8 +69,9 @@ define_action!(
     ActionKind::ConflictPickOursLine,
     "toggle the ours line at the cursor into the resolution",
     "Toggle the ours line aligned with the cursor row in or out of the conflict \
-     chunk's resolution, leaving the other rows as they are. In a hand-edited \
-     chunk, insert the aligned ours line above the cursor instead.",
+     chunk's resolution, leaving the other rows as they are. On a line that only \
+     theirs has, leave the line out. In a hand-edited chunk, insert the aligned \
+     ours line above the cursor instead.",
     ActionPriority::Rare
 );
 
@@ -81,8 +82,9 @@ define_action!(
     ActionKind::ConflictPickTheirsLine,
     "toggle the theirs line at the cursor into the resolution",
     "Toggle the theirs line aligned with the cursor row in or out of the \
-     conflict chunk's resolution, leaving the other rows as they are. In a \
-     hand-edited chunk, insert the aligned theirs line above the cursor instead.",
+     conflict chunk's resolution, leaving the other rows as they are. On a line \
+     that only ours has, leave the line out. In a hand-edited chunk, insert the \
+     aligned theirs line above the cursor instead.",
     ActionPriority::Rare
 );
 

@@ -16,7 +16,9 @@ use stoat::{
     test_harness::TestHarness,
     workspace::diff::enter_diff_view,
 };
-use stoat_action::{Conflict, ConflictPickOurs, DiffSyntax};
+use stoat_action::{
+    Conflict, ConflictNextChunk, ConflictPickOurs, ConflictPickOursLine, DiffSyntax,
+};
 use stoat_config::MinimapMode;
 use stoatty_protocol::{
     PROTOCOL_VERSION,
@@ -148,9 +150,11 @@ fn a_diff_view_strip_holds_a_row_per_display_row() {
 
 /// A conflict view's strip holds a row per display row of its merged
 /// column, each in the diff gray, and the pane declares that strip. The
-/// rows of both open chunks, merged rows 1 to 5 and 7 to 11, end in a
+/// rows of both open chunks, merged rows 1 to 5 and 7 to 13, end in a
 /// conflict mark. A pick of ours settles the first chunk to its one line,
-/// so the second chunk's rows, then 3 to 7, keep the only marks.
+/// so the second chunk's rows, then 3 to 9, keep the only marks. A pick of
+/// one of its two lines leaves the markers over the other, so its rows,
+/// then 3 to 8, keep their marks.
 ///
 /// The merged text ends in a newline, so its last display row is empty and
 /// holds no run.
@@ -164,9 +168,9 @@ fn a_conflict_view_strip_marks_its_open_chunk_alone() {
     let git_root = h.stoat.active_workspace().git_root.clone();
     h.fake_git().add_repo(git_root).conflicted_file(
         "f.txt",
-        Some("a\nb\nc\nd\ne\n"),
-        Some("a\nB\nc\nD\ne\n"),
-        Some("a\nX\nc\nY\ne\n"),
+        Some("a\nb\nc\nd\ne\nf\n"),
+        Some("a\nB\nc\nD\nE\nf\n"),
+        Some("a\nX\nc\nY\nZ\nf\n"),
     );
     dispatch(&mut h.stoat, &Conflict);
     h.settle();
@@ -181,6 +185,14 @@ fn a_conflict_view_strip_marks_its_open_chunk_alone() {
     );
 
     dispatch(&mut h.stoat, &ConflictPickOurs);
+    h.settle();
+    let commands = frame(&mut h, &mut rx);
+    apply_minimap(&mut store, strip_id(&h), &commands);
+    let settled: Vec<Vec<u8>> = store.iter().map(classes).collect();
+
+    dispatch(&mut h.stoat, &ConflictNextChunk);
+    h.type_keys("j");
+    dispatch(&mut h.stoat, &ConflictPickOursLine);
     h.settle();
     let commands = frame(&mut h, &mut rx);
     apply_minimap(&mut store, strip_id(&h), &commands);
@@ -209,8 +221,12 @@ fn a_conflict_view_strip_marks_its_open_chunk_alone() {
         "the pane declares the conflict strip"
     );
     assert_eq!(
-        (opened, store.iter().map(classes).collect::<Vec<_>>()),
-        (rows(13, &[(1, 6), (7, 12)]), rows(9, &[(3, 8)])),
+        [opened, settled, store.iter().map(classes).collect()],
+        [
+            rows(15, &[(1, 6), (7, 14)]),
+            rows(11, &[(3, 10)]),
+            rows(10, &[(3, 9)]),
+        ],
     );
 }
 

@@ -102,6 +102,13 @@ fn seed_rows(h: &mut TestHarness) -> String {
         .0
 }
 
+/// The chunks of the shown file that still need a decision.
+fn open_count(h: &TestHarness) -> usize {
+    let ws = h.stoat.active_workspace();
+    let file = &ws.conflict.as_ref().expect("session open").file;
+    conflict_session::open_chunks(file, &ws.buffers)
+}
+
 fn center_text(h: &TestHarness) -> String {
     let ws = h.stoat.active_workspace();
     let buffer_id = ws.conflict.as_ref().expect("session open").file.buffer_id;
@@ -1186,6 +1193,44 @@ fn toggling_a_line_pick_off_restores_the_marker_block() {
     assert_eq!(center_text(&h), marker);
 }
 
+/// The key of a side that has no line at a row leaves the other side's line out,
+/// from the marker block and from the result. So line picks alone settle a
+/// conflict over the lines that both sides insert.
+#[test]
+fn a_line_key_leaves_out_a_line_that_its_side_does_not_have() {
+    let mut h = TestHarness::default();
+    let git_root = h.stoat.active_workspace().git_root.clone();
+    h.fake_git().add_repo(git_root).conflicted_file(
+        "f.txt",
+        Some("a\nz\n"),
+        Some("a\no1\no2\nz\n"),
+        Some("a\nt\nz\n"),
+    );
+    dispatch_conflict(&mut h);
+
+    let mut press = |keys: &str, action: &dyn Action| {
+        h.type_keys(keys);
+        pick(&mut h, action);
+        (center_text(&h), open_count(&h))
+    };
+    let shown = |lines: &str, open: usize| (format!("a\n{lines}z\n"), open);
+
+    assert_eq!(
+        [
+            press("j", &ConflictPickOursLine),
+            press("j j", &ConflictPickTheirsLine),
+            press("j j j", &ConflictPickTheirsLine),
+            press("", &ConflictPickTheirsLine),
+        ],
+        [
+            shown("o1\n<<<<<<< ours\no2\n=======\nt\n>>>>>>> theirs\n", 1),
+            shown("o1\n<<<<<<< ours\n=======\nt\n>>>>>>> theirs\n", 1),
+            shown("o1\nt\n", 0),
+            shown("t\n", 0),
+        ],
+    );
+}
+
 #[test]
 fn ours_line_on_a_theirs_marker_line_is_a_hinted_no_op() {
     let mut h = TestHarness::default();
@@ -1420,24 +1465,19 @@ fn an_open_lands_on_the_conflicted_file_the_focused_buffer_shows() {
 /// that moves the text counts the file again.
 #[test]
 fn an_open_count_holds_until_the_text_moves() {
-    let count = |h: &TestHarness| {
-        let ws = h.stoat.active_workspace();
-        let file = &ws.conflict.as_ref().expect("session open").file;
-        conflict_session::open_chunks(file, &ws.buffers)
-    };
     let mut h = TestHarness::default();
     open(&mut h);
-    let counted = count(&h);
+    let counted = open_count(&h);
     {
         let ws = h.stoat.active_workspace();
         let file = &ws.conflict.as_ref().expect("session open").file;
         let (version, _) = file.open_chunks.get().expect("the count holds");
         file.open_chunks.set(Some((version, 7)));
     }
-    let held = count(&h);
+    let held = open_count(&h);
     pick(&mut h, &ConflictPickOurs);
 
-    assert_eq!((counted, held, count(&h)), (1, 7, 0));
+    assert_eq!((counted, held, open_count(&h)), (1, 7, 0));
 }
 
 #[test]
@@ -1610,6 +1650,32 @@ fn apply_writes_honest_markers_when_a_chunk_is_unresolved() {
     assert_eq!(
         h.stoat.pending_message.as_deref(),
         Some("written with 1 unresolved chunk(s)")
+    );
+}
+
+/// A pick of one line leaves the markers over the rest, so the file they are
+/// written to stays open.
+#[test]
+fn apply_keeps_a_file_with_a_half_picked_chunk_open() {
+    let mut h = TestHarness::default();
+    let git_root = h.stoat.active_workspace().git_root.clone();
+    seed_rows(&mut h);
+    dispatch_conflict(&mut h);
+    h.type_keys("j");
+    pick(&mut h, &ConflictPickOursLine);
+    pick(&mut h, &ConflictApply);
+
+    assert_eq!(
+        (
+            h.stoat.current_view(),
+            h.fake_git().resolved_paths(&git_root),
+            h.stoat.pending_message.as_deref(),
+        ),
+        (
+            Some("conflict"),
+            Vec::new(),
+            Some("written with 1 unresolved chunk(s)"),
+        ),
     );
 }
 

@@ -684,11 +684,12 @@ pub fn conflict_position(ws: &Workspace) -> Option<ConflictPosition> {
     })
 }
 
-/// The chunks of `file` whose center region still holds its conflict markers.
+/// The chunks of `file` whose center region still holds conflict markers.
 ///
-/// Picks and hand edits both take a chunk off the count. The count holds
-/// against the center buffer's version, so a later call counts again only
-/// after the text moved. A file whose buffer is gone counts none.
+/// A pick or a hand edit takes a chunk off the count once it leaves no marker
+/// in the region. The count holds against the center buffer's version, so a
+/// later call counts again only after the text moved. A file whose buffer is
+/// gone counts none.
 pub fn open_chunks(file: &FileResolveState, buffers: &BufferRegistry) -> usize {
     let Some(buffer) = buffers.get(file.buffer_id) else {
         return 0;
@@ -702,18 +703,10 @@ pub fn open_chunks(file: &FileResolveState, buffers: &BufferRegistry) -> usize {
     }
 
     let snapshot = buffer.snapshot();
-    let rope = snapshot.rope();
-    let count = file
-        .chunk_anchors
-        .iter()
+    let count = region_texts(&snapshot, &file.chunk_anchors)
         .zip(&file.doc.chunks)
         .zip(&file.picks)
-        .filter(|(((start, end), chunk), picks)| {
-            let region: String = rope
-                .chunks_in_range(snapshot.resolve_anchor(start)..snapshot.resolve_anchor(end))
-                .collect();
-            chunk.classify(&file.doc.rows, picks, &region) == ChunkState::Unresolved
-        })
+        .filter(|((region, chunk), picks)| chunk.is_open(&file.doc.rows, picks, region))
         .count();
     file.open_chunks.set(Some((version, count)));
     count
@@ -722,9 +715,8 @@ pub fn open_chunks(file: &FileResolveState, buffers: &BufferRegistry) -> usize {
 /// The display rows of each open chunk's center region in the merged column
 /// that `snapshot` shows, in chunk order.
 ///
-/// A chunk is open while its region still holds its conflict markers, as
-/// [`open_chunks`] counts it, so a pick or a hand edit takes its rows off. The
-/// conflict view's strip marks these rows.
+/// A chunk is open as [`open_chunks`] counts it. The conflict view's strip marks
+/// these rows.
 pub(crate) fn open_rows(state: &ConflictViewState, snapshot: &DisplaySnapshot) -> Vec<Range<u32>> {
     let buffer_snapshot = snapshot.buffer_snapshot();
     let rope = buffer_snapshot.rope();
@@ -734,14 +726,13 @@ pub(crate) fn open_rows(state: &ConflictViewState, snapshot: &DisplaySnapshot) -
             .row;
         snapshot.buffer_to_display(Point::new(row, 0)).row
     };
-    let states = chunk_states(snapshot, &state.doc, &state.chunk_anchors, &state.picks);
 
-    state
-        .chunk_anchors
-        .iter()
-        .zip(states)
-        .filter(|(_, chunk)| *chunk == ChunkState::Unresolved)
-        .map(|((start, end), _)| display_row(start)..display_row(end))
+    region_texts(buffer_snapshot, &state.chunk_anchors)
+        .zip(&state.doc.chunks)
+        .zip(&state.picks)
+        .zip(&state.chunk_anchors)
+        .filter(|(((region, chunk), picks), _)| chunk.is_open(&state.doc.rows, picks, region))
+        .map(|(_, (start, end))| display_row(start)..display_row(end))
         .collect()
 }
 
@@ -792,18 +783,24 @@ fn chunk_states(
     chunk_anchors: &[(Anchor, Anchor)],
     picks: &[Vec<RowPick>],
 ) -> Vec<ChunkState> {
-    let buffer_snapshot = snapshot.buffer_snapshot();
-    let rope = buffer_snapshot.rope();
-    chunk_anchors
-        .iter()
-        .enumerate()
-        .map(|(i, (start, end))| {
-            let start = buffer_snapshot.resolve_anchor(start);
-            let end = buffer_snapshot.resolve_anchor(end);
-            let region_text: String = rope.chunks_in_range(start..end).collect();
-            doc.chunks[i].classify(&doc.rows, &picks[i], &region_text)
-        })
+    region_texts(snapshot.buffer_snapshot(), chunk_anchors)
+        .zip(&doc.chunks)
+        .zip(picks)
+        .map(|((region, chunk), picks)| chunk.classify(&doc.rows, picks, &region))
         .collect()
+}
+
+/// The text of each chunk's center region, in chunk order.
+fn region_texts(
+    buffer: &MultiBufferSnapshot,
+    chunk_anchors: &[(Anchor, Anchor)],
+) -> impl Iterator<Item = String> {
+    chunk_anchors.iter().map(|(start, end)| {
+        buffer
+            .rope()
+            .chunks_in_range(buffer.resolve_anchor(start)..buffer.resolve_anchor(end))
+            .collect()
+    })
 }
 
 #[cfg(test)]

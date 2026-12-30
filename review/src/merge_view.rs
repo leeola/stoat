@@ -10,6 +10,10 @@ use stoat_language::{
 };
 use stoat_text::LineEnding;
 
+/// The lines around the marker block of a chunk.
+const OURS_MARKER: &str = "<<<<<<< ours";
+const THEIRS_MARKER: &str = ">>>>>>> theirs";
+
 /// One row of the three-column merge view, aligning the common ancestor with
 /// the two sides of a conflict.
 ///
@@ -580,7 +584,7 @@ impl ConflictChunk {
     /// `>>>>>>> theirs`. A side that deleted its lines yields an empty section.
     /// There is no ancestor section, since the flanking columns show it.
     pub fn marker_text(&self, rows: &[MergeRow]) -> String {
-        let mut out = String::from("<<<<<<< ours\n");
+        let mut out = format!("{OURS_MARKER}\n");
         for line in self.ours_lines(rows) {
             out.push_str(line);
             out.push('\n');
@@ -590,7 +594,8 @@ impl ConflictChunk {
             out.push_str(line);
             out.push('\n');
         }
-        out.push_str(">>>>>>> theirs\n");
+        out.push_str(THEIRS_MARKER);
+        out.push('\n');
         out
     }
 
@@ -700,7 +705,7 @@ impl ConflictChunk {
             .filter(|&row| !is_deleted(&rows[row]))
             .collect();
         if !undecided.is_empty() {
-            plan.push(PlanLine::Delimiter("<<<<<<< ours"));
+            plan.push(PlanLine::Delimiter(OURS_MARKER));
             for &row in &undecided {
                 if rows[row].ours.is_some() {
                     plan.push(PlanLine::Content {
@@ -718,7 +723,7 @@ impl ConflictChunk {
                     });
                 }
             }
-            plan.push(PlanLine::Delimiter(">>>>>>> theirs"));
+            plan.push(PlanLine::Delimiter(THEIRS_MARKER));
         }
 
         plan
@@ -782,6 +787,24 @@ impl ConflictChunk {
             ChunkState::Picked
         } else {
             ChunkState::Manual
+        }
+    }
+
+    /// Whether `region_text` still holds a marker block, so the chunk needs a
+    /// decision.
+    ///
+    /// Besides the untouched block that is one over the lines that a pick of
+    /// some lines left, or one that a hand edit left. A side taken whole needs
+    /// none, even when its own lines read like markers.
+    pub fn is_open(&self, rows: &[MergeRow], picks: &[RowPick], region_text: &str) -> bool {
+        match self.classify(rows, picks, region_text) {
+            ChunkState::Unresolved => true,
+            ChunkState::Picked | ChunkState::Manual => region_text
+                .lines()
+                .any(|line| line == OURS_MARKER || line == THEIRS_MARKER),
+            ChunkState::Ours | ChunkState::Theirs | ChunkState::Both | ChunkState::AutoIndent => {
+                false
+            },
         }
     }
 
@@ -1520,6 +1543,33 @@ mod tests {
             ChunkState::Unresolved,
             "trailing newline ignored"
         );
+    }
+
+    /// A chunk needs a decision while a marker is left in its region, from a pick
+    /// of some of its lines and from a hand edit too. A line of a side taken whole
+    /// can read like one.
+    #[test]
+    fn a_chunk_is_open_while_its_region_holds_markers() {
+        let half = [true, false].map(|ours| RowPick {
+            ours,
+            theirs: false,
+        });
+
+        for (second, region, open) in [
+            ("O2", block("O1\nO2\n", "T1\nT2\n"), true),
+            ("O2", format!("O1\n{}", block("O2\n", "T2\n")), true),
+            ("O2", block("O1\nO2 by hand\n", "T1\n"), true),
+            ("O2", "<<<<<<< ours\nO1\n".to_owned(), true),
+            ("O2", "O1\n>>>>>>> theirs\n".to_owned(), true),
+            (">>>>>>> theirs", "O1\n>>>>>>> theirs\n".to_owned(), false),
+            ("O2", "O1\nT1\nO2\nT2\n".to_owned(), false),
+            ("O2", "by hand\n".to_owned(), false),
+        ] {
+            let ours = format!("a\nO1\n{second}\nc\n");
+            let merged = doc("a\nb1\nb2\nc\n", &ours, "a\nT1\nT2\nc\n");
+            let is_open = merged.chunks[0].is_open(&merged.rows, &half, &region);
+            assert_eq!(is_open, open, "{region}");
+        }
     }
 
     #[test]
