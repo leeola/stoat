@@ -1,7 +1,7 @@
 use crate::render::{
     FrameCtx, TypeScale,
     commit_picker::{GraphPaint, graph_width, paint_commit_graph, tip_colors},
-    paint::{blend, render_empty_num, render_side_num, render_side_text, style_rgb},
+    paint::{blend, fitted_cells, render_empty_num, render_side_num, render_side_text, style_rgb},
     pane::ScreenSubject,
     picker::{PathStyles, line_strong},
     review::{
@@ -102,6 +102,12 @@ pub(crate) const MIN_DETAIL_COLUMNS: u16 = 11;
 /// Cells a row's summary keeps beside its badges and its author and age
 /// columns, enough for a few words of it.
 const MIN_SUMMARY_COLUMNS: u16 = 8;
+
+/// Cells a file's path keeps beside its counts and its stat bar.
+///
+/// A path that wraps in fewer cells would break after every few chars, so there
+/// a file shows by its name alone.
+const MIN_PATH_COLUMNS: u16 = 8;
 
 /// Cells the author column takes, for two initials.
 const INITIALS_COLUMNS: u16 = 2;
@@ -1013,12 +1019,14 @@ fn body_rows(body: &str, width: usize) -> Vec<String> {
 ///
 /// A file row reads its kind letter in the diff color of its change, its
 /// directory in `ui.text.muted` and its name, then its counts, in columns as
-/// wide as the widest count. Inside stoatty a stat bar closes the row.
+/// wide as the widest count. Inside stoatty a stat bar closes the row. A narrow
+/// table leaves the bars off, and then the counts, as [`file_columns`] decides.
 ///
 /// A path too long for its column breaks after a `/` onto later lines under
 /// the Wrap Mark, and the letter, the counts, and the stat bar stay on its
-/// first line. The row of `current`, the file the preview stands on, fills
-/// `ui.list.current` from edge to edge down every line.
+/// first line. A column too narrow to break one shows the file's name. The row
+/// of `current`, the file the preview stands on, fills `ui.list.current` from
+/// edge to edge down every line.
 fn render_commit_files(
     changes: &[CommitFileChange],
     current: Option<&str>,
@@ -1143,10 +1151,12 @@ struct FileColumns {
     path_end: u16,
     add_end: u16,
     del_end: u16,
-    /// The cells the widest added count takes, its sign included.
+    /// The cells the widest added count takes, its sign included, none in a
+    /// table that gives its counts up.
     add_cols: u16,
     del_cols: u16,
-    /// The cells the stat bar and its gap take, none outside stoatty.
+    /// The cells the stat bar and its gap take, none outside stoatty or in a
+    /// table that gives its bars up.
     bar_cols: u16,
     /// The column after a row's text, inside the table's right inset.
     end_x: u16,
@@ -1154,7 +1164,7 @@ struct FileColumns {
 
 impl FileColumns {
     /// The chars a path's first line holds, from past its kind letter's gap to
-    /// the added count's gap.
+    /// the added count's gap, or to the row's end with no counts.
     fn path_room(&self) -> usize {
         usize::from(self.path_end.saturating_sub(self.x0 + 2))
     }
@@ -1164,7 +1174,8 @@ impl FileColumns {
 /// stat bars under a `live` scene.
 ///
 /// The counts take columns as wide as the widest count, and a path takes the
-/// room left of them.
+/// room left of them. A table that would leave a path fewer than
+/// [`MIN_PATH_COLUMNS`] cells gives its stat bars up, and then its counts.
 fn file_columns(changes: &[CommitFileChange], area: Rect, live: bool) -> FileColumns {
     let count_cols = |count: fn(&CommitFileChange) -> u32| {
         changes
@@ -1179,16 +1190,31 @@ fn file_columns(changes: &[CommitFileChange], area: Rect, live: bool) -> FileCol
             .unwrap_or(2)
     };
     let (add_cols, del_cols) = (count_cols(|c| c.additions), count_cols(|c| c.deletions));
-    let bar_cols = match live {
-        true => STAT_BAR_CELLS + 1,
-        false => 0,
-    };
 
     let x0 = area.x + TEXT_INSET;
     let end_x = (area.x + area.width).saturating_sub(TEXT_INSET);
-    let del_end = end_x.saturating_sub(bar_cols);
-    let add_end = del_end.saturating_sub(del_cols + 1);
-    let path_end = add_end.saturating_sub(add_cols + 1);
+    let spare = end_x.saturating_sub(x0 + 2 + MIN_PATH_COLUMNS);
+    let counts = add_cols + del_cols + 2;
+    if spare < counts {
+        return FileColumns {
+            x0,
+            path_end: end_x,
+            add_end: end_x,
+            del_end: end_x,
+            add_cols: 0,
+            del_cols: 0,
+            bar_cols: 0,
+            end_x,
+        };
+    }
+
+    let bar_cols = match live && spare > counts + STAT_BAR_CELLS {
+        true => STAT_BAR_CELLS + 1,
+        false => 0,
+    };
+    let del_end = end_x - bar_cols;
+    let add_end = del_end - del_cols - 1;
+    let path_end = add_end - add_cols - 1;
     FileColumns {
         x0,
         path_end,
@@ -1208,8 +1234,9 @@ fn file_columns(changes: &[CommitFileChange], area: Rect, live: bool) -> FileCol
 ///
 /// A later line holds [`WRAP_INDENT`](crate::render::picker::WRAP_INDENT)
 /// chars fewer, as [`label_lines`](crate::render::picker::label_lines) breaks a
-/// path. A table with no room for a path shows none, so the row keeps one
-/// line rather than a line for each char.
+/// path. A longer path in a room under [`MIN_PATH_COLUMNS`] shows as its file's
+/// name, cut to the room, so the row keeps one line rather than a line for
+/// every few chars.
 fn file_path_lines(
     change: &CommitFileChange,
     workspace_root: &Path,
@@ -1218,11 +1245,13 @@ fn file_path_lines(
     starts: &mut Vec<usize>,
 ) -> usize {
     label.clear();
-    if room > 0 {
-        label.push_str(&stoat_state::paths::display_relative(
-            &change.rel_path,
-            workspace_root,
-        ));
+    label.push_str(&stoat_state::paths::display_relative(
+        &change.rel_path,
+        workspace_root,
+    ));
+    if room < usize::from(MIN_PATH_COLUMNS) && label.chars().count() > room {
+        let name = label.rfind('/').map_or(0, |at| at + 1);
+        *label = fitted_cells(&label[name..], room).into_owned();
     }
     crate::render::picker::label_lines(label, true, room, starts);
     label
@@ -2729,6 +2758,83 @@ mod tests {
         let room = |live| file_columns(&changes, Rect::new(0, 0, 40, 1), live).path_room();
 
         assert_eq!([room(true), room(false)], [22, 30]);
+    }
+
+    /// A files table too narrow for its parts drops the stat bars and then the
+    /// counts, so a path keeps its room and no part stands past the table.
+    #[test]
+    fn a_narrow_files_table_gives_up_its_bars_and_then_its_counts() {
+        let changes = [change("a.rs", 12345, 6789)];
+        let row = |width: u16| {
+            let mut buf = Buffer::filled(Rect::new(0, 0, 44, 2), Cell::new("."));
+            let mut scene = stoat_widgets::ApcScene::new();
+            render_commit_files(
+                &changes,
+                None,
+                Path::new("/repo"),
+                &rgb_theme(),
+                Rect::new(8, 0, width, 2),
+                &mut buf,
+                &mut scene,
+            );
+            let bars = !command::decode_stream(&scene.all_bytes()).is_empty();
+            (row_text_at(&buf, 1), bars)
+        };
+        let line = |text: &str, bars| (format!("{:.<44}", format!(".........{text}")), bars);
+
+        assert_eq!(
+            [33, 32, 25, 24, 9].map(row),
+            [
+                line("M.a.rs.....+12345.\u{2212}6789", true),
+                line("M.a.rs............+12345.\u{2212}6789", false),
+                line("M.a.rs.....+12345.\u{2212}6789", false),
+                line("M.a.rs", false),
+                line("M.a.rs", false),
+            ],
+        );
+    }
+
+    /// The narrowest detail has no room to break a path, so a file shows there by
+    /// its name on one line, unless its path fits whole. One column more wraps.
+    #[test]
+    fn the_narrowest_detail_shows_a_file_on_one_line() {
+        let mut state = one_commit();
+        let files = ["src/commits.rs", "src/a.c"].map(|path| change(path, 3, 1));
+        state.summaries.insert("c".into(), files.into());
+
+        let mut rows = |width: u16| {
+            let area = Rect::new(0, 0, width, 14);
+            let mut buf = Buffer::empty(area);
+            paint_detail(&mut state, area, &mut buf);
+            let files_y = row_starting(&buf, "files").expect("the table is painted");
+            let label_y = row_starting(&buf, "preview").expect("the label is painted");
+            (files_y..=label_y)
+                .map(|y| row_text_at(&buf, y))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            [rows(MIN_DETAIL_COLUMNS), rows(MIN_DETAIL_COLUMNS + 1)],
+            [
+                vec![
+                    " files vs".to_string(),
+                    " M commit\u{2026}".to_string(),
+                    " M src/a.c".to_string(),
+                    String::new(),
+                    " preview".to_string(),
+                ],
+                vec![
+                    " files vs p".to_string(),
+                    " M src/".to_string(),
+                    format!("     {WRAP_MARK} comm"),
+                    format!("     {WRAP_MARK} its."),
+                    format!("     {WRAP_MARK} rs"),
+                    " M src/a.c".to_string(),
+                    String::new(),
+                    " preview".to_string(),
+                ],
+            ],
+        );
     }
 
     /// The files table takes a row for each line of a wrapped path, so the
