@@ -480,6 +480,19 @@ fn projects_underline_style_and_color() {
     assert_eq!(cell.underline_color, Rgb::new(0, 255, 0));
 }
 
+/// An underline with no color of its own draws as faint as the text over it.
+#[test]
+fn faint_text_and_its_underline_draw_in_one_color() {
+    let (grid, _) = project(1, 1, b"\x1b[2;4;31mA");
+    let cell = grid.get(0, 0);
+
+    let faint_red = Rgb::new(136, 0, 0);
+    assert_eq!(
+        (cell.draw_colors().0, cell.draw_underline_color()),
+        (faint_red, faint_red)
+    );
+}
+
 #[test]
 fn projects_background_color() {
     let (grid, _) = project(1, 3, b"\x1b[42mY");
