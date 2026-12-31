@@ -38,11 +38,24 @@ fn create_workspace(stoat: &mut Stoat, parent: Option<WorkspaceUid>) -> Workspac
 
     let mut ws = Workspace::new(git_root, &stoat.executor, stoat.redraw_notify.clone());
     ws.parent = parent;
+    log_created(&ws);
+    enter_workspace(stoat, ws)
+}
+
+/// Take `ws` into the running instance and switch to it.
+///
+/// Its session socket is served from here on, so a program outside stoat reaches
+/// the session before anything spawns in it.
+fn enter_workspace(stoat: &mut Stoat, mut ws: Workspace) -> WorkspaceId {
+    let uid = ws.uid;
     ws.layout(stoat.layout_size());
     let id = stoat.workspaces.insert(ws);
     stoat.workspaces[id].id = id;
-    log_created(&stoat.workspaces[id]);
     switch_active_workspace(stoat, id);
+
+    if let Err(err) = stoat.serve_term_session(uid) {
+        tracing::warn!(target: "stoat::workspace", %uid, %err, "session socket bind failed");
+    }
     id
 }
 
@@ -68,11 +81,8 @@ pub(super) fn copy_workspace(stoat: &mut Stoat) -> UpdateEffect {
     ws.uid = state.uid;
     ws.name = state.name.clone();
     ws.parent = state.parent;
-    ws.layout(stoat.layout_size());
-    let id = stoat.workspaces.insert(ws);
-    stoat.workspaces[id].id = id;
-    log_created(&stoat.workspaces[id]);
-    switch_active_workspace(stoat, id);
+    log_created(&ws);
+    let id = enter_workspace(stoat, ws);
 
     // The buffers replay on the pool. The install respawns the terminal and
     // commits panes, which arrive with the source's ids.
@@ -792,12 +802,7 @@ fn activate_inactive_workspace(
     let mut ws = Workspace::new(git_root, &stoat.executor, stoat.redraw_notify.clone());
     ws.restoring = Some(session);
     ws.parent = parent;
-    ws.layout(stoat.layout_size());
-
-    let id = stoat.workspaces.insert(ws);
-    stoat.workspaces[id].id = id;
-
-    switch_active_workspace(stoat, id);
+    let id = enter_workspace(stoat, ws);
     stoat.spawn_workspace_restore(id, state_path);
     id
 }

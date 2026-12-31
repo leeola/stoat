@@ -1,5 +1,6 @@
 use ratatui::layout::Rect;
 use std::{
+    os::unix::net::UnixListener,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, UNIX_EPOCH},
@@ -19,7 +20,7 @@ use stoat::{
     host::{FakeTerminalHost, FakeTerminalSession, FsHost},
     input_view::{InputView, SubmitTarget},
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
-    run::PtyNotification,
+    run::{PtyNotification, agent_socket_path_in},
     term_session::TermId,
     test_fixture::fake_term_session,
     test_harness::TestHarness,
@@ -660,6 +661,110 @@ fn text_typed_while_a_session_restores_saves_beside_it() {
     }
 }
 
+/// `stoat --continue new.txt` brings the last session into the launch workspace.
+/// That one is a session from the start, so it stays open behind a session that
+/// is picked before the restore ends, and it opens the file.
+#[test]
+fn a_session_picked_while_the_start_restores_leaves_the_starts_open() {
+    let mut harness = TestHarness::default();
+    let new = harness.write_file("new.txt", "");
+    let (saved, _) = picker_over_an_edited_launch(&mut harness);
+    let uid = harness.stoat.workspaces[saved].uid;
+    let family = WorkspaceUid(7);
+    harness.stoat.workspaces[saved].parent = Some(family);
+    workspace_picker_close_session(&mut harness.stoat);
+    workspace_picker_close(&mut harness.stoat);
+
+    let start = harness.stoat.active_workspace;
+    harness.stoat.load_active_workspace_state();
+    assert_eq!(harness.stoat.active_workspace().family_root(), family);
+    let asked = new.clone();
+    harness.stoat.start_open = Some((start, Box::new(move |stoat| stoat.open_file(&asked))));
+    let listed = vec![
+        saved_session(WorkspaceUid(424242), "proj"),
+        saved_session(uid, "alpha"),
+    ];
+    open_workspace_picker_over(&mut harness.stoat, listed);
+    let rows = picker_rows(&harness.stoat);
+    workspace_picker_select(&mut harness.stoat);
+    harness.settle();
+    harness.stoat.drive_background();
+
+    let stoat = &harness.stoat;
+    assert_eq!(
+        (
+            rows.iter().map(String::as_str).collect::<Vec<_>>(),
+            stoat.workspaces.len(),
+            stoat
+                .workspaces
+                .get(start)
+                .map(|ws| (ws.uid, ws.buffers.open_paths())),
+        ),
+        (vec!["alpha", "proj"], 2, Some((uid, vec![new])))
+    );
+}
+
+/// The uids whose sockets the active workspace of `harness` serves before and
+/// after the restore that waits for it installs. With `answered`, a listener
+/// stands at the socket of `session`.
+///
+/// The server tasks are enqueued but never polled, since they need a live
+/// reactor. So the socket is served only after the scheduler ran the restore.
+fn served_over_the_install(
+    mut harness: TestHarness,
+    session: WorkspaceUid,
+    answered: bool,
+) -> [Vec<WorkspaceUid>; 2] {
+    harness.settle();
+    let dir = tempfile::tempdir().expect("a folder");
+    let socket = agent_socket_path_in(dir.path(), session);
+    let _listener = answered.then(|| UnixListener::bind(socket).expect("a socket"));
+
+    let stoat = &mut harness.stoat;
+    stoat.set_agent_socket_dir(dir.path().to_path_buf());
+    stoat.set_serve_agent_sockets(true);
+    let uid = stoat.active_workspace().uid;
+    stoat.serve_term_session(uid).expect("the socket is served");
+
+    let served = |stoat: &Stoat| stoat.agent_servers.keys().copied().collect();
+    let before = served(stoat);
+    stoat.drive_background();
+    [before, served(stoat)]
+}
+
+/// The socket of a session answers for its uid, so a workspace that waited for
+/// one serves that socket once the restore ends. Another process that has the
+/// session open keeps it, since the shells in there call back over it.
+#[test]
+fn a_restored_session_serves_its_socket_unless_another_process_does() {
+    let serves_the_session = |open_elsewhere: bool| {
+        let mut harness = TestHarness::default();
+        let (saved, _) = picker_over_an_edited_launch(&mut harness);
+        let uid = harness.stoat.workspaces[saved].uid;
+        workspace_picker_close_session(&mut harness.stoat);
+        workspace_picker_select(&mut harness.stoat);
+
+        served_over_the_install(harness, uid, open_elsewhere)
+            .map(|uids| uids.iter().map(|&served| served == uid).collect::<Vec<_>>())
+    };
+
+    assert_eq!(
+        [false, true].map(serves_the_session),
+        [[vec![false], vec![true]], [vec![false], vec![]]]
+    );
+}
+
+/// A copy has its uid from the start, so the listener that answers there is its
+/// own, and its restore leaves the socket as it is.
+#[test]
+fn a_copied_workspace_keeps_its_socket() {
+    let mut harness = TestHarness::default();
+    stoat::action_handlers::dispatch(&mut harness.stoat, &stoat_action::CopyWorkspace);
+    let uid = harness.stoat.active_workspace().uid;
+
+    assert_eq!(served_over_the_install(harness, uid, true), [[uid], [uid]]);
+}
+
 /// A session and the workspace that it restores into are one session to the
 /// reader, before the restore ends too and wherever a `:cd` takes the
 /// workspace. Its row closes to the session on disk, and a delete removes that.
@@ -1108,11 +1213,11 @@ fn closing_or_deleting_an_open_workspace_ends_its_sessions() {
     let released_after = |remove: fn(&mut Stoat) -> UpdateEffect| {
         let mut harness = TestHarness::default();
         harness.allow_host_swap();
+        harness.type_action("NewWorkspace()");
         harness
             .stoat
             .set_agent_socket_dir("/stoat-test-never-served".into());
         harness.stoat.set_serve_agent_sockets(true);
-        harness.type_action("NewWorkspace()");
 
         // The terminal covers the run and keeps it alive. A run opened
         // over a terminal pane ends that shell, so the run goes first, and
@@ -1325,6 +1430,7 @@ fn lifted_terminal_with_its_session_closed() -> (TestHarness, WorkspaceId, TermI
 #[test]
 fn dropping_an_untouched_launch_workspace_stops_its_hook_server() {
     let mut harness = TestHarness::default();
+    harness.advance_clock(Duration::from_secs(1));
     let stoat = &mut harness.stoat;
     stoat.set_agent_socket_dir("/stoat-test-never-served".into());
     stoat.set_serve_agent_sockets(true);
@@ -1334,9 +1440,13 @@ fn dropping_an_untouched_launch_workspace_stops_its_hook_server() {
     open_workspace_picker_over(stoat, vec![saved_session(WorkspaceUid(424242), "proj")]);
     workspace_picker_select(stoat);
 
+    let entered = stoat.active_workspace().uid;
     assert_eq!(
-        (stoat.workspaces.len(), stoat.agent_servers.len()),
-        (1, 0),
+        (
+            stoat.workspaces.len(),
+            stoat.agent_servers.keys().collect::<Vec<_>>()
+        ),
+        (1, vec![&entered]),
         "the dropped launch workspace takes its hook server with it",
     );
 }

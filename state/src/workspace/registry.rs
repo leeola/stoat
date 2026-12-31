@@ -132,7 +132,7 @@ fn read_or_backfill(state_path: &Path, fs: &dyn FsHost) -> Option<WorkspaceMeta>
     Some(meta)
 }
 
-fn read_meta(path: &Path, fs: &dyn FsHost) -> Option<WorkspaceMeta> {
+pub(crate) fn read_meta(path: &Path, fs: &dyn FsHost) -> Option<WorkspaceMeta> {
     let mut buf = Vec::new();
     fs.read(path, &mut buf).ok()?;
     let body = String::from_utf8(buf).ok()?;

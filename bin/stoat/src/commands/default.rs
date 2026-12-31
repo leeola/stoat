@@ -623,10 +623,9 @@ fn run_tui(
 
         // Bind the active session's agent hook socket so an owned agent's hooks
         // and runtime queries reach this process. A workspace opened later
-        // binds its own on the spawn that needs it. Deferred until after state
-        // restore, which adopts the persisted session uid. Production-only like
-        // set_lsp_auto_spawn, since binding needs the reactor only a real run
-        // has.
+        // binds its own, and a restore that installs moves the socket to the
+        // uid of its session. Production-only like set_lsp_auto_spawn, since
+        // binding needs the reactor only a real run has.
         match stoat::run::agent_socket_bind_dir() {
             Ok(dir) => {
                 stoat.set_agent_socket_dir(dir);

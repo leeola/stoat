@@ -81,8 +81,8 @@ use crate::{
     window::{MAIN_WINDOW, PaneRef, Window, WindowId, Windows},
     window_state::{self, RememberedWindow, WindowMemory, WindowsStateV1},
     workspace::{
-        GitDirs, LayoutSlot, ParseRestyle, SaveGate, Workspace, WorkspaceId, WorkspaceUid,
-        diff::PendingChangedFileJump,
+        GitDirs, LayoutSlot, ParseRestyle, SaveGate, SavedSession, Workspace, WorkspaceId,
+        WorkspaceUid, diff::PendingChangedFileJump, registry,
     },
     workspace_picker::WorkspacePicker,
 };
@@ -95,6 +95,7 @@ use std::{
     borrow::Cow,
     io,
     ops::Range,
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
@@ -5534,7 +5535,8 @@ impl Stoat {
     ///
     /// Returns the file the restore reads, or `None` when there is none. The
     /// read runs off the main thread, so [`Self::sweep_stale_state`] keeps that
-    /// file out of its sweep.
+    /// file out of its sweep. The workspace stands for the session meanwhile, as
+    /// [`Workspace::restoring`] describes.
     pub fn load_active_workspace_state(&mut self) -> Option<PathBuf> {
         let git_root = self.active_workspace().git_root.clone();
         let files = match crate::workspace::list_workspace_files(&git_root, &*self.fs_host) {
@@ -5546,6 +5548,15 @@ impl Stoat {
         };
         let path = files.into_iter().next()?;
         let workspace = self.active_workspace;
+        if let Some(meta) = registry::read_meta(&registry::meta_path_for(&path), &*self.fs_host) {
+            let ws = self.active_workspace_mut();
+            ws.parent = meta.parent;
+            ws.restoring = Some(SavedSession {
+                uid: meta.uid,
+                name: meta.name,
+                path: path.clone(),
+            });
+        }
         self.spawn_workspace_restore(workspace, path.clone());
         Some(path)
     }
@@ -8326,10 +8337,11 @@ impl Stoat {
     /// which reaches it by `STOAT_AGENT_SOCK`, and a terminal pane's own shell
     /// carries the same variable.
     ///
-    /// Every spawn into a workspace calls this. A `uid` is served once, and
-    /// later calls for it do nothing. Serves nothing and reports success
-    /// without [`Self::set_serve_agent_sockets`] or a directory, which is the
-    /// default a test runs under.
+    /// Every workspace calls this as it enters the instance, and every spawn
+    /// into one does too. A `uid` is served once, and later calls for it do
+    /// nothing. Serves nothing and reports success without
+    /// [`Self::set_serve_agent_sockets`] or a directory, which is the default a
+    /// test runs under.
     pub fn serve_term_session(&mut self, uid: WorkspaceUid) -> io::Result<()> {
         if !self.serve_agent_sockets {
             return Ok(());
@@ -8354,6 +8366,31 @@ impl Stoat {
         ));
         self.agent_servers.insert(uid, task);
         Ok(())
+    }
+
+    /// Serve the session socket of `to` in place of the one of `from`.
+    ///
+    /// A workspace waits for a saved session under a uid of its own, so its
+    /// socket moves when the session installs. Nothing changes when `from` is
+    /// not served.
+    ///
+    /// Another process can have the same session open. A socket that answers
+    /// stays with that process, because its shells and agents call back over
+    /// it. The workspace here then has none until something spawns in it, and
+    /// that spawn takes the socket.
+    pub fn move_term_session(&mut self, from: WorkspaceUid, to: WorkspaceUid) -> io::Result<()> {
+        if from == to || self.agent_servers.remove(&from).is_none() {
+            return Ok(());
+        }
+
+        let answers = self.agent_socket_dir.as_deref().is_some_and(|dir| {
+            UnixStream::connect(crate::run::agent_socket_path_in(dir, to)).is_ok()
+        });
+        if answers {
+            tracing::info!(target: "stoat::session", uid = %to, "another process serves the session");
+            return Ok(());
+        }
+        self.serve_term_session(to)
     }
 
     /// Whether any visible surface shows run `run_id`.

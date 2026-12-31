@@ -3112,6 +3112,7 @@ fn install_workspace_restore(stoat: &mut Stoat, pending: PendingWorkspaceRestore
     let registry = stoat.language_registry.clone();
     let executor = stoat.executor.clone();
     if let Some(ws) = stoat.workspaces.get_mut(workspace) {
+        let waited_as = ws.uid;
         ws.install_restored(buffers, state, &executor);
         ws.assign_languages_from_paths(&registry);
         tracing::info!(
@@ -3121,6 +3122,11 @@ fn install_workspace_restore(stoat: &mut Stoat, pending: PendingWorkspaceRestore
             open = ?ws.buffers.open_paths(),
             "session restored"
         );
+
+        let uid = ws.uid;
+        if let Err(err) = stoat.move_term_session(waited_as, uid) {
+            tracing::warn!(target: "stoat::session", %uid, %err, "session socket bind failed");
+        }
     }
     // A window remembered from the last run may be about to open, and the
     // start's reopen merges whatever stays unopened once it has run.
