@@ -4,9 +4,9 @@
 //! The editor parses YAML with tree-sitter to color it, so a table reads the
 //! same tree and keeps no YAML parser of its own. A mapping reads as a
 //! record, a sequence as a list, and a scalar by YAML's core schema. An alias
-//! reads as a copy of its anchor's value, and a merge key `<<` copies its
-//! anchored record's entries in, so a query reads the values a YAML loader
-//! would.
+//! reads as a copy of its anchor's value, and a merge key `<<` copies in the
+//! entries of the record or of the list of records it holds, so a query reads
+//! the values a YAML loader would.
 //!
 //! See also:
 //! - [`crate::table::read_doc`], which reads a `.yaml` or `.yml` table's source with [`read`].
@@ -14,7 +14,7 @@
 use std::{borrow::Cow, iter, ops::Range, sync::Arc};
 use stoat_kit::{
     doc::{
-        Doc, DocBuilder, Form, Format, NodeId, json,
+        Doc, DocBuilder, Form, Format, MergedKeys, NodeId, json,
         problem::{Level, Problem, ProblemKind},
         token::TokenKind,
     },
@@ -383,60 +383,58 @@ impl<'a> Walk<'a> {
     /// Reads the entries of `mapping`, a mapping or an error node in a
     /// record's place, into the record opened last.
     ///
-    /// A merge key, a `<<` whose value is an alias, merges in the anchored
-    /// record's entries, and each entry of the mapping whose key that record
-    /// holds overrides the merged one, before the `<<` or after it. A key
-    /// with no value, as `b` in `{a: 1, b}`, reads as a null. Of a broken
-    /// stretch inside the mapping, only the pairs read.
+    /// The first `<<` whose value is an alias, a record or a list of records is a
+    /// merge key. It merges in the entries of those records, and each entry of the
+    /// mapping whose key one of them holds overrides the merged one, before the
+    /// `<<` or after it. A key with no value, as `b` in `{a: 1, b}`, reads as a
+    /// null. Of a broken stretch inside the mapping, only the pairs read.
     fn entries(&mut self, mapping: Node<'_>) {
         let flow = mapping.kind() == "flow_mapping";
         let parts = flattened(mapping);
-        let merge = parts
-            .iter()
-            .find_map(|&(part, _)| self.merge_alias(part).map(|alias| (part, alias)));
-        let skip: Vec<Cow<'a, str>> = match merge {
-            Some((merge, _)) => parts
+        let merges = parts.iter().any(|&(part, _)| self.is_merge_key(part));
+        let keys: Vec<(Node<'_>, Cow<'a, str>)> = match merges {
+            true => parts
                 .iter()
-                .filter(|&&(part, broken)| part != merge && is_entry(part, flow && !broken))
-                .map(|&(part, _)| self.key_text(part))
+                .filter(|&&(part, broken)| is_entry(part, flow && !broken))
+                .map(|&(part, _)| (part, self.key_text(part)))
                 .collect(),
-            None => Vec::new(),
+            false => Vec::new(),
         };
 
         let mut own = Vec::new();
-        let mut merged = Vec::new();
+        let mut merged = None;
         let mut last = None;
         for (part, broken) in parts {
-            let id = match merge {
-                Some((pair, alias)) if pair == part => {
-                    let (id, keys) = self.merge(pair, alias, &skip);
-                    merged = keys;
-                    id
-                },
-                _ if is_entry(part, flow && !broken) => {
-                    let (key, id) = self.entry(part);
-                    own.push((key, id));
-                    id
-                },
-                _ => {
-                    if part.kind() == ","
-                        && !broken
-                        && let Some(last) = last
-                    {
-                        self.builder.separator(last, part.byte_range());
-                    }
-                    continue;
-                },
-            };
+            if !is_entry(part, flow && !broken) {
+                if part.kind() == ","
+                    && !broken
+                    && let Some(last) = last
+                {
+                    self.builder.separator(last, part.byte_range());
+                }
+                continue;
+            }
+
+            if merges && merged.is_none() && self.is_merge_key(part) {
+                let others = keys.iter().filter(|(other, _)| *other != part);
+                let skip: Vec<&str> = others.map(|(_, key)| &**key).collect();
+                let (id, read) = self.merge(part, &skip);
+                last = Some(id);
+                merged = read;
+                continue;
+            }
+
+            let (key, id) = self.entry(part);
             last = Some(id);
+            own.push((key, id));
         }
 
-        if let Some((_, alias)) = merge {
-            let name = self.name(alias);
-            for (key, id) in own {
-                if merged.iter().any(|merged| **merged == *key) {
-                    self.builder.overrides(id, name);
-                }
+        let Some(merged) = merged else {
+            return;
+        };
+        for (key, id) in own {
+            if let Some(name) = merged.get(&*key) {
+                self.builder.overrides(id, name.as_deref());
             }
         }
     }
@@ -496,36 +494,38 @@ impl<'a> Walk<'a> {
         (text, id)
     }
 
-    /// Reads the merge key `pair`, whose value is `alias`, into the record
-    /// opened last, merging in each entry of the anchored record whose key
-    /// is not in `skip`, and answers the `<<` entry and that record's keys.
-    fn merge(
-        &mut self,
-        pair: Node<'_>,
-        alias: Node<'_>,
-        skip: &[Cow<'a, str>],
-    ) -> (NodeId, Vec<Arc<str>>) {
+    /// Reads `pair`, whose key is `<<`, into the record opened last, and then each
+    /// entry that it merges in whose key is not in `skip`.
+    ///
+    /// Answers the `<<` entry and the keys of the records it reads, or `None` where
+    /// its value is neither an alias nor a record nor a list of records, so that it
+    /// merges nothing.
+    fn merge(&mut self, pair: Node<'_>, skip: &[&str]) -> (NodeId, Option<MergedKeys>) {
+        let value = pair
+            .child_by_field_name("value")
+            .and_then(|value| parts(value).1);
+        let Some(alias) = value.filter(|value| value.kind() == "alias") else {
+            let (_, id) = self.entry(pair);
+            return (id, self.builder.merge_value(id, skip));
+        };
+
         if let Some(key) = pair.child_by_field_name("key") {
             self.builder.key_span(key.byte_range());
         }
-        let name = self.name(alias);
-        let skip: Vec<&str> = skip.iter().map(|key| &**key).collect();
-        self.builder.merge(alias.byte_range(), name, &skip)
+        let (id, keys) = self
+            .builder
+            .merge(alias.byte_range(), self.name(alias), skip);
+        (id, Some(keys))
     }
 
-    /// The alias of `part` when it is a merge key, a pair whose key is the
-    /// plain scalar `<<` and whose value is an alias.
-    fn merge_alias<'t>(&self, part: Node<'t>) -> Option<Node<'t>> {
-        if !is_pair(part) {
-            return None;
-        }
-        let key = parts(part.child_by_field_name("key")?).1?;
-        if key.kind() != "plain_scalar" || self.slice(key) != "<<" {
-            return None;
-        }
-        parts(part.child_by_field_name("value")?)
-            .1
-            .filter(|value| value.kind() == "alias")
+    /// Whether `part` is a pair whose key is the plain scalar `<<`, as that of a
+    /// merge key is.
+    fn is_merge_key(&self, part: Node<'_>) -> bool {
+        is_pair(part)
+            && part
+                .child_by_field_name("key")
+                .and_then(|key| parts(key).1)
+                .is_some_and(|key| key.kind() == "plain_scalar" && self.slice(key) == "<<")
     }
 
     /// The text of the key of `entry`, the content of a scalar, as `a b` for
@@ -3407,6 +3407,211 @@ x: 1
         );
     }
 
+    /// A merge key takes a list of records or a record in the text as well as an
+    /// alias, whose anchor can hold such a list. The first record that holds a key
+    /// gives its value, and a key of the mapping's own wins over each.
+    #[test]
+    fn a_merge_key_reads_each_record_it_takes() {
+        let cases = [
+            (
+                "<<: [*a, *b]",
+                "<< Merge, p Merged *a 1, q Merged *a 1, r Overrides *b 3",
+            ),
+            (
+                "<<: [*b, *a]",
+                "<< Merge, q Merged *b 2, p Merged *a 1, r Overrides *b 3",
+            ),
+            (
+                "<<:\n  - *a\n  - *b",
+                "<< Merge, p Merged *a 1, q Merged *a 1, r Overrides *b 3",
+            ),
+            (
+                "<<: *l",
+                "<< Merge *l, q Merged *l 2, p Merged *l 1, r Overrides *l 3",
+            ),
+            ("<<: {p: 9}", "<< Merge, p Merged 9, r Plain 3"),
+            ("<<:\n    p: 9", "<< Merge, p Merged 9, r Plain 3"),
+            (
+                "<<: [*b, {t: 4, r: 4}]",
+                "<< Merge, q Merged *b 2, t Merged 4, r Overrides *b 3",
+            ),
+            (
+                "<<: {<<: [*b], q: 5}",
+                "<< Merge, q Merged 5, r Overrides 3",
+            ),
+            ("<<: []", "<< Merge, r Plain 3"),
+        ];
+
+        assert_eq!(
+            cases.map(|(entry, _)| merging(entry)),
+            cases.map(|(_, entries)| entries.to_string()),
+        );
+    }
+
+    /// A list merges whole or not at all, so one with an element that is no record
+    /// stays a field. So does any other value that is no record, and a key in quotes.
+    #[test]
+    fn a_merge_key_with_no_record_is_a_field() {
+        let entries = [
+            "<<: [*a, 1]",
+            "<<: [*a, [*b]]",
+            "<<: [*a, ~]",
+            "<<: [*nope]",
+            "<<: ~",
+            "\"<<\": [*a]",
+            "'<<': {p: 9}",
+        ];
+        assert_eq!(
+            entries.map(merging),
+            entries.map(|_| "<< Plain, r Plain 3".to_string()),
+        );
+    }
+
+    /// A merge key copies what it holds, so one over more nodes than an alias copies
+    /// stays a field.
+    #[test]
+    fn a_merge_key_of_too_many_nodes_is_a_field() {
+        let list = |records: usize| format!("<<: [{}]", vec!["{}"; records].join(", "));
+        assert_eq!(
+            [9_999, 10_000].map(|records| merging(&list(records))),
+            ["<< Merge, r Plain 3", "<< Plain, r Plain 3"],
+        );
+    }
+
+    /// A merge key that brings little in still reads each of its records, and all merge
+    /// keys of a text read no more than so many.
+    #[test]
+    fn a_merge_key_past_the_most_records_reads_none() {
+        let records = "{}, ".repeat(9_000);
+        let mut text = format!("l: &l [{records}{{p: 1}}]\n");
+        for at in 0..200 {
+            text.push_str(&format!("m{at}: {{<<: *l}}\n"));
+        }
+
+        let doc = doc(&text);
+        assert_eq!(
+            ["m0", "m199"].map(|key| child(&doc.root(), key).children().len()),
+            [2, 1],
+        );
+    }
+
+    /// The entries of a mapping of `entry` and `r: 3` over two anchored records and a
+    /// list of both, each by its key, its form, the anchor it comes through, and its
+    /// number.
+    fn merging(entry: &str) -> String {
+        let doc = doc(&format!(
+            "a: &a {{p: 1, q: 1}}\nb: &b {{q: 2, r: 2}}\nl: &l [*b, *a]\nc:\n  {entry}\n  r: 3\n"
+        ));
+        let entries = child(&doc.root(), "c").entries();
+        let entries: Vec<String> = entries
+            .iter()
+            .map(|(key, node)| {
+                let alias = node.alias().map(|name| format!(" *{name}"));
+                let int = match node.scalar() {
+                    Some(Scalar::Int(int)) => format!(" {int}"),
+                    _ => String::new(),
+                };
+                format!("{key} {:?}{}{int}", node.form(), alias.unwrap_or_default())
+            })
+            .collect();
+        entries.join(", ")
+    }
+
+    /// A list or a record of a merge key can have an anchor, which an alias reads as
+    /// any other.
+    #[test]
+    fn the_value_of_a_merge_key_keeps_its_anchor() {
+        let doc = doc("c: {<<: &m {t: 4}}\nd: *m\n");
+        let merge = child(&child(&doc.root(), "c"), "<<");
+
+        assert_eq!(
+            (
+                (merge.form(), merge.anchor(), merge.alias()),
+                scalars(&child(&doc.root(), "d")),
+            ),
+            (
+                (Form::Merge, Some("m"), None),
+                vec!["$.d.t Int(4)".to_string()],
+            ),
+        );
+    }
+
+    /// A `**` finds a value that a merge key brings in beside the `<<`, and not a second
+    /// time inside it.
+    #[test]
+    fn a_descent_reads_a_merged_value_once() {
+        let text = "a: &a {t: {d: 1}}\nb: {<<: [*a, {u: {d: 2}}]}\nc: {<<: {t: {d: 3}}}\n";
+        let plan = plan::plan(&parser::parse("at **.d").node, &Own(doc(text)));
+        let paths: Vec<String> = run::run(&plan.expect("a plan"), RunOptions::default())
+            .filter_map(|event| match event {
+                Event::Rows(rows) => Some(rows),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|row| Some(row.origin?.path()))
+            .collect();
+
+        assert_eq!(paths, ["$.a.t.d", "$.b.t.d", "$.b.u.d", "$.c.t.d"]);
+    }
+
+    /// A merge key over a list reads the aliases and the records in it, and opens like
+    /// any list. An entry that comes from a record in the text of the merge key has a
+    /// note on the `<<`, since no anchor holds it.
+    #[test]
+    fn a_merge_key_shows_the_records_it_takes() {
+        let text = concat!(
+            "a: &a {p: 1}\n",
+            "b: {<<: [*a, {q: 2}], q: 3}\n",
+            "c: {<<: [*a, {q: 2}, {}, *a]}\n",
+            "d: {<<: &d {p: 9}}\n",
+        );
+        let rows: Vec<Row> = Arc::new(DocRelation(doc(text))).scan().collect();
+        let expanded = HashSet::from([".b.`<<`".to_string()]);
+        let tree = shape::tree_rows(&rows, &[], &HashSet::new(), &expanded, 1);
+        let read: Vec<(&str, Option<RowTag>, &str, Option<&str>)> = tree
+            .iter()
+            .map(|row| (&*row.label, row.tag, &*row.value, row.note.as_deref()))
+            .collect();
+        let (anchor, alias) = (Some(RowTag::Anchor), Some(RowTag::Alias));
+        let below = Some("keys merged in below");
+
+        assert_eq!(
+            read,
+            [
+                ("a", anchor, "", None),
+                ("p", None, "1", None),
+                ("b", None, "", None),
+                ("<<", None, "", below),
+                ("[0]", alias, "{\u{2026}}", Some("from *a")),
+                ("[1]", None, "{\u{2026}}", None),
+                ("p", None, "1", Some("from *a")),
+                ("q", None, "3", Some("overrides <<")),
+                ("c", None, "", None),
+                ("<<", None, "[*a, {\u{2026}}, {}, +1]", below),
+                ("p", None, "1", Some("from *a")),
+                ("q", None, "2", Some("from <<")),
+                ("d", None, "", None),
+                ("<<", anchor, "{\u{2026}}", below),
+                ("p", None, "9", Some("from <<")),
+            ],
+        );
+    }
+
+    /// The copy of a record holds the entries that its merge key took from a list, and
+    /// no `<<`.
+    #[test]
+    fn a_copy_spells_what_a_list_merged_in() {
+        let file = |d: &str| {
+            format!(
+                "a: &a {{p: 1, q: 1}}\nb: &b {{q: 2, r: 2}}\nc: {{<<: [*a, *b], r: 3}}\nd: {d}\n"
+            )
+        };
+        assert_eq!(
+            set_over(&file("0"), "set {d = c}"),
+            file("{p: 1, q: 1, r: 3}"),
+        );
+    }
+
     /// The text of a value that an alias or a merge key brought in stands at the
     /// anchor, and so does the key of an entry that was merged in. A loader reads
     /// `on` and a date by their text, so in quotes each is another value.
@@ -3558,6 +3763,68 @@ x: 1
         );
     }
 
+    /// A merge key takes a list of records too, and each item of that list a record
+    /// alone. So a `set` can put such a list in place of a record that a `<<` reads
+    /// through an alias, and not in place of an item.
+    #[test]
+    fn a_merge_key_keeps_the_records_of_its_list() {
+        let text = concat!(
+            "a: &a {p: 1}\n",
+            "b: &b {p: 1}\n",
+            "l: &l [*a, {q: 2}]\n",
+            "m: &m {<<: *l}\n",
+            "n: {<<: [{t: 1}]}\n",
+            "o: {<<: *b}\n",
+            "p: *m\n",
+        );
+        let item = "an item of a `<<`";
+        let refused = [
+            ("set {a = 5}", "`*a` in a `<<`"),
+            ("set {a = [{p = 5}]}", "`*a` in a `<<`"),
+            ("set {l = 5}", "`<<: *l`"),
+            ("set {l = [a, 5]}", "`<<: *l`"),
+            ("set {b = [b, null]}", "`<<: *b`"),
+            ("at l\nfilter q == 2\nset {this = 5}", item),
+            ("at n.`<<`\nfilter t == 1\nset {this = [{t = 5}]}", item),
+        ];
+        assert_eq!(
+            refused.map(|(query, _)| try_set(text, query)
+                .map_err(|refusal| (refusal.code, refusal.message))),
+            refused.map(|(_, what)| Err((
+                Code::Type,
+                format!("{what} takes a record, and this `set` puts another value there")
+            ))),
+        );
+
+        let written = [
+            ("set {a = {p = 5}}", "a: &a {p: 1}", "a: &a {\"p\": 5}"),
+            ("set {l = [b]}", "[*a, {q: 2}]", "[{p: 1}]"),
+            ("set {l = []}", "[*a, {q: 2}]", "[]"),
+            ("set {l = b}", "[*a, {q: 2}]", "{p: 1}"),
+            ("set {b = [{p = 5}]}", "&b {p: 1}", "&b [{\"p\": 5}]"),
+            (
+                "at l\nfilter q == 2\nset {this = {q = 5}}",
+                "{q: 2}",
+                "{\"q\": 5}",
+            ),
+            ("at n.`<<`\nfilter t == 1\nset {t = 5}", "t: 1", "t: 5"),
+            (
+                "set {l = 5, m = 6}",
+                "[*a, {q: 2}]\nm: &m {<<: *l}",
+                "5\nm: &m 6",
+            ),
+            (
+                "set {a = 5, l = [b]}",
+                "{p: 1}\nb: &b {p: 1}\nl: &l [*a, {q: 2}]",
+                "5\nb: &b {p: 1}\nl: &l [{p: 1}]",
+            ),
+        ];
+        assert_eq!(
+            written.map(|(query, _, _)| set_over(text, query)),
+            written.map(|(_, from, to)| text.replacen(from, to, 1)),
+        );
+    }
+
     /// The `<<` of a merge key takes no value of a `set`, since a loader reads
     /// nothing but a record there. That goes for a `set` over each entry of the
     /// mapping too.
@@ -3574,6 +3841,43 @@ x: 1
                 Code::Alias,
                 "this value comes through `*x`, so edit the anchor".to_string()
             ))),
+        );
+    }
+
+    /// No anchor holds the records in the text of a merge key. So a write that no key
+    /// overrides there is refused with a word on the `<<`, as is one over the whole
+    /// value of the merge key.
+    #[test]
+    fn a_write_through_a_merge_key_of_records_is_refused() {
+        let text = "x: &x {a: 1}\nm: {<<: [*x, {r: {d: 1}, [k]: 2}]}\n";
+        let queries = [
+            "set {m.`<<` = [x]}",
+            "set {m.r.d = 6}",
+            "at m\nfilter this == 2\nset {this = 6}",
+        ];
+
+        assert_eq!(
+            queries.map(
+                |query| try_set(text, query).map_err(|refusal| (refusal.code, refusal.message))
+            ),
+            queries.map(|_| Err((
+                Code::Alias,
+                "this value comes through `<<`, so edit it there".to_string()
+            ))),
+        );
+    }
+
+    /// An alias in a mapping's own key is the one its value comes through, whatever the
+    /// key overrides.
+    #[test]
+    fn a_write_to_an_alias_that_overrides_names_its_own_anchor() {
+        let merges = ["*x", "[{a: 1}]"];
+        assert_eq!(
+            merges.map(|merge| {
+                let text = format!("x: &x {{a: 1}}\ny: &y 2\nm: {{<<: {merge}, a: *y}}\n");
+                try_set(&text, "set {m.a = 5}").map_err(|refusal| refusal.message)
+            }),
+            merges.map(|_| Err("this value comes through `*y`, so edit the anchor".to_string())),
         );
     }
 
@@ -3666,6 +3970,32 @@ x: 1
 
         assert_eq!(
             cases.map(|(fields, _)| set_over(&file([z, y, x, ""]), &format!("set {{{fields}}}"))),
+            cases.map(|(_, edited)| file(edited)),
+        );
+    }
+
+    /// A value that came from a list of records stays where neither its record nor the
+    /// list changes. A mapping takes a key for one that does not, and that key goes
+    /// over an entry of a record in the merge key's own text too.
+    #[test]
+    fn a_value_merged_from_a_list_stays_until_either_changes() {
+        let file = |[a, l, m, n]: [&str; 4]| {
+            format!(
+                "a: &a {{{a}}}\nb: &b {{p: 2, q: 2}}\nl: &l [{l}]\n\
+                 m: {{<<: *l{m}}}\nn: {{<<: [*a, {{t: 1}}]{n}}}\n"
+            )
+        };
+        let (a, l) = ("p: 1", "*a, *b");
+        let cases = [
+            ("m.p = 1, m.q = 2, n.p = 1, n.t = 1", [a, l, "", ""]),
+            ("a.p = 5, m.p = 1, n.p = 1", ["p: 5", l, ", p: 1", ", p: 1"]),
+            ("a = {z = 1}, n.p = 1", ["\"z\": 1", l, "", ", p: 1"]),
+            ("l = [b], m.p = 1", [a, "{p: 2, q: 2}", ", p: 1", ""]),
+            ("m.q = 5, n.t = 5", [a, l, ", q: 5", ", t: 5"]),
+        ];
+
+        assert_eq!(
+            cases.map(|(fields, _)| set_over(&file([a, l, "", ""]), &format!("set {{{fields}}}"))),
             cases.map(|(_, edited)| file(edited)),
         );
     }

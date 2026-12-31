@@ -1541,8 +1541,8 @@ fn hits<'a>(shape: &'a Shape, rows: &'a [Row]) -> Vec<(&'a NodeRef, &'a Hit)> {
         })
         .collect();
 
-    // Entries that a YAML merge key brings in all stand at its alias, so only
-    // their ids tell them apart.
+    // Entries that a YAML merge key brings in all stand at the end of its value, so
+    // only their ids tell them apart.
     hits.sort_by_key(|(_, hit)| {
         let span = hit.node.span();
         (span.start, span.end, hit.node.id())

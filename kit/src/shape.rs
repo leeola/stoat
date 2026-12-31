@@ -154,9 +154,9 @@ pub struct TreeRow {
     /// as where its kind does not, or `None` for a row with no chip.
     ///
     /// A RON struct, enum variant, or tuple carries one, as do a document of
-    /// a YAML stream, a YAML node under an anchor, and a YAML alias or merge
-    /// key. An entry a merge key copied in carries none, nor does an entry
-    /// that overrides one.
+    /// a YAML stream, a YAML node under an anchor, a YAML alias, and a merge
+    /// key over one. An entry a merge key copied in carries none, nor does an
+    /// entry that overrides one.
     pub tag: Option<RowTag>,
     /// The value's type as the tree shows it, in its format's own words.
     ///
@@ -191,7 +191,8 @@ pub struct TreeRow {
     /// record payload reads an ellipsis.
     ///
     /// A RON `None` reads `None`, and a YAML merge key reads the alias it
-    /// merges, such as `*defaults`.
+    /// merges, such as `*defaults`. One that merges a list reads the aliases in
+    /// it, such as `[*base, *ci]`, and an ellipsis for a record in it.
     pub value: String,
     /// The inks of the parts of [`Self::value`] in order, or none for a value
     /// that reads in the one style of its kind.
@@ -209,7 +210,7 @@ pub struct TreeRow {
     /// Only a row that never opens carries one, since a container's last
     /// line would lend its comment to every row that ends there. A value no
     /// document read carries none, and neither does one a YAML alias or
-    /// merge key copied in, whose node stands at the alias.
+    /// merge key copied in, whose text stands elsewhere.
     ///
     /// A comment over several lines reads on one, each run of line breaks
     /// with the blank space around it read as one space.
@@ -225,6 +226,8 @@ pub struct TreeRow {
     /// A YAML merge key reads `keys merged in below`. An alias's copy and an
     /// entry a merge key copied in read `from *` and the anchor, and an
     /// entry that overrides a merged one reads `overrides *` and the anchor.
+    /// Where the merge key holds the record in its own text, `<<` stands in
+    /// place of the anchor.
     ///
     /// The notes of one node join with ` · `. Unlike a schema note, a note
     /// tells nothing of the other records.
@@ -303,7 +306,7 @@ pub enum Ink {
     Name,
     /// A bracket, a parenthesis, the `, ` between elements, the count of the
     /// elements a long tuple leaves out, the ellipsis that stands for a value
-    /// held inside, or the alias a merge key merges.
+    /// held inside, or what a merge key merges.
     Punct,
     /// A number.
     Number,
@@ -1387,7 +1390,9 @@ fn row_tag(value: &Value) -> Option<RowTag> {
         Format::Ron if is_struct(value) => Some(RowTag::Struct),
         Format::Ron if kind == Kind::Tagged || form == Form::OptionNone => Some(RowTag::Enum),
         Format::Ron if kind == Kind::List && form == Form::Tuple => Some(RowTag::Tuple),
-        Format::Yaml if matches!(form, Form::Merge | Form::Alias) => Some(RowTag::Alias),
+        Format::Yaml if matches!(form, Form::Merge | Form::Alias) && node.alias().is_some() => {
+            Some(RowTag::Alias)
+        },
         Format::Yaml if node.anchor().is_some() => Some(RowTag::Anchor),
         _ => None,
     }
@@ -1407,7 +1412,7 @@ fn row_value(value: &Value) -> (String, Vec<ValueSpan>) {
         (text, spans)
     };
     if node.form() == Form::Merge {
-        return whole(format!("*{}", node.alias().unwrap_or_default()), Ink::Punct);
+        return whole(merge_text(node), Ink::Punct);
     }
     if is_struct(value) {
         return whole(value_text(value), Ink::Punct);
@@ -1421,6 +1426,28 @@ fn row_value(value: &Value) -> (String, Vec<ValueSpan>) {
     let (mut text, mut spans) = (String::new(), Vec::new());
     spell(value, &mut text, &mut spans);
     (text, spans)
+}
+
+/// What the closed tree row of `merge`, a YAML merge key, reads, its alias or what
+/// its text holds.
+///
+/// A list reads each of its first [`PREVIEW`] elements as a merge key over that
+/// alone, and then a count of the rest.
+fn merge_text(merge: &NodeRef) -> String {
+    let source = |node: &NodeRef| match node.alias() {
+        Some(name) => format!("*{name}"),
+        None => value_text(&Value::Node(node.clone())),
+    };
+    if merge.kind() != Kind::List {
+        return source(merge);
+    }
+
+    let elements = merge.children();
+    let mut parts: Vec<String> = elements.iter().take(PREVIEW).map(source).collect();
+    if elements.len() > PREVIEW {
+        parts.push(format!("+{}", elements.len() - PREVIEW));
+    }
+    format!("[{}]", parts.join(", "))
 }
 
 /// The value a closed tree row reads for `value`, as [`TreeRow::value`]
@@ -1621,13 +1648,17 @@ fn variant_note(value: &Value, node: &NodeRef) -> Option<String> {
     type_note(node)
 }
 
-/// What a YAML node owes to an alias, as [`TreeRow::note`] words it, or
-/// `None` for a node no alias reaches.
+/// What a YAML node owes to an alias or a merge key, as [`TreeRow::note`] words
+/// it, or `None` for a node that neither reaches.
 fn alias_note(node: &NodeRef) -> Option<String> {
-    match (node.form(), node.alias()) {
-        (Form::Merge, _) => Some(MERGED_BELOW.to_string()),
-        (Form::Merged | Form::Alias, Some(name)) => Some(format!("from *{name}")),
-        (Form::Overrides, Some(name)) => Some(format!("overrides *{name}")),
+    let through = || {
+        node.alias()
+            .map_or("<<".to_string(), |name| format!("*{name}"))
+    };
+    match node.form() {
+        Form::Merge => Some(MERGED_BELOW.to_string()),
+        Form::Merged | Form::Alias => Some(format!("from {}", through())),
+        Form::Overrides => Some(format!("overrides {}", through())),
         _ => None,
     }
 }

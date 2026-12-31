@@ -39,7 +39,9 @@ type Pair = (Option<NodeRef>, Option<NodeRef>);
 /// as `retries, timeout move`.
 ///
 /// A key that a mapping has itself hides the merged one, so its merge key does not
-/// read that one. An alias inside the text that an edit replaces has no note.
+/// read that one. Nor does an alias in the list of a merge key read a key that a
+/// record before it holds. An alias inside the text that an edit replaces has no
+/// note.
 ///
 /// `edits` are in range order and do not overlap, and `yaml` is the grammar `doc`
 /// was read with. A document of another format has no alias.
@@ -85,8 +87,8 @@ pub(crate) fn moves(doc: &Arc<Doc>, edits: &[TextEdit], yaml: &Language) -> Vec<
     moves
 }
 
-/// The value of each alias of `doc` and the `<<` entry of each merge key, in the
-/// order of the text, each spanning its `*name`.
+/// The value of each alias of `doc` and the `<<` entry of each merge key over one,
+/// in the order of the text, each spanning its `*name`.
 ///
 /// An alias that a copy brought in is not among them, since it stands in the text
 /// of the anchor.
@@ -98,7 +100,7 @@ fn aliases(doc: &Arc<Doc>) -> Vec<NodeRef> {
         // alias.
         match node.form() {
             Form::Merged => {},
-            Form::Merge => found.push(node),
+            Form::Merge if node.kind() == Kind::Null => found.push(node),
             _ if node.aliased() => found.push(node),
             _ => unread.extend(node.children().into_iter().rev()),
         }
@@ -122,13 +124,15 @@ fn edited(text: &str, edits: &[TextEdit]) -> String {
 
 /// The note on what moves between `was`, an alias or a merge key of the file, and
 /// `is`, the same one in the edited text, or `None` when nothing does.
+///
+/// The value of a merge key, or of an alias in the list of one, is what the mapping
+/// reads through it.
 fn note(was: &NodeRef, is: &NodeRef) -> Option<String> {
-    let (tops, read) = match was.form() {
-        Form::Merge => {
-            let tops = [was.parent()?, is.parent()?];
-            let mut entries = paired(&tops[0], &tops[1]);
-            entries.retain(|(_, is)| is.as_ref().is_none_or(|is| is.form() == Form::Merged));
-            (tops, entries)
+    let (tops, read) = match [was, is].map(merged_into) {
+        [Some(before), Some(after)] => {
+            let mut entries = paired(&before, &after);
+            entries.retain(|entry| read_through(was, entry));
+            ([before, after], entries)
         },
         _ => {
             let whole = (Some(was.clone()), Some(is.clone()));
@@ -153,6 +157,33 @@ fn note(was: &NodeRef, is: &NodeRef) -> Option<String> {
         ([(_, None)], [path]) => Some(format!("{path} goes missing")),
         _ => Some(format!("{} move", paths.join(", "))),
     }
+}
+
+/// The mapping that merges `alias`, which is a merge key or stands in the list of
+/// one, or `None` for any other alias.
+fn merged_into(alias: &NodeRef) -> Option<NodeRef> {
+    let merge = match alias.form() {
+        Form::Merge => alias.clone(),
+        _ => alias.parent().filter(|list| list.kind() == Kind::List)?,
+    };
+    merge.parent().filter(|_| merge.form() == Form::Merge)
+}
+
+/// Whether a mapping that merges `alias` reads `entry`, one of its keys in the two
+/// texts, through that alias.
+///
+/// The first record of a list that holds a key gives its value. Where the texts
+/// read a key from two records, the earlier one lost or gained it, so the value
+/// moves through that one.
+fn read_through(alias: &NodeRef, (was, is): &Pair) -> bool {
+    let merged = |entry: &NodeRef| entry.form() == Form::Merged;
+    if !is.as_ref().or(was.as_ref()).is_some_and(merged) {
+        return false;
+    }
+
+    let place = |entry: &NodeRef| Some(entry.original()?.parent()?.position());
+    let first = [was, is].into_iter().flatten().filter_map(place).min();
+    alias.form() == Form::Merge || first == Some(alias.position())
 }
 
 /// The values at or inside those of `read` that are not alike in the two texts, in
@@ -348,6 +379,51 @@ mod tests {
                 noted(&[(6, "t moves to 3")]),
                 noted(&[(6, "t moves to 3")]),
             ],
+        );
+    }
+
+    /// Each alias in the list of a merge key notes what the mapping reads through it.
+    /// A key of the mapping's own hides one of any record, and a key of a record hides
+    /// one of those after it. A record that loses or gains a key notes that.
+    #[test]
+    fn an_alias_in_a_merged_list_notes_what_moves_through_it() {
+        let text = concat!(
+            "a: &a {p: 1, q: 1}\nb: &b {q: 2, r: 2}\n",
+            "c:\n  <<:\n    - *a\n    - *b\n  p: 0\n",
+            "d: {<<: [{p: 4}, *b]}\n",
+        );
+        let moves = |from, to| moved(text, &[(from, to)]);
+
+        assert_eq!(
+            [
+                moves("p: 1, q: 1", "p: 5, q: 1"),
+                moves("q: 2, r: 2", "q: 5, r: 2"),
+                moves("q: 2, r: 2", "q: 2, r: 5"),
+                moves("p: 1, q: 1", "p: 1"),
+                moves("p: 1, q: 1", "p: 1, q: 1, r: 5"),
+            ],
+            [
+                noted(&[]),
+                noted(&[(8, "q moves to 5")]),
+                noted(&[(6, "r moves to 5"), (8, "r moves to 5")]),
+                noted(&[(5, "q moves to 2")]),
+                noted(&[(5, "r moves to 5")]),
+            ],
+        );
+    }
+
+    /// An alias inside a record that a merge key holds notes its own value, as it does
+    /// anywhere else.
+    #[test]
+    fn an_alias_in_the_text_of_a_merge_key_notes_its_own_value() {
+        let text = "n: &n 1\na: &a {<<: {o: 0, p: *n}}\nb:\n  <<:\n    - q: *n\n    - <<: *a\n";
+        assert_eq!(
+            moved(text, &[("&n 1", "&n 5")]),
+            noted(&[
+                (2, "p moves to 5"),
+                (5, "q moves to 5"),
+                (6, "p moves to 5"),
+            ]),
         );
     }
 

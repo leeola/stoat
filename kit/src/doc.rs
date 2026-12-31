@@ -25,7 +25,7 @@ use crate::{
 use rust_decimal::Decimal;
 use std::{
     cell::LazyCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt::{self, Debug, Display, Formatter},
     iter,
     ops::Range,
@@ -73,6 +73,9 @@ const ALIAS_LIMIT: usize = 10_000;
 
 /// The most nodes the aliases of one document copy in all, so a text of many
 /// aliases of one large anchor cannot grow the document without bound.
+///
+/// A merge key counts each record it reads too. A text of many merge keys over one
+/// list of empty records would otherwise take long to read and copy nothing.
 const ALIAS_BUDGET: usize = 1_000_000;
 
 /// The id of a document's root, the first node a builder adds.
@@ -106,6 +109,9 @@ pub struct Doc {
     records_are_children: bool,
     /// The top of each copy that a YAML alias or merge key made, with the node it
     /// copies, in the order of the tops. [`NodeRef::original`] reads it.
+    ///
+    /// A merge key over an alias stands among them with the value at the anchor,
+    /// which [`NodeRef::merged_value`] reads.
     originals: Vec<(NodeId, NodeId)>,
     /// The count of the whole document's nodes between its root and a chunk's first
     /// record, 0 for a whole document. [`NodeRef::id`] and [`Doc::get`] read it.
@@ -197,15 +203,24 @@ pub enum Form {
     /// A copy of the value an alias such as `*defaults` refers to, read in
     /// the alias's place.
     Alias,
-    /// The null entry `<<` of a YAML merge key, which copies the entries of
-    /// an anchored record into its mapping.
+    /// The entry `<<` of a YAML merge key, which copies the entries of other
+    /// records into its mapping.
+    ///
+    /// One whose value is an alias is a null. Any other is the record that its
+    /// text holds, or the list of records.
     Merge,
-    /// An entry that a merge key copied in from the anchored record.
+    /// An entry that a merge key copied in from a record that it reads.
     Merged,
-    /// An entry of a mapping with a merge key whose key the merged record
+    /// An entry of a mapping with a merge key whose key a merged record
     /// holds too, so this entry's value wins over the merged one.
     Overrides,
 }
+
+/// The keys of the entries that a YAML merge key reads, each with the anchor that
+/// its value comes through.
+///
+/// A key has no anchor where the merge key holds the record in its own text.
+pub type MergedKeys = HashMap<Arc<str>, Option<Arc<str>>>;
 
 /// Builds a [`Doc`] node by node, in the order a reader meets them in the
 /// text.
@@ -590,6 +605,15 @@ impl Doc {
         (index(id) < self.nodes.len()).then(|| self.node(id))
     }
 
+    /// Each merge key that stands in the text of a YAML file, in text order.
+    pub(crate) fn merge_keys(self: &Arc<Self>) -> impl Iterator<Item = NodeRef> {
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.form == Form::Merge && node.flags & ALIASED == 0)
+            .map(|(at, _)| self.node(NodeId(offset(at))))
+    }
+
     fn node(self: &Arc<Self>, id: NodeId) -> NodeRef {
         NodeRef {
             doc: Arc::clone(self),
@@ -844,14 +868,19 @@ impl DocBuilder {
             Some((source, run)) => self.copy(source, run, key, span),
             None => self.push(NodeKind::Null, key, span),
         };
-        self.through(id, Form::Alias, name);
+        let name = self.intern(name);
+        self.through(id, Form::Alias, Some(name));
         id
     }
 
     /// Adds the entry `<<` of a YAML merge key, for the alias spelled at
-    /// `span`, and then a copy of each entry of the record the anchor `name`
-    /// holds whose key is not in `skip`, and answers the `<<` entry and that
-    /// record's keys.
+    /// `span`, and then a copy of each entry it merges in, and answers the `<<`
+    /// entry and the keys that it reads.
+    ///
+    /// The anchor `name` holds a record or a list of records. The first record
+    /// that holds a key gives the entry of it, and a key in `skip` gets none. A
+    /// reader passes as `skip` the keys of the mapping's own entries, and marks
+    /// each of them that the answer holds with [`Self::overrides`].
     ///
     /// The `<<` entry is a null of the form [`Form::Merge`] that takes the
     /// pending key's span. Each copied entry has the form [`Form::Merged`]
@@ -860,56 +889,53 @@ impl DocBuilder {
     /// [`NodeRef::alias`], and each node a copy holds reads as
     /// [`NodeRef::aliased`].
     ///
-    /// The record can merge another one itself. Its own merge key is then neither
+    /// A record can merge others itself. Its own merge key is then neither
     /// copied nor answered, since the entries it brought in stand beside it.
     ///
-    /// An anchor that [`Self::alias`] would read as null, or that holds no
-    /// record, merges no entry and answers no key. A reader passes as `skip`
-    /// the keys of the mapping's own entries, and marks each of them that the
-    /// answer holds with [`Self::overrides`].
-    pub fn merge(
-        &mut self,
-        span: Range<usize>,
-        name: &str,
-        skip: &[&str],
-    ) -> (NodeId, Vec<Arc<str>>) {
-        let merge = self.push(NodeKind::Null, Some("<<"), span.clone());
-        self.through(merge, Form::Merge, name);
-        let Some((record, _)) = self
+    /// An anchor that [`Self::alias`] would read as null, or that holds anything
+    /// else, merges no entry and answers no key.
+    ///
+    /// See also:
+    /// - [`Self::merge_value`] for a merge key whose own text holds the records.
+    pub fn merge(&mut self, span: Range<usize>, name: &str, skip: &[&str]) -> (NodeId, MergedKeys) {
+        let merge = self.push(NodeKind::Null, Some("<<"), span);
+        let read = self
             .anchored(name)
-            .filter(|&(record, _)| matches!(self.nodes[index(record)].kind, NodeKind::Record))
-        else {
-            return (merge, Vec::new());
-        };
+            .and_then(|(source, _)| Some((source, self.records_of(source)?)));
+        let name = self.intern(name);
+        self.through(merge, Form::Merge, Some(name));
 
-        let entries: Vec<(NodeId, Option<Arc<str>>)> =
-            iter::successors(self.nodes[index(record)].first_child, |&id| {
-                self.nodes[index(id)].next_sibling
-            })
-            .filter(|&id| self.nodes[index(id)].form != Form::Merge)
-            .map(|id| {
-                let key = self.nodes[index(id)].key;
-                (id, key.map(|key| Arc::clone(&self.strings[key as usize])))
-            })
-            .collect();
-        for (entry, key) in &entries {
-            if key.as_deref().is_some_and(|key| skip.contains(&key)) {
-                continue;
-            }
-            let Some(run) = self.subtree(*entry) else {
-                continue;
-            };
-            let copy = self.copy(*entry, run, key.as_deref(), span.end..span.end);
-            self.through(copy, Form::Merged, name);
-        }
-        let keys = entries.into_iter().filter_map(|(_, key)| key).collect();
-        (merge, keys)
+        let Some((source, records)) = read else {
+            return (merge, MergedKeys::new());
+        };
+        self.originals.push((merge, source));
+        (merge, self.merge_records(merge, records, Some(name), skip))
     }
 
-    /// Marks `id`, an entry of a mapping that merges the record the anchor
-    /// `name` holds, as an entry whose value wins over that record's entry of
-    /// the same key.
-    pub fn overrides(&mut self, id: NodeId, name: &str) {
+    /// Makes `id`, an entry `<<` whose value is a record or a list of records, a
+    /// merge key, and answers the keys that it reads.
+    ///
+    /// The entry is the last one added, and its value is closed. It keeps what it
+    /// holds and takes the form [`Form::Merge`]. The entries it merges in go after
+    /// it as [`Self::merge`] adds them. One from an element that is an alias reads
+    /// the name of that as its [`NodeRef::alias`], and any other reads none.
+    ///
+    /// Any other value answers `None` and stays a field of the name `<<`, and so
+    /// does a value that [`Self::alias`] would not copy because of its size.
+    pub fn merge_value(&mut self, id: NodeId, skip: &[&str]) -> Option<MergedKeys> {
+        self.copyable(id)?;
+        let records = self.records_of(id)?;
+        self.set_form(id, Form::Merge);
+        Some(self.merge_records(id, records, None, skip))
+    }
+
+    /// Marks `id`, an entry of a mapping with a merge key, as an entry whose value
+    /// wins over one that the merge key reads.
+    ///
+    /// The value of that one comes through the anchor `name`, as [`MergedKeys`]
+    /// holds it.
+    pub fn overrides(&mut self, id: NodeId, name: Option<&str>) {
+        let name = name.map(|name| self.intern(name));
         self.through(id, Form::Overrides, name);
     }
 
@@ -935,12 +961,7 @@ impl DocBuilder {
         }
         self.problems
             .sort_by_key(|problem| (problem.span.start, problem.span.end));
-        let records_are_children = {
-            let children = iter::successors(self.nodes[index(ROOT)].first_child, |&id| {
-                self.nodes[index(id)].next_sibling
-            });
-            self.records.iter().copied().eq(children)
-        };
+        let records_are_children = self.records.iter().copied().eq(self.children(ROOT));
 
         Arc::new(Doc {
             name: self.name,
@@ -1029,13 +1050,82 @@ impl DocBuilder {
         id
     }
 
-    /// Sets `id`'s form to `form` and its mark to the anchor `name` its value
-    /// comes through.
-    fn through(&mut self, id: NodeId, form: Form, name: &str) {
-        let name = self.intern(name);
+    /// Sets `id`'s form to `form` and its mark to the interned name of the anchor
+    /// its value comes through.
+    fn through(&mut self, id: NodeId, form: Form, name: Option<u32>) {
         let node = &mut self.nodes[index(id)];
         node.form = form;
-        node.mark = Some(name);
+        node.mark = name;
+    }
+
+    fn children(&self, id: NodeId) -> impl Iterator<Item = NodeId> {
+        iter::successors(self.nodes[index(id)].first_child, |&id| {
+            self.nodes[index(id)].next_sibling
+        })
+    }
+
+    /// The records that a merge key over `source` reads, or `None` where `source` is
+    /// neither a record nor a list of records.
+    fn records_of(&self, source: NodeId) -> Option<Vec<NodeId>> {
+        let records = match self.nodes[index(source)].kind {
+            NodeKind::List => self.children(source).collect(),
+            _ => vec![source],
+        };
+        let is_record = |&id: &NodeId| matches!(self.nodes[index(id)].kind, NodeKind::Record);
+        records.iter().all(is_record).then_some(records)
+    }
+
+    /// Adds a copy of each entry that the merge key `merge` takes from `records`, and
+    /// answers the keys of all of them.
+    ///
+    /// The value of each entry comes through the anchor `name`, or else through
+    /// that of the record's own alias.
+    fn merge_records(
+        &mut self,
+        merge: NodeId,
+        records: Vec<NodeId>,
+        name: Option<u32>,
+        skip: &[&str],
+    ) -> MergedKeys {
+        self.copied += records.len();
+        let end = self.nodes[index(merge)].end as usize;
+        let mut taken: HashSet<u32> = skip
+            .iter()
+            .filter_map(|key| self.interned.get(*key).copied())
+            .collect();
+        let mut keys = MergedKeys::new();
+        for record in records {
+            let element = &self.nodes[index(record)];
+            let name = name.or(element.mark.filter(|_| element.form == Form::Alias));
+            let entries: Vec<NodeId> = self
+                .children(record)
+                .filter(|&id| self.nodes[index(id)].form != Form::Merge)
+                .collect();
+
+            let mut read = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let Some(key) = self.nodes[index(entry)].key else {
+                    continue;
+                };
+                read.push(key);
+                if taken.contains(&key) {
+                    continue;
+                }
+                if let Some(run) = self.subtree(entry) {
+                    let text = Arc::clone(&self.strings[key as usize]);
+                    let copy = self.copy(entry, run, Some(&text), end..end);
+                    self.through(copy, Form::Merged, name);
+                }
+            }
+
+            // A record can hold a key twice, and both of its entries go in.
+            taken.extend(&read);
+            for key in read {
+                keys.entry(Arc::clone(&self.strings[key as usize]))
+                    .or_insert_with(|| name.map(|name| Arc::clone(&self.strings[name as usize])));
+            }
+        }
+        keys
     }
 
     /// The node the anchor `name` was last set on and the arena run of its
@@ -1048,8 +1138,14 @@ impl DocBuilder {
         if self.open.iter().any(|&(open, _)| open == id) {
             return None;
         }
+        self.copyable(id).map(|run| (id, run))
+    }
+
+    /// The arena run of the subtree of `id`, a closed node, when a copy of it
+    /// takes no more than [`ALIAS_LIMIT`] nodes and what [`ALIAS_BUDGET`] leaves.
+    fn copyable(&self, id: NodeId) -> Option<Range<usize>> {
         let run = self.subtree(id)?;
-        (self.copied + run.len() <= ALIAS_BUDGET).then_some((id, run))
+        (self.copied + run.len() <= ALIAS_BUDGET).then_some(run)
     }
 
     /// The arena run of the subtree of `id`, a closed node, or `None` for a
@@ -1318,26 +1414,32 @@ impl NodeRef {
     /// A node whose value comes through an anchor answers `None`, and
     /// [`NodeRef::alias`] that anchor.
     pub fn anchor(&self) -> Option<&str> {
-        match self.node().form {
-            Form::Alias | Form::Merge | Form::Merged | Form::Overrides => None,
-            _ => self.mark(),
-        }
+        self.mark().filter(|_| !self.reads_anchor())
     }
 
     /// The name of the YAML anchor the node's value comes through, such as
     /// `defaults` for `*defaults`, or `None` for a node no alias reaches.
     ///
-    /// An alias's copy answers its anchor, and so do a merge key `<<`, an
-    /// entry it merged in, and an entry of its mapping that overrides one.
+    /// An alias's copy answers its anchor, and so do a merge key `<<` over an
+    /// alias, an entry it merged in, and an entry of its mapping that overrides
+    /// one. Where a merge key holds a record in its own text, the entries of that
+    /// record come through no anchor.
     pub fn alias(&self) -> Option<&str> {
+        self.mark().filter(|_| self.reads_anchor())
+    }
+
+    /// Whether the node's mark is the anchor that its value comes through, and not
+    /// one that the node is under.
+    fn reads_anchor(&self) -> bool {
         match self.node().form {
-            Form::Alias | Form::Merge | Form::Merged | Form::Overrides => self.mark(),
-            _ => None,
+            Form::Alias | Form::Merged | Form::Overrides => true,
+            Form::Merge => self.kind() == Kind::Null,
+            _ => false,
         }
     }
 
-    /// Whether a YAML alias or merge key copied the node in, so only its
-    /// anchor's text spells its value.
+    /// Whether a YAML alias or merge key copied the node in, so the text spells
+    /// its value only where the original stands.
     ///
     /// The copy's top stands at the alias, and the nodes below it keep the
     /// spans of their originals, so no write can land on the copy itself.
@@ -1350,14 +1452,44 @@ impl NodeRef {
     ///
     /// Only the top of a copy answers one. It stands at the alias, and the text of
     /// its value stands at the original, as does that of its key when a merge key
-    /// brought it in. The original can be the top of a copy in turn, such as an entry
+    /// brought it in. The original can be a part of a copy in turn, such as an entry
     /// whose value is an alias.
     pub fn original(&self) -> Option<NodeRef> {
+        self.source().filter(|_| self.form() != Form::Merge)
+    }
+
+    /// The node that this one is a copy of, one copy nearer to the text, or `None`
+    /// for a node that stands where its text does.
+    ///
+    /// Each node of a copy answers one, where [`Self::original`] leads from the top
+    /// of a copy inside another straight to the anchor of the inner one.
+    pub(crate) fn copy_of(&self) -> Option<NodeRef> {
+        let above = |node: &NodeRef| node.parent().filter(NodeRef::aliased);
+        let top = iter::successors(Some(self.clone()), above).last()?;
+        let original = top.original()?;
+        // A copy holds the nodes of its original in their order.
+        Some(self.with(NodeId(original.id.0 + (self.id.0 - top.id.0))))
+    }
+
+    /// The record or the list of records that a YAML merge key reads, or `None` for
+    /// any other node and for a merge key over an alias of anything else.
+    ///
+    /// The value of an alias stands at the anchor.
+    pub(crate) fn merged_value(&self) -> Option<NodeRef> {
+        match self.kind() {
+            _ if self.form() != Form::Merge => None,
+            Kind::Null => self.source(),
+            _ => Some(self.clone()),
+        }
+    }
+
+    /// The node that the document's `originals` hold for this one.
+    fn source(&self) -> Option<NodeRef> {
         let originals = &self.doc.originals;
         let at = originals
             .binary_search_by_key(&index(self.id), |&(top, _)| index(top))
             .ok()?;
-        Some(self.doc.node(originals[at].1))
+        Some(self.with(originals[at].1))
     }
 
     /// The tag of a tagged node, which `@tag` answers.

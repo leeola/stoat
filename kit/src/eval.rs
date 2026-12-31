@@ -1485,6 +1485,9 @@ pub(crate) fn walk(
 /// `*` matches every node. A meta field matches nothing. The walk visits no
 /// level past the last of `bounds.depth` and pushes no match shallower than the
 /// first. It looks inside a match it pushes only when `bounds.nested` is set.
+///
+/// It never looks inside the `<<` of a YAML merge key, since the entries that one
+/// brings in stand beside it.
 fn descend(value: &Value, kind: &SegKind, bounds: Bounds, level: u32, out: &mut Vec<(Value, u32)>) {
     let entries = value.entries();
     let children: Vec<(Option<Arc<str>>, Value)> = if entries.is_empty() {
@@ -1516,7 +1519,10 @@ fn descend(value: &Value, kind: &SegKind, bounds: Bounds, level: u32, out: &mut 
         if matched {
             out.push((child.clone(), level));
         }
-        if level < last && (bounds.nested || !matched) {
+        let merges = child
+            .origin()
+            .is_some_and(|node| node.form() == Form::Merge);
+        if level < last && (bounds.nested || !matched) && !merges {
             descend(&child, kind, bounds, level + 1, out);
         }
     }

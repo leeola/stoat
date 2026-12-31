@@ -170,6 +170,28 @@ struct Given {
     text: String,
     /// Whether the value stays as it is, by [`stays`].
     stays: bool,
+    merges: Merges,
+}
+
+/// What a YAML merge key can read of a value, from the least to the most.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Merges {
+    Nothing,
+    /// A list of records, which a `<<` reads and which is no item of such a list.
+    Records,
+    Record,
+}
+
+impl Merges {
+    fn of(value: &Value) -> Merges {
+        let value = shape::held(value);
+        let is_record = |value: &Value| shape::held(value).kind() == Kind::Record;
+        match value.kind() {
+            Kind::Record => Merges::Record,
+            Kind::List if value.children().iter().all(is_record) => Merges::Records,
+            _ => Merges::Nothing,
+        }
+    }
 }
 
 /// The keys a `set` adds to the records of a file.
@@ -364,8 +386,8 @@ impl Gain {
 /// A value read from a file of the same format keeps its spelling, so
 /// `59.00` stays `59.00` and a string keeps its escapes, unless the reader
 /// had to guess at it. A value that a YAML alias or merge key brought in has its
-/// spelling at the anchor. In JSON, a number read from any file keeps its text
-/// when that text is a JSON number.
+/// spelling where the original stands. In JSON, a number read from any file keeps
+/// its text when that text is a JSON number.
 ///
 /// A list or a record keeps its spelling only where it stands in brackets of its
 /// own. A row and the root of a table, the root of an NDJSON file, and a YAML block
@@ -486,9 +508,10 @@ fn spell_like(value: &Value, like: &Like<'_>, format: Format, bracketed: bool) -
 /// `E-alias`, since the text spells that value only at its anchor. So is a write
 /// to the alias itself, to the `<<` of a merge key, and to a merged entry with no
 /// [`style::key_text`]. So are writes that take an anchor out of the file and
-/// leave an alias that reads it. A merge key takes a record alone, so another
-/// value in place of the one it reads is `E-type`. A value that computes with a
-/// decimal and a float is `E-number-mix`. Each refusal marks `step`.
+/// leave an alias that reads it. A merge key takes a record or a list of records,
+/// so any other value in place of one that it reads is `E-type`. A value that
+/// computes with a decimal and a float is `E-number-mix`. Each refusal marks
+/// `step`.
 ///
 /// A value that tests membership in a query that failed gives that failure, as
 /// the query's own run words it.
@@ -596,6 +619,7 @@ pub(crate) fn write_set(
 
             let given = Given {
                 stays: stays(&target, &value, &text, bracketed),
+                merges: Merges::of(&value),
                 text,
             };
             if let Some(mapping) = mapping {
@@ -665,7 +689,8 @@ pub(crate) fn write_set(
         step,
     )?;
 
-    if let Some(refusal) = doc.and_then(|doc| lost_anchor(doc, &writes, step)) {
+    let lost = |doc| lost_anchor(doc, &writes, step).or_else(|| lost_record(doc, &spelled, step));
+    if let Some(refusal) = doc.and_then(lost) {
         return Err(refusal);
     }
     Ok(WriteSet {
@@ -940,8 +965,8 @@ pub(crate) fn own_entries(record: &Value) -> Vec<(Arc<str>, Value)> {
 /// A node of a file of the same format keeps its text, unless the reader had
 /// to guess at it, or the text would not read as the same YAML value there. In
 /// JSON, so does a number whose text is a JSON number, which every dialect
-/// reads. A value that a YAML alias or merge key brought in has its text at the
-/// anchor.
+/// reads. A value that a YAML alias or merge key brought in has its text where the
+/// original stands.
 ///
 /// A list or a record needs its own brackets for that. The text of a table's row
 /// is several cells, and that of the root of an NDJSON file several lines, so
@@ -1037,12 +1062,8 @@ fn has_anchor(node: &NodeRef) -> bool {
         .any(|token| doc.text()[token.span()].starts_with('&'))
 }
 
-/// The refusal at `step` of `writes` that leave an alias of the file `doc` without
-/// the value it needs. Only a YAML file has any.
-///
-/// Writes that take an anchor out of the file are `E-alias` where an alias that they
-/// leave in place reads it. Writes that put another value in place of an anchored
-/// record are `E-type` where a merge key reads the anchor.
+/// The `E-alias` at `step` of `writes` that take an anchor out of the file `doc`
+/// where an alias that they leave in place reads it. Only a YAML file has any.
 ///
 /// An alias reads the last anchor of its name above it. The text of an edit holds
 /// no anchor, since [`spell`] copies none, but for the one that
@@ -1064,10 +1085,6 @@ fn lost_anchor(doc: &Arc<Doc>, writes: &[Write], step: Span) -> Option<Diagnosti
             .last()
             .is_some_and(|edit| edit.range.contains(&at))
     };
-    let lost_records: HashSet<usize> = writes
-        .iter()
-        .filter_map(|write| lost_record(doc, write))
-        .collect();
 
     // An anchor or an alias is two tokens, its mark and then its name.
     let mut marks = doc
@@ -1086,41 +1103,70 @@ fn lost_anchor(doc: &Arc<Doc>, writes: &[Write], step: Span) -> Option<Diagnosti
             anchors.insert(name, at);
             continue;
         }
-        let Some(&anchor) = anchors.get(name).filter(|_| !gone(at)) else {
-            continue;
-        };
-
-        if gone(anchor) {
+        if anchors.get(name).is_some_and(|&anchor| gone(anchor)) && !gone(at) {
             return Some(Diagnostic::new(
                 Code::Alias,
                 step,
                 format!("`*{name}` reads an anchor in a value that this `set` replaces"),
             ));
         }
-        if lost_records.contains(&anchor) && doc.node_at(at).form() == Form::Merge {
-            return Some(Diagnostic::new(
-                Code::Type,
-                step,
-                format!("`<<: *{name}` takes a record, and this `set` puts another value there"),
-            ));
-        }
     }
     None
 }
 
-/// The place of the anchor on a record of the file `doc` that `write` puts another
-/// value in place of, or `None` for any other write.
+/// The `E-type` at `step` of the values `written` where a merge key that they
+/// leave in the file `doc` reads one and cannot merge it. Only a YAML file has any.
 ///
-/// The last edit of a write over a value covers it. Of all values [`spell`] starts a
-/// record alone with a `{`.
-fn lost_record(doc: &Arc<Doc>, write: &Write) -> Option<usize> {
-    let edit = write.edits.last().filter(|_| write.was.is_some())?;
-    let record = doc
-        .get(write.node)
-        .filter(|node| node.kind() == Kind::Record && !edit.text.starts_with('{'))?;
-    marks_before(&record)
-        .find(|mark| &doc.text()[mark.clone()] == "&")
-        .map(|mark| mark.start)
+/// A merge key takes a record or a list of records, and each item of that list is
+/// a record. One that merges nothing as it stands loses nothing.
+fn lost_record(doc: &Arc<Doc>, written: &HashMap<NodeId, Given>, step: Span) -> Option<Diagnostic> {
+    let lost = |node: &NodeRef, takes: Merges| {
+        written
+            .get(&node.id())
+            .is_some_and(|given| given.merges < takes)
+    };
+
+    // A file can have many merge keys, and few steps write over a record or a list.
+    let holds = |node: &NodeRef| matches!(node.kind(), Kind::List | Kind::Record);
+    let mut targets = written.keys().filter_map(|&id| doc.get(id));
+    if doc.format() != Format::Yaml
+        || !targets.any(|node| holds(&node) && lost(&node, Merges::Record))
+    {
+        return None;
+    }
+
+    let reader = doc.merge_keys().find_map(|merge| {
+        let value = merge
+            .merged_value()
+            .filter(|_| !replaced(&merge, written))?;
+        if lost(&value, Merges::Records) {
+            return Some(format!("`<<: *{}`", merge.alias().unwrap_or_default()));
+        }
+        if value.kind() != Kind::List || replaced(&value, written) {
+            return None;
+        }
+
+        let item = value.children().into_iter().find(|item| {
+            let record = item.original();
+            lost(record.as_ref().unwrap_or(item), Merges::Record)
+        })?;
+        Some(match item.alias() {
+            Some(name) => format!("`*{name}` in a `<<`"),
+            None => "an item of a `<<`".to_string(),
+        })
+    })?;
+    Some(Diagnostic::new(
+        Code::Type,
+        step,
+        format!("{reader} takes a record, and this `set` puts another value there"),
+    ))
+}
+
+/// Whether a step that writes the values `written` replaces the text of `node`, as
+/// that of the value itself or of one that holds it.
+fn replaced(node: &NodeRef, written: &HashMap<NodeId, Given>) -> bool {
+    iter::successors(Some(node.clone()), NodeRef::parent)
+        .any(|node| written.get(&node.id()).is_some_and(|given| !given.stays))
 }
 
 /// Whether `node`, or a value that holds it, is a list or a record in
@@ -1245,20 +1291,19 @@ fn fill<'a>(
 /// that they lack.
 ///
 /// The step can change the value at the anchor, a value that holds it, or one
-/// inside it. A merge key can have brought it into the anchored record in turn.
+/// inside it. A merge key can have brought it into the anchored record in turn, and
+/// a list of records can hold that record as an alias.
 fn keeps_value(
     entry: &NodeRef,
     written: &HashMap<NodeId, Given>,
     gaining: &HashSet<NodeId>,
 ) -> bool {
-    let changes = |node: &NodeRef| written.get(&node.id()).is_some_and(|given| !given.stays);
-
     let mut source = entry.clone();
-    while let Some(original) = source.original() {
+    while let Some(original) = source.copy_of() {
         if let Some(given) = written.get(&original.id()) {
             return given.stays;
         }
-        if iter::successors(original.parent(), NodeRef::parent).any(|holder| changes(&holder)) {
+        if replaced(&original, written) {
             return false;
         }
         source = original;
@@ -1266,7 +1311,8 @@ fn keeps_value(
 
     let mut unread = vec![source];
     while let Some(node) = unread.pop() {
-        if changes(&node) || gaining.contains(&node.id()) {
+        let changes = written.get(&node.id()).is_some_and(|given| !given.stays);
+        if changes || gaining.contains(&node.id()) {
             return false;
         }
         unread.extend(node.children());
@@ -1407,16 +1453,22 @@ fn conflict(step: Span, path: &str) -> Diagnostic {
 /// merge key copied in, or the `<<` of a merge key.
 ///
 /// The words say which anchor holds the value, the one the copy's top reads
-/// as its [`NodeRef::alias`].
+/// as its [`NodeRef::alias`]. No anchor holds a value in the text of a merge key.
 fn through_alias(step: Span, node: &NodeRef) -> Diagnostic {
-    let name = iter::successors(Some(node.clone()), NodeRef::parent)
-        .find_map(|node| node.alias().map(str::to_string))
-        .unwrap_or_default();
-    Diagnostic::new(
-        Code::Alias,
-        step,
-        format!("this value comes through `*{name}`, so edit the anchor"),
-    )
+    let name = iter::successors(Some(node.clone()), NodeRef::parent).find_map(|node| {
+        let name = match node.form() {
+            // An entry that overrides a merged one reads the anchor of that as its alias.
+            Form::Overrides if node.aliased() => node.text().strip_prefix('*'),
+            Form::Overrides => None,
+            _ => node.alias(),
+        };
+        name.map(str::to_string)
+    });
+    let message = match name {
+        Some(name) => format!("this value comes through `*{name}`, so edit the anchor"),
+        None => "this value comes through `<<`, so edit it there".to_string(),
+    };
+    Diagnostic::new(Code::Alias, step, message)
 }
 
 #[cfg(test)]
