@@ -5220,12 +5220,16 @@ impl Stoat {
                     let Some(ws) = self.workspaces.get_mut(workspace) else {
                         continue;
                     };
-                    ws.code_graph.insert_shard(shard);
-                    ws.file_paths.insert(
-                        crate::code_index::build::file_id(&rel_path),
-                        PathBuf::from(&rel_path),
-                    );
-                    ws.index_generation += 1;
+
+                    // Merged on top of a reindex, the shard would double each
+                    // name of the file, and a call to a doubled name links to
+                    // nothing.
+                    let file = crate::code_index::build::file_id(&rel_path);
+                    if ws.file_paths.get(&file).is_none() {
+                        ws.code_graph.insert_shard(shard);
+                        ws.file_paths.insert(file, PathBuf::from(&rel_path));
+                        ws.index_generation += 1;
+                    }
                 },
                 IndexUpdate::Complete {
                     workspace,

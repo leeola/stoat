@@ -45,6 +45,10 @@ pub enum IndexUpdate {
     ///
     /// The build job has already written it to disk when it was freshly
     /// extracted, so nothing here needs persisting.
+    ///
+    /// The drain skips it for a file that the graph has already. An open buffer
+    /// or a change on disk can put the file there ahead of the scan, and the
+    /// buffer can hold text that the disk lacks.
     Shard {
         workspace: WorkspaceId,
         rel_path: String,

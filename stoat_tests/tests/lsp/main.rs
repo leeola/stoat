@@ -1,5 +1,6 @@
 mod action_handlers_completion;
 mod action_handlers_lsp;
+mod code_index_build;
 mod code_index_nav;
 mod completion_accept;
 mod completion_preview;
