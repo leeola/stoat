@@ -2419,12 +2419,11 @@ fn long_lists(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot) -> Vec<Tail> {
 /// The notes of `doc` at the ends of its lines, anchored in `snapshot`, the
 /// text it was read from at buffer version `revision`.
 ///
-/// Each node notes what [`quiet_note`] reads of it, at its opening bracket,
-/// or at the start of its entry for a node the text opens with no bracket,
-/// such as a YAML block under a key. Each schema note of [`shape::doc_notes`]
-/// is a warning at the start of its node's entry, behind the tree view's up
-/// triangle, such as `▲ only in 2 of 3`. Each line that holds the start of a
-/// problem notes what [`problem_notes`] reads of the line's problems.
+/// Each node notes what [`quiet_note`] reads of it, at its [`note_start`]. Each
+/// schema note of [`shape::doc_notes`] is a warning at the start of its node's
+/// entry, behind the tree view's up triangle, such as `▲ only in 2 of 3`. Each
+/// line that holds the start of a problem notes what [`problem_notes`] reads of
+/// the line's problems.
 ///
 /// A line keeps at most [`NOTES_PER_LINE`] notes, the heaviest first and
 /// then in text order.
@@ -2437,10 +2436,7 @@ fn doc_marks(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot, revision: u64) -> Li
     let ron = doc.format() == Format::Ron;
     let quiet = noted_nodes(doc).filter_map(|node| {
         let text = quiet_note(&node, ron)?;
-        let at = node
-            .open_bracket()
-            .map_or(node.entry_span().start, |open| open.start);
-        Some((at, NoteKind::Quiet, text, None))
+        Some((note_start(&node), NoteKind::Quiet, text, None))
     });
     let schema = shape::doc_notes(doc).into_iter().filter_map(|note| {
         let at = doc.get(note.node)?.entry_span().start;
@@ -2852,9 +2848,14 @@ fn escape_note(node: &NodeRef) -> Option<String> {
 
 /// Each node of `doc` whose line can hold its note, in document order.
 ///
-/// A container whose text holds no line break is not walked into, since what
-/// it holds shares its line, so a minified file answers its root alone. A
-/// tagged value is always walked into, and its payload takes the same rule.
+/// A container with no line break between its [`note_start`] and its end is not
+/// walked into, since what it holds shares the line of its note. So a minified
+/// file answers its root alone, and a YAML block, which has no brackets, counts
+/// from its key. A tagged value is always walked into, and its payload takes the
+/// same rule.
+///
+/// The copy that a YAML alias reads as is not walked into either, since what it
+/// holds stands on the lines of the anchored value.
 fn noted_nodes(doc: &Arc<Doc>) -> impl Iterator<Item = NodeRef> {
     let doc = Arc::clone(doc);
     let mut nodes = vec![doc.root()];
@@ -2862,10 +2863,10 @@ fn noted_nodes(doc: &Arc<Doc>) -> impl Iterator<Item = NodeRef> {
         let node = nodes.pop()?;
         match node.kind() {
             Kind::Tagged => nodes.extend(node.payload()),
-            Kind::List | Kind::Record => {
+            Kind::List | Kind::Record if !node.aliased() => {
                 let spans_lines = doc
                     .text()
-                    .get(node.span())
+                    .get(note_start(&node)..node.span().end)
                     .is_some_and(|text| text.contains('\n'));
                 if spans_lines {
                     nodes.extend(node.children().into_iter().rev());
@@ -2875,6 +2876,15 @@ fn noted_nodes(doc: &Arc<Doc>) -> impl Iterator<Item = NodeRef> {
         }
         Some(node)
     })
+}
+
+/// The byte that the quiet note of `node` stands at, its opening bracket.
+///
+/// The note of a node that the text opens with no bracket stands at the start of
+/// its entry, such as at the key of a YAML block.
+fn note_start(node: &NodeRef) -> usize {
+    node.open_bracket()
+        .map_or(node.entry_span().start, |open| open.start)
 }
 
 /// Each container of `doc` that breaks over rows, in document order.
@@ -3320,6 +3330,40 @@ mod tests {
                     quiet(6, "tuple (u8, u8) \u{b7} trailing comma: allowed in RON"),
                 ],
             ),
+        );
+    }
+
+    /// A YAML block notes its size at its key, so what a block of one line below
+    /// the key holds has that line for its own note.
+    #[test]
+    fn a_yaml_block_of_one_line_notes_its_size() {
+        let text = "server:\n  tls: {a: 1, b: 2}\nlist:\n- {x: 1, y: 2}\n";
+        let quiet = |line, text: &str| (line, NoteKind::Quiet, text.to_string(), None);
+        assert_eq!(
+            notes(SourceFormat::Yaml, text),
+            [
+                quiet(0, "object \u{b7} 2 keys \u{b7} 1 key"),
+                quiet(1, "2 keys"),
+                quiet(2, "1 item"),
+                quiet(3, "2 keys"),
+            ],
+        );
+    }
+
+    /// What a flow mapping holds shares the line of its bracket, where its note
+    /// stands. The nodes in an alias's copy stand on the lines of their originals.
+    #[test]
+    fn a_yaml_flow_or_alias_below_its_key_notes_its_size_alone() {
+        let text = "base: &base\n  tls: {a: 1, b: 2}\ncopy:\n  *base\nflow:\n  {x: {y: 1}}\n";
+        let quiet = |line, text: &str| (line, NoteKind::Quiet, text.to_string(), None);
+        assert_eq!(
+            notes(SourceFormat::Yaml, text),
+            [
+                quiet(0, "object \u{b7} 3 keys \u{b7} 1 key"),
+                quiet(1, "2 keys"),
+                quiet(2, "1 key"),
+                quiet(5, "1 key"),
+            ],
         );
     }
 
