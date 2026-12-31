@@ -4511,7 +4511,14 @@ fn scan_changed_file_jump(
                 .collect()
         },
     };
-    let mut changed: Vec<PathBuf> = listed.into_iter().map(|f| f.path).collect();
+    // A link that changed is an entry of its own. Its buffer shows the file
+    // behind it, whose hunks that file's own entry leads to.
+    let is_link = |path: &Path| matches!(fs_host.metadata(path), Ok(Some(meta)) if meta.is_symlink);
+    let mut changed: Vec<PathBuf> = listed
+        .into_iter()
+        .map(|f| f.path)
+        .filter(|path| !is_link(path))
+        .collect();
     // `changed_files` groups staged before unstaged, which is the shape a list
     // surface paints in two sections. The walk has no sections, so that order
     // leaves a mixed changeset visiting files with no reading of its own. Path
@@ -4607,7 +4614,7 @@ fn first_hunk_stop(
     dir: ChangeDir,
     stop_base: StopBase<'_>,
 ) -> Option<(u32, Range<u32>)> {
-    let texts = diff::base_texts(repo, path, stop_base.base)?;
+    let texts = diff::base_texts(repo, path, Some(path), stop_base.base)?;
     let base = texts.base.as_str();
     let behind = texts
         .staged_from

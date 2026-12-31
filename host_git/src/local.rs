@@ -40,6 +40,14 @@ impl Default for LocalGit {
 impl GitHost for LocalGit {
     fn discover(&self, path: &Path) -> Option<Arc<dyn GitRepo>> {
         let repo = Repository::discover(path).ok()?;
+
+        // Git records a linked worktree by the path it was made at. Once a
+        // folder on that path moves and leaves a link behind, no file's
+        // resolved path starts with it.
+        if let Some(workdir) = repo.workdir().map(Path::to_path_buf) {
+            let _ = repo.set_workdir(&workdir, false);
+        }
+
         Some(Arc::new(LocalGitRepo {
             repo: Mutex::new(repo),
         }))
@@ -2509,7 +2517,7 @@ mod tests {
     use std::{
         collections::BTreeMap,
         fs::Permissions,
-        os::unix::fs::PermissionsExt,
+        os::unix::fs::{PermissionsExt, symlink},
         path::{Path, PathBuf},
         sync::Arc,
     };
@@ -4190,6 +4198,27 @@ mod tests {
                 (dot_git.clone(), dot_git.clone()),
                 (dot_git.join("worktrees/side"), dot_git),
             ],
+        );
+    }
+
+    /// Git records a linked worktree by the path it was made at. A folder on
+    /// that path can move and leave a link behind.
+    #[test]
+    fn a_moved_worktree_holds_its_files_by_their_own_path() {
+        let (_main, repo, _shas) = seeded_repo();
+        let holder = tempfile::tempdir().unwrap();
+        let root = holder.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("home")).unwrap();
+        repo.worktree("side", &root.join("home/side"), None)
+            .unwrap();
+        std::fs::rename(root.join("home"), root.join("disk")).unwrap();
+        symlink("disk", root.join("home")).unwrap();
+
+        let side = root.join("disk/side");
+        let git = LocalGit::new().discover(&side).unwrap();
+        assert_eq!(
+            (git.workdir(), git.head_content(&side.join("a.txt"))),
+            (Some(side), Some("three".to_string())),
         );
     }
 

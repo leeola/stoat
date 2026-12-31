@@ -21,7 +21,7 @@ use stoat::{
     host::{FsEventKind, FsHost},
     pane::View,
     test_fixture::workspace_diff::span_prose,
-    test_harness::{TestHarness, editor},
+    test_harness::{LINKED_PATHS, STRAY_LINKS, TestHarness, editor},
     workspace::{
         Workspace,
         diff::{
@@ -131,6 +131,7 @@ fn a_range_review_reads_its_base_on_both_sides() {
             &**h.fake_git(),
             Path::new("/repo"),
             Path::new("/repo/a.rs"),
+            Some(Path::new("/repo/a.rs")),
             Some(&base),
         )
         .expect("a file in the repo");
@@ -162,6 +163,7 @@ fn a_pair_base_answers_for_its_file_alone() {
             &**h.fake_git(),
             Path::new(root),
             Path::new(path),
+            Some(Path::new(path)),
             Some(&pair),
         )
         .map(|texts| texts.base.to_string())
@@ -175,6 +177,40 @@ fn a_pair_base_answers_for_its_file_alone() {
         [Some("one\n".to_string()), None, Some("old\n".to_string())],
         "the pair's file reads the other file with no repository, and every other path \
          keeps its own base",
+    );
+}
+
+/// A base that supplies a text keeps it by the path of the buffer, which can go
+/// through a link. For every other buffer git answers, for the file behind it.
+#[test]
+fn a_supplied_text_goes_by_the_path_of_its_buffer() {
+    let mut h = TestHarness::with_size(40, 12);
+    h.stage_review_scenario("/repo", &[("b.txt", "old\n", "new\n")]);
+    let (link, file) = (Path::new("/repo/link.txt"), Path::new("/repo/b.txt"));
+    let read = |of: &Path, file: Option<&Path>| {
+        let text = Arc::new("supplied\n".to_string());
+        let memory = DiffBase::Memory {
+            files: [(of.to_path_buf(), text.clone())].into(),
+        };
+        let pair = DiffBase::Pair {
+            path: of.to_path_buf(),
+            base_path: "/repo/a.txt".into(),
+            text,
+        };
+        [memory, pair].map(|base| {
+            resolve_base(&**h.fake_git(), Path::new("/repo"), link, file, Some(&base))
+                .map(|texts| texts.base.to_string())
+        })
+    };
+
+    let both = |text: Option<&str>| [(); 2].map(|()| text.map(str::to_string));
+    assert_eq!(
+        [read(link, Some(file)), read(link, None)],
+        [both(Some("supplied\n")), both(Some("supplied\n"))],
+    );
+    assert_eq!(
+        [read(file, Some(file)), read(file, None)],
+        [both(Some("old\n")), both(None)],
     );
 }
 
@@ -303,6 +339,66 @@ fn the_hunk_position_of_a_session_in_a_folder_counts_its_file_once() {
             hunk_at: Some(2),
             hunk_total: 2,
         }),
+    );
+}
+
+/// A file has the marks and the position of its own path, whichever link it was
+/// opened through. git keeps a link as an entry of its own, so a link that
+/// leads out of the repository or nowhere shows no change.
+#[test]
+fn a_file_opened_through_a_link_diffs_as_itself() {
+    let mut h = TestHarness::with_size(40, 16);
+    h.stage_review_scenario("/repo", &[("sub/b.rs", "one\ntwo\n", "ONE\ntwo\n")]);
+    h.stage_links();
+    h.stoat.set_diff_warm_auto(true);
+    let mut shown = |path: &str| {
+        let hunks = opened_diff_map(&mut h, Path::new(path), |diff_map| {
+            let hunks = diff_map?.hunks_in_range(0..u32::MAX).into_iter();
+            Some(
+                hunks
+                    .map(|hunk| (hunk.buffer_line_range.clone(), hunk.status))
+                    .collect::<Vec<_>>(),
+            )
+        });
+        app::focused_editor_mut(&mut h.stoat)
+            .expect("editor")
+            .set_diff_view(true);
+        (hunks, repo_hunk_position(h.stoat.active_workspace()))
+    };
+
+    let position = HunkPosition {
+        file_at: 1,
+        file_total: 1,
+        hunk_at: Some(1),
+        hunk_total: 1,
+    };
+    let own = (Some(vec![(0..1, DiffHunkStatus::Modified)]), Some(position));
+    assert_eq!(
+        (LINKED_PATHS.map(&mut shown), STRAY_LINKS.map(shown)),
+        ([(); 4].map(|()| own.clone()), [(None, None), (None, None)]),
+    );
+}
+
+/// A link can be pointed at another file with no write under `.git`. A diff
+/// then measures the text against the file that the link leads to.
+#[test]
+fn a_link_pointed_at_another_file_diffs_against_that_file() {
+    let mut h = TestHarness::with_size(40, 12);
+    h.stage_review_scenario("/repo", &[("a.txt", "a\n", "A\n"), ("b.txt", "b\n", "B\n")]);
+    h.fake_fs().insert_symlink("/repo/link.txt", "a.txt");
+    h.stoat.set_diff_warm_auto(true);
+    let base = |h: &mut TestHarness| {
+        opened_diff_map(h, Path::new("/repo/link.txt"), |diff_map| {
+            Some(diff_map?.base_text()?.to_string())
+        })
+    };
+
+    let before = base(&mut h);
+    h.fake_fs().insert_symlink("/repo/link.txt", "b.txt");
+    h.edit_focused(0..0, "x");
+    assert_eq!(
+        [before, base(&mut h)],
+        [Some("a\n".to_string()), Some("b\n".to_string())],
     );
 }
 
@@ -1739,6 +1835,40 @@ fn a_git_write_lets_the_job_in_flight_paint() {
     assert!(
         h.stoat.active_workspace().diff_map_current(buffer_id),
         "the re-run lands and the map is current"
+    );
+}
+
+/// A git write moves no link. The file behind one stays known through the
+/// write, also when it came while the buffer's first diff was in flight.
+#[test]
+fn a_git_write_keeps_where_a_link_leads() {
+    let mut h = TestHarness::with_size(80, 24);
+    h.stage_review_scenario("/repo", &[("a.txt", "a\n", "A\n")]);
+    h.fake_fs().insert_symlink("/repo/link.txt", "a.txt");
+    h.stoat.set_diff_warm_auto(true);
+    let link = Path::new("/repo/link.txt");
+    h.open_file(link);
+    let buffer_id = h.stoat.focused_editor_ids().expect("focused editor").1;
+    let behind = |h: &TestHarness| {
+        let links = &h.stoat.active_workspace().diff.linked_files;
+        links.file_behind(link).map(Path::to_path_buf)
+    };
+
+    h.stoat.drive_background();
+    h.advance_clock(DIFF_SETTLE + std::time::Duration::from_millis(1));
+    h.stoat.drive_background();
+    h.stoat.active_workspace_mut().invalidate_all_diffs();
+    let in_flight = behind(&h);
+    h.settle();
+    h.stoat.drive_background();
+    let landed = behind(&h);
+
+    let ws = h.stoat.active_workspace_mut();
+    ws.invalidate_all_diffs();
+    ws.invalidate_diff(buffer_id, link);
+    assert_eq!(
+        [in_flight, landed, behind(&h)],
+        ["link.txt", "a.txt", "a.txt"].map(|name| Some(Path::new("/repo").join(name))),
     );
 }
 

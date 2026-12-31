@@ -1,4 +1,8 @@
-use std::{collections::HashMap, mem, path::Path};
+use std::{
+    collections::HashMap,
+    mem,
+    path::{Path, PathBuf},
+};
 use stoat::{
     EventLoop,
     action_handlers::conflict_view,
@@ -11,7 +15,7 @@ use stoat::{
     rebase::{ActiveRebase, RebaseState},
     term_session::TermId,
     test_harness::TestHarness,
-    workspace::{Workspace, view_kind},
+    workspace::{TabConflictMark, Workspace, view_kind},
 };
 use stoat_action::{
     Action, ActionKind, CloseBuffer, CloseCommits, CloseConflict, CloseDiffChanges, CloseTab,
@@ -1440,24 +1444,63 @@ fn the_open_aligns_every_file_on_a_worker() {
     );
 }
 
+/// [`seed_three_files`] with two of them links. `a.txt` leads to `b.txt`, and
+/// `c.txt` to a file with no conflict. Answers the folder of them all.
+fn seed_linked_files(h: &mut TestHarness) -> PathBuf {
+    seed_three_files(h);
+    let git_root = h.stoat.active_workspace().git_root.clone();
+    let fs = h.fake_fs();
+    fs.insert_file(git_root.join("b.txt"), MARKER);
+    fs.insert_file(git_root.join("plain.txt"), "plain\n");
+    fs.insert_symlink(git_root.join("a.txt"), "b.txt");
+    fs.insert_symlink(git_root.join("c.txt"), "plain.txt");
+    git_root
+}
+
 /// The open lands on the conflicted file the focused buffer shows, though
-/// the repository lists another file first.
+/// the repository lists another file first. A link shows the file that it leads
+/// to. Where that file has no conflict, the open lands on the link itself.
 #[test]
 fn an_open_lands_on_the_conflicted_file_the_focused_buffer_shows() {
-    let mut h = TestHarness::default();
-    seed_two_files(&mut h);
-    let path = h.stoat.active_workspace().git_root.join("b.txt");
-    h.fake_fs().insert_file(&path, MARKER);
-    h.open_file(&path);
-    dispatch_conflict(&mut h);
+    let shown = |name: &str| {
+        let mut h = TestHarness::default();
+        let git_root = seed_linked_files(&mut h);
+        h.open_file(&git_root.join(name));
+        dispatch_conflict(&mut h);
 
-    let shown = h
-        .stoat
-        .active_workspace()
-        .conflict
-        .as_ref()
-        .map(|session| (session.current, session.file.path.clone()));
-    assert_eq!(shown, Some((1, path)));
+        let session = h.stoat.active_workspace().conflict.as_ref()?;
+        let file = session.file.path.strip_prefix(&git_root).ok()?;
+        Some((session.current, file.to_path_buf()))
+    };
+    assert_eq!(
+        ["a.txt", "b.txt", "c.txt"].map(shown),
+        [(1, "b.txt"), (1, "b.txt"), (2, "c.txt")]
+            .map(|(at, name)| Some((at, PathBuf::from(name)))),
+    );
+}
+
+/// An applied file reads resolved in every tab that shows it, by its own path
+/// or through a link.
+#[test]
+fn an_applied_file_marks_its_tabs_resolved() {
+    let mut h = TestHarness::default();
+    let git_root = seed_linked_files(&mut h);
+    h.stoat.set_diff_warm_auto(true);
+    for name in ["a.txt", "b.txt"] {
+        h.open_file(&git_root.join(name));
+        h.settle_diff_jobs();
+        pick(&mut h, &NewTab);
+    }
+    h.open_file(&git_root.join("b.txt"));
+    dispatch_conflict(&mut h);
+    pick(&mut h, &ConflictPickOurs);
+    pick(&mut h, &ConflictApply);
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        [0, 1].map(|tab| ws.tab_conflict_mark(tab)),
+        [Some(TabConflictMark::Resolved); 2],
+    );
 }
 
 /// A file's open count holds against its center buffer's version. A held

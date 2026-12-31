@@ -140,7 +140,7 @@ use stoat_state::{
     window::MAIN_WINDOW,
     workspace::{
         self, Workspace, WorkspaceId,
-        diff::{self, HunkPosition, RepoStatus},
+        diff::{self, HunkPosition, LinkedFiles, RepoStatus},
     },
 };
 pub(crate) use stoat_state::{
@@ -473,6 +473,9 @@ pub struct FrameCtx<'a> {
     /// The repository's working directory, which the tally's paths are
     /// relative to. It is `None` outside a repo.
     pub repo_root: Option<&'a Path>,
+    /// The files behind the links that open files were reached through. The
+    /// tally lists the file behind a link, not the path of its buffer.
+    pub linked_files: &'a LinkedFiles,
     /// Where the focused diff view stands among the repo's changed files and
     /// hunks, which the focused pane's bar names in its staged segment. `None`
     /// when the focused pane shows no diff view, which is what keeps the
@@ -1696,6 +1699,7 @@ pub fn frame(
         repo: repo_status.as_ref(),
         tallies: tallies.as_deref(),
         repo_root: ws.repo_root.as_deref(),
+        linked_files: &ws.diff.linked_files,
         hunk_position,
         conflict_position,
         diff_base: diff_base_lead.as_deref(),

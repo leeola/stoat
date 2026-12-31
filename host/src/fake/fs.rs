@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     io,
     ops::ControlFlow,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Mutex,
     time::{Duration, SystemTime},
 };
@@ -49,29 +49,49 @@ pub enum FakeFsOp {
 /// with a `"too many symlinks"` message.
 const MAX_SYMLINK_HOPS: usize = 40;
 
-/// Walks the symlink chain starting at `path`. Returns the first
-/// non-symlink path encountered, or `path` itself if the entry is
-/// missing or already non-symlink. Relative targets resolve against
-/// the symlink's parent directory. Errors with
-/// `ErrorKind::Other` after [`MAX_SYMLINK_HOPS`] hops.
+/// `path` with every symlink on the way followed, in its folders and at its
+/// end.
+///
+/// A missing component stays as it is, so the answer may lead to no entry.
+/// Relative targets resolve against the symlink's parent directory. Errors
+/// with `ErrorKind::Other` after [`MAX_SYMLINK_HOPS`] hops.
 fn resolve_symlink(state: &FakeState, path: &Path) -> io::Result<PathBuf> {
-    let mut current = path.to_path_buf();
-    for _ in 0..MAX_SYMLINK_HOPS {
-        match state.entries.get(&current) {
-            Some(FakeEntry::Symlink { target, .. }) => {
-                current = if target.is_absolute() {
-                    target.clone()
-                } else {
-                    current.parent().unwrap_or(Path::new("/")).join(target)
-                };
+    let mut hops = 0;
+    let mut resolved = PathBuf::new();
+    let mut pending: Vec<Component<'_>> = path.components().rev().collect();
+    while let Some(component) = pending.pop() {
+        match component {
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                resolved.pop();
+                continue;
             },
-            _ => return Ok(current),
+            _ => resolved.push(component),
         }
+
+        let Some(FakeEntry::Symlink { target, .. }) = state.entries.get(&resolved) else {
+            continue;
+        };
+        hops += 1;
+        if hops > MAX_SYMLINK_HOPS {
+            return Err(io::Error::other(format!(
+                "{}: too many symlinks",
+                path.display()
+            )));
+        }
+        resolved.pop();
+        pending.extend(target.components().rev());
     }
-    Err(io::Error::other(format!(
-        "{}: too many symlinks",
-        path.display()
-    )))
+    Ok(resolved)
+}
+
+/// `path` with the symlinks in its folders followed and the one at its end
+/// kept, as the operations on a link itself take it.
+fn resolve_folder(state: &FakeState, path: &Path) -> io::Result<PathBuf> {
+    match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) => Ok(resolve_symlink(state, folder)?.join(name)),
+        _ => Ok(path.to_path_buf()),
+    }
 }
 
 /// Notification callback fired after a successful [`FsHost::write`]
@@ -525,7 +545,8 @@ impl FsHost for FakeFs {
                 format!("{}: injected metadata failure", path.display()),
             ));
         }
-        Ok(state.entries.get(path).map(|entry| match entry {
+        let kept = resolve_folder(&state, path)?;
+        Ok(state.entries.get(&kept).map(|entry| match entry {
             FakeEntry::File {
                 content,
                 mtime,
@@ -658,9 +679,10 @@ impl FsHost for FakeFs {
                 format!("{}: injected remove_file failure", path.display()),
             ));
         }
-        match state.entries.get(path) {
+        let kept = resolve_folder(&state, path)?;
+        match state.entries.get(&kept) {
             Some(FakeEntry::File { .. } | FakeEntry::Symlink { .. }) => {
-                state.entries.remove(path);
+                state.entries.remove(&kept);
                 Ok(())
             },
             Some(FakeEntry::Dir { .. }) => Err(io::Error::new(
@@ -679,7 +701,8 @@ impl FsHost for FakeFs {
         state.ops.push(FakeFsOp::RemoveDir {
             path: path.to_path_buf(),
         });
-        match state.entries.get(path) {
+        let kept = resolve_folder(&state, path)?;
+        match state.entries.get(&kept) {
             Some(FakeEntry::Dir { .. }) => {},
             Some(FakeEntry::File { .. } | FakeEntry::Symlink { .. }) => {
                 return Err(io::Error::new(
@@ -698,14 +721,14 @@ impl FsHost for FakeFs {
         let holds_entries = state
             .entries
             .keys()
-            .any(|key| key != path && key.starts_with(path));
+            .any(|key| *key != kept && key.starts_with(&kept));
         if holds_entries {
             return Err(io::Error::new(
                 io::ErrorKind::DirectoryNotEmpty,
                 format!("{}: directory not empty", path.display()),
             ));
         }
-        state.entries.remove(path);
+        state.entries.remove(&kept);
         Ok(())
     }
 
@@ -725,13 +748,15 @@ impl FsHost for FakeFs {
                 ),
             ));
         }
-        let Some(entry) = state.entries.remove(from) else {
+        let to = resolve_folder(&state, to)?;
+        let from_kept = resolve_folder(&state, from)?;
+        let Some(entry) = state.entries.remove(&from_kept) else {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("{}: not found", from.display()),
             ));
         };
-        state.ensure_ancestors(to);
+        state.ensure_ancestors(&to);
         let new_mtime = state.tick();
         let entry = match entry {
             FakeEntry::File {
@@ -747,7 +772,7 @@ impl FsHost for FakeFs {
                 mtime: new_mtime,
             },
         };
-        state.entries.insert(to.to_path_buf(), entry);
+        state.entries.insert(to, entry);
         Ok(())
     }
 
@@ -978,6 +1003,57 @@ mod tests {
         fs.insert_symlink("/link", "/missing");
         let err = fs.canonicalize(Path::new("/link")).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    /// Every operation follows a link in a folder on the way. A link at the end
+    /// is followed by a read and kept by what acts on the link itself.
+    #[test]
+    fn a_linked_folder_leads_to_the_entries_of_its_target() {
+        let p = |path: &str| PathBuf::from(path);
+        let fs = FakeFs::new();
+        fs.insert_file("/repo/sub/a.txt", "text");
+        fs.insert_symlink("/repo/sub/link.txt", "../sub/a.txt");
+        fs.insert_symlink("/alias", "/repo");
+        fs.insert_symlink("/repo/folder", "sub");
+
+        let mut read = Vec::new();
+        fs.read(&p("/alias/folder/link.txt"), &mut read)
+            .expect("the text");
+        let is_link = |path: &str| {
+            let meta = fs.metadata(&p(path)).expect("metadata").expect("an entry");
+            meta.is_symlink
+        };
+        assert_eq!(
+            (
+                read,
+                [
+                    "/alias/folder/link.txt",
+                    "/alias/folder",
+                    "/alias/folder/a.txt"
+                ]
+                .map(is_link),
+                fs.canonicalize(&p("/alias/folder/link.txt")).ok(),
+            ),
+            (
+                b"text".to_vec(),
+                [true, true, false],
+                Some(p("/repo/sub/a.txt")),
+            ),
+        );
+
+        fs.write(&p("/alias/folder/b.txt"), b"").expect("a write");
+        fs.rename(&p("/alias/folder/a.txt"), &p("/alias/folder/c.txt"))
+            .expect("a rename");
+        fs.remove_file(&p("/alias/folder/link.txt"))
+            .expect("a removal");
+        assert_eq!(
+            fs.list_dir(&p("/repo/sub"))
+                .expect("the folder")
+                .iter()
+                .map(|entry| entry.name.to_string())
+                .collect::<Vec<_>>(),
+            ["b.txt", "c.txt"],
+        );
     }
 
     #[test]

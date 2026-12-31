@@ -24,7 +24,7 @@ use stoat::{
         drain_apc, fake_term_session,
         table::{ORDERS_JSON, SALES_CSV},
     },
-    test_harness::TestHarness,
+    test_harness::{LINKED_PATHS, STRAY_LINKS, TestHarness},
     theme::scope,
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME, WindowId},
     workspace::{BridgeWaiter, LayoutSlot, ParseJob, TabConflictMark, Workspace},
@@ -1414,6 +1414,31 @@ fn a_session_in_a_folder_marks_the_tab_of_an_unmerged_file() {
     assert_eq!(
         h.stoat.active_workspace().tab_conflict_mark(0),
         Some(TabConflictMark::Conflicted),
+    );
+}
+
+/// A tab marks the unmerged file that it shows, whichever link the file was
+/// opened through. The entry of a link that leads to no file of the repository
+/// marks no tab.
+#[test]
+fn a_tab_marks_the_unmerged_file_behind_a_link() {
+    let mark = |path: &str| {
+        let mut h = TestHarness::with_size(120, 24);
+        let mut repo = h.fake_git().add_repo("/repo");
+        for name in ["sub/b.rs", "far.rs", "gone.rs"] {
+            repo.conflicted_file(name, Some("base\n"), Some("ours\n"), Some("theirs\n"));
+        }
+        h.fake_fs().insert_file("/repo/sub/b.rs", "ours\n");
+        h.stage_links();
+        h.stoat.active_workspace_mut().git_root = "/repo".into();
+        h.stoat.set_diff_warm_auto(true);
+        h.open_file(Path::new(path));
+        h.settle_diff_jobs();
+        h.stoat.active_workspace().tab_conflict_mark(0)
+    };
+    assert_eq!(
+        (LINKED_PATHS.map(mark), STRAY_LINKS.map(mark)),
+        ([Some(TabConflictMark::Conflicted); 4], [None; 2]),
     );
 }
 

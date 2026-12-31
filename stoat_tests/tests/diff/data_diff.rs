@@ -1299,6 +1299,19 @@ fn a_buffer_edit_re_reads_the_diff() {
     );
 }
 
+/// A data file diffs against its own HEAD text, also when a link led to it.
+#[test]
+fn a_data_file_opened_through_a_link_diffs_as_itself() {
+    let mut h = sales_grid(160, 40);
+    h.fake_fs()
+        .insert_symlink("/repo/data/link.csv", "sales.csv");
+    h.open_file(Path::new("/repo/data/link.csv"));
+    h.settle();
+    toggle(&mut h);
+
+    assert_eq!(counts(&h), Some((2, 2, 3, 4)));
+}
+
 /// A read that lands with fewer pairs pulls the cursor and the scroll onto
 /// the last pair, and the cursor onto the last column.
 #[test]

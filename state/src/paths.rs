@@ -171,6 +171,27 @@ pub(crate) fn resolve(fs: &dyn FsHost, base: &Path, path: &Path) -> PathBuf {
     resolved
 }
 
+/// The file that `path` leads to once every link in it is followed, or `None`
+/// where a link leads nowhere.
+///
+/// git keeps a file by this path. A link is an entry of its own there, and it
+/// holds the path it points at instead of the file's text.
+///
+/// A missing file keeps its name below the folder that would hold it.
+pub fn follow_links(fs: &dyn FsHost, path: &Path) -> Option<PathBuf> {
+    if let Ok(file) = fs.canonicalize(path) {
+        return Some(file);
+    }
+    if matches!(fs.metadata(path), Ok(Some(meta)) if meta.is_symlink) {
+        return None;
+    }
+
+    match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) => Some(follow_links(fs, folder)?.join(name)),
+        _ => Some(path.to_path_buf()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,6 +267,53 @@ mod tests {
         assert_eq!(
             resolved,
             ["repo/link/a", "far/a", "far/a"].map(|path| root.join(path)),
+        );
+    }
+
+    /// A link at the end and a linked folder both lead to the file, also to a
+    /// missing one. A link that dangles or loops leads nowhere, and so does any
+    /// path below it.
+    #[test]
+    fn a_path_leads_to_its_file_through_every_link() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let root = LocalFs.canonicalize(dir.path()).expect("the folder");
+        LocalFs.create_dir_all(&root.join("sub")).expect("a folder");
+        LocalFs.write(&root.join("sub/a"), b"").expect("a file");
+        for (target, link) in [
+            ("a", "sub/link"),
+            ("sub", "folder"),
+            ("gone", "dangling"),
+            ("loop", "loop"),
+        ] {
+            symlink(target, root.join(link)).expect(link);
+        }
+
+        let led = |path| follow_links(&LocalFs, &root.join(path));
+        assert_eq!(
+            [
+                "sub/a",
+                "sub/link",
+                "folder/link",
+                "folder/gone/b",
+                "dangling",
+                "dangling/b",
+                "loop",
+            ]
+            .map(led),
+            [
+                Some("sub/a"),
+                Some("sub/a"),
+                Some("sub/a"),
+                Some("sub/gone/b"),
+                None,
+                None,
+                None,
+            ]
+            .map(|file| file.map(|file| root.join(file))),
+        );
+        assert_eq!(
+            follow_links(&LocalFs, p("no/such")),
+            Some(p("no/such").into())
         );
     }
 

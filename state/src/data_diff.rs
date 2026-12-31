@@ -12,9 +12,10 @@ use crate::{
     app::Stoat,
     buffer::BufferId,
     cell_text, data_yaml,
-    host::GitHost,
+    host::{FsHost, GitHost},
     lsp::pending::Pending,
     pane::{PaneId, View},
+    paths,
     table::{self, SourceFormat},
     view_lifecycle,
     workspace::{
@@ -258,6 +259,7 @@ pub struct DataDiffState {
 
 /// What one read of a data diff takes onto the pool.
 struct DiffJob {
+    fs: Arc<dyn FsHost>,
     git: Arc<dyn GitHost>,
     git_root: PathBuf,
     path: PathBuf,
@@ -771,9 +773,14 @@ impl DiffJob {
     /// The base is the text the workspace's base gives the file, as the text
     /// diff reads it, so a pair or a revision base diffs the same way here.
     fn run(self) -> DataDiffBody {
-        let Some(text) =
-            diff::resolve_base(&*self.git, &self.git_root, &self.path, self.base.as_ref())
-        else {
+        let file = paths::follow_links(&*self.fs, &self.path);
+        let Some(text) = diff::resolve_base(
+            &*self.git,
+            &self.git_root,
+            &self.path,
+            file.as_deref(),
+            self.base.as_ref(),
+        ) else {
             return DataDiffBody::Failed("no base to diff against".into());
         };
 
@@ -882,6 +889,7 @@ pub fn pump_data_diffs(stoat: &mut Stoat) -> bool {
         active_workspace,
         executor,
         redraw_notify,
+        fs_host,
         git_host,
         language_registry,
         ..
@@ -937,6 +945,7 @@ pub fn pump_data_diffs(stoat: &mut Stoat) -> bool {
         }
 
         let job = DiffJob {
+            fs: Arc::clone(fs_host),
             git: Arc::clone(git_host),
             git_root: ws.git_root.clone(),
             path: path.to_path_buf(),
@@ -1375,7 +1384,7 @@ mod tests {
     };
     use crate::{
         buffer::BufferId,
-        host::FakeGit,
+        host::{FakeFs, FakeGit},
         table::{self, SourceFormat},
         test_fixture::table::{SALES_HEAD, SALES_WORK, SETTINGS_HEAD, SETTINGS_WORK},
     };
@@ -1445,6 +1454,7 @@ mod tests {
         git.add_repo("/repo").modified(path, head, work);
         let path = PathBuf::from("/repo").join(path);
         DiffJob {
+            fs: Arc::new(FakeFs::new()),
             git: Arc::new(git),
             git_root: PathBuf::from("/repo"),
             name: path

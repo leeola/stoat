@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -8,7 +8,7 @@ use stoat::{
     git_jobs,
     rebase::{ActiveRebase, RebasePause},
     review_walk::ReturnRef,
-    test_harness::{CommitSpec, TestHarness},
+    test_harness::{CommitSpec, LINKED_PATHS, STRAY_LINKS, TestHarness},
     workspace::{
         diff,
         diff::{DiffBase, PairBase},
@@ -90,11 +90,58 @@ fn cursor_to(h: &mut TestHarness, row: u32) {
 /// The content the tip commit now holds for `a.rs`, after however many
 /// amends have replaced it.
 fn committed(h: &TestHarness) -> Option<String> {
-    let repo = h.stoat.git_host.discover(&PathBuf::from("/repo"))?;
-    let head = repo.resolve_rev("HEAD")?;
-    repo.commit_tree(&head)?
-        .get(&PathBuf::from("a.rs"))
-        .cloned()
+    head_tree(h)?.remove(Path::new("a.rs"))
+}
+
+/// The files that the tip commit holds, with their content.
+fn head_tree(h: &TestHarness) -> Option<BTreeMap<PathBuf, String>> {
+    let repo = h.stoat.git_host.discover(Path::new("/repo"))?;
+    repo.commit_tree(&repo.resolve_rev("HEAD")?)
+}
+
+/// An amend through a link rewrites the file behind it. The commit keeps the
+/// entry of the link itself, which holds the path that the link points at.
+#[test]
+fn an_amend_through_a_link_rewrites_the_file_behind_it() {
+    const TIP: &str = "a\nb\nX\n";
+    let amended = |path: &str| {
+        let mut h = TestHarness::with_size(80, 14);
+        h.seed_linear_history(
+            "/repo",
+            &[
+                ("c1", "root", &[("sub/b.rs", "a\nb\nc\n")]),
+                ("c2", "tip", &[("sub/b.rs", TIP), ("far.rs", "/far/b.rs")]),
+            ],
+        );
+        h.fake_git()
+            .add_repo("/repo")
+            .branch("main", "c2")
+            .set_head_branch("main")
+            .head_file("sub/b.rs", TIP);
+        h.fake_fs().insert_file("/repo/sub/b.rs", TIP);
+        h.stage_links();
+        h.stoat.active_workspace_mut().git_root = "/repo".into();
+        walk_onto(&mut h, "c2");
+        h.open_file(Path::new(path));
+        cursor_to(&mut h, 2);
+
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ToggleStageHunk);
+        h.settle();
+        head_tree(&h).expect("the tip")
+    };
+
+    let tree = |text: &str| -> BTreeMap<_, _> {
+        [("sub/b.rs", text), ("far.rs", "/far/b.rs")]
+            .map(|(path, text)| (PathBuf::from(path), text.to_string()))
+            .into()
+    };
+    assert_eq!(
+        (LINKED_PATHS.map(amended), STRAY_LINKS.map(amended)),
+        (
+            [(); 4].map(|()| tree("a\nb\nc\n")),
+            [(); 2].map(|()| tree(TIP)),
+        ),
+    );
 }
 
 /// A session that started in a folder of the repository amends a file by its
@@ -122,10 +169,8 @@ fn a_session_in_a_folder_amends_the_hunk_of_its_file() {
     stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ToggleStageHunk);
     h.settle();
 
-    let repo = h.stoat.git_host.discover(Path::new("/repo")).expect("repo");
-    let head = repo.resolve_rev("HEAD").expect("HEAD");
     assert_eq!(
-        repo.commit_tree(&head),
+        head_tree(&h),
         Some([(PathBuf::from("sub/a.rs"), "a\nb\nc\n".to_string())].into()),
     );
 }

@@ -1654,17 +1654,18 @@ fn close_buffer_drops_buffer_from_registry() {
 
 /// The workspace keys a parse job, a diff job and its recorded version, a
 /// settle timer, an index job, and a debounce to each buffer, and caches
-/// each diffed file's HEAD and index blobs by path. Nothing else drops any
-/// of it, so a session browsing hundreds of files carried hundreds of
-/// doubled file texts until it exited.
+/// each diffed file's HEAD and index blobs by path, with the file that its link
+/// leads to. Nothing else drops any of it, so a session browsing hundreds of
+/// files carried hundreds of doubled file texts until it exited.
 #[test]
 fn close_buffer_releases_its_workspace_state() {
     // A file that differs from HEAD, so the diff pipeline actually runs and
     // leaves the entries this is about.
     let mut h = TestHarness::with_size(80, 24);
     h.stage_review_scenario("/repo", &[("a.txt", "a\nb\n", "a\nc\n")]);
+    h.fake_fs().insert_symlink("/repo/link.txt", "a.txt");
     h.stoat.set_diff_warm_auto(true);
-    let path = PathBuf::from("/repo/a.txt");
+    let path = PathBuf::from("/repo/link.txt");
     h.open_file(&path);
     h.settle_diff_jobs();
 

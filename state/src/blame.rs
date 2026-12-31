@@ -2,7 +2,8 @@ use crate::{
     buffer::{BufferId, TextBufferSnapshot},
     buffer_registry::{BufferRegistry, RevisionSource},
     editor_state::EditorId,
-    host::{BlameCommit, FileBlame, GitHost, GitRepo},
+    host::{BlameCommit, FileBlame, FsHost, GitHost, GitRepo},
+    paths,
     workspace::diff::{self, DIFF_SETTLE},
 };
 use std::{
@@ -50,8 +51,8 @@ pub struct BlameState {
     pub files: HashMap<BufferId, BufferBlame>,
     jobs: HashMap<BufferId, BlameJob>,
     /// HEAD's blame of each path a job resolved, so a re-map after typing reads
-    /// no git. `None` for a path HEAD does not hold.
-    pub base: HashMap<PathBuf, Option<Arc<BlameBase>>>,
+    /// no git.
+    pub base: HashMap<PathBuf, FiledBlame>,
     /// The version of each buffer whose settle window is open, and when it
     /// opened.
     settle: HashMap<BufferId, (u64, Instant)>,
@@ -94,6 +95,18 @@ pub struct BlameBase {
     /// The age bucket of each commit of `blame`, by its index, as
     /// [`age_buckets`] ranks them.
     pub ages: Vec<u8>,
+}
+
+/// HEAD's blame of the file that a path leads to.
+#[derive(Clone)]
+pub struct FiledBlame {
+    /// The file the blame is of, as [`paths::follow_links`] answered it.
+    ///
+    /// A link can be pointed at another file with no git write. The blame is
+    /// then not that of the file that the path's next run maps.
+    file: PathBuf,
+    /// `None` for a file HEAD does not hold.
+    pub base: Option<Arc<BlameBase>>,
 }
 
 /// A run of consecutive buffer lines that keep consecutive lines of one blame
@@ -186,12 +199,13 @@ struct BlameJob {
 
 struct BlameJobOutput {
     buffer_id: BufferId,
-    /// The path whose HEAD blame the job read, which the cache keeps, or `None`
-    /// for the blame of a revision, which the cache does not keep.
-    cache_path: Option<PathBuf>,
     version: u64,
-    /// The base the job read. `None` for a path outside the repository.
-    base: Option<Option<Arc<BlameBase>>>,
+    /// The base the job mapped the buffer against, `None` for a file that the
+    /// commit does not hold and for one outside the repository.
+    base: Option<Arc<BlameBase>>,
+    /// The buffer's path with what the cache keeps for it. `None` for the blame
+    /// of a revision and for a file outside the repository.
+    filed: Option<(PathBuf, FiledBlame)>,
     spans: Vec<BlameSpan>,
 }
 
@@ -237,12 +251,14 @@ impl BlameState {
     /// one, starts at once. A buffer waits for its blame in flight to land.
     ///
     /// Answers whether a blame landed or started.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn pump(
         &mut self,
         buffers: &BufferRegistry,
         git_root: &Path,
         wanted: &[BufferId],
         executor: &Executor,
+        fs_host: &Arc<dyn FsHost>,
         git_host: &Arc<dyn GitHost>,
         redraw: &Arc<Notify>,
     ) -> bool {
@@ -278,21 +294,32 @@ impl BlameState {
                 None => self.base.get(&path).cloned(),
             };
             let task = executor.spawn_blocking({
+                let fs_host = fs_host.clone();
                 let git_host = git_host.clone();
                 let git_root = git_root.to_path_buf();
                 let redraw = redraw.clone();
                 move || {
-                    let base = cached
-                        .or_else(|| resolve_base(&*git_host, &git_root, &path, revision.as_ref()));
-                    let spans = base
+                    // A revision's path is git's own, whatever is on the disk.
+                    let file = match revision {
+                        Some(_) => Some(path.clone()),
+                        None => paths::follow_links(&*fs_host, &path),
+                    };
+                    let read = file.and_then(|file| {
+                        let base = match cached.filter(|cached| cached.file == file) {
+                            Some(cached) => cached.base,
+                            None => resolve_base(&*git_host, &git_root, &file, revision.as_ref())?,
+                        };
+                        Some(FiledBlame { file, base })
+                    });
+                    let spans = read
                         .as_ref()
-                        .map_or_else(Vec::new, |base| map_spans(base.as_deref(), &snapshot));
+                        .map_or_else(Vec::new, |read| map_spans(read.base.as_deref(), &snapshot));
                     redraw.notify_one();
                     BlameJobOutput {
                         buffer_id: id,
-                        cache_path: revision.is_none().then_some(path),
                         version: snapshot.version,
-                        base,
+                        base: read.as_ref().and_then(|read| read.base.clone()),
+                        filed: read.filter(|_| revision.is_none()).map(|read| (path, read)),
                         spans,
                     }
                 }
@@ -463,18 +490,17 @@ impl BlameState {
         for (out, superseded) in landed {
             // The base of a superseded job is possibly from before the move,
             // so the cache does not keep it, and its buffer owes another run.
-            if let Some(path) = out.cache_path
-                && let Some(base) = &out.base
+            if let Some((path, blame)) = out.filed
                 && !superseded
             {
-                self.base.insert(path, base.clone());
+                self.base.insert(path, blame);
             }
             self.files.insert(
                 out.buffer_id,
                 BufferBlame {
                     version: out.version,
                     stale: superseded,
-                    base: out.base.flatten(),
+                    base: out.base,
                     spans: out.spans,
                     rows: None,
                 },
@@ -671,21 +697,21 @@ pub(crate) fn age_buckets(commits: &[BlameCommit]) -> Vec<u8> {
         .collect()
 }
 
-/// The blame of `path` in the repository at `git_root`, at HEAD, or at the
+/// The blame of `file` in the repository at `git_root`, at HEAD, or at the
 /// commit of `revision` for a buffer that holds the file at that commit.
 ///
-/// `None` for a path outside the workdir, which has no blame. `Some(None)` for
-/// a path the commit does not hold and for a repository with no commit.
+/// `None` for a file outside the workdir, which has no blame. `Some(None)` for
+/// a file the commit does not hold and for a repository with no commit.
 fn resolve_base(
     git_host: &dyn GitHost,
     git_root: &Path,
-    path: &Path,
+    file: &Path,
     revision: Option<&RevisionSource>,
 ) -> Option<Option<Arc<BlameBase>>> {
     let repo = git_host.discover(git_root)?;
     if !repo
         .workdir()
-        .is_some_and(|workdir| path.starts_with(workdir))
+        .is_some_and(|workdir| file.starts_with(workdir))
     {
         return None;
     }
@@ -697,8 +723,8 @@ fn resolve_base(
         None => repo.resolve_rev("HEAD"),
     };
     let base = commit.and_then(|commit| {
-        let text = repo.content_at(&commit, path)?;
-        let blame = repo.blame(path, Some(&commit))?;
+        let text = repo.content_at(&commit, file)?;
+        let blame = repo.blame(file, Some(&commit))?;
         let ages = age_buckets(&blame.commits);
         Some(Arc::new(BlameBase { text, blame, ages }))
     });

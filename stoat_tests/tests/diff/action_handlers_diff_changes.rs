@@ -3877,6 +3877,70 @@ fn a_landing_on_a_fresh_edit_waits_for_the_map_that_holds_it() {
     );
 }
 
+/// A file opened through a link lists by its own path, and the view opens on
+/// it. Only the link's buffer holds an unsaved edit, so the file lists by the
+/// link too while there is one.
+#[test]
+fn a_file_opened_through_a_link_lists_by_its_own_path() {
+    let mut h = TestHarness::with_size(100, 24);
+    h.stage_review_scenario(
+        "/repo",
+        &[("a.txt", "a\n", "A\n"), ("sub/b.rs", "b\n", "B\n")],
+    );
+    h.stage_links();
+    h.stoat.set_diff_warm_auto(true);
+    let mut listed = |keys: &str| {
+        h.open_file(Path::new("/repo/sub/link.rs"));
+        h.type_keys(keys);
+        h.settle_diff_jobs();
+        dispatch(&mut h.stoat, &stoat_action::DiffChanges);
+        h.settle();
+        let shown = (listed_paths(&h), place(&mut h).0);
+        dispatch(&mut h.stoat, &stoat_action::CloseDiffChanges);
+        shown
+    };
+
+    let shown = |paths: &[&str], focus: &str| {
+        let paths: Vec<_> = paths.iter().map(|path| path.to_string()).collect();
+        (paths, focus.to_string())
+    };
+    assert_eq!(
+        [listed("escape"), listed("i x escape")],
+        [
+            shown(&["a.txt", "sub/b.rs"], "sub/b.rs"),
+            shown(&["a.txt", "sub/b.rs", "sub/link.rs"], "sub/link.rs"),
+        ],
+    );
+}
+
+/// A link that changed has an entry of its own. The view opens on that entry
+/// from the link's buffer, unless the file behind the link changed too.
+#[test]
+fn the_view_opens_on_a_changed_link_to_an_unchanged_file() {
+    let mut h = two_files();
+    h.fake_git()
+        .add_repo("/repo")
+        .head_file("c.txt", "c\n")
+        .untracked("link.txt");
+    h.fake_fs().insert_file("/repo/c.txt", "c\n");
+    h.fake_fs().insert_symlink("/repo/link.txt", "c.txt");
+    h.stoat.set_diff_warm_auto(true);
+    let opened_on = |h: &mut TestHarness| {
+        h.open_file(Path::new("/repo/link.txt"));
+        h.settle_diff_jobs();
+        dispatch(&mut h.stoat, &stoat_action::DiffChanges);
+        h.settle();
+        let shown = place(h).0;
+        dispatch(&mut h.stoat, &stoat_action::CloseDiffChanges);
+        shown
+    };
+
+    let unchanged = opened_on(&mut h);
+    h.fake_git().add_repo("/repo").unstaged_file("c.txt", "C\n");
+    h.fake_fs().insert_file("/repo/c.txt", "C\n");
+    assert_eq!([unchanged, opened_on(&mut h)], ["link.txt", "c.txt"]);
+}
+
 /// Either half of the diff view, the pane's latch or the editor's flag,
 /// counts as a diff that the changes view's close returns to.
 #[test]

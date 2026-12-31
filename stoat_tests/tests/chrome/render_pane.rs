@@ -932,7 +932,7 @@ fn each_diff_s_status_row_names_its_own_base() {
 /// of its metrics. The tag draws as one box in its background over the
 /// tag's own cells, 1 px inside the row's top and bottom and 2 px inside
 /// each end. A unified diff's inline row reads the same after the file's
-/// name.
+/// name. A file opened through a link has the tag of the file itself.
 #[test]
 fn a_diff_s_status_row_tags_its_file_s_kind() {
     use stoat::{test_harness::TestHarness, theme_colors::style_rgb};
@@ -980,11 +980,12 @@ fn a_diff_s_status_row_tags_its_file_s_kind() {
         h.fake_git().add_repo("/repo").similarity("new.rs", 94);
         h
     };
-    let untracked = {
+    let untracked = || {
         let mut h = TestHarness::with_size(120, 12);
         repo(&mut h);
         h.fake_git().add_repo("/repo").untracked("u.rs");
         h.fake_fs().insert_file(Path::new("/repo/u.rs"), b"fresh\n");
+        h.fake_fs().insert_symlink("/repo/link.rs", "u.rs");
         h
     };
     let new = || {
@@ -1030,8 +1031,16 @@ fn a_diff_s_status_row_tags_its_file_s_kind() {
             moved_tag,
         ),
         (
-            untracked,
+            untracked(),
             "/repo/u.rs",
+            WorktreeBase::Index,
+            FileKind::Untracked,
+            " no base \u{b7}  untracked  not in the index ",
+            " untracked ",
+        ),
+        (
+            untracked(),
+            "/repo/link.rs",
             WorktreeBase::Index,
             FileKind::Untracked,
             " no base \u{b7}  untracked  not in the index ",

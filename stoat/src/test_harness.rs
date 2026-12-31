@@ -78,6 +78,22 @@ pub const COMMITS_NOW_EPOCH: i64 = 1_700_000_000 + 3 * 86_400 + 3_600;
 /// They hold 64 bytes each, so the last row starts at [`OPEN_SYNC_MAX_BYTES`].
 pub const LARGE_TEXT_ROWS: u32 = (OPEN_SYNC_MAX_BYTES / 64) as u32;
 
+/// The paths that lead to `/repo/sub/b.rs` once [`TestHarness::stage_links`]
+/// ran.
+///
+/// The first is the file's own path. The others go through a link beside the
+/// file, a link to its folder, and a link to the repository's folder.
+pub const LINKED_PATHS: [&str; 4] = [
+    "/repo/sub/b.rs",
+    "/repo/sub/link.rs",
+    "/repo/dlink/b.rs",
+    "/alias/sub/b.rs",
+];
+
+/// The links of [`TestHarness::stage_links`] that lead to no file of `/repo`,
+/// one to a file elsewhere and one nowhere.
+pub const STRAY_LINKS: [&str; 2] = ["/repo/far.rs", "/repo/gone.rs"];
+
 /// A Cmd that [`TestHarness::submit_run`] started, and the fake session its
 /// process runs on.
 pub struct CmdHandle {
@@ -423,6 +439,28 @@ impl TestHarness {
         let mut builder = self.fake_git.add_repo(workdir).with_fs(&self.fake_fs);
         for (rel, head, working) in files {
             builder.modified(rel, head, working);
+        }
+    }
+
+    /// Lay the links of [`LINKED_PATHS`] and [`STRAY_LINKS`] in and around the
+    /// repository at `/repo`.
+    ///
+    /// HEAD holds each link of the repository as git does, as the path that it
+    /// points at.
+    pub fn stage_links(&mut self) {
+        self.fake_fs.insert_file("/far/b.rs", "far\n");
+        self.fake_fs.insert_symlink("/alias", "/repo");
+
+        let mut repo = self.fake_git.add_repo("/repo");
+        for (link, target) in [
+            ("sub/link.rs", "b.rs"),
+            ("dlink", "sub"),
+            ("far.rs", "/far/b.rs"),
+            ("gone.rs", "nowhere.rs"),
+        ] {
+            self.fake_fs
+                .insert_symlink(std::path::Path::new("/repo").join(link), target);
+            repo.head_file(link, target);
         }
     }
 

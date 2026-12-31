@@ -11,11 +11,12 @@ use crate::{
     editor_view,
     git_jobs::{self, GitJob, GitLanding, GitWork},
     git_status::Note,
-    host::{ConflictedFile, git::GitHost},
+    host::{ConflictedFile, FsHost, git::GitHost},
     jumplist,
     jumplist::JumpEntry,
     merge_view::{ChunkState, ConflictChunk, MergeDoc, MergeRow, RowPick, Side},
     pane::View,
+    paths,
 };
 use ratatui::text::Line;
 use std::{
@@ -80,6 +81,7 @@ pub(super) fn open_conflict(stoat: &mut Stoat) {
     let git_root = stoat.active_workspace().git_root.clone();
 
     let source = ConflictSource {
+        fs_host: stoat.fs_host.clone(),
         git_host: stoat.git_host.clone(),
         git_root: git_root.clone(),
         focused,
@@ -173,6 +175,7 @@ fn open_landed(stoat: &mut Stoat, load: ConflictLoad, intent: ConflictIntent) {
 /// The worker discovers the repository and opens on the conflicted file the
 /// focused buffer shows, or on the first one.
 struct ConflictSource {
+    fs_host: Arc<dyn FsHost>,
     git_host: Arc<dyn GitHost>,
     git_root: PathBuf,
     focused: Option<PathBuf>,
@@ -212,6 +215,7 @@ fn read_conflict(
     language_registry: &LanguageRegistry,
 ) -> Result<ConflictLoad, &'static str> {
     let ConflictSource {
+        fs_host,
         git_host,
         git_root,
         focused,
@@ -242,9 +246,13 @@ fn read_conflict(
         return Err("no merge conflicts");
     }
 
+    let position = |wanted: PathBuf| files.iter().position(|file| *file == wanted);
     let current = focused
-        .as_deref()
-        .and_then(|focused| files.iter().position(|file| file == focused))
+        .and_then(|path| {
+            paths::follow_links(&*fs_host, &path)
+                .and_then(position)
+                .or_else(|| position(path))
+        })
         .unwrap_or(0);
     let merge = repo.merge_state();
     let labels = ConflictLabels::new(repo.head_branch(), merge.as_ref());
@@ -277,7 +285,7 @@ fn install_conflict_file(
     let (center_text, chunk_ranges) = doc.initial_center_text();
     let first_chunk_offset = chunk_ranges.first().map(|r| r.start);
     let executor = stoat.executor.clone();
-    let rel_path = crate::paths::display_relative(&path, git_root);
+    let rel_path = paths::display_relative(&path, git_root);
 
     let ws = stoat.active_workspace_mut();
     let (buffer_id, buffer) = ws.buffers.new_scratch_preview();

@@ -374,8 +374,14 @@ fn unstage_all(repo: &dyn GitRepo) -> Result<usize, String> {
 ///
 /// A file with any unstaged work stages, so an untracked file joins the index
 /// and a conflicted one is marked resolved. This is the rule the hunk toggle
-/// follows. The toggle waits its turn in the git queue, and a review walk or a
-/// rebase refuses it there. A pane showing no file badges and queues nothing.
+/// follows.
+///
+/// A file opened through a link is the one that the link leads to. The changes
+/// view lists a link that changed as an entry of its own, so there the toggle
+/// takes that entry first.
+///
+/// The toggle waits its turn in the git queue, and a review walk or a rebase
+/// refuses it there. A pane showing no file badges and queues nothing.
 pub(super) fn toggle_stage_file(stoat: &mut Stoat) -> UpdateEffect {
     let path = stoat
         .focused_editor_ids()
@@ -386,16 +392,23 @@ pub(super) fn toggle_stage_file(stoat: &mut Stoat) -> UpdateEffect {
         return UpdateEffect::Redraw;
     };
 
+    let listed = stoat.active_workspace().focused_diff_changes().is_some();
+
     let job = GitJob::new("toggle file stage", None, move |stoat: &mut Stoat| {
         let (repo, workdir) = commit_repo(stoat)?;
+        let fs_host = stoat.fs_host.clone();
         Some(Box::new(move || {
-            let toggled = toggle_file(&*repo, &workdir, &path);
+            let file = paths::follow_links(&*fs_host, &path);
+            let toggled = [listed.then_some(path), file]
+                .into_iter()
+                .flatten()
+                .find_map(|file| Some((toggle_file(&*repo, &workdir, &file)?, file)));
             Box::new(move |stoat: &mut Stoat| match toggled {
-                Some(IndexToggle::Staged(written)) => {
-                    land_file_write(stoat, &path, "staged", "stage failed", written)
+                Some((IndexToggle::Staged(written), file)) => {
+                    land_file_write(stoat, &file, "staged", "stage failed", written)
                 },
-                Some(IndexToggle::Unstaged(written)) => {
-                    land_file_write(stoat, &path, "unstaged", "unstage failed", written)
+                Some((IndexToggle::Unstaged(written), file)) => {
+                    land_file_write(stoat, &file, "unstaged", "unstage failed", written)
                 },
                 None => emit_review_error_badge(stoat, "no changes in this file", None),
             }) as GitLanding

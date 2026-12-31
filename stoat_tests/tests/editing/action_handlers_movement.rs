@@ -282,6 +282,23 @@ fn next_change_from_a_symlinked_file_crosses_to_the_other_file() {
     );
 }
 
+/// A changed link is an entry of its own, beside the file that it leads to. Its
+/// buffer shows that file's hunks, so the walk crosses to the file alone.
+#[test]
+fn next_change_passes_over_a_changed_link() {
+    let mut h = TestHarness::with_size(40, 20);
+    let workdir = stage_two_changed_files(&mut h);
+    h.fake_git().add_repo(&workdir).untracked("alias.rs");
+    h.fake_fs().insert_symlink(workdir.join("alias.rs"), "b.rs");
+    h.open_file(&workdir.join("a.rs"));
+    h.settle_diff_jobs();
+    set_cursor_row(focused_editor_mut(&mut h.stoat).expect("editor"), 1);
+
+    goto_change(&mut h.stoat, ChangeDir::Next, ChangeUnit::Tree);
+    h.settle();
+    assert_eq!(focused_buffer_path(&h.stoat), workdir.join("b.rs"));
+}
+
 #[test]
 fn next_change_crosses_to_next_file_first_hunk() {
     let mut h = TestHarness::with_size(40, 20);

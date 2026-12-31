@@ -9,7 +9,7 @@ use stoat::{
     badge::BadgeSource,
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, MarkKind, MarkState},
     register::Register,
-    test_harness::{TestHarness, large_text},
+    test_harness::{LINKED_PATHS, STRAY_LINKS, TestHarness, large_text},
     workspace::{
         diff,
         diff::{DiffBase, WorktreeBase, editor_shows_changes},
@@ -2461,6 +2461,63 @@ fn a_file_removed_from_disk_stages_its_deletion() {
         [
             "diff --git a/gone.rs b/gone.rs\ndeleted file mode 100644\n--- a/gone.rs\n+++ /dev/null\n@@ -1,2 +1,0 @@\n-a\n-b\n"
         ],
+    );
+}
+
+/// Presses `action` on the changed first row of the file that `path` leads to,
+/// and answers the patches the press applied and the status it set.
+///
+/// A hunk press moves the rows that the installed diff marks. Where `diffed` is
+/// off no diff is installed, and the press moves the hunk that it finds itself.
+fn press_through(path: &str, diffed: bool, action: &dyn Action) -> (Vec<String>, Option<String>) {
+    let mut h = TestHarness::with_size(80, 14);
+    h.stage_review_scenario(
+        "/repo",
+        &[("sub/b.rs", "mod a;\nmod b;\n", "mod c;\nmod b;\n")],
+    );
+    h.stage_links();
+    h.stoat.set_diff_warm_auto(diffed);
+    h.open_file(Path::new(path));
+    h.settle_diff_jobs();
+
+    run(&mut h, action);
+    (
+        h.fake_git().applied_patches(Path::new("/repo")),
+        h.stoat.pending_message.clone(),
+    )
+}
+
+/// A press stages the change on screen, which is that of the file behind a
+/// link. A link that leads out of the repository or nowhere has no such file,
+/// and its own entry stays as it was.
+#[test]
+fn a_press_through_a_link_stages_the_file_behind_it() {
+    let undiffed = |path| press_through(path, false, &stoat_action::ToggleStageHunk);
+    let hunk = |path| press_through(path, true, &stoat_action::ToggleStageHunk);
+    let line = |path| press_through(path, true, &stoat_action::ToggleStageLine);
+    let patch = "diff --git a/sub/b.rs b/sub/b.rs\n--- a/sub/b.rs\n+++ b/sub/b.rs\n\
+                 @@ -1,2 +1,2 @@\n-mod a;\n+mod c;\n mod b;\n";
+    let pressed = |patches: &[&str], status: &str| {
+        let patches = patches.iter().map(|patch| patch.to_string()).collect();
+        (patches, Some(status.to_string()))
+    };
+
+    assert_eq!(
+        [
+            LINKED_PATHS.map(undiffed),
+            LINKED_PATHS.map(hunk),
+            LINKED_PATHS.map(line),
+        ],
+        ["staged hunk", "staged hunk", "staged line"]
+            .map(|status| [(); 4].map(|()| pressed(&[patch], status))),
+    );
+    assert_eq!(
+        [STRAY_LINKS.map(hunk), STRAY_LINKS.map(line)],
+        [
+            "no hunk under the cursor",
+            "no line change under the cursor"
+        ]
+        .map(|status| [(); 2].map(|()| pressed(&[], status))),
     );
 }
 

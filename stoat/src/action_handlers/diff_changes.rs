@@ -794,7 +794,7 @@ fn editor_landing(stoat: &mut Stoat) -> Option<Landing> {
     let workdir = repo_workdir(stoat)?;
     let (_, buffer_id) = stoat.focused_editor_ids()?;
     let rel_path = {
-        let path = stoat.active_workspace().buffers.path_for(buffer_id)?;
+        let path = diff_changes::listing_path(stoat.active_workspace(), buffer_id)?;
         path.strip_prefix(&workdir).ok()?.display().to_string()
     };
     let editor = super::focused_editor_mut(stoat)?;

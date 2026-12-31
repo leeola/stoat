@@ -333,7 +333,7 @@ impl AmendUnit {
     /// The unit is the whole point of the two key pairs, so it is the word the
     /// user needs back to know which pair they just pressed. A run answers as
     /// a hunk, since the reader pressed the hunk keys.
-    fn messages(&self) -> (&'static str, &'static str, &'static str) {
+    pub(super) fn messages(&self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Hunk | Self::Rows(_) => (
                 "amended hunk into the commit",

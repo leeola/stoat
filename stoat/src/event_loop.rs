@@ -2328,11 +2328,12 @@ impl EventLoop for Stoat {
                 workspaces,
                 active_workspace,
                 executor,
+                fs_host,
                 git_host,
                 redraw_notify,
                 ..
             } = self;
-            workspaces[*active_workspace].pump_blame(executor, git_host, redraw_notify)
+            workspaces[*active_workspace].pump_blame(executor, fs_host, git_host, redraw_notify)
         };
         let blame_card = action_handlers::blame::pump_card(self);
         let blame_rest = action_handlers::blame::pump_rest(self);

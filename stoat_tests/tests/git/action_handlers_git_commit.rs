@@ -14,7 +14,7 @@ use stoat::{
     host::{FsHost, StagedKind},
     pane::{PaneId, View},
     rebase::{ActiveRebase, RebaseState},
-    test_harness::{TestHarness, editor},
+    test_harness::{LINKED_PATHS, STRAY_LINKS, TestHarness, editor},
 };
 use stoat_action::{
     CommitTrayNext, CommitTrayOpen, CommitTrayScrollDown, CommitTrayStage, CommitTrayToggle,
@@ -449,6 +449,78 @@ fn the_file_toggle_marks_a_conflicted_file_resolved() {
         (
             vec![PathBuf::from("/repo/a.rs")],
             Some("staged a.rs".to_string())
+        ),
+    );
+}
+
+/// `/repo/sub/b.rs` changed, and each link of the repository changed too.
+fn linked_changes() -> TestHarness {
+    let mut h = harness(&[]);
+    h.fake_fs().insert_file("/repo/sub/b.rs", "edit\n");
+    h.fake_git()
+        .add_repo("/repo")
+        .unstaged_file("far.rs", "elsewhere")
+        .unstaged_file("gone.rs", "elsewhere")
+        .unstaged_file("sub/b.rs", "edit\n")
+        .unstaged_file("sub/link.rs", "elsewhere");
+    h.stage_links();
+    h
+}
+
+/// The files of [`linked_changes`] that the index holds the change of, and what
+/// the last toggle said.
+fn staged_and_said(h: &TestHarness) -> (Vec<PathBuf>, Option<String>) {
+    let staged = sorted_flags(h).into_iter().filter(|(_, staged)| *staged);
+    let said = h.stoat.pending_message.clone().or_else(|| review_badge(h));
+    (staged.map(|(path, _)| path).collect(), said)
+}
+
+/// The file toggle stages the file whose text is on screen, which is the one
+/// behind a link. The link's own change stays unstaged.
+#[test]
+fn the_file_toggle_stages_the_file_behind_a_link() {
+    let toggled = |path: &str| {
+        let mut h = linked_changes();
+        h.open_file(Path::new(path));
+        press_file_toggle(&mut h);
+        staged_and_said(&h)
+    };
+
+    let said = |staged: &[&str], text: &str| {
+        let staged = staged.iter().map(PathBuf::from).collect();
+        (staged, Some(text.to_string()))
+    };
+    assert_eq!(
+        (LINKED_PATHS.map(toggled), STRAY_LINKS.map(toggled)),
+        (
+            [(); 4].map(|()| said(&["sub/b.rs"], "staged sub/b.rs")),
+            [(); 2].map(|()| said(&[], "no changes in this file")),
+        ),
+    );
+}
+
+/// The changes view lists a changed link as an entry of its own, so the file
+/// toggle there stages the link.
+#[test]
+fn the_file_toggle_in_the_changes_view_stages_a_listed_link() {
+    let mut h = linked_changes();
+    h.cover_with_diff_changes(false);
+    h.settle();
+    let ws = h.stoat.active_workspace_mut();
+    let id = ws.focused_diff_changes_id().expect("a changes view");
+    let view = &mut ws.diff_changes_views[id];
+    view.focused = view
+        .excerpts
+        .iter()
+        .position(|excerpt| excerpt.rel_path == "sub/link.rs")
+        .expect("the link is listed");
+
+    press_file_toggle(&mut h);
+    assert_eq!(
+        staged_and_said(&h),
+        (
+            vec![PathBuf::from("sub/link.rs")],
+            Some("staged sub/link.rs".to_string())
         ),
     );
 }

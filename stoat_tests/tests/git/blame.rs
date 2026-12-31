@@ -3,7 +3,7 @@ use stoat::{
     EventLoop,
     action_handlers::dispatch,
     blame::LineBlame,
-    test_harness::{CommitSpec, TestHarness},
+    test_harness::{CommitSpec, LINKED_PATHS, STRAY_LINKS, TestHarness},
     window::MAIN_WINDOW,
     workspace::diff::DIFF_SETTLE,
 };
@@ -82,6 +82,65 @@ fn a_blamed_buffer_names_the_commit_of_each_line() {
             shas(&[(0..1, Some("c1")), (1..3, None)]),
             shas(&[(0..2, None)]),
             shas(&[]),
+        ],
+    );
+}
+
+/// A file is blamed by its own path, whichever link it was opened through. A
+/// link that leads out of the repository or nowhere has no blame.
+#[test]
+fn a_file_opened_through_a_link_is_blamed_as_itself() {
+    let blame = |path: &str| {
+        let mut h = TestHarness::default();
+        h.seed_linear_history(
+            "/repo",
+            &[
+                ("c1", "one", &[("sub/b.rs", "one\n")]),
+                ("c2", "two", &[("sub/b.rs", "one\ntwo\n")]),
+            ],
+        );
+        h.stoat.active_workspace_mut().git_root = "/repo".into();
+        h.fake_fs().insert_file("/repo/sub/b.rs", "one\ntwo\n");
+        h.stage_links();
+        show_blame(&mut h, path);
+        blame_runs(&mut h)
+    };
+
+    let own = shas(&[(0..1, Some("c1")), (1..2, Some("c2"))]);
+    assert_eq!(
+        (LINKED_PATHS.map(blame), STRAY_LINKS.map(blame)),
+        ([(); 4].map(|()| own.clone()), [(); 2].map(|()| shas(&[]))),
+    );
+}
+
+/// A link can be pointed at another file with no git write. The run after it
+/// blames the file that the link leads to then.
+#[test]
+fn a_link_pointed_at_another_file_is_blamed_as_that_file() {
+    let mut h = TestHarness::default();
+    h.seed_linear_history(
+        "/repo",
+        &[
+            ("c1", "one", &[("a.rs", "one\n")]),
+            ("c2", "two", &[("a.rs", "one\n"), ("b.rs", "one\n")]),
+        ],
+    );
+    h.stoat.active_workspace_mut().git_root = "/repo".into();
+    for file in ["/repo/a.rs", "/repo/b.rs"] {
+        h.fake_fs().insert_file(file, "one\n");
+    }
+    h.fake_fs().insert_symlink("/repo/link.rs", "a.rs");
+    show_blame(&mut h, "/repo/link.rs");
+    let before = blame_runs(&mut h);
+
+    h.fake_fs().insert_symlink("/repo/link.rs", "b.rs");
+    h.edit_focused(4..4, "new\n");
+    h.advance_clock(DIFF_SETTLE + Duration::from_millis(1));
+    assert_eq!(
+        [before, blame_runs(&mut h)],
+        [
+            shas(&[(0..1, Some("c1"))]),
+            shas(&[(0..1, Some("c2")), (1..2, None)]),
         ],
     );
 }
@@ -177,7 +236,7 @@ fn a_revision_blames_at_its_commit() {
         .blame
         .base
         .get(path)
-        .map(|base| base.as_ref().map(|base| base.text.clone()));
+        .map(|blame| blame.base.as_ref().map(|base| base.text.clone()));
     assert_eq!(
         (blame_runs(&mut h), cached),
         (
@@ -248,10 +307,15 @@ fn blamed(path: &str, content: &str) -> TestHarness {
     h.seed_linear_history("/repo", HISTORY);
     h.stoat.active_workspace_mut().git_root = "/repo".into();
     h.fake_fs().insert_file(path, content);
+    show_blame(&mut h, path);
+    h
+}
+
+/// Open the file at `path` and turn its Blame Column on.
+fn show_blame(h: &mut TestHarness, path: &str) {
     h.open_file(Path::new(path));
     h.type_keys("space h a");
     h.settle();
-    h
 }
 
 /// Commit c3, which adds `three` to `a.rs`, and move HEAD to it.

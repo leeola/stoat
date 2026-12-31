@@ -1736,7 +1736,8 @@ fn an_unmerged_file_diffs_against_its_ours_stage() {
         let repo = LocalGit::new().discover(tr.path()).unwrap();
         let f = tr.join("f.txt");
         let texts = || {
-            let base = diff::base_texts(&*repo, &f, None).expect("a base for the unmerged file");
+            let base =
+                diff::base_texts(&*repo, &f, Some(&f), None).expect("a base for the unmerged file");
             (
                 base.base.to_string(),
                 base.staged_text.to_string(),

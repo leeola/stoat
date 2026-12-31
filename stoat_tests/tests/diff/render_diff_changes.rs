@@ -2005,6 +2005,7 @@ fn live_frame(stoat: &Stoat) -> FrameCtx<'_> {
         repo: None,
         tallies: None,
         repo_root: None,
+        linked_files: &stoat.active_workspace().diff.linked_files,
         hunk_position: None,
         conflict_position: None,
         diff_base: None,

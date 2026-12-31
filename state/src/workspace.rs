@@ -1443,18 +1443,18 @@ impl Workspace {
             return Some(TabConflictMark::Conflicted);
         }
 
-        let path = self.tab_file(idx)?;
+        let shown = self.diff.linked_files.file_behind(self.tab_file(idx)?)?;
         let applied = self.conflict.as_ref().is_some_and(|session| {
             session
                 .applied
                 .iter()
-                .any(|&index| session.files.get(index).is_some_and(|file| file == path))
+                .any(|&index| session.files.get(index).is_some_and(|file| file == shown))
         });
         if applied {
             return Some(TabConflictMark::Resolved);
         }
 
-        let relative = path.strip_prefix(self.tree_root()).ok()?;
+        let relative = shown.strip_prefix(self.tree_root()).ok()?;
         self.repo_conflicted_files()?
             .binary_search_by(|file| file.as_path().cmp(relative))
             .ok()
@@ -2670,6 +2670,7 @@ impl Workspace {
     pub fn pump_blame(
         &mut self,
         executor: &Executor,
+        fs_host: &Arc<dyn FsHost>,
         git_host: &Arc<dyn GitHost>,
         redraw_notify: &Arc<Notify>,
     ) -> bool {
@@ -2680,6 +2681,7 @@ impl Workspace {
             &self.git_root,
             &wanted,
             executor,
+            fs_host,
             git_host,
             redraw_notify,
         )

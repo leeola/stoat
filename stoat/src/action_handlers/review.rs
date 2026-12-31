@@ -17,6 +17,7 @@ use crate::{
     jumplist::JumpEntry,
     multi_buffer::MultiBufferSnapshot,
     pane::{FocusTarget, View},
+    paths,
     render::commits,
     review_apply::{
         HUNK_CONTEXT, base_line_ranges, hunk_rows, hunk_to_patch, line_restricted_rows,
@@ -973,17 +974,26 @@ fn queue_stage(stoat: &mut Stoat, unit: AmendUnit) -> UpdateEffect {
 
         let fs_host = stoat.fs_host.clone();
         Some(Box::new(move || {
+            // git holds a file by its own path. A link is an entry of its own
+            // there, and a link that leads nowhere has no file to stage.
+            let Some(file) = paths::follow_links(&*fs_host, &path) else {
+                let nothing = StageOutcome::Unchanged(unit.messages().2.to_string());
+                return Box::new(move |stoat: &mut Stoat| {
+                    land_stage(stoat, buffer_id, &path, nothing)
+                }) as GitLanding;
+            };
+
             let buffer_text = text.to_string();
-            let removed = diff::file_removed(&*fs_host, &path, &buffer_text);
+            let removed = diff::file_removed(&*fs_host, &file, &buffer_text);
             let root = repo.workdir().unwrap_or(git_root);
-            let rel = path.strip_prefix(&root).unwrap_or(&path);
+            let rel = file.strip_prefix(&root).unwrap_or(&file);
             let outcome = match (target, unit) {
                 (None, AmendUnit::Hunk) => {
-                    index_hunk(&*repo, &path, rel, &buffer_text, removed, cursor_row)
+                    index_hunk(&*repo, &file, rel, &buffer_text, removed, cursor_row)
                 },
                 (None, AmendUnit::Line) => index_rows(
                     &*repo,
-                    &path,
+                    &file,
                     rel,
                     &buffer_text,
                     removed,
@@ -992,7 +1002,7 @@ fn queue_stage(stoat: &mut Stoat, unit: AmendUnit) -> UpdateEffect {
                 ),
                 (None, AmendUnit::Rows(rows)) => index_rows(
                     &*repo,
-                    &path,
+                    &file,
                     rel,
                     &buffer_text,
                     removed,
@@ -1002,7 +1012,7 @@ fn queue_stage(stoat: &mut Stoat, unit: AmendUnit) -> UpdateEffect {
                 (Some(target), unit) => match amend::amended_file(
                     &*repo,
                     &target,
-                    &path,
+                    &file,
                     &buffer_text,
                     removed,
                     cursor_row,
@@ -1697,6 +1707,67 @@ fn index_row_through(
 #[cfg(test)]
 mod tests {
     use super::{StagingTexts, hunks_around, stage_rows_patch, unstage_rows_patch};
+    use crate::{
+        action_handlers,
+        host::{FsHost, LocalFs, LocalGit},
+        test_harness::TestHarness,
+    };
+    use git2::Repository;
+    use std::{os::unix::fs, path::Path, sync::Arc};
+    use stoat_action::ToggleStageHunk;
+
+    /// git keeps a link as an entry that holds the path it points at. The fake
+    /// repository holds no modes, so only a real one shows that a press through
+    /// the link leaves that entry alone.
+    #[test]
+    fn a_press_through_a_link_leaves_its_entry_in_the_index() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let (file, link) = (dir.path().join("b.txt"), dir.path().join("link.txt"));
+        let repo = Repository::init(dir.path()).expect("a repository");
+        let entries = || {
+            let mut index = repo.index().expect("the index");
+            index.read(true).expect("read the index");
+            let entries = index.iter().map(|entry| {
+                let blob = repo.find_blob(entry.id).expect("a blob");
+                let text = String::from_utf8_lossy(blob.content()).into_owned();
+                (
+                    String::from_utf8_lossy(&entry.path).into_owned(),
+                    entry.mode,
+                    text,
+                )
+            });
+            entries.collect::<Vec<_>>()
+        };
+
+        LocalFs.write(&file, b"one\n").expect("the file");
+        fs::symlink("b.txt", &link).expect("the link");
+        {
+            let mut index = repo.index().expect("the index");
+            for name in ["b.txt", "link.txt"] {
+                index.add_path(Path::new(name)).expect("stage");
+            }
+            index.write().expect("write the index");
+        }
+        LocalFs.write(&file, b"ONE\n").expect("the edit");
+
+        let mut h = TestHarness::with_size(80, 14);
+        h.allow_host_swap();
+        h.stoat.set_fs_host(Arc::new(LocalFs));
+        h.stoat.set_git_host(Arc::new(LocalGit::new()));
+        h.stoat.active_workspace_mut().git_root = dir.path().to_path_buf();
+        h.open_file(&link);
+        action_handlers::dispatch(&mut h.stoat, &ToggleStageHunk);
+        h.settle();
+
+        assert_eq!(
+            entries(),
+            [
+                ("b.txt", 0o100_644, "ONE\n"),
+                ("link.txt", 0o120_000, "b.txt")
+            ]
+            .map(|(name, mode, text)| (name.to_string(), mode, text.to_string())),
+        );
+    }
 
     /// Rows that meet two hunks move as one patch per hunk, last hunk first, so
     /// a patch applied in order never shifts the lines a later one names.

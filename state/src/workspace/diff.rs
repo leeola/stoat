@@ -32,6 +32,7 @@ use crate::{
     jumplist::JumpEntry,
     multi_buffer::MultiBuffer,
     pane::{PaneId, View},
+    paths,
     review_approval::ApprovedRows,
     syntax_parse,
 };
@@ -289,7 +290,12 @@ pub struct DiffState {
     /// empty pair. Reaching either answer costs a working-tree stat walk and
     /// two rename passes, and only a git write turns a path into a rename
     /// target, so each is as cacheable as a hit and clears with the rest.
-    pub(super) base_text: HashMap<PathBuf, Option<DiffBaseText>>,
+    pub(super) base_text: HashMap<PathBuf, FiledBase>,
+    /// Where the links lead that diffed files were opened through.
+    ///
+    /// Kept through [`Self::invalidate`] and [`Self::invalidate_all`], since a
+    /// git write moves no link.
+    pub linked_files: LinkedFiles,
     /// A base that displaces the working tree's pick, `None` while nothing
     /// does.
     ///
@@ -628,7 +634,8 @@ impl DiffState {
         });
     }
 
-    /// Drop everything held for a closing buffer, and `path`'s blobs with it.
+    /// Drop everything held for a closing buffer, and what is held for `path`
+    /// with it.
     ///
     /// Two of the collections hold a `Task`, and dropping one cancels work
     /// whose result nothing reads any more.
@@ -645,10 +652,11 @@ impl DiffState {
         }
         if let Some(path) = path {
             self.base_text.remove(path);
+            self.linked_files.0.remove(path);
         }
     }
 
-    /// Whether anything is still held for `id`, or for `path`'s blobs.
+    /// Whether anything is still held for `id`, or for `path`.
     ///
     /// Kept beside [`Self::release`] so the two lists stay the same list.
     #[cfg(any(test, feature = "test-support"))]
@@ -661,7 +669,9 @@ impl DiffState {
             || self.settle.contains_key(&id)
             || self.settle_timers.contains_key(&id)
             || self.shares.contains_key(&id)
-            || path.is_some_and(|path| self.base_text.contains_key(path))
+            || path.is_some_and(|path| {
+                self.base_text.contains_key(path) || self.linked_files.0.contains_key(path)
+            })
     }
 
     /// Whether `buffer_id` has held `version` for [`DIFF_SETTLE`], and so is
@@ -867,7 +877,7 @@ impl DiffState {
                 .is_some_and(|&recorded| recorded >= version);
             if !outrun {
                 let whole = ran_whole
-                    || out.base.is_none()
+                    || out.base.texts.is_none()
                     || language_registry.for_path(&out.path).is_none();
                 self.land(buffers, out, superseded);
                 if !superseded {
@@ -1222,8 +1232,9 @@ impl DiffState {
         !self.tally_current || self.tally_job.is_some()
     }
 
-    /// Install `out`'s map on its buffer, and file the blobs it read unless a
-    /// later write superseded the job that read them.
+    /// Install `out`'s map on its buffer, and file where its link leads. File
+    /// the blobs it read too, unless a later write superseded the job that read
+    /// them.
     ///
     /// A superseded map still paints, since it read its blobs no earlier than
     /// the map on screen.
@@ -1232,6 +1243,7 @@ impl DiffState {
     /// installs it with the moves it finds. A map without one leaves the
     /// pairing, and the other files re-pair without it.
     fn land(&mut self, buffers: &BufferRegistry, out: DiffJobOutput, superseded: bool) {
+        self.linked_files.set(&out.path, out.base.file.clone());
         if !superseded {
             // Filed whether or not it resolved, since a miss is what an
             // ignored buffer keeps re-deriving otherwise.
@@ -1355,16 +1367,58 @@ pub struct DiffJobOutput {
     pub(super) path: PathBuf,
     pub(super) target_version: u64,
     pub(super) diff_map: Option<DiffMap>,
-    /// The blobs the diff ran against, `None` when no repo holds the file in
-    /// its workdir or the repo ignores it, and there was nothing to diff.
-    ///
-    /// Filed into [`DiffState::base_text`] either way, because `None` is the
-    /// answer for an ignored file and re-deriving it costs a working-tree
-    /// walk.
-    pub(super) base: Option<DiffBaseText>,
+    /// The blobs the diff ran against, for [`DiffState::base_text`].
+    pub(super) base: FiledBase,
     /// What the diff offers the pairing across files, `None` when it ran no
     /// tree pass or measured against another file.
     pub(super) moves: Option<MoveShare>,
+}
+
+/// What one diff read of a file's base, filed for the file's next diff.
+#[derive(Clone)]
+pub(super) struct FiledBase {
+    /// The file the texts are of, as [`paths::follow_links`] answered it.
+    ///
+    /// A link can be pointed at another file with no write under `.git`. The
+    /// texts are then not those of the file that its next diff reads.
+    file: Option<PathBuf>,
+    /// `None` when no repo holds the file in its workdir or the repo ignores
+    /// it, and there was nothing to diff.
+    ///
+    /// Filed all the same, because it is the answer for an ignored file, and
+    /// re-deriving it costs a working-tree walk.
+    texts: Option<DiffBaseText>,
+}
+
+/// Where the links lead that open files were reached through.
+///
+/// git keeps a file by its own path, and a link is an entry of its own there.
+/// Whatever finds an open file among git's paths therefore asks for the file
+/// behind the buffer's path. A paint cannot read the disk for that, so each
+/// diff leaves what it found here.
+#[derive(Default)]
+pub struct LinkedFiles(HashMap<PathBuf, Option<PathBuf>>);
+
+impl LinkedFiles {
+    /// The file whose text the buffer at `path` shows, or `None` for a link
+    /// that leads nowhere.
+    ///
+    /// A path answers itself when no link is in it, and until the first diff of
+    /// its buffer lands.
+    pub fn file_behind<'a>(&'a self, path: &'a Path) -> Option<&'a Path> {
+        match self.0.get(path) {
+            Some(file) => file.as_deref(),
+            None => Some(path),
+        }
+    }
+
+    fn set(&mut self, path: &Path, file: Option<PathBuf>) {
+        if file.as_deref() == Some(path) {
+            self.0.remove(path);
+        } else {
+            self.0.insert(path.to_path_buf(), file);
+        }
+    }
 }
 
 /// One file's offer to the pairing across files.
@@ -1763,8 +1817,9 @@ pub(crate) fn settle_timer(executor: &Executor, redraw_notify: &Arc<Notify>) -> 
 /// Diff `buffer_snapshot`, the text of `path` at `target_version`, against its
 /// base, and package what the run read.
 ///
-/// Runs on the blocking pool. `cached_base` is the base an earlier run filed,
-/// and its absence resolves the base through `git_host` against `diff_base`.
+/// Runs on the blocking pool. git answers for the file that `path` leads to.
+/// `cached_base` is the base an earlier run filed. Without one of that file,
+/// the run resolves the base through `git_host` against `diff_base`.
 /// With a language, the run also parses the base for the diff view's colors
 /// and refines the hunks structurally, reusing `tree_memo` and `buffer_tree`.
 /// With `anchor`, the hunks are anchored against the snapshot.
@@ -1781,7 +1836,7 @@ fn run_diff_job(
     git_root: &Path,
     path: PathBuf,
     diff_base: Option<&DiffBase>,
-    cached_base: Option<Option<DiffBaseText>>,
+    cached_base: Option<FiledBase>,
     approved: Option<Arc<ApprovedRows>>,
     buffer_snapshot: &TextBufferSnapshot,
     target_version: u64,
@@ -1799,13 +1854,19 @@ fn run_diff_job(
     let removed = file_removed(fs_host, &path, &buffer_text);
     // A miss is an answer, so it is filed back like a hit and the next settle
     // in an ignored buffer walks nothing.
-    let base = match cached_base {
-        Some(base) => base,
-        None => resolve_base(git_host, git_root, &path, diff_base),
+    let base = {
+        let file = paths::follow_links(fs_host, &path);
+        match cached_base.filter(|cached| cached.file == file) {
+            Some(cached) => cached,
+            None => FiledBase {
+                texts: resolve_base(git_host, git_root, &path, file.as_deref(), diff_base),
+                file,
+            },
+        }
     };
     // The approvals go on a copy, so the base filed for reuse never holds
     // rows that the next press moves.
-    let computed = base.as_ref().and_then(|base| {
+    let computed = base.texts.as_ref().and_then(|base| {
         compute_diff_map(
             &buffer_text,
             removed,
@@ -1995,7 +2056,8 @@ pub fn repo_hunk_position(ws: &Workspace) -> Option<HunkPosition> {
         return None;
     }
     let path = ws.buffers.path_for(editor.buffer_id)?;
-    let relative = path.strip_prefix(ws.tree_root()).unwrap_or(path);
+    let file = ws.diff.linked_files.file_behind(path).unwrap_or(path);
+    let relative = file.strip_prefix(ws.tree_root()).unwrap_or(file);
     let totals = match ws.diff_base() {
         None => ws.repo_unstaged_hunk_totals()?,
         Some(_) => ws.repo_hunk_totals()?,
@@ -2406,25 +2468,32 @@ pub(super) struct ComputedDiff {
     pub(super) residue: Option<MoveResidue>,
 }
 
-/// Read the texts a diff measures `path` against from the repo `git_root` is
-/// in, per the workspace's base.
+/// Read the texts a diff measures the buffer at `path` against from the repo
+/// `git_root` is in, per the workspace's base.
 ///
-/// A pair base answers for its file with no repository. Otherwise [`None`]
+/// `file` is the file that `path` leads to, as [`paths::follow_links`] answers
+/// it. A pair base answers for its file with no repository. Otherwise [`None`]
 /// when `git_root` is in no repo, or as [`base_texts`] answers.
 pub fn resolve_base(
     git: &dyn GitHost,
     git_root: &Path,
     path: &Path,
+    file: Option<&Path>,
     base_override: Option<&DiffBase>,
 ) -> Option<DiffBaseText> {
     if let Some(base) = pair_base(path, base_override) {
         return Some(base);
     }
     let repo = git.discover(git_root)?;
-    base_texts(&*repo, path, base_override)
+    base_texts(&*repo, path, file, base_override)
 }
 
-/// The texts `path` diffs against under `base_override`.
+/// The texts the buffer at `path` diffs against under `base_override`.
+///
+/// git answers for `file`, the file that `path` leads to as
+/// [`paths::follow_links`] answers it. A text that the base itself supplies is
+/// kept under the buffer's own path. A link that leads nowhere has a `file` of
+/// `None`, and it reads such a text or nothing.
 ///
 /// The base side is what the diff hunks describe. The staged side is what marks
 /// them staged, being the content a hunk is already applied to.
@@ -2463,13 +2532,15 @@ pub fn resolve_base(
 pub fn base_texts(
     repo: &dyn GitRepo,
     path: &Path,
+    file: Option<&Path>,
     base_override: Option<&DiffBase>,
 ) -> Option<DiffBaseText> {
     match base_override {
         Some(DiffBase::Rev { sha, origin }) => {
-            let rev = sha.as_ref().and_then(|sha| repo.content_at(sha, path));
-            let head = repo.head_content(path);
-            if rev.is_none() && head.is_none() && !is_new_work(repo, path) {
+            let file = file?;
+            let rev = sha.as_ref().and_then(|sha| repo.content_at(sha, file));
+            let head = repo.head_content(file);
+            if rev.is_none() && head.is_none() && !is_new_work(repo, file) {
                 return None;
             }
 
@@ -2481,17 +2552,17 @@ pub fn base_texts(
             Some(DiffBaseText::new(rev, staged, None))
         },
         Some(DiffBase::Head) => {
-            let (head, index, untracked) = working_tree_texts(repo, path)?;
+            let (head, index, untracked) = working_tree_texts(repo, file?)?;
             Some(DiffBaseText::new(head, index, None).with_untracked(untracked))
         },
         Some(DiffBase::Memory { files }) => match files.get(path) {
             Some(text) => Some(DiffBaseText::new(text.clone(), text.clone(), None)),
-            None => index_base(repo, path),
+            None => index_base(repo, file?),
         },
         Some(DiffBase::Pair { .. }) => {
-            pair_base(path, base_override).or_else(|| index_base(repo, path))
+            pair_base(path, base_override).or_else(|| index_base(repo, file?))
         },
-        None => index_base(repo, path),
+        None => index_base(repo, file?),
     }
 }
 

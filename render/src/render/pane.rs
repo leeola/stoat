@@ -4205,8 +4205,9 @@ fn diff_metrics(
         })
         .unwrap_or_default();
     let kind = path
+        .and_then(|path| frame.linked_files.file_behind(path))
         .zip(frame.repo_root)
-        .and_then(|(path, root)| path.strip_prefix(root).ok())
+        .and_then(|(file, root)| file.strip_prefix(root).ok())
         .and_then(|rel_path| frame.tallies?.change(rel_path))
         .map(|change| &change.kind);
 

@@ -1471,6 +1471,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             repo: repo_status.as_ref(),
             tallies: tallies.as_deref(),
             repo_root: ws.repo_root.as_deref(),
+            linked_files: &ws.diff.linked_files,
             hunk_position: None,
             conflict_position: None,
             diff_base: None,

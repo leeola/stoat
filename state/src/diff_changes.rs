@@ -2794,7 +2794,8 @@ fn relist(stoat: &mut Stoat) -> bool {
 /// joins the list, so an unsaved edit shows. A buffer with no unsaved edit
 /// joins only while its map is current for its content and the git state. A
 /// file that a commit cleaned then leaves the list when the tally lands. Under
-/// the index base only an unstaged hunk counts, as the tally counts.
+/// the index base only an unstaged hunk counts, as the tally counts. The file
+/// joins by its [`listing_path`].
 ///
 /// The stack shows the buffer's text, so an open buffer with an unsaved edit
 /// that leaves its current diff map with no counted hunk takes its file off the
@@ -2858,26 +2859,25 @@ pub fn listed_files(stoat: &Stoat) -> BTreeMap<String, PathBuf> {
             hunked.chain(unhunked).collect()
         },
     };
-    let open = ws.buffers.open_paths().into_iter().filter(|path| {
-        if !path.starts_with(&workdir) {
-            return false;
+    let open = ws.buffers.open_paths().into_iter().filter_map(|path| {
+        let id = ws.buffers.id_for_path(&path)?;
+        let file = listing_path(ws, id)?;
+        if !file.starts_with(&workdir) {
+            return None;
         }
-        let Some(id) = ws.buffers.id_for_path(path) else {
-            return false;
-        };
         // The open and the watcher drain keep a clean buffer at the disk's
         // text while a changes view shows, and the tally reads the disk. Its
         // map adds a file only while the map is current. An unsaved edit shows
         // in the map alone.
         let current = ws.diff_map_current(id) || ws.hunks_installed(id);
-        ws.buffers.get(id).is_some_and(|buffer| {
-            let buffer = buffer.read().expect("buffer poisoned");
-            (buffer.dirty || current)
-                && buffer
-                    .diff_map
-                    .as_ref()
-                    .is_some_and(|map| map.hunks().any(|hunk| !index_base || !hunk.staged()))
-        })
+        let buffer = ws.buffers.get(id)?;
+        let buffer = buffer.read().expect("buffer poisoned");
+        let hunked = (buffer.dirty || current)
+            && buffer
+                .diff_map
+                .as_ref()
+                .is_some_and(|map| map.hunks().any(|hunk| !index_base || !hunk.staged()));
+        hunked.then(|| file.to_path_buf())
     });
 
     listed
@@ -2888,6 +2888,24 @@ pub fn listed_files(stoat: &Stoat) -> BTreeMap<String, PathBuf> {
             Some((rel_path, path))
         })
         .collect()
+}
+
+/// The path by which a changes view lists the file that buffer `id` shows.
+///
+/// The repository's tally lists a file by its own path, so a file opened
+/// through a link lists by that path too. An unsaved edit is in its buffer
+/// alone. The file then lists by the buffer's path, whose excerpt shows that
+/// buffer.
+///
+/// `None` for a buffer of no file, and for one whose link leads nowhere.
+pub fn listing_path(ws: &Workspace, id: BufferId) -> Option<&Path> {
+    let path = ws.buffers.path_for(id)?;
+    let buffer = ws.buffers.get(id)?;
+    let edited = buffer.read().expect("buffer poisoned").dirty;
+    match edited {
+        true => Some(path),
+        false => ws.diff.linked_files.file_behind(path),
+    }
 }
 
 /// Bring the excerpts of changes view `id` in step with `listed`.
@@ -3475,6 +3493,10 @@ fn land_pending(ws: &mut Workspace) -> bool {
 /// `list_settled`, on the first excerpt's first row, and a stack with no
 /// excerpt drops the landing.
 ///
+/// A link that changed has an excerpt of its own. A landing from its buffer
+/// takes that excerpt, once `list_settled`, where the file behind the link has
+/// none.
+///
 /// A landing on its own row holds its screen row for the next paint. One that
 /// brings no screen row, or that a fold or a missing excerpt moved to another
 /// line, takes the row that [`hold_landed_cursor`] gives it.
@@ -3493,10 +3515,11 @@ fn land(
     let Some(landing) = state.pending_landing.clone() else {
         return false;
     };
-    let target = state
-        .excerpts
-        .iter()
-        .position(|excerpt| excerpt.rel_path == landing.rel_path);
+    let position = |wanted: &dyn Fn(&Excerpt) -> bool| state.excerpts.iter().position(wanted);
+    let target = match position(&|excerpt| excerpt.rel_path == landing.rel_path) {
+        None if list_settled => position(&|excerpt| excerpt.buffer_id == landing.buffer_id),
+        target => target,
+    };
     let (index, row, column, screen_row) = match target {
         Some(index) => (index, landing.row, landing.column, landing.screen_row),
         None if !list_settled => return false,
