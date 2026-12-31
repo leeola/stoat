@@ -19,7 +19,7 @@
 use crate::{
     badge::{Anchor as BadgeAnchor, Badge, BadgeSource, BadgeState},
     buffer::{BufferId, BufferOp, TextBuffer},
-    buffer_registry::{BufferRegistry, BufferRegistrySnapshot, ReadOnly},
+    buffer_registry::{self, BufferRegistry, BufferRegistrySnapshot, ReadOnly},
     command_palette,
     commit_list::{CommitListId, CommitListSnap},
     dump::snapshot::ActiveRebaseSnap,
@@ -451,10 +451,15 @@ impl Workspace {
     ///
     /// Each view saves its place as well as its scroll row, and the read of a
     /// place brings the display rows of the view up to date.
+    ///
+    /// An open input and the preview of a picker are left out. The palette, the
+    /// prompt or the picker around them is not saved, and their buffers mean
+    /// nothing without it.
     pub fn to_state(&mut self) -> WorkspaceStateV1 {
         let mut editors: Vec<(EditorId, EditorStateSnapshot)> = self
             .editors
             .iter_mut()
+            .filter(|(_, state)| !buffer_registry::is_transient(state.buffer_id))
             .map(|(id, state)| (id, state.snapshot()))
             .collect();
 
@@ -631,11 +636,9 @@ impl Workspace {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn apply_state(&mut self, mut state: WorkspaceStateV1, executor: &Executor) {
-        state.resolve_reanchors();
-        self.buffers
-            .restore_from(std::mem::take(&mut state.buffers));
-        self.install_restored_parts(state, executor);
+    pub(crate) fn apply_state(&mut self, state: WorkspaceStateV1, executor: &Executor) {
+        let (registry, state) = restore_parts(state);
+        self.install_restored(registry, state, executor);
     }
 
     /// Install a pre-built buffer `registry` and the remaining restored `state`.
@@ -643,13 +646,16 @@ impl Workspace {
     /// A `--continue` restore and a workspace copy build the registry off the
     /// main thread with [`restore_parts`] and hand it here, where only the cheap
     /// remainder runs. `state.buffers` is ignored in favor of `registry`.
+    ///
+    /// An open input and the preview of a picker keep their ids and their text.
     pub fn install_restored(
         &mut self,
         registry: BufferRegistry,
         state: WorkspaceStateV1,
         executor: &Executor,
     ) {
-        self.buffers = registry;
+        let live = std::mem::replace(&mut self.buffers, registry);
+        self.buffers.adopt_transient(live);
         self.install_restored_parts(state, executor);
     }
 
@@ -668,9 +674,14 @@ impl Workspace {
         let seat = self.seat.clone();
         let awaited = self.panes.pane_mut(self.panes.focus()).awaits.take();
         let redraw = self.redraw_notify.clone();
-        let mut editors: SlotMap<EditorId, EditorState> = SlotMap::with_key();
         let mut editor_id_map: HashMap<EditorId, EditorId> = HashMap::new();
         let drifted = state.drifted_buffers;
+
+        // The restored editors join the live map, because a map of their own
+        // gives the id that an open input holds to one of them. The buffer of
+        // every other live editor left with the registry it was in.
+        self.editors
+            .retain(|_, editor| buffer_registry::is_transient(editor.buffer_id));
         for (old_id, snap) in state.editors {
             let Some(buffer) = self.buffers.get(snap.buffer_id) else {
                 tracing::warn!(
@@ -683,7 +694,7 @@ impl Workspace {
             if drifted.contains(&editor.buffer_id) {
                 reset_drifted_editor(&mut editor);
             }
-            let new_id = editors.insert(editor);
+            let new_id = self.editors.insert(editor);
             editor_id_map.insert(old_id, new_id);
         }
 
@@ -736,7 +747,6 @@ impl Workspace {
         self.seat = LayoutSlot::Main;
         self.docks = docks;
         self.focus = focus;
-        self.editors = editors;
         self.uid = state.uid;
         self.git_root = state.git_root;
         self.rebase = state.rebase;
@@ -1128,8 +1138,8 @@ fn pending_reanchors(
     pending
 }
 
-/// Bring a restored pane tree back into a usable state against the freshly
-/// built editor slotmap.
+/// Bring a restored pane tree back into a usable state against the restored
+/// editors.
 ///
 /// A float's place in the stack is not saved, and a file from a version that
 /// bound a pane to a window loads such a pane as a float, so every float joins
@@ -1317,9 +1327,11 @@ mod tests {
         editor_state::PendingLanding,
         editor_view,
         host::FakeFs,
+        input_view::{InputView, SubmitTarget},
         jumplist::{JumpEntry, JumpList, JumpView},
         multi_buffer::MultiBuffer,
         pane::{Axis, DockSide, DockVisibility, FloatSize, Placement},
+        picker::Preview,
         rebase::{ActiveRebase, RebasePause},
         review_walk::{ReturnRef, ReviewWalk, WalkOrigin, WalkStash},
         selection::SelectionsCollection,
@@ -1639,7 +1651,7 @@ mod tests {
 
     /// Asserting the tab count alone would pass against a restore that dropped
     /// the remap, so this follows the parked tab's view through to an editor
-    /// that must actually exist in the rebuilt slotmap, holding the buffer it
+    /// that must actually exist in the restored workspace, holding the buffer it
     /// had before the save.
     #[test]
     fn round_trip_restores_a_parked_tab_with_remapped_editors() {
@@ -1649,11 +1661,11 @@ mod tests {
 
         let mut ws = new_laid_out_workspace(ws_dir.clone(), &exec);
 
-        // Restoring inserts editors into a fresh slotmap, which hands back the
-        // very same keys unless the original recycled a slot. Freeing one first
-        // makes `editor_a` land in it at a bumped version, so its saved id
-        // cannot survive the restore unchanged and a tree that skipped the
-        // remap would point at nothing rather than working by luck.
+        // A restore can hand an editor the very key it was saved under, unless
+        // the original recycled a slot. Freeing one first makes `editor_a` land
+        // in it at a bumped version, so its saved id cannot survive the restore
+        // unchanged and a tree that skipped the remap would point at nothing
+        // rather than working by luck.
         let (id_hole, buf_hole) = ws.buffers.open(&ws_dir.join("hole.txt"), "hole\n");
         let hole = ws.editors.insert(EditorState::new(
             id_hole,
@@ -2431,6 +2443,66 @@ mod tests {
             (fresh.buffers.open_paths(), buffer_is_dirty(&fresh, id_b)),
             (vec![ws_dir.join("a.txt"), ws_dir.join("b.txt")], true),
             "the held and the edited buffers restore, and the hidden clean one does not",
+        );
+    }
+
+    fn open_input(ws: &mut Workspace, text: &str, exec: &Executor) -> InputView {
+        InputView::create(
+            ws,
+            exec.clone(),
+            SubmitTarget::PaletteFilter,
+            text,
+            "insert",
+        )
+    }
+
+    /// The palette or the picker around them is not saved, and their buffers mean
+    /// nothing without it.
+    #[test]
+    fn a_save_leaves_out_an_open_input_and_a_preview() {
+        let exec = executor();
+        let mut ws = new_laid_out_workspace(PathBuf::from("/repo"), &exec);
+        show_file(&mut ws, "/repo/a.txt", &exec);
+        let saved =
+            |ws: &mut Workspace| ron::to_string(&ws.to_state()).expect("the state serializes");
+        let before = saved(&mut ws);
+
+        open_input(&mut ws, "typed", &exec);
+        Preview::new(&mut ws, exec.clone());
+
+        assert_eq!(saved(&mut ws), before);
+    }
+
+    /// The buffers of a session come back under the ids they were saved with,
+    /// while an input and the preview of a picker can be open.
+    #[test]
+    fn an_install_keeps_what_is_open_and_drops_the_untouched_scratch() {
+        let exec = executor();
+        let mut saved = new_laid_out_workspace(PathBuf::from("/repo"), &exec);
+        show_file(&mut saved, "/repo/a.txt", &exec);
+        let state = saved.to_state();
+        let mut edited: Vec<BufferId> = state.editors.iter().map(|(_, ed)| ed.buffer_id).collect();
+
+        let mut ws = new_laid_out_workspace(PathBuf::from("/repo"), &exec);
+        let first = open_input(&mut ws, "first", &exec);
+        let preview = Preview::new(&mut ws, exec.clone());
+        ws.apply_state(state, &exec);
+        let second = open_input(&mut ws, "second", &exec);
+
+        edited.extend([first.buffer_id, preview.buffer, second.buffer_id]);
+        let mut live: Vec<BufferId> = ws.editors.values().map(|ed| ed.buffer_id).collect();
+        live.sort_unstable();
+        assert_eq!(
+            (
+                [first, second].map(|input| input.text(&ws)),
+                ws.buffers.preview_buffer_ids(),
+                live,
+            ),
+            (
+                ["first", "second"].map(str::to_owned),
+                vec![preview.buffer],
+                edited,
+            ),
         );
     }
 

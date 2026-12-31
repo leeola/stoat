@@ -951,6 +951,63 @@ fn what_a_start_opens_shows_in_the_session_that_it_restores() {
     );
 }
 
+/// A reader can open an input while the session restores. The input keeps its
+/// text and its keys, and its close leaves the panes of the session as they
+/// are. The preview of a picker is a buffer of its own beside the input.
+#[test]
+fn an_open_input_keeps_its_text_over_the_session_that_restores() {
+    let over_a_restore = |[open, close]: [&str; 2]| {
+        let mut h = TestHarness::with_size(80, 24);
+        h.open_side_by_side(("/left.txt", "left\n"), ("/right.txt", "right\n"));
+        h.stoat.workspaces[h.stoat.active_workspace]
+            .save_state(Path::new("/state/session.ron"), &*h.stoat.fs_host)
+            .expect("save state");
+
+        let restored = h.create_workspace();
+        h.set_active_workspace(restored);
+        h.stoat.active_workspace_mut().git_root = "/".into();
+        h.type_keys(open);
+        h.type_keys("l e f");
+        h.settle();
+        h.stoat
+            .spawn_workspace_restore(restored, PathBuf::from("/state/session.ron"));
+        h.settle();
+        h.stoat.drive_background();
+
+        h.type_keys("t");
+        let (_, input) = h.stoat.active_modal_input().expect("an open input");
+        let typed = editor::buffer_text(&h.stoat, input);
+        h.type_keys(close);
+
+        let ws = h.stoat.active_workspace();
+        let texts = ws.panes.split_panes().map(|(_, pane)| {
+            let View::Editor(shown) = pane.view else {
+                return None;
+            };
+            let buffer = ws.editors.get(shown)?.buffer_id;
+            ws.buffers.get(buffer)?;
+            Some(editor::buffer_text(&h.stoat, buffer))
+        });
+        (
+            typed,
+            h.stoat.active_modal_input().is_some(),
+            texts.collect::<Vec<_>>(),
+        )
+    };
+
+    let rows = [":", "/", "space p"].map(|open| ["escape", "ctrl-c"].map(|close| [open, close]));
+    let kept = (
+        "left".to_owned(),
+        false,
+        ["left\n", "right\n"]
+            .map(|text| Some(text.to_owned()))
+            .to_vec(),
+    );
+    for row in rows.into_iter().flatten() {
+        assert_eq!(over_a_restore(row), kept, "{row:?} should keep both texts");
+    }
+}
+
 /// The buffer picker offers the file, so a reader who closed the pane too early
 /// takes it from there.
 #[test]

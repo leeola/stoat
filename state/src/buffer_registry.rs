@@ -22,6 +22,9 @@ use stoat_text::{Anchor, LineEnding, Rope};
 /// extension is the format of its text.
 pub const RESULT_NAME: &str = "result.json";
 
+/// The id of the first transient buffer, past every id that a session saves.
+const FIRST_TRANSIENT_ID: u64 = 1 << 63;
+
 /// Anchored, start-sorted LSP symbol kinds for one buffer, keyed by span. Built
 /// from a semantic-tokens response and queried by offset via
 /// [`BufferRegistry::lsp_symbol_kind_at`].
@@ -251,6 +254,9 @@ pub struct BufferRegistry {
     buffers: HashMap<BufferId, BufferEntry>,
     path_to_id: HashMap<PathBuf, BufferId>,
     next_id: u64,
+    /// The id of the next transient buffer, which [`is_transient`] tells from
+    /// the others.
+    next_transient_id: u64,
     /// Monotonic counter stamped onto [`BufferEntry::last_shown`] by
     /// [`Self::mark_shown`] to order highlight eviction by recency.
     shown_counter: u64,
@@ -264,6 +270,7 @@ impl BufferRegistry {
             buffers: HashMap::new(),
             path_to_id: HashMap::new(),
             next_id: 1,
+            next_transient_id: FIRST_TRANSIENT_ID,
             shown_counter: 0,
             paths_epoch: 0,
         }
@@ -335,20 +342,48 @@ impl BufferRegistry {
     /// inserts and nothing else, the rope carrying no seeded terminator to
     /// prepend to it.
     pub fn new_scratch(&mut self) -> (BufferId, SharedBuffer) {
-        self.new_scratch_inner(false)
+        let id = self.allocate_id();
+        self.insert_scratch(id, false)
     }
 
     /// Allocate a scratch buffer flagged as a preview surface. The
     /// parse pipeline includes preview buffers in its visibility set
-    /// so syntax highlighting reaches the file finder's preview pane
-    /// (and any future preview surface). Callers evict the entry via
-    /// [`Self::remove`] when the surface closes.
+    /// so syntax highlighting reaches a column of the conflict view
+    /// (and any future preview surface in a pane). Callers evict the
+    /// entry via [`Self::remove`] when the surface closes.
+    ///
+    /// See also:
+    /// - [`Self::new_transient_preview`] for the preview of a picker.
     pub fn new_scratch_preview(&mut self) -> (BufferId, SharedBuffer) {
-        self.new_scratch_inner(true)
+        let id = self.allocate_id();
+        self.insert_scratch(id, true)
     }
 
-    fn new_scratch_inner(&mut self, preview: bool) -> (BufferId, SharedBuffer) {
-        let id = self.allocate_id();
+    /// Allocate a scratch buffer for an input, which stands outside the pane
+    /// tree and drops its text when it closes.
+    ///
+    /// A session can restore while an input is open, and its buffers come back
+    /// under the ids they were saved with. No snapshot takes a transient buffer
+    /// in, so none of those ids is the one of the input.
+    pub(crate) fn new_transient(&mut self) -> (BufferId, SharedBuffer) {
+        let id = self.allocate_transient_id();
+        self.insert_scratch(id, false)
+    }
+
+    /// [`Self::new_transient`] for the preview of a picker, flagged as a preview
+    /// surface as [`Self::new_scratch_preview`] flags its own.
+    pub(crate) fn new_transient_preview(&mut self) -> (BufferId, SharedBuffer) {
+        let id = self.allocate_transient_id();
+        self.insert_scratch(id, true)
+    }
+
+    fn allocate_transient_id(&mut self) -> BufferId {
+        let id = BufferId::new(self.next_transient_id);
+        self.next_transient_id += 1;
+        id
+    }
+
+    fn insert_scratch(&mut self, id: BufferId, preview: bool) -> (BufferId, SharedBuffer) {
         let buffer = Arc::new(RwLock::new(TextBuffer::new(id)));
         self.buffers.insert(
             id,
@@ -1111,7 +1146,8 @@ impl BufferRegistry {
     /// Each entry carries a [`BufferHistory`] whose replay reconstructs the
     /// buffer's text and, for a log short enough to persist whole, its fragment
     /// tree and anchors too. `keep` sees scratch buffers (no path) as well, so a
-    /// kept scratch's edit history also round-trips.
+    /// kept scratch's edit history also round-trips. It never sees a transient
+    /// buffer, which no snapshot holds.
     ///
     /// The ids of the dropped buffers stay reserved through `next_id`, so a
     /// restored pane history or jumplist that names one resolves to no buffer
@@ -1132,7 +1168,9 @@ impl BufferRegistry {
         let mut entries: Vec<BufferEntrySnap> = self
             .buffers
             .iter()
-            .filter(|(id, entry)| keep(**id, &entry.buffer.read().expect("buffer poisoned")))
+            .filter(|(id, entry)| {
+                !is_transient(**id) && keep(**id, &entry.buffer.read().expect("buffer poisoned"))
+            })
             .map(|(id, entry)| BufferEntrySnap {
                 id: *id,
                 path: entry.path.clone(),
@@ -1216,6 +1254,26 @@ impl BufferRegistry {
             );
         }
     }
+
+    /// Take in the transient buffers of `live`, the registry that this one
+    /// replaces while an input can be open.
+    ///
+    /// They keep their ids, and none that `live` gave out is given out again.
+    pub(crate) fn adopt_transient(&mut self, live: Self) {
+        self.next_transient_id = live.next_transient_id;
+
+        let buffers = live.buffers.into_iter();
+        self.buffers
+            .extend(buffers.filter(|(id, _)| is_transient(*id)));
+    }
+}
+
+/// Whether `id` is one of a transient buffer, which an open input or the preview
+/// of a picker holds and which goes when that closes.
+///
+/// Such a buffer stands outside the pane tree, and no session saves it.
+pub(crate) fn is_transient(id: BufferId) -> bool {
+    id >= BufferId::new(FIRST_TRANSIENT_ID)
 }
 
 /// Serializable view of [`BufferRegistry`]. Each entry carries its

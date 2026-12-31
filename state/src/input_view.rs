@@ -73,7 +73,7 @@ impl InputView {
         seed: &str,
         start_mode: &'static str,
     ) -> Self {
-        let (buffer_id, shared_buffer) = ws.buffers.new_scratch();
+        let (buffer_id, shared_buffer) = ws.buffers.new_transient();
         if !seed.is_empty() {
             let mut guard = shared_buffer.write().expect("buffer poisoned");
             guard.edit(0..0, seed);
