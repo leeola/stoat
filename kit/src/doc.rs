@@ -1405,6 +1405,25 @@ impl NodeRef {
         self.node().entry_span()
     }
 
+    /// The bytes of the node's entry, from the mark that opens it in a YAML file.
+    ///
+    /// That is the dash of a list's item, the `---` of a document and the `?` of a
+    /// key. The tag and the anchor of a value with no key count as marks too. An
+    /// entry that no mark opens has the range of its [`Self::entry_span`], and so
+    /// does one that a YAML merge key brings in, which has no text of its own.
+    pub fn marked_span(&self) -> Range<usize> {
+        let entry = self.entry_span();
+        if self.doc.format != Format::Yaml || self.form() == Form::Merged {
+            return entry;
+        }
+
+        let opening = &self.doc.tokens[self.opening()];
+        let mark = opening
+            .iter()
+            .find(|token| token.kind != TokenKind::Comment);
+        mark.map_or(entry.start, |mark| mark.start as usize)..entry.end
+    }
+
     /// The byte of the node's opening bracket, such as the `{` of a JSON
     /// object, or `None` for a node the text opens with no bracket, such as a
     /// scalar or the root list of an NDJSON file.

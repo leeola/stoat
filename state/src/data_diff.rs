@@ -811,9 +811,9 @@ impl LineMarks {
     /// Mark the lines of `entry`, bytes of `doc`, lone when the entry owns
     /// them, and else tint the entry.
     ///
-    /// An entry owns its lines when only blank space and the dashes of YAML
-    /// list items precede its first byte on its line, and only blank space
-    /// follows its last. An item's span leaves its dash out.
+    /// An entry owns its lines when only blank space and the dashes of the YAML
+    /// list items around it precede its first byte on its line, and only blank
+    /// space follows its last.
     fn own_or_tint(&mut self, doc: &Doc, entry: Range<usize>) {
         let lines = lines_of(doc, &entry);
         let text = doc.text();
@@ -1111,7 +1111,7 @@ fn mark_pair(pair: &NodePair, docs: [&Arc<Doc>; 2], marks: &mut [LineMarks; 2]) 
     if let Some(side) = lone
         && let Some(node) = node_on(side)
     {
-        marks[side.index()].own_or_tint(docs[side.index()], node.entry_span());
+        marks[side.index()].own_or_tint(docs[side.index()], node.marked_span());
     }
 
     if pair.change == Change::Value {
@@ -1170,7 +1170,7 @@ fn anchors(docs: [&Arc<Doc>; 2], diff: &TreeDiff) -> Vec<[u32; 2]> {
 }
 
 /// Whether the entry of `pair` opens the container `holder` on either side of
-/// `docs`, with nothing but blanks and the dashes of YAML list items between
+/// `docs`, with nothing but spaces and the dashes of YAML list items between
 /// the two starts.
 ///
 /// A YAML list or mapping has no bracket, so it starts where its first entry
@@ -1188,18 +1188,19 @@ fn opens_with(docs: [&Arc<Doc>; 2], holder: &NodePair, pair: &NodePair) -> bool 
         (docs[1], holder.working, pair.working),
     ];
     let opened = sides.map(|(doc, holder, entry)| {
-        let start = |id: Option<NodeId>| Some(doc.get(id?)?.entry_span().start);
+        let start = |id: Option<NodeId>| Some(doc.get(id?)?.marked_span().start);
         let between = doc.text().get(start(holder)?..start(entry)?)?;
-        Some(between.trim_matches(['-', ' ', '\t']).is_empty())
+        Some(between.trim_matches(['-', ' ']).is_empty())
     });
     matches!(opened, [Some(true), Some(_)] | [Some(_), Some(true)])
 }
 
 /// The line, from 1, that node `id` of `doc` starts its entry on, its key's
-/// line where it has a key.
+/// line where it has a key, and the line of the mark that opens it in a YAML
+/// file, such as the dash of a list item.
 fn head_line(doc: &Arc<Doc>, id: Option<NodeId>) -> Option<u32> {
     let node = doc.get(id?)?;
-    Some(doc.position(node.entry_span().start).0)
+    Some(doc.position(node.marked_span().start).0)
 }
 
 /// The rows that print each side's lines in order, aligned on `anchors`, with
@@ -1326,7 +1327,7 @@ fn inside_edges(docs: [&Arc<Doc>; 2], diff: &TreeDiff) -> [Vec<bool>; 2] {
             let Some(node) = id.and_then(|id| doc.get(id)) else {
                 continue;
             };
-            let opens = doc.position(node.entry_span().start).0;
+            let opens = doc.position(node.marked_span().start).0;
             let closes = *lines_of(doc, &node.span()).end();
             for line in [opens, closes] {
                 if let Some(edge) = edges[side].get_mut(line as usize) {
@@ -1356,7 +1357,7 @@ fn fold_heads(
     // so a node inside a counted one comes before any node past its end.
     let mut outer: Option<(usize, Range<usize>)> = None;
     for node in diff.pairs.iter().filter_map(|pair| base.get(pair.base?)) {
-        let start = node.entry_span().start;
+        let start = node.marked_span().start;
         let Some(row) = row_of
             .get(base.position(start).0 as usize)
             .copied()
@@ -1649,6 +1650,31 @@ mod tests {
         );
     }
 
+    /// A tagged value, a block below its anchor, an explicit key, and a
+    /// document.
+    #[test]
+    fn a_yaml_entry_owns_the_lines_of_its_marks() {
+        for (head, entry) in [
+            ("- !t 1\n", "- !t 2\n"),
+            ("- id: 1\n", "- &x\n  id: 2\n"),
+            ("a: 1\n", "? b\n: 2\n"),
+            ("a: 1\n---\na: 2\n", "---\na: 3\n"),
+        ] {
+            let work = format!("{head}{entry}");
+            let sides = sides_in(SourceFormat::Yaml, head, &work);
+            let changes: Vec<usize> = sides.changes.iter().map(|change| change.row).collect();
+
+            let kept = head.lines().count();
+            let rows: Vec<TreeRow> = (1..=work.lines().count() as u32)
+                .map(|line| match line as usize <= kept {
+                    true => same([Some(line), Some(line)]),
+                    false => row([None, Some(line)], RowKind::Added, [&[], &[]]),
+                })
+                .collect();
+            assert_eq!((sides.rows, changes), (rows, vec![kept]), "{entry}");
+        }
+    }
+
     #[test]
     fn a_reflowed_value_keeps_later_rows_aligned() {
         let head = "{\n  \"a\": [1, 2, 3],\n  \"b\": true\n}\n";
@@ -1732,6 +1758,7 @@ mod tests {
             (yaml, "a: 1\n# about c\nc: 1\n", "c: 1\n"),
             (yaml, "- id: 1\n#\n- id: 2\n", "- id: 2\n"),
             (yaml, "-\t{id: 1}\n#\n-\t{id: 2}\n", "-\t{id: 2}\n"),
+            (yaml, "- !t {id: 1}\n#\n- !t {id: 2}\n", "- !t {id: 2}\n"),
             (yaml, "- a: 1\n  #\n  c: 1\n", "- c: 1\n"),
             (yaml, "- - id: 1\n  #\n  - id: 2\n", "- - id: 2\n"),
             (ndjson, "{\"id\": 1}\n\n{\"id\": 2}\n", "{\"id\": 2}\n"),
@@ -1974,6 +2001,22 @@ mod tests {
             keyed: true,
         };
         assert_eq!([folds(3, 4), folds(4, 3)], [[fold.clone()], [fold]]);
+    }
+
+    /// The run opens below the dash of one item and closes above the dash of
+    /// the item with a change inside.
+    #[test]
+    fn a_yaml_item_folds_from_the_line_of_its_dash() {
+        let text = |v: u32| {
+            format!("- &a\n  v: {v}\n- &b\n  v: 1\n  w: 1\n- &c\n  v: 1\n- &d\n  w: 1\n  v: {v}\n")
+        };
+        let sides = sides_in(SourceFormat::Yaml, &text(1), &text(2));
+        let fold = Fold {
+            rows: 3..7,
+            count: 3,
+            keyed: false,
+        };
+        assert_eq!(sides.folds, [fold]);
     }
 
     #[test]

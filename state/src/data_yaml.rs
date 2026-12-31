@@ -2291,6 +2291,45 @@ x: 1
         );
     }
 
+    /// The marks of a block that opens with its first key belong to the block,
+    /// and an entry that a merge key brings in has none.
+    #[test]
+    fn an_entry_starts_at_the_mark_that_opens_it() {
+        let entries = |text: &str| -> Vec<String> {
+            let doc = doc(text);
+            let last = doc.root().children().pop().expect("an entry");
+            [vec![last.clone()], last.children()]
+                .concat()
+                .iter()
+                .map(|entry| doc.text()[entry.marked_span()].to_string())
+                .collect()
+        };
+
+        assert_eq!(
+            [
+                "- a: 1\n",
+                "- - 1\n",
+                "- # a note\n  &x !t\n  a: 1\n",
+                "- 1\n# above\n- !t {a: 1}\n",
+                "a: 1\n--- # two\nb: 1\n",
+                "? a\n: !t [&x 1]\n",
+                "[1, !t 2]\n",
+                "a: &a {b: 1}\nc:\n  <<: *a\n",
+            ]
+            .map(entries),
+            [
+                vec!["- a: 1", "a: 1"],
+                vec!["- - 1", "- 1"],
+                vec!["- # a note\n  &x !t\n  a: 1", "a: 1"],
+                vec!["- !t {a: 1}", "a: 1"],
+                vec!["--- # two\nb: 1", "b: 1"],
+                vec!["? a\n: !t [&x 1]", "&x 1"],
+                vec!["!t 2"],
+                vec!["c:\n  <<: *a", "<<: *a", ""],
+            ],
+        );
+    }
+
     /// The first entry of a block takes the comments right above it, as a later
     /// one does. It takes none from above or beside the key or the dash that
     /// holds the block, nor from the document before its own.
