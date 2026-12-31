@@ -16,6 +16,11 @@ pub struct WatchToken(pub(crate) u64);
 pub enum FsEventKind {
     Modified,
     Created,
+    /// Something left the path.
+    ///
+    /// Something else can stand there. A tree that moved away goes on to report
+    /// under the paths that it had, so its deletion can follow the arrival of
+    /// another tree.
     Removed,
     Renamed,
 }
@@ -94,12 +99,19 @@ pub trait FsWatchHost: Send + Sync {
 /// since a new directory needs its own watch. A merged event reported as a
 /// modification leaves that directory unwatched.
 ///
+/// A removal after one of them is a rename, which gives no direction and sends
+/// the caller to the disk. It can be the removal of an earlier file or directory
+/// at the path, see [`FsEventKind::Removed`].
+///
 /// Every other pair takes the later kind, which is the one that describes
 /// the file's present state.
 pub fn merge_event_kind(prev: Option<FsEventKind>, next: FsEventKind) -> FsEventKind {
     match (prev, next) {
         (Some(FsEventKind::Created), FsEventKind::Modified) => FsEventKind::Created,
         (Some(FsEventKind::Renamed), FsEventKind::Modified) => FsEventKind::Renamed,
+        (Some(FsEventKind::Created | FsEventKind::Renamed), FsEventKind::Removed) => {
+            FsEventKind::Renamed
+        },
         _ => next,
     }
 }
@@ -408,6 +420,8 @@ mod tests {
         assert_eq!((before, gone, dropped), (false, true, [true, false]));
     }
 
+    /// An arrival is kept, because a caller that acts on it still has to see
+    /// it. A removal after it leaves open which of the two the disk shows.
     #[test]
     fn merging_keeps_an_arrival_and_otherwise_takes_the_later_kind() {
         use FsEventKind::{Created, Modified, Removed, Renamed};
@@ -415,11 +429,10 @@ mod tests {
         let cases = [
             (None, Modified, Modified),
             (None, Created, Created),
-            // The two pairs where the later kind loses. A caller that acts
-            // on the arrival still has to see it.
             (Some(Created), Modified, Created),
             (Some(Renamed), Modified, Renamed),
-            (Some(Created), Removed, Removed),
+            (Some(Created), Removed, Renamed),
+            (Some(Renamed), Removed, Renamed),
             (Some(Created), Renamed, Renamed),
             (Some(Created), Created, Created),
             (Some(Modified), Modified, Modified),
@@ -443,7 +456,7 @@ mod tests {
     mod inotify {
         use crate::watch::{FsEventKind, FsWatchHost, LocalFsWatcher};
         use std::{
-            fs,
+            fs, iter,
             path::Path,
             thread,
             time::{Duration, Instant},
@@ -522,6 +535,37 @@ mod tests {
             names.extend(created_until(&watcher, root.path(), "dir/two"));
 
             assert_eq!(names, ["dir/one", "dir/two"]);
+        }
+
+        /// A tree that moved away goes on to report its directories under the paths
+        /// that they had. Another tree can hold a directory there by the time the
+        /// first one is deleted.
+        #[test]
+        fn a_late_deletion_leaves_the_arrival_at_its_path_in_the_queue() {
+            let root = TempDir::new().expect("a temporary directory");
+            let [tree, moved] = ["tree", "moved"].map(|name| root.path().join(name));
+            let dir = tree.join("dir");
+            let watcher = LocalFsWatcher::new().expect("a watcher");
+            for made in [&tree, &dir] {
+                fs::create_dir(made).expect("a directory");
+                watcher.watch(made).expect("a watch");
+            }
+
+            fs::rename(&tree, &moved).expect("a tree to move");
+            fs::create_dir(&tree).expect("a directory");
+            watcher.watch(&tree).expect("a watch");
+            fs::create_dir(&dir).expect("a directory");
+            fs::remove_dir_all(&moved).expect("a tree to delete");
+            // notify's thread answers this call after it read the deletion.
+            watcher.watch(&tree).expect("a watch");
+
+            let queued: Vec<_> = iter::from_fn(|| watcher.try_recv())
+                .map(|event| (event.path, event.kind))
+                .collect();
+            assert_eq!(
+                queued,
+                [(tree, FsEventKind::Renamed), (dir, FsEventKind::Renamed)]
+            );
         }
 
         /// A linked worktree of a bare repository watches `refs` whole, and the

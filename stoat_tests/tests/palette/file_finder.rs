@@ -12,6 +12,7 @@ use stoat::{
     buffer_registry::OpenOrigin,
     debounce,
     file_finder::{FileFinder, FileScopes, FinderScope, OpenIntent, compile_named_scopes},
+    host::FsHost,
     paths,
     picker::{DisplayCache, PathPicker, ScanTarget},
     test_fixture,
@@ -1327,6 +1328,9 @@ fn a_removed_file_retires_the_cached_rows() {
     h.stoat.drain_index_updates();
     assert!(cached_display(&h).is_some(), "the close filed the rows");
 
+    h.fake_fs()
+        .remove_file(&root.join("b.rs"))
+        .expect("a seeded file");
     h.fake_fs_watcher()
         .inject(root.join("b.rs"), stoat::host::FsEventKind::Removed);
     debounce::drain_fs_watch_events(&mut h.stoat);
@@ -1390,6 +1394,9 @@ fn a_removed_file_leaves_the_cached_list_without_a_walk() {
 
     let walked = walked_dirs(&h);
 
+    h.fake_fs()
+        .remove_file(&root.join("b.rs"))
+        .expect("a seeded file");
     h.fake_fs_watcher()
         .inject(root.join("b.rs"), stoat::host::FsEventKind::Removed);
     debounce::drain_fs_watch_events(&mut h.stoat);

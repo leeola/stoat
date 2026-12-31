@@ -329,6 +329,23 @@ fn a_directory_removed_file_by_file_reports_each_file_once() {
     );
 }
 
+/// A directory that moved away reports its deletion under the path that it had.
+/// Another one with the same files can stand there by then.
+#[test]
+fn a_removal_of_a_path_that_stands_takes_nothing_away() {
+    let mut h = watched_tree(&FOO_FILES);
+    h.type_keys("space p");
+    h.type_keys("escape");
+
+    let removed = ["/repo/src/foo", FOO_FILES[0], FOO_FILES[1]];
+    let heard = watched_file_changes(&mut h, &removed.map(|path| (path, FsEventKind::Removed)));
+
+    assert_eq!(
+        (heard, owed(&h).0, tree_state(&mut h).1),
+        (vec![], HashSet::new(), listed(&["a.rs", "a.rs", "b.rs"])),
+    );
+}
+
 /// The landing of a walk that was out for the whole removal reports none of
 /// the files a second time either.
 #[test]
@@ -407,19 +424,19 @@ fn a_directory_moved_away_during_a_second_walk_is_reported_once() {
 }
 
 /// The files of a tree that came back raise no event, and the server knows what
-/// it heard of the tree before.
+/// it heard of the tree before. One of these trees moved away for another one,
+/// and one was deleted before the next came.
 #[test]
 fn the_server_hears_how_a_tree_that_came_back_differs() {
     let [kept, left, made] = ["/repo/a.rs", "/repo/src/left.rs", "/repo/src/made.rs"];
-    let heard = [true, false].map(|swapped| {
+    let ways = [
+        ("/repo/src", FsEventKind::Renamed),
+        ("/repo", FsEventKind::Removed),
+    ];
+    let heard = ways.map(|(gone, kind)| {
         let mut h = watched_tree(&[left]);
-        take_off_disk(&h, "/repo/src");
-        if !swapped {
-            h.fake_fs()
-                .remove_file(Path::new(kept))
-                .expect("a seeded file");
-        }
-        watched_file_changes(&mut h, &[("/repo", FsEventKind::Removed)]);
+        take_off_disk(&h, gone);
+        watched_file_changes(&mut h, &[("/repo", kind)]);
 
         for file in [kept, made] {
             h.fake_fs().insert_file(file, "");
@@ -934,7 +951,11 @@ fn a_gitignore_edit_drops_the_cached_verdict() {
 #[test]
 fn a_directory_that_arrives_with_content_is_adopted_whole() {
     assert_eq!(
-        arrive("/repo/new", "/repo/new/sub/deep.rs", FsEventKind::Created),
+        arrive(
+            "/repo/new",
+            "/repo/new/sub/deep.rs",
+            &[FsEventKind::Created]
+        ),
         (
             true,
             true,
@@ -946,7 +967,7 @@ fn a_directory_that_arrives_with_content_is_adopted_whole() {
 #[test]
 fn a_directory_renamed_into_the_tree_is_adopted() {
     assert_eq!(
-        arrive("/repo/moved", "/repo/moved/a.rs", FsEventKind::Renamed),
+        arrive("/repo/moved", "/repo/moved/a.rs", &[FsEventKind::Renamed]),
         (
             true,
             true,
@@ -955,13 +976,32 @@ fn a_directory_renamed_into_the_tree_is_adopted() {
     );
 }
 
-/// Seed `file` under `dir`, report `dir` arriving as `kind`, and drain
-/// until quiet. Answers whether `dir` and the file's own directory are
+/// A directory takes the path of one that moved away, and that one is deleted
+/// before the drain reads the arrival.
+#[test]
+fn a_directory_that_takes_the_path_of_another_is_adopted() {
+    let adopted = [FsEventKind::Created, FsEventKind::Renamed].map(|arrival| {
+        let kinds = [arrival, FsEventKind::Removed];
+        arrive("/repo/taken", "/repo/taken/a.rs", &kinds)
+    });
+
+    let whole = (
+        true,
+        true,
+        HashSet::from([PathBuf::from("/repo/taken/a.rs")]),
+    );
+    assert_eq!(adopted, [whole.clone(), whole]);
+}
+
+/// Seed `file` under `dir`, report an event of each of `kinds` on `dir`, and
+/// drain until quiet. Answers whether `dir` and the file's own directory are
 /// watched, and which paths wait to reach the index.
-fn arrive(dir: &str, file: &str, kind: FsEventKind) -> (bool, bool, HashSet<PathBuf>) {
+fn arrive(dir: &str, file: &str, kinds: &[FsEventKind]) -> (bool, bool, HashSet<PathBuf>) {
     let mut h = ignored_dir_harness();
     h.fake_fs().insert_file(file, "");
-    h.fake_fs_watcher().inject(Path::new(dir), kind);
+    for kind in kinds {
+        h.fake_fs_watcher().inject(Path::new(dir), *kind);
+    }
     drain_until_quiet(&mut h);
 
     let parent = Path::new(file)

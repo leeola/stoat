@@ -5233,8 +5233,8 @@ impl Stoat {
     /// Drop what the active workspace read of its tree, for another one that
     /// stands in its place.
     ///
-    /// The events that wait are of the tree before. One of them can take a file
-    /// off a list that has it again.
+    /// The events that wait are of the tree before, and the walks of this one
+    /// find all that they can tell of it.
     fn forget_tree(&mut self) {
         let (executor, redraw) = (self.executor.clone(), self.redraw_notify.clone());
         let ws = self.active_workspace_mut();

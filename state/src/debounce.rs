@@ -254,6 +254,10 @@ impl<'a> DepartedPaths<'a> {
 /// that stands there reindexes, and no server hears of its deletion. The cached
 /// finder list retires when the path is or was a directory.
 ///
+/// A removal is left out while something stands at its path. It tells of what
+/// was there before, and what stands there arrived in an event of its own or
+/// with the directory around it.
+///
 /// A save's temporary file reaches no consumer. Its rename raises an event on
 /// the target too, and that event stands for the save. On a slow disk the file
 /// outlasts the follow window, and a follow of it leaves the reader in a file
@@ -354,6 +358,9 @@ pub fn drain_fs_watch_events(stoat: &mut Stoat) {
         // reindexing one here would put generated files in the code graph
         // that a rebuild drops.
         if !in_git_dir && parent_dir_ignored(stoat, &path, &repo_root, &mut repo) {
+            continue;
+        }
+        if kind == FsEventKind::Removed && stoat.fs_host.exists(&path) {
             continue;
         }
 
