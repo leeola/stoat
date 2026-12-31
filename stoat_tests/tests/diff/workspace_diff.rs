@@ -83,6 +83,32 @@ fn a_cd_out_of_a_repository_ends_its_status() {
     assert_eq!(statuses, [in_repo.clone(), None, in_repo]);
 }
 
+/// The bar says nothing of another repository until its tally is in, and a move
+/// inside one repository keeps what it says.
+#[test]
+fn a_cd_to_another_repository_ends_the_status_of_the_left_one() {
+    let mut h = TestHarness::with_size(40, 12);
+    for (root, branch) in [("/other", "topic"), ("/repo", "main")] {
+        h.stage_review_scenario(root, &[("sub/a.rs", "one\n", "ONE\n")]);
+        h.fake_git().add_repo(root).set_head_branch(branch);
+    }
+    h.stoat.set_diff_warm_auto(true);
+    h.open_file(Path::new("/repo/sub/a.rs"));
+    h.settle_diff_jobs();
+
+    let heads = ["/repo", "/repo/sub", "/other"].map(|root| {
+        set_cwd(&mut h.stoat, root);
+        let head = |h: &TestHarness| h.stoat.active_workspace().repo_status()?.head;
+        let at_once = head(&h);
+        h.settle_diff_jobs();
+        (at_once, head(&h))
+    });
+
+    let on = |branch: &str| Some(branch.to_string());
+    let stays = (on("main"), on("main"));
+    assert_eq!(heads, [stays.clone(), stays, (None, on("topic"))]);
+}
+
 /// An untracked file has no HEAD blob, so its base resolves through a
 /// rename lookup, which the local backend answers with a working-tree stat
 /// walk and two rename passes. Only a git write turns a path into a rename

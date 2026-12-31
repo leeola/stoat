@@ -5189,6 +5189,9 @@ impl Stoat {
     /// resolved. [`Self::sync_repo_root`] skips it until it moves, or for a miss
     /// until [`REPO_RETRY`] passes.
     ///
+    /// The tally of a working tree that the workspace leaves goes at once, so
+    /// nothing of it shows under the root of another.
+    ///
     /// A repository that takes the place of [`Workspace::left_tree`] leaves the
     /// workspace without an index, for [`Self::start_index_build`] to make.
     fn resolve_repo_root(&mut self) -> Option<(PathBuf, GitDirs)> {
@@ -5204,7 +5207,11 @@ impl Stoat {
         let left = ws.left_tree.take().filter(|left| root.starts_with(left));
         let tree = found.as_ref().map(|(tree, _)| tree);
         let back = tree == left.as_ref();
-        let replaced = left.is_some() && (back || tree != ws.repo_root.as_ref());
+        let moved = tree != ws.repo_root.as_ref();
+        let replaced = left.is_some() && (back || moved);
+        if moved && ws.repo_root.is_some() {
+            ws.diff.leave_tree();
+        }
 
         ws.left_tree = left.filter(|_| !back);
         (ws.repo_root, ws.git_dirs) = found.clone().unzip();

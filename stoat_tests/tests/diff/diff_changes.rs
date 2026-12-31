@@ -10,10 +10,11 @@ use std::{
 };
 use stoat::{
     EventLoop,
-    action_handlers::dispatch,
+    action_handlers::{dispatch, workspace::set_cwd},
     app::REPO_RETRY,
     auto_reload,
     buffer::BufferId,
+    buffer_lifecycle::{OPEN_SYNC_MAX_BYTES, install_pending_opens},
     buffer_registry::AutoReloadMode,
     debounce,
     debounce::FS_WATCH_DEBOUNCE,
@@ -324,6 +325,18 @@ fn excerpts(h: &TestHarness) -> Vec<(String, bool)> {
         .excerpts
         .iter()
         .map(|excerpt| (excerpt.rel_path.clone(), excerpt.folded_version.is_some()))
+        .collect()
+}
+
+/// The file that each excerpt of the focused changes view shows, none where no
+/// changes view has the focus.
+fn stacked_files(h: &TestHarness) -> Vec<PathBuf> {
+    let ws = h.stoat.active_workspace();
+    ws.focused_diff_changes()
+        .into_iter()
+        .flat_map(|state| &state.excerpts)
+        .filter_map(|excerpt| ws.buffers.path_for(excerpt.buffer_id))
+        .map(PathBuf::from)
         .collect()
 }
 
@@ -1009,6 +1022,118 @@ fn a_stack_empties_once_its_repository_is_gone() {
     h.stoat.active_workspace_mut().invalidate_all_diffs();
     h.settle();
     assert_eq!((before, excerpts(&h)), (listed(&["a.txt"]), listed(&[])));
+}
+
+/// Two worktrees of one repository hold the same paths, so an excerpt that
+/// stays over a `:cd` sends an edit to the tree that was left. The stack of
+/// that tree is gone as the `:cd` returns, since a key can wait behind it. An
+/// unsaved edit stays open.
+#[test]
+fn a_cd_to_another_worktree_stacks_the_files_there() {
+    let stacked_over = |(open, keys): (bool, &str)| {
+        let mut h = TestHarness::with_size(100, 24);
+        h.stage_review_scenario("/twin", &[("b.txt", "b\n", "TWIN\n")]);
+        h.stage_review_scenario("/repo", &[("a.txt", "a\n", "A\n"), ("b.txt", "b\n", "B\n")]);
+        h.stoat.set_diff_warm_auto(true);
+        h.settle_diff_jobs();
+        if open {
+            stacked(&mut h);
+            with_stack(&mut h, |state, _| state.focused = 1);
+        }
+        h.type_keys(keys);
+        h.settle_diff_jobs();
+
+        set_cwd(&mut h.stoat, "/twin");
+        let at_once = stacked_files(&h);
+        if h.stoat.active_workspace().focused_diff_changes().is_none() {
+            dispatch(&mut h.stoat, &DiffChanges);
+        }
+        h.settle();
+        let left = ["/repo/a.txt", "/repo/b.txt"].map(|path| {
+            let buffers = &h.stoat.active_workspace().buffers;
+            buffers.id_for_path(Path::new(path)).is_some()
+        });
+        (at_once, stacked_files(&h), left)
+    };
+
+    let over = [
+        (true, ""),
+        (true, "i x Escape"),
+        (true, "r b"),
+        (true, "Ctrl-t"),
+        (false, "Escape"),
+    ]
+    .map(stacked_over);
+    let twin = |left| (vec![], vec![PathBuf::from("/twin/b.txt")], left);
+    assert_eq!(
+        over,
+        [
+            [false, false],
+            [false, true],
+            [false, true],
+            [false, true],
+            [false, false],
+        ]
+        .map(twin)
+    );
+}
+
+/// A large file is read on the pool, so the view can be over another working
+/// tree by the time the read lands. The file of that path in the other tree
+/// joins the stack, though its own read lands behind the first.
+#[test]
+fn a_large_file_read_before_a_cd_stays_off_the_stack() {
+    let large = "x\n".repeat(OPEN_SYNC_MAX_BYTES as usize / 2 + 1);
+    let stacked_over = |twin: &str| {
+        let mut h = TestHarness::with_size(100, 24);
+        h.stage_review_scenario("/twin", &[("b.txt", "b\n", twin)]);
+        h.stage_review_scenario("/repo", &[("b.txt", "b\n", &large)]);
+        h.stoat.set_diff_warm_auto(true);
+        h.settle_diff_jobs();
+
+        h.cover_with_diff_changes(false);
+        h.stoat.drive_pumps();
+        let mut reads = Vec::new();
+        set_cwd(&mut h.stoat, "/twin");
+        for _ in 0..2 {
+            reads.push(h.stoat.pending_file_opens.len());
+            h.run_until_parked();
+            install_pending_opens(&mut h.stoat);
+            h.settle();
+        }
+        (reads, stacked_files(&h))
+    };
+
+    let twin = |reads| (reads, vec![PathBuf::from("/twin/b.txt")]);
+    assert_eq!(
+        ["TWIN\n", &large].map(stacked_over),
+        [twin(vec![1, 0]), twin(vec![1, 1])]
+    );
+}
+
+/// The `.git` of a linked worktree goes before its files do, and the checkout
+/// around the worktree stands in from then on. The files that differ there are
+/// others.
+#[test]
+fn a_repository_that_stands_in_for_a_worktree_stacks_its_own_files() {
+    let mut h = TestHarness::with_size(100, 24);
+    h.stage_review_scenario("/repo", &[("a.txt", "a\n", "A\n")]);
+    h.stage_review_scenario("/repo/side", &[("b.txt", "b\n", "SIDE\n")]);
+    h.stoat.set_diff_warm_auto(true);
+    h.stoat.watch_active_root();
+    stacked(&mut h);
+    let side = stacked_files(&h);
+
+    h.fake_git().remove_repo("/repo/side");
+    h.fake_fs_watcher()
+        .inject("/repo/side/.git", FsEventKind::Removed);
+    debounce::drain_fs_watch_events(&mut h.stoat);
+    h.advance_clock(REPO_RETRY);
+    h.settle_diff_jobs();
+    assert_eq!(
+        [side, stacked_files(&h)],
+        ["/repo/side/b.txt", "/repo/a.txt"].map(|path| vec![PathBuf::from(path)]),
+    );
 }
 
 /// A relist reads the root the workspace resolved, so a moved stamp lists

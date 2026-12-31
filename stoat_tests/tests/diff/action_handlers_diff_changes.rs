@@ -13,6 +13,7 @@ use stoat::{
             viewport_rows,
         },
         dispatch, lsp, pane,
+        workspace::set_cwd,
     },
     apc_emit,
     app::{UpdateEffect, focused_editor_mut},
@@ -1075,8 +1076,7 @@ fn a_jump_back_from_a_stack_without_the_file_shows_the_file() {
     jumplist::push_jump(&mut h.stoat);
     h.open_file(Path::new("/notes.txt"));
     h.settle();
-    h.fake_git().add_repo(PathBuf::from("/clean"));
-    h.stoat.active_workspace_mut().git_root = PathBuf::from("/clean");
+    h.stage_review_scenario("/other", &[("own.txt", "own\n", "OWN\n")]);
     h.cover_with_diff_changes(false);
     h.settle();
 
@@ -1088,6 +1088,30 @@ fn a_jump_back_from_a_stack_without_the_file_shows_the_file() {
             h.stoat.active_workspace().diff_changes_views.len(),
         ),
         (Some("file"), Some(PathBuf::from("/repo/a.txt")), 0),
+    );
+}
+
+/// A jump back to a place taken in the changes view of a working tree that a
+/// `:cd` left shows the file. The stack that parked there would open on the
+/// files of the other tree and close this one.
+#[test]
+fn a_jump_back_to_the_stack_of_a_left_worktree_shows_the_file() {
+    let mut h = two_files();
+    h.fake_fs().insert_file("/other/notes.txt", "notes\n");
+    h.fake_git().add_repo("/other");
+    h.cover_with_diff_changes(false);
+    h.settle();
+    h.type_keys("j j");
+    jumplist::push_jump(&mut h.stoat);
+    h.open_file(Path::new("/other/notes.txt"));
+    h.settle();
+    set_cwd(&mut h.stoat, "/other");
+    h.settle();
+
+    dispatch(&mut h.stoat, &stoat_action::JumpBackward);
+    assert_eq!(
+        (h.stoat.current_view(), focused_path(&h)),
+        (Some("file"), Some(PathBuf::from("/repo/b.txt"))),
     );
 }
 

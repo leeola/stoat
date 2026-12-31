@@ -600,6 +600,14 @@ impl DiffState {
         self.tally_current = false;
     }
 
+    /// Drop the tally of a working tree that the workspace left, and owe the
+    /// one for its root.
+    pub(crate) fn leave_tree(&mut self) {
+        self.install_tally(RepoTally::default());
+        self.tally_job = None;
+        self.tally_current = false;
+    }
+
     /// Whether `id`'s installed map was computed for buffer version `version`.
     pub fn current(&self, id: BufferId, version: u64) -> bool {
         self.versions.get(&id) == Some(&version)
@@ -1182,13 +1190,7 @@ impl DiffState {
             let waker = stoat_scheduler::notify_waker(redraw_notify);
             let mut cx = Context::from_waker(&waker);
             if let Poll::Ready(tally) = Pin::new(job).poll(&mut cx) {
-                let tally = tally.unwrap_or_default();
-                self.repo_hunk_tallies = tally.tallies.map(Arc::new);
-                self.rev_changed = tally.rev_changed;
-                self.repo_head = tally.head;
-                self.upstream = tally.upstream;
-                self.rebasing = tally.rebasing;
-                self.merge = tally.merge;
+                self.install_tally(tally.unwrap_or_default());
                 self.tally_job = None;
                 landed = true;
             }
@@ -1225,6 +1227,15 @@ impl DiffState {
             }));
         }
         landed
+    }
+
+    fn install_tally(&mut self, tally: RepoTally) {
+        self.repo_hunk_tallies = tally.tallies.map(Arc::new);
+        self.rev_changed = tally.rev_changed;
+        self.repo_head = tally.head;
+        self.upstream = tally.upstream;
+        self.rebasing = tally.rebasing;
+        self.merge = tally.merge;
     }
 
     /// Whether the repository tally is owed or on the pool.

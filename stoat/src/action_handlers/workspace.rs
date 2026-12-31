@@ -1,6 +1,6 @@
 use crate::{
     app::{MessageKind, Stoat, UpdateEffect},
-    debounce,
+    debounce, diff_changes,
     host::FsHost,
     input_view::{InputView, SubmitTarget},
     jobs,
@@ -869,7 +869,8 @@ pub(super) fn rename_workspace(stoat: &mut Stoat, name: &str) {
 /// the root moved, its code index starts over through [`Workspace::reset_index`].
 ///
 /// Every diff and the count of changed files are taken again, in the repository
-/// of the new root.
+/// of the new root. An open changes view holds no file of another working tree
+/// by the time this returns, so a key that waits behind the move edits none.
 ///
 /// A session file is keyed by its root, so the saved session moves with the
 /// workspace. The file under the old root goes, and the workspace saves under
@@ -930,6 +931,7 @@ pub fn set_cwd(stoat: &mut Stoat, path: &str) {
             // list of its files is out of date by the time the root is back.
             stoat.finder_path_epoch += 1;
             stoat.start_index_build();
+            diff_changes::pump_diff_changes_stack(stoat);
 
             if stoat.env_auto_load && stoat.settings.direnv_load.unwrap_or(true) {
                 if stoat.settings.direnv_reload_on_cd.unwrap_or(true) {

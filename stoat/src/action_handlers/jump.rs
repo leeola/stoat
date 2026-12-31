@@ -131,9 +131,10 @@ pub(crate) fn apply_jump_entry(stoat: &mut Stoat, entry: JumpEntry) {
 /// on `screen_row` of the stack, and answer whether it landed.
 ///
 /// The parked stack opens again only with no changes view in focus, since a
-/// focused one that lacks the file gives way to the file instead. A conflict
-/// view in the focused pane closes first, as it does for the command that opens
-/// a changes view.
+/// focused one that lacks the file gives way to the file instead. A stack that
+/// parked in another working tree stays parked, since it would open on the
+/// files of this one. A conflict view in the focused pane closes first, as it
+/// does for the command that opens a changes view.
 fn land_in_stack(stoat: &mut Stoat, entry: &JumpEntry, screen_row: Option<u32>) -> bool {
     let mut landed = crate::diff_changes::focus_stack_buffer(stoat, entry.buffer_id);
     let reopen = !landed && {
@@ -142,6 +143,7 @@ fn land_in_stack(stoat: &mut Stoat, entry: &JumpEntry, screen_row: Option<u32>) 
             && ws
                 .parked_diff_changes
                 .as_ref()
+                .filter(|state| state.tree == ws.repo_root)
                 .and_then(|state| state.landing_excerpt(entry.buffer_id))
                 .is_some()
     };

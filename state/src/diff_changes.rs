@@ -101,6 +101,12 @@ pub struct DiffChangesState {
     pub excerpts: Vec<Excerpt>,
     /// The index in [`Self::excerpts`] of the excerpt whose editor has focus.
     pub focused: usize,
+    /// The root of the working tree that the excerpts show files of, `None`
+    /// before the first list and outside a repository.
+    ///
+    /// Two trees can hold a file at the same relative path, so an excerpt goes
+    /// when the workspace moves to another tree.
+    pub tree: Option<PathBuf>,
     /// The first stack row on screen.
     ///
     /// A stack row is a pad row, a header row, or a display row of an
@@ -902,7 +908,7 @@ impl DiffChangesState {
     }
 
     /// Take every excerpt the view holds, the dropped one included, for a
-    /// release when the view goes.
+    /// release when the view or its working tree goes.
     pub fn drain_excerpts(&mut self) -> Vec<Excerpt> {
         let mut excerpts = mem::take(&mut self.excerpts);
         excerpts.extend(self.dropped.take().map(|dropped| dropped.excerpt));
@@ -1028,6 +1034,7 @@ impl Default for DiffChangesState {
         Self {
             excerpts: Vec::new(),
             focused: 0,
+            tree: None,
             scroll: 0,
             lead_rows: 0,
             tail_rows: 0,
@@ -1088,6 +1095,8 @@ pub fn pump_diff_changes_stack(stoat: &mut Stoat) -> bool {
         return !released.is_empty();
     }
 
+    // Ahead of the tally, since a move to another working tree owes one.
+    stoat.sync_repo_root();
     let tallied = {
         let executor = stoat.executor.clone();
         let git_host = stoat.git_host.clone();
@@ -2753,7 +2762,6 @@ fn relist(stoat: &mut Stoat) -> bool {
         return false;
     }
 
-    stoat.sync_repo_root();
     let listed = listed_files(stoat);
     for &id in &stale {
         sync_excerpts(stoat, id, &listed);
@@ -2922,6 +2930,7 @@ pub fn listing_path(ws: &Workspace, id: BufferId) -> Option<&Path> {
 /// [`DiffChangesState::listed_focus`] records the focused file, and
 /// [`DiffChangesState::insert_kept`] whether only insert mode keeps it.
 fn sync_excerpts(stoat: &mut Stoat, id: DiffChangesId, listed: &BTreeMap<String, PathBuf>) {
+    leave_tree(stoat, id);
     let Workspace {
         diff_changes_views,
         editors,
@@ -3047,6 +3056,22 @@ fn sync_excerpts(stoat: &mut Stoat, id: DiffChangesId, listed: &BTreeMap<String,
     if held_before > 0 && state.excerpts.is_empty() {
         tracing::info!(target: "stoat::diff_changes", "changes view stack is empty");
     }
+}
+
+/// Release every excerpt of changes view `id` when the active workspace moved
+/// to another working tree since the view listed its files.
+fn leave_tree(stoat: &mut Stoat, id: DiffChangesId) {
+    let ws = stoat.active_workspace_mut();
+    let Some(state) = ws.diff_changes_views.get_mut(id) else {
+        return;
+    };
+    if state.tree == ws.repo_root {
+        return;
+    }
+
+    state.tree.clone_from(&ws.repo_root);
+    let excerpts = state.drain_excerpts();
+    release_excerpts(stoat, excerpts);
 }
 
 /// Move the focus of `state` from the dropped excerpt of `path` to the first
@@ -3212,8 +3237,9 @@ fn opens_collapsed(ws: &Workspace, rel_path: &str) -> bool {
 ///
 /// `buffer_id` is the buffer a read on the pool registered for the file. The
 /// stack owns it, since the read opened it for the excerpt, and the focus
-/// stays on its file. A view that is gone, or that already holds an excerpt of
-/// the file, takes nothing, and the buffer closes when nothing else needs it.
+/// stays on its file. A view that is gone, that already holds an excerpt of
+/// the file, or that moved to another working tree during the read, takes
+/// nothing, and the buffer closes when nothing else needs it.
 pub fn adopt_excerpt(
     stoat: &mut Stoat,
     id: DiffChangesId,
@@ -3221,12 +3247,15 @@ pub fn adopt_excerpt(
     buffer_id: BufferId,
     buffer: SharedBuffer,
 ) {
-    let held = stoat
-        .active_workspace()
-        .diff_changes_views
-        .get(id)
-        .map(|state| state.excerpts.iter().any(|e| e.rel_path == rel_path));
-    if held != Some(false) {
+    let wanted = {
+        let ws = stoat.active_workspace();
+        ws.diff_changes_views.get(id).is_some_and(|state| {
+            let file = state.tree.as_ref().map(|tree| tree.join(&rel_path));
+            file.and_then(|file| ws.buffers.id_for_path(&file)) == Some(buffer_id)
+                && !state.excerpts.iter().any(|e| e.rel_path == rel_path)
+        })
+    };
+    if !wanted {
         buffer_lifecycle::close_released_buffer(stoat, buffer_id);
         return;
     }
