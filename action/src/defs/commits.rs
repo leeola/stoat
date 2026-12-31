@@ -367,8 +367,8 @@ define_action_def!(
 
 #[derive(Debug)]
 pub struct GitAdd {
-    /// File to stage, absolute or relative to the repository, or `None` to
-    /// stage every tracked change.
+    /// File to stage, absolute or relative to the workspace's root, or `None`
+    /// to stage every tracked change.
     pub path: Option<PathBuf>,
 }
 
@@ -495,8 +495,8 @@ define_action_def!(
 
 #[derive(Debug)]
 pub struct GitReset {
-    /// File to unstage, absolute or relative to the repository, or `None` to
-    /// unstage every staged change.
+    /// File to unstage, absolute or relative to the workspace's root, or
+    /// `None` to unstage every staged change.
     pub path: Option<PathBuf>,
 }
 

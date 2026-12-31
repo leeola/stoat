@@ -2341,19 +2341,20 @@ fn palette_cd_expands_tilde() {
 }
 
 #[test]
-fn palette_open_expands_tilde() {
-    let mut h = TestHarness::default();
-    h.fake_env().set("HOME", "/home/tester");
-    h.fake_fs()
-        .insert_file("/home/tester/notes.md", b"at home\n");
+fn palette_open_and_buffer_expand_tilde() {
+    let opened = [":open ~/notes.md", ":buffer ~/notes.md"].map(|line| {
+        let mut h = TestHarness::default();
+        h.fake_env().set("HOME", "/home/tester");
+        h.fake_fs()
+            .insert_file("/home/tester/notes.md", b"at home\n");
 
-    h.type_text(":open ~/notes.md");
-    h.type_keys("enter");
+        h.type_text(line);
+        h.type_keys("enter");
+        h.stoat.active_workspace().buffers.open_paths()
+    });
 
-    assert_eq!(
-        h.stoat.active_workspace().buffers.open_paths(),
-        [PathBuf::from("/home/tester/notes.md")],
-    );
+    let notes = vec![PathBuf::from("/home/tester/notes.md")];
+    assert_eq!(opened, [notes.clone(), notes]);
 }
 
 /// Sorted directory names listed by the arg picker's active browse walk.

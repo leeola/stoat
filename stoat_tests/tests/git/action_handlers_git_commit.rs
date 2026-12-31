@@ -286,6 +286,60 @@ fn git_add_with_a_path_stages_that_file_alone() {
     );
 }
 
+/// The repository of a workspace can reach above the workspace's root, and a
+/// file of the same name can lie at its top.
+#[test]
+fn a_typed_path_starts_at_the_root_of_the_workspace() {
+    let ran = |staged: bool, line: &str| {
+        let mut h = harness(&[]);
+        h.fake_env().set("HOME", "/repo");
+        let mut repo = h.fake_git().add_repo("/repo");
+        for path in ["x.rs", "sub/x.rs"] {
+            match staged {
+                true => repo.staged_file(path, "edit"),
+                false => repo.unstaged_file(path, "edit"),
+            };
+        }
+        h.stoat.active_workspace_mut().git_root = "/repo/sub".into();
+        submit(&mut h, line);
+        sorted_flags(&h)
+    };
+    let staged = |sub: bool, top: bool| flagged(&[("sub/x.rs", sub), ("x.rs", top)]);
+
+    assert_eq!(
+        [
+            ran(false, ":git add x.rs"),
+            ran(false, ":git add ../x.rs"),
+            ran(false, ":git add ~/x.rs"),
+            ran(true, ":git reset x.rs"),
+            ran(true, ":git reset ../x.rs"),
+            ran(true, ":git reset ~/x.rs"),
+        ],
+        [
+            staged(true, false),
+            staged(false, true),
+            staged(false, true),
+            staged(false, true),
+            staged(true, false),
+            staged(true, false),
+        ],
+    );
+}
+
+/// The index has no entry for a file outside the working tree.
+#[test]
+fn a_typed_path_outside_the_repository_is_refused() {
+    let ran = |line: &str| {
+        let mut h = half_staged();
+        submit(&mut h, line);
+        (review_badge(&h), h.stoat.pending_message.clone())
+    };
+    assert_eq!(
+        [":git add ../a.rs", ":git reset ../a.rs"].map(ran),
+        ["stage failed", "unstage failed"].map(|label| (Some(label.to_string()), None)),
+    );
+}
+
 /// `/repo` with staged edits of a.rs, which HEAD holds, and b.rs, which it
 /// lacks, beside an unstaged edit of c.rs.
 fn half_staged() -> TestHarness {
@@ -496,6 +550,22 @@ fn the_file_toggle_stages_the_file_behind_a_link() {
             [(); 4].map(|()| said(&["sub/b.rs"], "staged sub/b.rs")),
             [(); 2].map(|()| said(&[], "no changes in this file")),
         ),
+    );
+}
+
+/// The index holds a link as an entry of its own, so `:git add` stages a link
+/// at the end of a path. A link among the folders leads to the file behind it.
+#[test]
+fn git_add_follows_the_links_among_the_folders_of_a_path() {
+    let added = |path: &str| {
+        let mut h = linked_changes();
+        submit(&mut h, &format!(":git add {path}"));
+        staged_and_said(&h)
+    };
+    let said = |path: &str| (vec![PathBuf::from(path)], Some(format!("staged {path}")));
+    assert_eq!(
+        LINKED_PATHS.map(added),
+        ["sub/b.rs", "sub/link.rs", "sub/b.rs", "sub/b.rs"].map(said),
     );
 }
 

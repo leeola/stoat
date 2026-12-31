@@ -285,9 +285,9 @@ pub(crate) fn pump_commit_wait(stoat: &mut Stoat) -> bool {
 ///
 /// The stage waits its turn in the git queue behind every git write queued
 /// before the press. A review walk or a rebase owns HEAD until it ends, so
-/// either one refuses the command at its turn. A path is absolute or relative
-/// to the repository, and an untracked file it names joins the index. With no
-/// path, untracked files stay out of it.
+/// either one refuses the command at its turn. A path is absolute, and an
+/// untracked file at it joins the index. With no path, untracked files stay
+/// out of it.
 pub(super) fn git_add(stoat: &mut Stoat, path: Option<PathBuf>) -> UpdateEffect {
     let job = match path {
         None => GitJob::new("stage tracked", None, |stoat: &mut Stoat| {
@@ -301,7 +301,7 @@ pub(super) fn git_add(stoat: &mut Stoat, path: Option<PathBuf>) -> UpdateEffect 
             }) as GitWork)
         }),
         Some(path) => GitJob::new("stage file", None, move |stoat: &mut Stoat| {
-            let (repo, _) = commit_repo(stoat)?;
+            let (repo, path) = repo_entry(stoat, &path, "stage failed")?;
             Some(Box::new(move || {
                 let written = repo
                     .mark_resolved(&path)
@@ -321,8 +321,8 @@ pub(super) fn git_add(stoat: &mut Stoat, path: Option<PathBuf>) -> UpdateEffect 
 ///
 /// The unstage waits its turn in the git queue behind every git write queued
 /// before the press. A review walk or a rebase owns HEAD until it ends, so
-/// either one refuses the command at its turn. A path is absolute or relative
-/// to the repository. The working tree keeps its content.
+/// either one refuses the command at its turn. A path is absolute. The working
+/// tree keeps its content.
 pub(super) fn git_reset(stoat: &mut Stoat, path: Option<PathBuf>) -> UpdateEffect {
     let job = match path {
         None => GitJob::new("unstage all", None, |stoat: &mut Stoat| {
@@ -333,7 +333,7 @@ pub(super) fn git_reset(stoat: &mut Stoat, path: Option<PathBuf>) -> UpdateEffec
             }) as GitWork)
         }),
         Some(path) => GitJob::new("unstage file", None, move |stoat: &mut Stoat| {
-            let (repo, _) = commit_repo(stoat)?;
+            let (repo, path) = repo_entry(stoat, &path, "unstage failed")?;
             Some(Box::new(move || {
                 let written = repo
                     .unstage_path(&path)
@@ -578,6 +578,32 @@ pub(super) fn commit_repo(stoat: &mut Stoat) -> Option<(Arc<dyn GitRepo>, PathBu
         return None;
     };
     Some((repo, workdir))
+}
+
+/// The repository of [`commit_repo`], and the path of the index entry for the
+/// file at the absolute `path`.
+///
+/// The index holds the place of a file below the top folder, so a link among
+/// the folders of `path` is followed. A link at its end stays, because the
+/// index holds it as an entry of its own.
+///
+/// A file outside the working tree has no entry, so it badges `failed` and
+/// answers `None`.
+fn repo_entry(stoat: &mut Stoat, path: &Path, failed: &str) -> Option<(Arc<dyn GitRepo>, PathBuf)> {
+    let (repo, workdir) = commit_repo(stoat)?;
+    let entry = path
+        .parent()
+        .and_then(|folder| paths::follow_links(&*stoat.fs_host, folder))
+        .zip(path.file_name())
+        .map(|(folder, name)| folder.join(name))
+        .filter(|entry| entry.starts_with(&workdir));
+
+    let Some(entry) = entry else {
+        let reason = format!("{} is outside the working tree", path.display());
+        emit_review_error_badge(stoat, failed, Some(reason));
+        return None;
+    };
+    Some((repo, entry))
 }
 
 /// The staged changes of `repo`, with paths relative to `workdir`, on whatever

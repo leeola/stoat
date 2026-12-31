@@ -94,7 +94,10 @@ pub(crate) use palette::{
 };
 pub use pane::close_pane_by_id;
 pub(crate) use pane::{retire_pane, retire_parked_pane, retire_window_layout_pane};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use stoat_action::{
     Action, ActionKind, AutoReload, AutoReloadConfig, DiffFiles, Dump, FocusPane, GitAdd,
     GitCheckout, GitLs, GitMerge, GitRebase, GitReset, GitReview, GitStashPush, GotoTab, Mosh,
@@ -404,8 +407,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
                 .as_any()
                 .downcast_ref::<OpenFile>()
                 .expect("OpenFile action downcast");
-            let home = stoat.env_host.var("HOME").map(PathBuf::from);
-            let path = paths::expand_home(&open.path, home.as_deref());
+            let path = typed_path(stoat, &open.path);
             crate::buffer_lifecycle::open_file(stoat, &path, OpenOrigin::Named);
             UpdateEffect::Redraw
         },
@@ -453,7 +455,8 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
                 .as_any()
                 .downcast_ref::<OpenBuffer>()
                 .expect("OpenBuffer action downcast");
-            crate::buffer_lifecycle::open_file(stoat, &open.path, OpenOrigin::Named);
+            let path = typed_path(stoat, &open.path);
+            crate::buffer_lifecycle::open_file(stoat, &path, OpenOrigin::Named);
             UpdateEffect::Redraw
         },
         ActionKind::NewBuffer => {
@@ -1010,7 +1013,8 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
                 .as_any()
                 .downcast_ref::<GitAdd>()
                 .expect("GitAdd action downcast");
-            git_commit::git_add(stoat, action.path.clone())
+            let path = action.path.as_deref().map(|path| typed_path(stoat, path));
+            git_commit::git_add(stoat, path)
         },
         ActionKind::CommitTrayToggle => git_commit::commit_tray_toggle(stoat),
         ActionKind::CommitTrayNext => git_commit::commit_tray_step(stoat, 1),
@@ -1024,7 +1028,8 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
                 .as_any()
                 .downcast_ref::<GitReset>()
                 .expect("GitReset action downcast");
-            git_commit::git_reset(stoat, action.path.clone())
+            let path = action.path.as_deref().map(|path| typed_path(stoat, path));
+            git_commit::git_reset(stoat, path)
         },
         ActionKind::GitStash => git_stash::git_stash(stoat, None),
         ActionKind::GitStashPush => {
@@ -1677,6 +1682,16 @@ pub fn close_topmost_modal(stoat: &mut Stoat) -> bool {
     }
 
     true
+}
+
+/// The file that the argument `path` of a command stands for, as an absolute
+/// path.
+///
+/// A relative path starts at the active workspace's root, which can lie below
+/// the top folder of its repository. A leading `~` is the home folder.
+fn typed_path(stoat: &Stoat, path: &Path) -> PathBuf {
+    let home = stoat.env_host.var("HOME").map(PathBuf::from);
+    crate::buffer_lifecycle::absolute_path(stoat, &paths::expand_home(path, home.as_deref()))
 }
 
 /// Log one `debug` line on `stoat::picker` when `action` opened a picker.
