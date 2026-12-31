@@ -188,8 +188,9 @@ pub fn snapshot_cells(buf: &Buffer, spans: &mut [UndercurlSpan]) {
 ///
 /// Terminals disagree on the cells of some glyphs, such as an emoji with a
 /// variation selector. Such a glyph goes out together with the cells behind it,
-/// in the order in which they go out when the grid is drawn. One of those cells
-/// that no span draws under goes out in the look that it has in the grid.
+/// in the order and the form in which they go out when the grid is drawn. One of
+/// those cells that no span draws under goes out in the look that it has in the
+/// grid.
 ///
 /// A cell whose final buffer contents no longer match its `cells` record was
 /// repainted by a later overlay, so it is skipped and the surviving cells split
@@ -214,7 +215,7 @@ pub fn build(buf: &Buffer, spans: &[UndercurlSpan]) -> Vec<u8> {
             let Some(line) = line else {
                 body.extend_from_slice(b"\x1b[0m");
                 CrosstermBackend::new(&mut body)
-                    .draw(iter::once((x, y, glyph)))
+                    .draw(iter::once((x, y, &*glyph)))
                     .expect("a vector takes every write");
                 (cursor, run) = (None, None);
                 continue;
@@ -238,7 +239,7 @@ pub fn build(buf: &Buffer, spans: &[UndercurlSpan]) -> Vec<u8> {
             body.extend_from_slice(glyph.symbol().as_bytes());
 
             cursor = Some(x + 1);
-            run = Some((x + glyph_extent::cells_taken(glyph), look));
+            run = Some((x + glyph_extent::cells_taken(&glyph), look));
         }
     }
 
@@ -339,6 +340,7 @@ mod tests {
 
     /// An emoji that the frame gives one cell and some terminals two.
     const HEART: &str = "\u{2764}\u{fe0f}";
+    const PLAIN_HEART: &str = "\u{2764}";
 
     /// A glyph that the frame gives two cells and some terminals one.
     const WATCH: &str = "\u{231a}\u{fe0e}";
@@ -745,17 +747,20 @@ mod tests {
     }
 
     /// Terminals disagree on the cells of an emoji with a variation selector, so
-    /// it takes the cell behind it along. A blank goes out before the emoji, and
-    /// any other cell after a cursor move. The cell has the line of the last
-    /// span over it, or none where no span reaches.
+    /// it takes the cell behind it along. A blank goes out before the emoji. An
+    /// emoji that no blank follows goes out without its selector. The cell behind
+    /// it has the line of the last span over it, or none where no span reaches.
+    ///
+    /// A symbol without a width moves no cursor, so a cursor move leads to the
+    /// cell behind one.
     #[test]
     fn an_emoji_is_stamped_with_the_cell_behind_it() {
         const LINE: &str = "9:9:9m";
-        let cases: [StampCase<'_>; 10] = [
+        let cases: [StampCase<'_>; 11] = [
             (
                 &[HEART, "b", "c"],
                 &[(0..3, 9)],
-                &[["1", HEART, LINE], ["2", "bc", LINE]],
+                &[["1", "\u{2764}bc", LINE]],
             ),
             (
                 &[HEART, " ", "c"],
@@ -770,7 +775,7 @@ mod tests {
             (
                 &[HEART, "b", "c"],
                 &[(0..1, 9)],
-                &[["1", HEART, LINE], ["2", "b", ""]],
+                &[["1", PLAIN_HEART, LINE], ["2", "b", ""]],
             ),
             (
                 &["a", HEART, " "],
@@ -783,30 +788,35 @@ mod tests {
                 &[["3", " ", LINE], ["2", HEART, ""]],
             ),
             (
+                &["\u{200b}", "b", "c"],
+                &[(0..3, 9)],
+                &[["1", "\u{200b}", LINE], ["2", "bc", LINE]],
+            ),
+            (
                 &["\u{4e16}\u{ff9e}", " ", " "],
                 &[(2..3, 9)],
                 &[["3", " ", LINE], ["1", "\u{4e16}\u{ff9e}", ""]],
             ),
-            (
-                &["a", HEART],
-                &[(0..2, 9)],
-                &[["1", "a\u{2764}\u{fe0f}", LINE]],
-            ),
+            (&["a", HEART], &[(0..2, 9)], &[["1", "a\u{2764}", LINE]]),
             (
                 &[HEART, HEART, "c"],
                 &[(0..1, 9)],
-                &[["1", HEART, LINE], ["2", HEART, ""], ["3", "c", ""]],
+                &[
+                    ["1", PLAIN_HEART, LINE],
+                    ["2", PLAIN_HEART, ""],
+                    ["3", "c", ""],
+                ],
             ),
             (
                 &[HEART, "b", "c"],
                 &[(1..3, 5), (1..3, 7), (0..1, 9)],
                 &[
-                    ["1", HEART, LINE],
-                    ["2", "bc", "5:5:5m"],
-                    ["1", HEART, LINE],
-                    ["2", "bc", "7:7:7m"],
-                    ["1", HEART, LINE],
-                    ["2", "b", "7:7:7m"],
+                    ["1", PLAIN_HEART, LINE],
+                    ["", "bc", "5:5:5m"],
+                    ["1", PLAIN_HEART, LINE],
+                    ["", "bc", "7:7:7m"],
+                    ["1", PLAIN_HEART, LINE],
+                    ["", "b", "7:7:7m"],
                 ],
             ),
         ];

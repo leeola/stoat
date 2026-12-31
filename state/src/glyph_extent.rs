@@ -3,15 +3,16 @@
 //! The frame lays a row out by the first char of each glyph, and so does the
 //! grid of stoatty. Another terminal can go by the whole symbol, which measures
 //! differently for an emoji with a variation selector. What the row holds behind
-//! such a glyph would then land in another column, or under the glyph.
-//! [`in_columns`] orders the writes of a row so that it does neither.
+//! such a glyph would then land in another column, or take the glyph away.
+//! [`in_columns`] orders the writes of a row so that it does neither, and leaves
+//! out the selector where no order helps.
 
 use crate::display_map;
 use ratatui::{
     buffer::{Buffer, Cell, CellDiffOption, CellWidth},
     style::Modifier,
 };
-use std::iter;
+use std::{borrow::Cow, iter};
 
 /// A cell and the column and the row it goes to, as a backend draws it.
 type CellWrite<'a> = (u16, u16, &'a Cell);
@@ -82,31 +83,46 @@ impl Extent {
 ///
 /// A terminal that gives a contested glyph the cell behind it drops the glyph
 /// when that cell is written. Where the cell is a blank and no cursor, its write
-/// comes first and the glyph stays.
+/// comes first and the glyph stays. An emoji that no such blank follows goes out
+/// as its [`plain_sign`], which takes one cell in every terminal.
 pub(crate) fn in_columns<'a>(
     frame: &Buffer,
     writes: impl Iterator<Item = CellWrite<'a>>,
-) -> impl Iterator<Item = (bool, CellWrite<'a>)> {
+) -> impl Iterator<Item = (bool, (u16, u16, Cow<'a, Cell>))> {
     let mut writes = writes.peekable();
     let mut held = None;
     let mut lost = None;
     iter::from_fn(move || {
-        let glyph = held.take().or_else(|| writes.next())?;
+        let (glyph, has_room) = match held.take() {
+            Some(glyph) => (glyph, true),
+            None => (writes.next()?, false),
+        };
         let extent = Extent::of(glyph.2);
         let first = writes.next_if(|&behind| goes_first(frame, behind, glyph, extent));
+        if first.is_some() {
+            held = Some(glyph);
+        }
 
-        let (write, contested) = match first {
-            Some(first) => {
-                held = Some(glyph);
-                (first, false)
-            },
-            None => (glyph, extent.contested()),
+        let (x, y, cell) = first.unwrap_or(glyph);
+        let cell = match first.is_none() && !has_room && extent.cells < extent.width {
+            true => Cow::Owned(plain_sign(cell)),
+            false => Cow::Borrowed(cell),
         };
-        let (x, y, _) = write;
+
         let is_lost = lost == Some((x, y));
+        let contested = extent.contested() && Extent::of(&cell).contested();
         lost = contested.then_some((x + 1, y));
-        Some((is_lost, write))
+        Some((is_lost, (x, y, cell)))
     })
+}
+
+/// `glyph` without the selector that widens it, and without the joiner that
+/// draws the next emoji into it.
+fn plain_sign(glyph: &Cell) -> Cell {
+    let symbol = glyph.symbol().replace(['\u{fe0f}', '\u{200d}'], "");
+    let mut sign = glyph.clone();
+    sign.set_symbol(&symbol);
+    sign
 }
 
 /// Whether the write `behind` a contested glyph comes before the glyph's.

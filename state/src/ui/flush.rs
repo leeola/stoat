@@ -28,6 +28,7 @@ use ratatui::{
     style::{Color, Modifier},
 };
 use std::{
+    borrow::Cow,
     io::{self, BufWriter, Write},
     iter,
     ops::Range,
@@ -743,7 +744,8 @@ fn draw_whole<B: Backend>(backend: &mut B, frame: &Buffer) -> Result<(), B::Erro
 ///
 /// The backend takes the cursor to stand one cell past its last write, but
 /// starts each draw call with a cursor move. So a write that finds the cursor
-/// lost starts a call.
+/// lost starts a call. The plain sign of an emoji is no cell of the frame, which
+/// a call borrows its cells from, so it takes a call of its own.
 ///
 /// No write makes no call, since a crossterm draw writes its attribute resets
 /// even then.
@@ -753,9 +755,20 @@ fn draw_in_columns<'a, B: Backend>(
     writes: impl Iterator<Item = (u16, u16, &'a Cell)>,
 ) -> Result<(), B::Error> {
     let mut writes = glyph_extent::in_columns(frame, writes).peekable();
-    while let Some((_, first)) = writes.next() {
-        let rest = iter::from_fn(|| writes.next_if(|&(lost, _)| !lost));
-        backend.draw(iter::once(first).chain(rest.map(|(_, write)| write)))?;
+    while let Some((_, (x, y, first))) = writes.next() {
+        let Cow::Borrowed(first) = first else {
+            backend.draw(iter::once((x, y, &*first)))?;
+            continue;
+        };
+
+        let rest = iter::from_fn(|| match writes.peek()? {
+            &(false, (x, y, Cow::Borrowed(cell))) => {
+                writes.next();
+                Some((x, y, cell))
+            },
+            _ => None,
+        });
+        backend.draw(iter::once((x, y, first)).chain(rest))?;
     }
     Ok(())
 }
@@ -796,6 +809,7 @@ mod tests {
 
     /// An emoji that the frame gives one cell and some terminals two.
     const HEART: &str = "\u{2764}\u{fe0f}";
+    const PLAIN_HEART: &str = "\u{2764}";
 
     /// A glyph that the frame gives two cells and some terminals one.
     const WATCH: &str = "\u{231a}\u{fe0e}";
@@ -1309,14 +1323,15 @@ mod tests {
 
     /// Terminals disagree on the cells of an emoji with a variation selector. A
     /// blank behind one goes out before it where it shares its ground with a
-    /// neighbor, and any other cell in a call of its own, which starts with a
-    /// cursor move. A change of either, or of the cell behind them, writes both.
+    /// neighbor. An emoji that no such blank follows goes out without its
+    /// selector and its joiner. A change of either, or of the cell behind them,
+    /// writes both.
     ///
-    /// A symbol without a width moves no cursor, so the cell behind one starts
-    /// a call too.
+    /// A symbol without a width moves no cursor. The cell behind one starts a
+    /// call, and each call starts with a cursor move.
     #[test]
     fn an_emoji_goes_out_with_the_cell_behind_it() {
-        let cases: [(&[&str], &[&str], Vec<Op>); 16] = [
+        let cases: [(&[&str], &[&str], Vec<Op>); 17] = [
             (
                 &["x", "y", "z"],
                 &[HEART, " ", "b"],
@@ -1335,22 +1350,39 @@ mod tests {
             (
                 &["x", "y", "z"],
                 &[HEART, "b", "c"],
-                vec![draw(&[(0, 0, HEART)]), draw(&[(1, 0, "b"), (2, 0, "c")])],
+                vec![
+                    draw(&[(0, 0, PLAIN_HEART)]),
+                    draw(&[(1, 0, "b"), (2, 0, "c")]),
+                ],
             ),
             (
                 &["x", "y", "z"],
                 &[HEART, HEART, " "],
-                vec![draw(&[(0, 0, HEART), (2, 0, " "), (1, 0, HEART)])],
+                vec![
+                    draw(&[(0, 0, PLAIN_HEART)]),
+                    draw(&[(2, 0, " "), (1, 0, HEART)]),
+                ],
+            ),
+            (
+                &["x", "y", "z"],
+                &["\u{2764}\u{fe0f}\u{200d}", "\u{1f525}", " "],
+                vec![draw(&[(0, 0, PLAIN_HEART)]), draw(&[(1, 0, "\u{1f525}")])],
             ),
             (
                 &["x", "y", "z"],
                 &[HEART, "_", "b"],
-                vec![draw(&[(0, 0, HEART)]), draw(&[(1, 0, " "), (2, 0, "b")])],
+                vec![
+                    draw(&[(0, 0, PLAIN_HEART)]),
+                    draw(&[(1, 0, " "), (2, 0, "b")]),
+                ],
             ),
             (
                 &["x", "y", "z"],
                 &[HEART, "~", "b"],
-                vec![draw(&[(0, 0, HEART)]), draw(&[(1, 0, " "), (2, 0, "b")])],
+                vec![
+                    draw(&[(0, 0, PLAIN_HEART)]),
+                    draw(&[(1, 0, " "), (2, 0, "b")]),
+                ],
             ),
             (
                 &["x", "y", "z"],
@@ -1360,7 +1392,10 @@ mod tests {
             (
                 &[HEART, "_", "_"],
                 &[HEART, "_", "c"],
-                vec![draw(&[(0, 0, HEART)]), draw(&[(1, 0, " "), (2, 0, "c")])],
+                vec![
+                    draw(&[(0, 0, PLAIN_HEART)]),
+                    draw(&[(1, 0, " "), (2, 0, "c")]),
+                ],
             ),
             (
                 &["x", "y", "z"],
@@ -1370,12 +1405,12 @@ mod tests {
             (
                 &["x", "y"],
                 &["a", HEART],
-                vec![draw(&[(0, 0, "a"), (1, 0, HEART)])],
+                vec![draw(&[(0, 0, "a")]), draw(&[(1, 0, PLAIN_HEART)])],
             ),
             (
                 &["x", "b", "c"],
                 &[HEART, "b", "c"],
-                vec![draw(&[(0, 0, HEART)]), draw(&[(1, 0, "b")])],
+                vec![draw(&[(0, 0, PLAIN_HEART)]), draw(&[(1, 0, "b")])],
             ),
             (
                 &[HEART, "b", "c"],
@@ -1434,11 +1469,11 @@ mod tests {
     #[test]
     fn a_row_with_an_emoji_keeps_each_glyph_and_ground_in_its_cell() {
         let ground = Style::new().bg(Color::Indexed(4));
-        for symbols in [
-            [HEART, " ", "b", "c"],
-            [HEART, "b", " ", "c"],
-            [HEART, HEART, "b", "c"],
-            [WATCH, " ", "b", "c"],
+        for (symbols, text) in [
+            ([HEART, " ", "b", "c"], "\u{2764}\u{fe0f} bc"),
+            ([HEART, "b", " ", "c"], "\u{2764}b c"),
+            ([HEART, HEART, "b", "c"], "\u{2764}\u{2764}bc"),
+            ([WATCH, " ", "b", "c"], "\u{231a}\u{fe0e}bc"),
         ] {
             let mut frame = row(&symbols);
             frame.set_style(frame.area, ground);
@@ -1462,10 +1497,7 @@ mod tests {
                 let on_screen: Vec<_> = screen.row(0).iter().map(|c| (c.ch, c.bg)).collect();
                 assert_eq!(
                     (on_screen, screen.text()),
-                    (
-                        cells.clone(),
-                        symbols.concat().replace("\u{fe0e} ", "\u{fe0e}")
-                    ),
+                    (cells.clone(), text.to_string()),
                 );
             }
         }
@@ -1494,14 +1526,14 @@ mod tests {
             [written(&[HEART, " ", "b"]), written(&[HEART, "b", "c"])],
             [
                 format!("\x1b[2J\x1b[1;2H \x1b[1;1H{HEART}\x1b[1;3Hb{reset}\x1b[?25l"),
-                format!("\x1b[2J\x1b[1;1H{HEART}{reset}\x1b[1;2Hbc{reset}\x1b[?25l"),
+                format!("\x1b[2J\x1b[1;1H{PLAIN_HEART}{reset}\x1b[1;2Hbc{reset}\x1b[?25l"),
             ],
         );
     }
 
-    /// A row with an emoji shows in each terminal what it shows there alone,
-    /// whatever row was on the screen before it. A terminal that gives a glyph
-    /// the cells of its first char shows the frame.
+    /// A row with an emoji shows each of its glyphs in every terminal, and the
+    /// same whatever row was on the screen before it. A terminal that gives a
+    /// glyph the cells of its first char shows the grounds of the frame too.
     #[test]
     fn a_row_with_an_emoji_shows_alike_whatever_it_replaces() {
         let widths: [fn(&Cell) -> u16; 3] = [
@@ -1512,10 +1544,15 @@ mod tests {
         let mut state = 3;
         for case in 0..4000 {
             let (shown, frame) = random_emoji_rows(&mut state);
-            let cells: Vec<_> = frame.content.iter().map(|c| (c.symbol(), c.bg)).collect();
+            let signs = |text: &str| text.replace('\u{fe0f}', "");
+            let text: String = frame.content.iter().map(|cell| cell.symbol()).collect();
+            let grounds: Vec<_> = frame.content.iter().map(|cell| cell.bg).collect();
 
             let alone = widths.map(|width| seen(&[&frame], width));
-            assert_eq!(alone[0], cells, "case {case}");
+            for (row, _) in &alone {
+                assert_eq!(signs(row), signs(&text), "case {case}");
+            }
+            assert_eq!(alone[0].1, grounds, "case {case}");
             assert_eq!(
                 widths.map(|width| seen(&[&shown, &frame], width)),
                 alone,
@@ -1524,40 +1561,42 @@ mod tests {
         }
     }
 
-    /// The glyph and the ground of each cell in a row of a terminal that gives
-    /// a glyph `width` cells, after a flush of each of `frames`.
+    /// The text and the ground of each cell in a row of a terminal that gives a
+    /// glyph `width` cells, after a flush of each of `frames`.
     ///
     /// A write to one cell of a glyph takes the glyph away. Terminals differ on
     /// what its other cells show then, so they get a ground that no row has.
-    fn seen<'a>(frames: &[&'a Buffer], width: fn(&Cell) -> u16) -> Vec<(&'a str, Color)> {
+    fn seen(frames: &[&Buffer], width: fn(&Cell) -> u16) -> (String, Vec<Color>) {
         let cols = frames[0].area.width;
         let (mut terminal, mut shown) = (recorder(cols, 1), ShownFrame::default());
         // The first item of a cell is the column in which its glyph starts.
+        let blank = |x: u16, ground: Color| (x, " ".to_string(), ground);
         let mut cells = Vec::new();
         for frame in frames {
             shown.flush(&mut terminal, frame, None, &[], &[]).unwrap();
             for op in mem::take(&mut terminal.backend_mut().ops) {
                 match op {
-                    Op::Clear(_) => cells = (0..cols).map(|x| (x, " ", Color::Reset)).collect(),
+                    Op::Clear(_) => cells = (0..cols).map(|x| blank(x, Color::Reset)).collect(),
                     Op::Draw(writes) => {
                         let (mut last, mut cursor) = (None, 0);
-                        for (x, ..) in writes {
+                        for (x, _, symbol) in writes {
                             if last.is_none_or(|last| last + 1 != x) {
                                 cursor = x;
                             }
                             last = Some(x);
-                            let cell = &frame[(x, 0)];
-                            let taken = usize::from(cursor)..usize::from(cursor + width(cell));
+                            let mut cell = frame[(x, 0)].clone();
+                            cell.set_symbol(&symbol);
+                            let taken = usize::from(cursor)..usize::from(cursor + width(&cell));
                             for column in taken.clone() {
                                 let glyph = cells[column].0;
                                 for (cell, x) in cells.iter_mut().zip(0..) {
                                     if cell.0 == glyph {
-                                        *cell = (x, " ", Color::Indexed(9));
+                                        *cell = blank(x, Color::Indexed(9));
                                     }
                                 }
                             }
-                            cells[taken.clone()].fill((cursor, " ", cell.bg));
-                            cells[taken.start].1 = cell.symbol();
+                            cells[taken.clone()].fill(blank(cursor, cell.bg));
+                            cells[taken.start].1 = symbol;
                             cursor = taken.end as u16;
                         }
                     },
@@ -1567,8 +1606,8 @@ mod tests {
         }
         cells
             .into_iter()
-            .map(|(_, symbol, bg)| (symbol, bg))
-            .collect()
+            .map(|(_, symbol, ground)| (symbol, ground))
+            .unzip()
     }
 
     /// Two rows of eight cells over random glyphs, emoji among them. The second
