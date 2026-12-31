@@ -5292,7 +5292,7 @@ pub(crate) struct RunContext<'a> {
     redraw: &'a Arc<Notify>,
     buffers: &'a BufferRegistry,
     root: &'a Path,
-    /// The file finder's listed paths, when they are this workspace's.
+    /// [`Stoat::finder_list`].
     files: Option<&'a Arc<Vec<PathBuf>>>,
     fs: &'a Arc<dyn FsHost>,
     duck: &'a Arc<dyn DuckHost>,
@@ -5994,6 +5994,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
     let exported = export::land(stoat);
     let listed = catalog::land_tasks(stoat);
     let synced = sync_data_views(stoat);
+    let files = stoat.finder_list();
     let Stoat {
         workspaces,
         active_workspace,
@@ -6001,7 +6002,6 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         executor,
         redraw_notify,
         syntax_styles,
-        finder_path_cache,
         fs_host,
         duck_host,
         table_clock,
@@ -6046,10 +6046,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         redraw: redraw_notify,
         buffers: &ws.buffers,
         root: &ws.git_root,
-        files: finder_path_cache
-            .as_ref()
-            .filter(|cache| cache.root == ws.git_root)
-            .map(|cache| &cache.paths),
+        files: files.as_ref(),
         fs: fs_host,
         duck: duck_host,
         yaml: data_yaml::grammar(language_registry),

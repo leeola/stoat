@@ -23,6 +23,7 @@ struct FakeWatchState {
     tokens: BTreeMap<WatchToken, PathBuf>,
     paths: BTreeMap<PathBuf, Vec<WatchToken>>,
     recursive: BTreeSet<WatchToken>,
+    failing: BTreeSet<PathBuf>,
     queue: VecDeque<FsWatchEvent>,
 }
 
@@ -40,6 +41,7 @@ impl FakeFsWatcher {
                 tokens: BTreeMap::new(),
                 paths: BTreeMap::new(),
                 recursive: BTreeSet::new(),
+                failing: BTreeSet::new(),
                 queue: VecDeque::new(),
             }),
             wake: Mutex::new(None),
@@ -95,6 +97,13 @@ impl FakeFsWatcher {
             .len()
     }
 
+    /// Arm a sticky failure for `path`. Every later watch of it fails, as every
+    /// watch does once the platform's limit is reached.
+    pub fn fail_watches_of(&self, path: impl AsRef<Path>) {
+        let mut state = self.state.lock().expect("FakeFsWatcher poisoned");
+        state.failing.insert(path.as_ref().to_path_buf());
+    }
+
     /// Snapshot of currently-watched paths. Each path appears once
     /// regardless of how many tokens reference it.
     pub fn watched_paths(&self) -> Vec<PathBuf> {
@@ -144,6 +153,10 @@ impl FakeFsWatcher {
 impl FsWatchHost for FakeFsWatcher {
     fn watch(&self, path: &Path) -> io::Result<WatchToken> {
         let mut state = self.state.lock().expect("FakeFsWatcher poisoned");
+        if state.failing.contains(path) {
+            return Err(io::Error::other("the watch limit is reached"));
+        }
+
         let token = WatchToken(state.next_id);
         state.next_id += 1;
         state.tokens.insert(token, path.to_path_buf());

@@ -548,11 +548,18 @@ pub fn hand_over_file_events(stoat: &mut Stoat, left: WorkspaceId) {
 /// An entry that is a directory comes back through here on a later turn, which
 /// adopts a whole tree without a walk in one turn. A symlink is skipped, as the
 /// workspace walk skips it.
+///
+/// A directory that gets no watch raises no event for what is made in it later,
+/// so its tree counts as unwatched from then on. One that cannot be read holds
+/// nothing that a walk finds, and changes nothing.
 fn adopt_directory(stoat: &mut Stoat, dir: &Path) {
-    let _ = stoat.fs_watch_host.watch(dir);
+    let watched = stoat.fs_watch_host.watch(dir).is_ok();
     let Ok(entries) = stoat.fs_host.list_dir(dir) else {
         return;
     };
+    if !watched {
+        stoat.note_unwatched_directory();
+    }
     stoat.fs_watch_backlog.extend(
         entries
             .into_iter()
@@ -763,7 +770,7 @@ pub(crate) fn file_ignored(
 /// which git does not read. Git adds its global and `.git/info/exclude` rules.
 ///
 /// `repo` memoizes the repository discovery across one drain batch.
-fn dir_ignored(
+pub(crate) fn dir_ignored(
     stoat: &mut Stoat,
     dir: &Path,
     repo_root: &Path,

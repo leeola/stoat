@@ -43,6 +43,9 @@ pub trait FsWatchHost: Send + Sync {
     /// identifies the watch for [`Self::unwatch`]; ignoring it leaves
     /// the watch active for the host's lifetime.
     ///
+    /// Fails when no event for `path` would arrive, so that a caller that
+    /// mirrors the disk does not count on one.
+    ///
     /// A watch can end with its directory, when that is deleted or moved away.
     /// A directory that is made at `path` again needs another call, also while
     /// the path still has a token.
@@ -248,35 +251,23 @@ impl FsWatchHost for LocalFsWatcher {
     }
 }
 
-/// Zero-event [`FsWatchHost`]. `watch` and `unwatch` are silent; `try_recv`
-/// always returns `None`. Used as the default registered on
-/// `Stoat::new` so the editor constructs without fallible IO; the
-/// bin layer swaps in [`LocalFsWatcher`] and tests swap in
-/// [`crate::FakeFsWatcher`].
-pub struct NoopFsWatcher {
-    next_id: Mutex<u64>,
-}
-
-impl Default for NoopFsWatcher {
-    fn default() -> Self {
-        Self {
-            next_id: Mutex::new(0),
-        }
-    }
-}
+/// Zero-event [`FsWatchHost`]. Every `watch` fails with
+/// [`io::ErrorKind::Unsupported`], and `try_recv` always returns `None`.
+/// Used as the default registered on `Stoat::new` so the editor
+/// constructs without fallible IO; the bin layer swaps in
+/// [`LocalFsWatcher`] and tests swap in [`crate::FakeFsWatcher`].
+#[derive(Default)]
+pub struct NoopFsWatcher;
 
 impl NoopFsWatcher {
     pub fn new() -> Self {
-        Self::default()
+        Self
     }
 }
 
 impl FsWatchHost for NoopFsWatcher {
     fn watch(&self, _path: &Path) -> io::Result<WatchToken> {
-        let mut next = self.next_id.lock().expect("NoopFsWatcher poisoned");
-        let token = WatchToken(*next);
-        *next += 1;
-        Ok(token)
+        Err(io::ErrorKind::Unsupported.into())
     }
 
     fn watch_recursive(&self, path: &Path) -> io::Result<WatchToken> {
@@ -348,6 +339,15 @@ mod tests {
         for (kind, expected) in cases {
             assert_eq!(translate_event_kind(&kind), expected, "kind: {kind:?}");
         }
+    }
+
+    #[test]
+    fn a_watcher_without_events_takes_no_watch() {
+        let (watcher, dir) = (NoopFsWatcher::new(), Path::new("/repo"));
+        let refused = [watcher.watch(dir), watcher.watch_recursive(dir)]
+            .map(|watch| watch.map_err(|err| err.kind()));
+
+        assert_eq!(refused, [Err(io::ErrorKind::Unsupported); 2]);
     }
 
     #[test]

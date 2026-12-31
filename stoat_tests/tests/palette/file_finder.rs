@@ -1610,6 +1610,103 @@ fn outside_a_repository_each_open_walks() {
     assert_eq!(listed, [["a.rs", "b.rs"]; 3]);
 }
 
+/// The watch covers what a walk from the repository's root finds, so a folder
+/// that the repository ignores raises no event for a file made there.
+#[test]
+fn in_an_ignored_folder_each_open_walks() {
+    for root in ["/repo/data", "/repo/data/deep"].map(PathBuf::from) {
+        let listed = LISTINGS.map(|list| {
+            let mut h = TestHarness::default();
+            h.fake_fs().insert_file("/repo/.gitignore", "/data/\n");
+            h.fake_fs().insert_file(root.join("a.rs"), "fn a() {}");
+            h.fake_git().add_repo("/repo");
+            h.stoat.active_workspace_mut().git_root = root.clone();
+            h.stoat.watch_active_root();
+            listed_after(&mut h, list, "b.rs")
+        });
+
+        assert_eq!(listed, [["a.rs", "b.rs"]; 3], "{root:?}");
+    }
+}
+
+/// A folder without a watch raises no event for a file made there.
+#[test]
+fn a_failed_watch_leaves_no_list_to_read() {
+    let listed = LISTINGS.map(|list| {
+        let mut h = TestHarness::default();
+        h.fake_fs_watcher()
+            .fail_watches_of("/stoat-finder-test/src");
+        seed_finder_workspace(&mut h, &[("src/a.rs", "fn a() {}")]);
+        listed_after(&mut h, list, "src/b.rs")
+    });
+
+    assert_eq!(listed, [["src/a.rs", "src/b.rs"]; 3]);
+}
+
+/// The limit on watches can be reached by a folder that arrives in a tree whose
+/// other folders are all watched.
+#[test]
+fn an_arriving_folder_without_a_watch_leaves_no_list_to_read() {
+    let mut h = TestHarness::default();
+    let root = seed_finder_workspace(&mut h, &[("a.rs", "")]);
+    adopt_unwatched(&mut h, &root.join("new"));
+
+    assert_eq!(
+        listed_after(&mut h, LISTINGS[0], "new/c.rs"),
+        ["a.rs", "new/b.rs", "new/c.rs"],
+    );
+}
+
+/// A folder that cannot be read holds nothing that a walk finds.
+#[test]
+fn an_arriving_folder_that_cannot_be_read_leaves_the_list() {
+    let mut h = TestHarness::default();
+    let root = seed_finder_workspace(&mut h, &[("a.rs", "")]);
+    h.fake_fs()
+        .fail_next_list_dir(root.join("new"), std::io::ErrorKind::PermissionDenied);
+    adopt_unwatched(&mut h, &root.join("new"));
+
+    h.type_keys("space p");
+    h.type_keys("escape");
+    let walked = walked_dirs(&h);
+    h.type_keys("space p");
+    assert_eq!(walked_dirs(&h), walked, "the reopen listed no directories");
+}
+
+/// Let `dir` arrive with the file `b.rs` in a tree that is watched, and fail
+/// the watch of it.
+fn adopt_unwatched(h: &mut TestHarness, dir: &Path) {
+    h.settle();
+    h.fake_fs_watcher().fail_watches_of(dir);
+    h.fake_fs().insert_file(dir.join("b.rs"), "");
+    h.fake_fs_watcher()
+        .inject(dir, stoat::host::FsEventKind::Created);
+    debounce::drain_fs_watch_events(&mut h.stoat);
+}
+
+/// Each way that a list of the workspace's files comes about.
+const LISTINGS: [fn(&mut TestHarness); 3] = [
+    |h| h.type_keys("space p"),
+    search_code,
+    |h| {
+        h.stoat.start_index_build();
+        h.settle();
+        h.stoat.drain_index_updates();
+    },
+];
+
+/// What the finder lists once `list` ran and the file `made` came to the disk
+/// after it, with no event for it.
+fn listed_after(h: &mut TestHarness, list: fn(&mut TestHarness), made: &str) -> Vec<String> {
+    list(h);
+    h.type_keys("escape");
+
+    let root = h.stoat.active_workspace().git_root.clone();
+    h.fake_fs().insert_file(root.join(made), "");
+    h.type_keys("space p");
+    base_paths(h)
+}
+
 /// Events reach the list of the active workspace's root alone. So a finder that
 /// closes outside a repository leaves no list, of its own root or of the
 /// repository that the session came from.
@@ -2068,6 +2165,22 @@ fn workspace_finder_merges_roots_with_the_owning_root_prefix() {
         vec!["ws-a/alpha.rs".to_string(), "ws-b/beta.rs".to_string()],
         "both roots merge and rows carry the owning workspace basename"
     );
+}
+
+/// The filed list holds the files of one root, and the walk of every root finds
+/// them too.
+#[test]
+fn the_workspace_finder_lists_a_filed_path_once() {
+    let mut h = TestHarness::default();
+    seed_finder_workspace(&mut h, &[("a.rs", "")]);
+    h.type_keys("space p");
+    h.type_keys("escape");
+
+    h.type_action("OpenWorkspaceFileFinder()");
+    h.settle();
+    let _ = h.snapshot();
+
+    assert_eq!(finder_rows(&h), ["stoat-finder-test/a.rs"]);
 }
 
 #[test]

@@ -2875,6 +2875,38 @@ fn a_stale_cache_still_walks_for_an_argument() {
     );
 }
 
+/// A folder without a watch raises no event for a file made there, so an
+/// argument reads the disk and not the list that the index build left.
+#[test]
+fn an_argument_in_an_unwatched_folder_lists_what_came_later() {
+    let cases = [
+        (":OpenFile al", ["old/alpha.rs", "young/also.rs"]),
+        (":cd ", ["old", "young"]),
+    ];
+
+    for (typed, rows) in cases {
+        let mut h = TestHarness::default();
+        let root = seed_palette_workspace(&mut h, &[("old/alpha.rs", "")]);
+        h.fake_git().add_repo(&root);
+        h.fake_fs_watcher().fail_watches_of(&root);
+        h.stoat.start_index_build();
+        h.settle();
+        h.stoat.drain_index_updates();
+
+        h.fake_fs().insert_file(root.join("young/also.rs"), "");
+        h.type_text(typed);
+        let _ = h.snapshot();
+        h.settle();
+        let _ = h.snapshot();
+
+        assert_eq!(
+            arg_rows(&h),
+            rows.map(|row| root.join(row).display().to_string()),
+            "{typed:?}",
+        );
+    }
+}
+
 #[test]
 fn tab_completes_file_arg() {
     let mut h = TestHarness::default();

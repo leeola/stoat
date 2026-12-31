@@ -30,12 +30,7 @@ pub(crate) fn open_code_search(stoat: &mut Stoat) -> UpdateEffect {
     // the fixed cost on a repository of many small files. Reading its list
     // costs a refcount and skips the walk entirely.
     let walk_epoch = stoat.finder_path_epoch;
-    let git_root = stoat.active_workspace().git_root.clone();
-    let walked = stoat
-        .finder_path_cache
-        .as_ref()
-        .filter(|cache| cache.root == git_root && cache.epoch == walk_epoch)
-        .map(|cache| Arc::clone(&cache.paths));
+    let walked = stoat.finder_list();
 
     let ws = stoat.active_workspace_mut();
     let finder = CodeSearchFinder::new(ws, executor, target_lang, walked, walk_epoch);

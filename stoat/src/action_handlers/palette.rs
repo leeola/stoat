@@ -17,10 +17,7 @@ use crate::{
     user_command::{self, RunSpec, TextDefault, run::CliSpecState},
     walkthrough,
 };
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::path::{Path, PathBuf};
 use stoat_action::ValueSource;
 use stoat_scheduler::Task;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -64,12 +61,12 @@ pub(super) enum ArgCandidates {
 /// The non-path sources still ride [`ArgCandidates::Paths`]: the picker filters
 /// and displays a relative path by its text, so a bare name passes through it
 /// unchanged.
-pub(super) fn arg_candidates(stoat: &Stoat, source: ValueSource) -> Option<ArgCandidates> {
+pub(super) fn arg_candidates(stoat: &mut Stoat, source: ValueSource) -> Option<ArgCandidates> {
     match source {
         ValueSource::None => None,
         ValueSource::Files => {
             let git_root = stoat.active_workspace().git_root.clone();
-            let (rx, task) = match cached_workspace_paths(stoat, &git_root) {
+            let (rx, task) = match stoat.finder_list() {
                 Some(paths) => super::file_finder::spawn_cached_paths(stoat, paths),
                 None => super::file_finder::spawn_workspace_walk(stoat, git_root),
             };
@@ -77,7 +74,7 @@ pub(super) fn arg_candidates(stoat: &Stoat, source: ValueSource) -> Option<ArgCa
         },
         ValueSource::Directories => {
             let git_root = stoat.active_workspace().git_root.clone();
-            let (rx, task) = match cached_workspace_paths(stoat, &git_root) {
+            let (rx, task) = match stoat.finder_list() {
                 Some(paths) => super::file_finder::spawn_cached_dirs(stoat, git_root, paths),
                 None => super::file_finder::spawn_workspace_dir_walk(stoat, git_root),
             };
@@ -121,19 +118,6 @@ pub(super) fn arg_candidates(stoat: &Stoat, source: ValueSource) -> Option<ArgCa
             values.iter().map(PathBuf::from).collect(),
         )),
     }
-}
-
-/// The file finder's cached path list, when a walk under `git_root` produced
-/// it and no file event has retired it since.
-///
-/// Code search reads the list under the same test. A copy of the `Arc` is all
-/// it costs, and the walk it replaces takes seconds on a large tree.
-fn cached_workspace_paths(stoat: &Stoat, git_root: &Path) -> Option<Arc<Vec<PathBuf>>> {
-    stoat
-        .finder_path_cache
-        .as_ref()
-        .filter(|cache| cache.root == git_root && cache.epoch == stoat.finder_path_epoch)
-        .map(|cache| Arc::clone(&cache.paths))
 }
 
 /// The local branch names of the repository holding `git_root`, sorted, with

@@ -126,6 +126,29 @@ fn a_recalled_query_re_runs_the_scan() {
     );
 }
 
+/// A folder without a watch raises no event for a file made there, so a search
+/// reads the disk and not the list that the index build left.
+#[test]
+fn a_search_in_an_unwatched_folder_finds_a_later_file() {
+    let mut h = TestHarness::default();
+    h.fake_fs().insert_file("/repo/a.rs", "needle\n");
+    h.fake_git().add_repo("/repo");
+    h.fake_fs_watcher().fail_watches_of("/repo");
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
+    h.stoat.start_index_build();
+    h.settle();
+    h.stoat.drain_index_updates();
+
+    h.fake_fs().insert_file("/repo/b.rs", "needle\n");
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCodeSearch);
+    run_query(&mut h, "needle");
+
+    let finder = h.stoat.code_search.as_ref().expect("the modal is open");
+    let mut found: Vec<&Path> = finder.matches.iter().map(|m| &*m.path).collect();
+    found.sort();
+    assert_eq!(found, ["/repo/a.rs", "/repo/b.rs"].map(Path::new));
+}
+
 /// The needle filters the walk, so typing narrows what Alt-Up reaches.
 #[test]
 fn the_typed_text_is_the_needle_the_walk_filters_on() {

@@ -28,12 +28,12 @@ use stoat::{
     buffer_registry::{AutoReloadMode, ReadOnly},
     commit_picker, cursor_motion,
     data_view::{DataFormat, DataKind, Presentation},
-    debounce::FS_WATCH_DEBOUNCE,
+    debounce::{FS_WATCH_DEBOUNCE, drain_fs_watch_events},
     display_map::{PreviewPart, PreviewText},
     editor_state::EditorId,
     event_loop, file_content,
     file_finder::FinderPathCache,
-    host::{DuckError, DuckHost, FsHost, RelationInfo},
+    host::{DuckError, DuckHost, FsEventKind, FsHost, RelationInfo},
     input_history::InputHistory,
     input_view::InputView,
     keymap::{KeymapState, StateValue},
@@ -8883,6 +8883,16 @@ fn rooted_sales_table() -> TestHarness {
     h
 }
 
+/// A [`rooted_sales_table`] whose root is a watched repository, so the list
+/// that a walk of it leaves answers until an event retires it.
+fn watched_sales_table() -> TestHarness {
+    let mut h = rooted_sales_table();
+    h.fake_git().add_repo("/test");
+    h.stoat.watch_active_root();
+    h.settle();
+    h
+}
+
 /// A [`rooted_sales_table`] whose workspace database holds what `sql`
 /// makes.
 fn seeded_sales_table(sql: &str) -> TestHarness {
@@ -8988,7 +8998,7 @@ fn a_bare_name_reads_a_workspace_file() {
 #[test]
 fn a_bare_name_reads_the_finders_listed_files() {
     let found = ["/test", "/elsewhere"].map(|root| {
-        let mut h = rooted_sales_table();
+        let mut h = watched_sales_table();
         h.write_file("reps.csv", REPS_CSV);
         h.write_file("reps.json", "[]");
         let epoch = h.stoat.finder_path_epoch;
@@ -9015,6 +9025,42 @@ fn a_bare_name_reads_a_file_made_after_the_finder_closed() {
     let mut h = rooted_sales_table();
     h.type_keys("space p");
     h.type_keys("escape");
+    h.write_file("reps.csv", REPS_CSV);
+    sales_query(&mut h, TEAM_BY_REP);
+
+    assert_eq!(texts(&h, "team"), TEAMS);
+}
+
+/// An edit of an ignore file changes which files a walk finds, so the list from
+/// before it can miss one that the disk has.
+#[test]
+fn a_bare_name_reads_no_list_that_an_ignore_file_retired() {
+    let mut h = watched_sales_table();
+    h.write_file("reps.csv", REPS_CSV);
+    h.write_file(".gitignore", "reps.csv\n");
+    h.type_keys("space p");
+    h.type_keys("escape");
+
+    h.write_file(".gitignore", "");
+    h.fake_fs_watcher()
+        .inject("/test/.gitignore", FsEventKind::Modified);
+    drain_fs_watch_events(&mut h.stoat);
+    sales_query(&mut h, TEAM_BY_REP);
+
+    assert_eq!(texts(&h, "team"), TEAMS);
+}
+
+/// A folder without a watch raises no event for a file made there, so a bare
+/// name reads the disk and not the list that the index build left.
+#[test]
+fn a_bare_name_in_an_unwatched_folder_reads_a_later_file() {
+    let mut h = rooted_sales_table();
+    h.fake_git().add_repo("/test");
+    h.fake_fs_watcher().fail_watches_of("/test");
+    h.stoat.start_index_build();
+    h.settle();
+    h.stoat.drain_index_updates();
+
     h.write_file("reps.csv", REPS_CSV);
     sales_query(&mut h, TEAM_BY_REP);
 

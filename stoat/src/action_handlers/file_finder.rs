@@ -226,22 +226,20 @@ pub(super) fn open_file_finder(
     let all_workspaces_roots =
         (initial_scope == FinderScope::AllWorkspaces).then(|| collect_workspace_roots(stoat));
 
-    // A cache built under this root and still current stands in for the walk
-    // entirely. Taking it hands the paths and their rows over without a copy,
-    // and close puts them back. Anything else walks the tree as before.
-    let (seed_paths, seed_display) = match &all_workspaces_roots {
-        Some(_) => (Vec::new(), None),
-        None => stoat
-            .finder_path_cache
-            .take_if(|cache| cache.root == git_root && cache.epoch == stoat.finder_path_epoch)
-            .map(|cache| {
-                // A code-search modal reading the same list leaves a second
-                // reference behind, and the picker owns what it filters.
-                let paths = Arc::try_unwrap(cache.paths).unwrap_or_else(|held| (*held).clone());
-                (paths, cache.display)
-            })
-            .unwrap_or_default(),
-    };
+    // A cached list that stands for the disk spares the walk entirely. Taking it
+    // hands the paths and their rows over without a copy, and close puts them
+    // back. Anything else walks the tree.
+    let stands = all_workspaces_roots.is_none() && stoat.finder_list_stands();
+    let (seed_paths, seed_display) = stoat
+        .finder_path_cache
+        .take_if(|_| stands)
+        .map(|cache| {
+            // A code-search modal reading the same list leaves a second
+            // reference behind, and the picker owns what it filters.
+            let paths = Arc::try_unwrap(cache.paths).unwrap_or_else(|held| (*held).clone());
+            (paths, cache.display)
+        })
+        .unwrap_or_default();
     let walk_epoch = stoat.finder_path_epoch;
     let walk = match &all_workspaces_roots {
         Some(roots) => Some(spawn_multi_workspace_walk(stoat, roots.clone())),
