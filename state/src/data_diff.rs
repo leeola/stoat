@@ -976,10 +976,14 @@ pub fn pump_data_diffs(stoat: &mut Stoat) -> bool {
 /// entry owns, with only blank space or the dashes of YAML list items beside
 /// the entry, stands alone in its row across from a blank half, a removed line
 /// before an added one at one place. Every other line pairs with a line of the
-/// other side. The two sides align on the head lines of the pairs that hold a
-/// node on each, a head line being the line an entry starts on. A pair whose
-/// head lines do not both stand below the last aligned ones aligns nothing, so
-/// keys that moved inside an object leave the later rows aligned.
+/// other side.
+///
+/// The two sides align on the head lines of the pairs that hold a node on each,
+/// a head line being the line an entry starts on. A pair whose head lines do
+/// not both stand below the last aligned ones aligns nothing, so keys that
+/// moved inside an object leave the later rows aligned. A container without a
+/// bracket, such as a YAML block, starts on the line of its first entry, and
+/// that entry aligns in its place.
 ///
 /// A row tints a changed value on both sides, a separator that only one side
 /// has after a pair's node, and an added or removed entry that shares its
@@ -1134,9 +1138,10 @@ fn mark_pair(pair: &NodePair, docs: [&Arc<Doc>; 2], marks: &mut [LineMarks; 2]) 
 /// last.
 ///
 /// Each but the last is the pair of head lines of a pair that holds a node on
-/// both sides.
+/// both sides. A container gives its place to an entry that opens it on either
+/// side, since the line it starts on there is the entry's.
 fn anchors(docs: [&Arc<Doc>; 2], diff: &TreeDiff) -> Vec<[u32; 2]> {
-    let mut anchors: Vec<[u32; 2]> = Vec::new();
+    let mut anchors: Vec<([u32; 2], &NodePair)> = Vec::new();
     for pair in &diff.pairs {
         let (Some(base), Some(working)) = (
             head_line(docs[0], pair.base),
@@ -1144,15 +1149,50 @@ fn anchors(docs: [&Arc<Doc>; 2], diff: &TreeDiff) -> Vec<[u32; 2]> {
         ) else {
             continue;
         };
+
         if anchors
             .last()
-            .is_none_or(|last| base > last[0] && working > last[1])
+            .is_some_and(|(_, holder)| opens_with(docs, holder, pair))
         {
-            anchors.push([base, working]);
+            anchors.pop();
+        }
+        if anchors
+            .last()
+            .is_none_or(|(last, _)| base > last[0] && working > last[1])
+        {
+            anchors.push(([base, working], pair));
         }
     }
-    anchors.push(docs.map(|doc| doc.line_count() + 1));
-    anchors
+
+    let past = docs.map(|doc| doc.line_count() + 1);
+    let lines = anchors.into_iter().map(|(lines, _)| lines);
+    lines.chain([past]).collect()
+}
+
+/// Whether the entry of `pair` opens the container `holder` on either side of
+/// `docs`, with nothing but blanks and the dashes of YAML list items between
+/// the two starts.
+///
+/// A YAML list or mapping has no bracket, so it starts where its first entry
+/// does, or at the dash before it. An entry inside the copy of a YAML alias
+/// opens nothing, since it stands at its original, above the alias.
+fn opens_with(docs: [&Arc<Doc>; 2], holder: &NodePair, pair: &NodePair) -> bool {
+    // The entries that a YAML merge key copies in share one start, and none of
+    // them holds another.
+    if pair.depth <= holder.depth {
+        return false;
+    }
+
+    let sides = [
+        (docs[0], holder.base, pair.base),
+        (docs[1], holder.working, pair.working),
+    ];
+    let opened = sides.map(|(doc, holder, entry)| {
+        let start = |id: Option<NodeId>| Some(doc.get(id?)?.entry_span().start);
+        let between = doc.text().get(start(holder)?..start(entry)?)?;
+        Some(between.trim_matches(['-', ' ', '\t']).is_empty())
+    });
+    matches!(opened, [Some(true), Some(_)] | [Some(_), Some(true)])
 }
 
 /// The line, from 1, that node `id` of `doc` starts its entry on, its key's
@@ -1678,6 +1718,97 @@ mod tests {
                 ],
                 vec![TreeChange { row: 1, pair: 1 }],
             ),
+        );
+    }
+
+    /// The top entry of a mapping, of a list, of a list's first item, of a list
+    /// in a list, and of an NDJSON file, each with a line below it that no
+    /// entry owns.
+    #[test]
+    fn an_entry_keeps_its_row_when_the_one_above_it_goes_or_comes() {
+        let (yaml, ndjson) = (SourceFormat::Yaml, SourceFormat::Ndjson);
+        let lone = |lines, kind| row(lines, kind, [&[], &[]]);
+        for (format, both, kept) in [
+            (yaml, "a: 1\n# about c\nc: 1\n", "c: 1\n"),
+            (yaml, "- id: 1\n#\n- id: 2\n", "- id: 2\n"),
+            (yaml, "-\t{id: 1}\n#\n-\t{id: 2}\n", "-\t{id: 2}\n"),
+            (yaml, "- a: 1\n  #\n  c: 1\n", "- c: 1\n"),
+            (yaml, "- - id: 1\n  #\n  - id: 2\n", "- - id: 2\n"),
+            (ndjson, "{\"id\": 1}\n\n{\"id\": 2}\n", "{\"id\": 2}\n"),
+        ] {
+            let rows = |head, work| sides_in(format, head, work).rows;
+            assert_eq!(
+                [rows(both, kept), rows(kept, both)],
+                [
+                    [
+                        lone([Some(1), None], RowKind::Removed),
+                        same([Some(2), None]),
+                        same([Some(3), Some(1)]),
+                    ],
+                    [
+                        lone([None, Some(1)], RowKind::Added),
+                        same([None, Some(2)]),
+                        same([Some(1), Some(3)]),
+                    ],
+                ],
+                "{both}"
+            );
+        }
+    }
+
+    /// A key and a dash with a comment above them on one side, and a key with
+    /// its entry behind it on one side.
+    #[test]
+    fn a_yaml_container_keeps_its_row_above_its_first_entry() {
+        let rows = |head, work| sides_in(SourceFormat::Yaml, head, work).rows;
+        let below = vec![
+            same([Some(1), None]),
+            same([Some(2), Some(1)]),
+            same([Some(3), Some(2)]),
+        ];
+        assert_eq!(
+            [
+                rows("# about c\nc:\n  - 1\n", "c:\n  - 1\n"),
+                rows("# about c\n-\n  c: 1\n", "-\n  c: 1\n"),
+                rows("c: [1]\n", "c:\n  - 1\n"),
+            ],
+            [
+                below.clone(),
+                below,
+                vec![same([Some(1), Some(1)]), same([None, Some(2)])],
+            ],
+        );
+    }
+
+    /// Each entry that a merge key copies in stands at its alias, and each
+    /// entry of the value that an alias copies in stands at its original.
+    #[test]
+    fn a_yaml_alias_stays_beside_the_entry_it_stands_for() {
+        let rows = |head, work| sides_in(SourceFormat::Yaml, head, work).rows;
+        assert_eq!(
+            [
+                rows(
+                    "x: &x {a: 1, b: 2}\ny:\n  # both\n  <<: *x\n",
+                    "x: &x {a: 1, b: 2}\ny:\n  a: 3\n  b: 4\n",
+                ),
+                rows("- &x\n  a: 1\n# about 2\n- a: 1\n", "- &x\n  a: 1\n- *x\n"),
+            ],
+            [
+                vec![
+                    same([Some(1), Some(1)]),
+                    same([Some(2), Some(2)]),
+                    same([Some(3), None]),
+                    row([Some(4), None], RowKind::Removed, [&[], &[]]),
+                    row([None, Some(3)], RowKind::Same, [&[], &[(27, 28)]]),
+                    row([None, Some(4)], RowKind::Same, [&[], &[(34, 35)]]),
+                ],
+                vec![
+                    same([Some(1), Some(1)]),
+                    same([Some(2), Some(2)]),
+                    same([Some(3), None]),
+                    same([Some(4), Some(3)]),
+                ],
+            ],
         );
     }
 
