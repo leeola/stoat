@@ -15,7 +15,7 @@
 use crate::{
     doc::{
         json::Dialect,
-        problem::{Level, Problem},
+        problem::{Level, Problem, ProblemKind},
         token::{Token, TokenKind},
     },
     shape,
@@ -250,9 +250,9 @@ pub struct DocBuilder {
     /// The bytes of the key of the node added next, which
     /// [`Self::key_span`] records.
     pending_key: Option<Range<usize>>,
-    /// The node each interned anchor name was last set on, which an alias of
-    /// the name copies.
-    anchors: HashMap<u32, NodeId>,
+    /// What each interned anchor name was last set on, which an alias of the
+    /// name reads.
+    anchors: HashMap<u32, Anchored>,
     /// The count of the nodes aliases have copied, which [`ALIAS_BUDGET`]
     /// bounds.
     copied: usize,
@@ -264,6 +264,15 @@ pub struct DocBuilder {
     first_position: u32,
     /// Whether the document is a chunk, which records no tokens.
     chunked: bool,
+}
+
+/// What a YAML anchor stands on.
+#[derive(Clone, Copy)]
+enum Anchored {
+    Node(NodeId),
+    /// A key, by the kind of the node that would hold it as a value, since no node
+    /// holds a key.
+    Key(NodeKind),
 }
 
 /// Where a chunk of a text starts in the document of the whole text.
@@ -703,14 +712,8 @@ impl DocBuilder {
     /// does, is stored once however often it repeats.
     pub fn scalar(&mut self, key: Option<&str>, span: Range<usize>, value: Scalar<'_>) -> NodeId {
         let kind = match value {
-            Scalar::Null => NodeKind::Null,
-            Scalar::Bool(value) => NodeKind::Bool(value),
-            Scalar::Int(value) => NodeKind::Int(value),
-            Scalar::Float(value) => NodeKind::Float(value),
-            Scalar::Decimal(value) => NodeKind::Decimal(value),
             Scalar::Str(value) if self.text.get(span.clone()) == Some(value) => NodeKind::Str(None),
-            Scalar::Str(value) => NodeKind::Str(Some(self.intern(value))),
-            Scalar::Temporal(value) => NodeKind::Temporal(value),
+            value => self.scalar_kind(value),
         };
         self.push(kind, key, span)
     }
@@ -851,7 +854,21 @@ impl DocBuilder {
     pub fn anchor(&mut self, id: NodeId, name: &str) {
         let name = self.intern(name);
         self.nodes[index(id)].mark = Some(name);
-        self.anchors.insert(name, id);
+        self.anchors.insert(name, Anchored::Node(id));
+    }
+
+    /// Sets `name` as the YAML anchor of a key that reads as `value`, which an
+    /// alias of `name` reads until a later anchor takes the name.
+    pub fn anchor_key(&mut self, name: &str, value: Scalar<'_>) {
+        let kind = self.scalar_kind(value);
+        let name = self.intern(name);
+        self.anchors.insert(name, Anchored::Key(kind));
+    }
+
+    /// Ends the YAML anchors set so far, as each document of a stream starts with
+    /// none.
+    pub fn end_anchors(&mut self) {
+        self.anchors.clear();
     }
 
     /// Adds under `key` a copy of the value the anchor `name` holds, for the
@@ -863,14 +880,42 @@ impl DocBuilder {
     /// [`NodeRef::alias`]. An anchor that is unknown, still open, or over
     /// 10,000 nodes adds a null of that form and mark in place of the copy,
     /// as does an alias past the million nodes a document's aliases copy.
+    ///
+    /// The copy of a key is a scalar without a [`NodeRef::original`], since no node
+    /// holds the key.
     pub fn alias(&mut self, key: Option<&str>, span: Range<usize>, name: &str) -> NodeId {
-        let id = match self.anchored(name) {
-            Some((source, run)) => self.copy(source, run, key, span),
-            None => self.push(NodeKind::Null, key, span),
+        let id = if let Some(kind) = self.anchored_key(name) {
+            let id = self.push(kind, key, span);
+            self.nodes[index(id)].flags |= ALIASED;
+            id
+        } else if let Some((source, run)) = self.anchored(name) {
+            self.copy(source, run, key, span)
+        } else {
+            self.push(NodeKind::Null, key, span)
         };
+
         let name = self.intern(name);
         self.through(id, Form::Alias, Some(name));
         id
+    }
+
+    /// Records a [`ProblemKind::MissingAnchor`] warning at each alias whose name no
+    /// anchor above it in its document has.
+    ///
+    /// The tokens tell, so a YAML reader calls this after the last one is recorded.
+    pub fn check_aliases(&mut self) {
+        let missing = token::aliases(&self.text, &self.tokens)
+            .filter(|alias| alias.anchor.is_none())
+            .map(|alias| Problem {
+                kind: ProblemKind::MissingAnchor,
+                // An error with no fix is a guess, for which a caller refuses the whole
+                // document. Here it reads but for the one value.
+                level: Level::Warning,
+                message: format!("no anchor `{}` above", alias.name),
+                span: alias.span,
+                fix: None,
+            });
+        self.problems.extend(missing);
     }
 
     /// Adds the entry `<<` of a YAML merge key, for the alias spelled at
@@ -1128,13 +1173,38 @@ impl DocBuilder {
         keys
     }
 
+    /// The kind of a node that holds `value`, with a string interned.
+    fn scalar_kind(&mut self, value: Scalar<'_>) -> NodeKind {
+        match value {
+            Scalar::Null => NodeKind::Null,
+            Scalar::Bool(value) => NodeKind::Bool(value),
+            Scalar::Int(value) => NodeKind::Int(value),
+            Scalar::Float(value) => NodeKind::Float(value),
+            Scalar::Decimal(value) => NodeKind::Decimal(value),
+            Scalar::Str(value) => NodeKind::Str(Some(self.intern(value))),
+            Scalar::Temporal(value) => NodeKind::Temporal(value),
+        }
+    }
+
+    /// The kind of the key the anchor `name` was last set on, or `None` for an
+    /// unknown anchor and for one on a node.
+    fn anchored_key(&self, name: &str) -> Option<NodeKind> {
+        match *self.anchors.get(self.interned.get(name)?)? {
+            Anchored::Key(kind) => Some(kind),
+            Anchored::Node(_) => None,
+        }
+    }
+
     /// The node the anchor `name` was last set on and the arena run of its
     /// subtree, when an alias can copy it.
     ///
-    /// An unknown anchor, a node still open, a subtree past [`ALIAS_LIMIT`]
-    /// nodes, and one past what [`ALIAS_BUDGET`] leaves answer `None`.
+    /// An unknown anchor, one on a key, a node still open, a subtree past
+    /// [`ALIAS_LIMIT`] nodes, and one past what [`ALIAS_BUDGET`] leaves answer
+    /// `None`.
     fn anchored(&self, name: &str) -> Option<(NodeId, Range<usize>)> {
-        let id = *self.anchors.get(self.interned.get(name)?)?;
+        let &Anchored::Node(id) = self.anchors.get(self.interned.get(name)?)? else {
+            return None;
+        };
         if self.open.iter().any(|&(open, _)| open == id) {
             return None;
         }

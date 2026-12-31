@@ -81,6 +81,10 @@ enum Role {
 /// and `.inf` and `.nan` are floats. A number in `0x` or `0o` is an int when
 /// it fits an `i64` and else a string.
 ///
+/// An alias reads the last anchor of its name above it in its document. One on a
+/// key gives the key, by the core schema too. An alias with no such anchor reads
+/// as a null and records a [`ProblemKind::MissingAnchor`] warning.
+///
 /// A block mapping or sequence spans its entries and the comments below them
 /// that stand deeper than the key or the dash that holds it, up to the first
 /// that does not. That one and those after it stand with the entry below. The
@@ -117,6 +121,7 @@ pub fn read(name: &str, text: Arc<str>, language: &Language) -> Arc<Doc> {
     walk.problems(tree.root_node());
     walk.stream(tree.root_node());
     walk.tokens(tree.root_node());
+    walk.builder.check_aliases();
     walk.builder.finish()
 }
 
@@ -203,6 +208,7 @@ impl<'a> Walk<'a> {
                 let list = self.builder.open_list(None, 0);
                 self.builder.set_form(list, Form::Documents);
                 for &document in documents {
+                    self.builder.end_anchors();
                     let id = self.held(document);
                     self.builder.mark_record(id);
                 }
@@ -380,6 +386,22 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// Sets the anchor of `key`, the key of an entry that reads as `text`, when it
+    /// has one.
+    ///
+    /// The key of a record is a text, but an alias of it reads the value, so `12`
+    /// is an int there.
+    fn anchor_key(&mut self, key: Node<'_>, text: &str) {
+        let (Some(anchor), content) = parts(key) else {
+            return;
+        };
+        let value = match content {
+            Some(content) => self.core(content).unwrap_or(Scalar::Str(text)),
+            None => Scalar::Null,
+        };
+        self.builder.anchor_key(self.name(anchor), value);
+    }
+
     /// Reads the entries of `mapping`, a mapping or an error node in a
     /// record's place, into the record opened last.
     ///
@@ -479,6 +501,7 @@ impl<'a> Walk<'a> {
         if let Some(key) = key_of(entry) {
             let end = self.block_end(key, holder);
             self.builder.key_span(key.start_byte()..end);
+            self.anchor_key(key, &text);
         }
 
         let value = is_pair(entry)
@@ -511,6 +534,7 @@ impl<'a> Walk<'a> {
 
         if let Some(key) = pair.child_by_field_name("key") {
             self.builder.key_span(key.byte_range());
+            self.anchor_key(key, "<<");
         }
         let (id, keys) = self
             .builder
@@ -554,16 +578,11 @@ impl<'a> Walk<'a> {
     fn scalar(&mut self, node: Node<'_>, key: Option<&str>) -> NodeId {
         let mut span = node.byte_range();
         let raw = self.slice(node);
+        if let Some(value) = self.core(node) {
+            return self.builder.scalar(key, span, value);
+        }
         let text = match node.kind() {
-            "plain_scalar" => {
-                let kind = node
-                    .named_child(0)
-                    .map_or("string_scalar", |child| child.kind());
-                if let Some(value) = core(kind, raw) {
-                    return self.builder.scalar(key, span, value);
-                }
-                flow_text(raw, Quoting::Plain)
-            },
+            "plain_scalar" => flow_text(raw, Quoting::Plain),
             "double_quote_scalar" => flow_text(quoted(raw), Quoting::Double),
             "single_quote_scalar" => flow_text(quoted(raw), Quoting::Single),
             "block_scalar" => {
@@ -574,6 +593,15 @@ impl<'a> Walk<'a> {
             _ => Cow::Borrowed(raw),
         };
         self.builder.scalar(key, span, Scalar::Str(&text))
+    }
+
+    /// The value that `node`, a scalar, reads as by the core schema, or `None` for
+    /// one that reads as a string.
+    fn core(&self, node: Node<'_>) -> Option<Scalar<'static>> {
+        let word = node
+            .named_child(0)
+            .filter(|_| node.kind() == "plain_scalar")?;
+        core(word.kind(), self.slice(node))
     }
 
     /// The string the block scalar `node` spells, and the byte where its text
@@ -1164,13 +1192,13 @@ mod tests {
     use super::{grammar, read};
     use crate::test_fixture::table::FORMATS_YAML;
     use rust_decimal::Decimal;
-    use std::{collections::HashSet, iter, sync::Arc};
+    use std::{collections::HashSet, iter, ops::Range, sync::Arc};
     use stoat_kit::{
         diag::{Code, Diagnostic},
         doc::{
             Doc, Form, Format, NodeRef,
             json::{self, Dialect},
-            problem::ProblemKind,
+            problem::{Level, Problem, ProblemKind},
             token::TokenKind,
         },
         edit::{self, TextEdit},
@@ -1248,6 +1276,21 @@ x: 1
         }
     }
 
+    /// The warning on the alias `*x` at `alias` that reads no anchor.
+    fn missing_anchor(alias: Range<usize>) -> Problem {
+        Problem {
+            kind: ProblemKind::MissingAnchor,
+            level: Level::Warning,
+            span: alias,
+            message: "no anchor `x` above".to_string(),
+            fix: None,
+        }
+    }
+
+    fn messages(doc: &Doc) -> impl Iterator<Item = &str> {
+        doc.problems().iter().map(|problem| &*problem.message)
+    }
+
     /// The first value at or under `node` that the text spells with nothing.
     fn unspelled(node: &NodeRef) -> Option<NodeRef> {
         match node.span().is_empty() {
@@ -1267,10 +1310,11 @@ x: 1
     }
 
     /// `text` once `query`, which ends in `set`, has written into it, or why it
-    /// is refused. The text must read with no problem.
+    /// is refused. The text must read with no problem but those it had.
     fn try_set(text: &str, query: &str) -> Result<String, Diagnostic> {
-        let plan =
-            plan::plan(&parser::parse(query).node, &Own(doc(text))).expect("the query plans");
+        let read = doc(text);
+        let plan = plan::plan(&parser::parse(query).node, &Own(Arc::clone(&read)))
+            .expect("the query plans");
         let write = match run::run(&plan, RunOptions::default()).last() {
             Some(Event::Done(summary)) => summary.write.expect("the query ends in set"),
             Some(Event::Error(refusal)) => return Err(refusal),
@@ -1278,7 +1322,10 @@ x: 1
         };
         let edited = applied(text, &write.text_edits());
 
-        assert_eq!(doc(&edited).problems(), [], "{edited:?} should read");
+        assert!(
+            messages(&doc(&edited)).eq(messages(&read)),
+            "{edited:?} should read"
+        );
         Ok(edited)
     }
 
@@ -1410,6 +1457,117 @@ x: 1
                 Some("x"),
             ),
         );
+    }
+
+    /// An alias of a key reads the key by the core schema, and a key that is a
+    /// collection as its text. No node holds a key, so the alias has no original.
+    #[test]
+    fn an_alias_of_a_key_reads_the_key() {
+        let keys = [
+            ("&y k", Scalar::Str("k")),
+            ("&y 12", Scalar::Int(12)),
+            ("&y 0x1F", Scalar::Int(31)),
+            ("&y 1.5", Scalar::Decimal(Decimal::new(15, 1))),
+            ("&y true", Scalar::Bool(true)),
+            ("&y ", Scalar::Null),
+            ("&y '12'", Scalar::Str("12")),
+            (r#"!t &y "\x41 b""#, Scalar::Str("A b")),
+            ("&y [a, b]", Scalar::Str("[a, b]")),
+        ];
+        for (key, value) in keys {
+            let doc = doc(&format!("a: &y 0\n{key}: 1\nd: *y\n"));
+            let alias = child(&doc.root(), "d");
+            assert_eq!(
+                (alias.scalar(), alias.form(), alias.alias()),
+                (Some(value), Form::Alias, Some("y")),
+                "an alias of {key:?} should read it"
+            );
+            assert!(
+                alias.aliased() && alias.original().is_none(),
+                "an alias of {key:?} should be a copy of no node"
+            );
+        }
+
+        let read = |text: &str| scalars(&doc(text).root()).join(", ");
+        assert_eq!(
+            [
+                "&y k: *y\n",
+                "&y k: &y 2\nd: *y\n",
+                "[{&y k, d: *y}, &y j: 1, *y ]\n",
+                "x: &x {}\n&y <<: *x\nd: *y\n",
+            ]
+            .map(read),
+            [
+                r#"$.k Str("k")"#,
+                "$.k Int(2), $.d Int(2)",
+                r#"$[0].k Null, $[0].d Str("k"), $[1].j Int(1), $[2] Str("j")"#,
+                r#"$.`<<` Null, $.d Str("<<")"#,
+            ],
+        );
+    }
+
+    /// Each document of a stream has anchors of its own, so an alias reads none of a
+    /// document above it.
+    #[test]
+    fn an_anchor_ends_with_its_document() {
+        let doc = doc("a: &x 1\nb: *x\n...\nb: *x\n---\na: &x 2\nb: *x\n---\nb: *x\n");
+        assert_eq!(
+            (scalars(&doc.root()), doc.problems()),
+            (
+                [
+                    "$[0].a Int(1)",
+                    "$[0].b Int(1)",
+                    "$[1].b Null",
+                    "$[2].a Int(2)",
+                    "$[2].b Int(2)",
+                    "$[3].b Null",
+                ]
+                .map(String::from)
+                .to_vec(),
+                [21..23, 49..51].map(missing_anchor).as_slice(),
+            ),
+        );
+    }
+
+    /// An alias whose name no anchor above it in its document has is a warning at the
+    /// alias, wherever it stands. One inside the value of its anchor is none, since a
+    /// YAML loader takes it.
+    #[test]
+    fn an_alias_with_no_anchor_above_it_is_a_warning() {
+        let missing = [
+            ("a: *x\n", 3..5),
+            ("a: *x\nb: &x 1\nc: *x\n", 3..5),
+            ("[&y 1, {b: *y, c: *x}]\n", 18..20),
+            ("a: {<<: *x}\n", 8..10),
+            ("a: {<<: [{b: 1}, *x]}\n", 17..19),
+            ("*x : 1\n", 0..2),
+        ];
+        assert_eq!(
+            missing
+                .clone()
+                .map(|(text, _)| doc(text).problems().to_vec()),
+            missing.map(|(_, alias)| vec![missing_anchor(alias)]),
+        );
+
+        let read = [
+            "a: &x [*x]\n",
+            "{&x a: 1, b: *x}\n",
+            "? [&x a]\n: *x\n",
+            "a: '*x' # *x\n",
+        ];
+        assert_eq!(
+            read.map(|text| doc(text).problems().to_vec()),
+            read.map(|_| Vec::new()),
+        );
+    }
+
+    /// A line half typed above an anchor can take it into a stretch that the grammar
+    /// cannot place, which makes no alias below it a warning.
+    #[test]
+    fn a_broken_stretch_keeps_its_anchors() {
+        let doc = doc("a:\n  k: 1\n  j\n  b: [&x, &z 1]\nc: [*x, *z, *y]\n");
+        let messages: Vec<&str> = messages(&doc).collect();
+        assert_eq!(messages, ["syntax error", "no anchor `y` above"]);
     }
 
     /// A plain scalar reads by the core schema, so a date is a string, and a
@@ -3331,6 +3489,7 @@ x: 1
             both(" [*x, 2]", "[1, 2]"),
             both(" [&y 1]", "[1]"),
             both(" {&y k: 1}", r#"{"k": 1}"#),
+            both(" {*x : 1}", r#"{"*x": 1}"#),
         ];
         assert_eq!(
             cases.map(|(spelled, _)| copied(spelled)),
@@ -3356,15 +3515,20 @@ x: 1
     }
 
     /// The copy of a record holds each entry that its merge key brought in, spelled
-    /// as at the anchor, and no `<<`.
+    /// as at the anchor, and no `<<`. An alias that overrides one is spelled as the
+    /// value it reads.
     #[test]
     fn a_copied_record_spells_the_entries_it_merged() {
         let file = |c: &str, a: &str| format!("c: {c}\nm: &m {{p: 1, q: 1}}\na:{a}\n");
-        let forms = [" {<<: *m, q: 2}", "\n  <<: *m\n  q: 2"];
+        let cases = [
+            (" {<<: *m, q: 2}", "{p: 1, q: 2}"),
+            ("\n  <<: *m\n  q: 2", "{p: 1, q: 2}"),
+            (" {<<: *m, &y p: *y, q: *z}", r#"{"p": "p", q: null}"#),
+        ];
 
         assert_eq!(
-            forms.map(|a| set_over(&file("3", a), "set {c = a}")),
-            forms.map(|a| file("{p: 1, q: 2}", a)),
+            cases.map(|(a, _)| set_over(&file("3", a), "set {c = a}")),
+            cases.map(|(a, c)| file(c, a)),
         );
     }
 
@@ -4042,8 +4206,9 @@ x: 1
     }
 
     /// A `set` that takes an anchor out of the file is refused where an alias it
-    /// leaves in place reads that anchor. A value that changes keeps an anchor of
-    /// its own, also where the anchor is all the text it has.
+    /// leaves in place reads that anchor, which one of another document does not. A
+    /// value that changes keeps an anchor of its own, also where the anchor is all
+    /// the text it has.
     #[test]
     fn a_set_leaves_each_alias_its_anchor() {
         let refused = [
@@ -4076,8 +4241,14 @@ x: 1
             written.map(|(_, edited)| edited.to_string()),
         );
         assert_eq!(
-            set_over("c: [&y 1]\nd: [*y]\n", "set {c = 5, d = 6}"),
-            "c: 5\nd: 6\n",
+            [
+                set_over("c: [&y 1]\nd: [*y]\n", "set {c = 5, d = 6}"),
+                set_over(
+                    "c: [&y 1]\n---\nd: *y\n",
+                    "filter @index == 0 | set {c = 5}",
+                ),
+            ],
+            ["c: 5\nd: 6\n", "c: 5\n---\nd: *y\n"],
         );
     }
 

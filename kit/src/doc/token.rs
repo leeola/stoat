@@ -1,7 +1,7 @@
 //! The tokens of a document's text, the runs an editor colors by what they
 //! spell.
 
-use std::ops::Range;
+use std::{collections::HashMap, iter, ops::Range};
 
 /// A run of a document's text that is not blank space, with the kind an
 /// editor colors it by.
@@ -60,4 +60,63 @@ impl Token {
     pub fn span(&self) -> Range<usize> {
         self.start as usize..self.end as usize
     }
+}
+
+/// An alias of a YAML text, such as `*defaults`.
+pub(crate) struct Alias<'a> {
+    pub(crate) span: Range<usize>,
+    pub(crate) name: &'a str,
+    /// The byte where the anchor starts that the alias reads, or `None` where no
+    /// anchor above it in its document has its name.
+    pub(crate) anchor: Option<usize>,
+}
+
+/// The aliases of the YAML text `text`, whose tokens are `tokens`, in its order.
+///
+/// An alias reads the last anchor of its name above it, and each document starts
+/// with none. The tokens hold every anchor, also one on a key, which no node of a
+/// document holds.
+///
+/// A stretch that the reader could not place counts by the anchors in its text, so
+/// that a line half typed above an anchor takes it from no alias. An alias in such
+/// a stretch is left out.
+pub(crate) fn aliases<'a>(text: &'a str, tokens: &'a [Token]) -> impl Iterator<Item = Alias<'a>> {
+    let mut tokens = tokens.iter();
+    let mut anchors: HashMap<&str, usize> = HashMap::new();
+
+    iter::from_fn(move || {
+        while let Some(mark) = tokens.next() {
+            let at = mark.start as usize;
+            let spelled = &text[mark.span()];
+            match (mark.kind, spelled) {
+                (TokenKind::Punct, "---" | "...") => anchors.clear(),
+                (TokenKind::Error, _) => {
+                    let marks = spelled.match_indices('&').map(|(mark, _)| at + mark);
+                    anchors.extend(marks.map(|at| (name_at(text, at + 1), at)));
+                },
+                // An anchor and an alias are two tokens each, the mark and then the name.
+                (TokenKind::TypeName, "&") => {
+                    let name = tokens.next()?.span();
+                    anchors.insert(&text[name], at);
+                },
+                (TokenKind::TypeName, "*") => {
+                    let name = tokens.next()?.span();
+                    let span = at..name.end;
+                    let name = &text[name];
+                    let anchor = anchors.get(name).copied();
+                    return Some(Alias { span, name, anchor });
+                },
+                _ => {},
+            }
+        }
+        None
+    })
+}
+
+/// The name of a YAML anchor that starts at byte `at` of `text`, behind its `&`.
+fn name_at(text: &str, at: usize) -> &str {
+    text[at..]
+        .split([' ', '\t', '\r', '\n', ',', '[', ']', '{', '}'])
+        .next()
+        .unwrap_or_default()
 }

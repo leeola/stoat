@@ -73,6 +73,9 @@ pub enum ProblemKind {
     /// A run that starts like a number but means none, which reads as the
     /// string it spells.
     NotANumber,
+    /// A YAML alias whose name no anchor above it in its document has, which
+    /// reads as a null.
+    MissingAnchor,
     /// Text a grammar's parser could not place, or a token it found missing,
     /// as the editor's YAML grammar reports them.
     Syntax,

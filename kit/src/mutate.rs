@@ -8,7 +8,10 @@
 
 use crate::{
     diag::{Code, Diagnostic},
-    doc::{Doc, Form, Format, NodeId, NodeRef, csv, json, ron, token::TokenKind},
+    doc::{
+        Doc, Form, Format, NodeId, NodeRef, csv, json, ron,
+        token::{self, TokenKind},
+    },
     edit::TextEdit,
     eval::{self, Notes},
     plan::SetField,
@@ -997,7 +1000,11 @@ fn kept_text(value: &Value, format: Format, bracketed: bool) -> Option<&str> {
 /// plain string that is one by its tag, since the text leaves the tag behind.
 fn reads_alike(node: &NodeRef, bracketed: bool) -> bool {
     let text = node.text();
-    if text.is_empty() || text.contains(['\n', '\r']) || reads_alias(node) || has_anchor(node) {
+    if text.is_empty()
+        || text.contains(['\n', '\r'])
+        || reads_alias(node)
+        || has_anchor_or_alias(node)
+    {
         return false;
     }
     if matches!(node.kind(), Kind::List | Kind::Record) {
@@ -1052,20 +1059,20 @@ fn marks_before(node: &NodeRef) -> impl Iterator<Item = Range<usize>> {
         .map(|token| token.span())
 }
 
-/// Whether a YAML anchor stands in the text of `node`. Its tokens tell, since
-/// no node holds the anchor of a key.
-fn has_anchor(node: &NodeRef) -> bool {
+/// Whether a YAML anchor or alias stands in the text of `node`. Its tokens tell,
+/// since no node holds the anchor of a key, nor an alias in the place of one.
+fn has_anchor_or_alias(node: &NodeRef) -> bool {
     let doc = node.doc();
     doc.tokens_in(node.span())
         .iter()
         .filter(|token| token.kind == TokenKind::TypeName)
-        .any(|token| doc.text()[token.span()].starts_with('&'))
+        .any(|token| doc.text()[token.span()].starts_with(['&', '*']))
 }
 
 /// The `E-alias` at `step` of `writes` that take an anchor out of the file `doc`
 /// where an alias that they leave in place reads it. Only a YAML file has any.
 ///
-/// An alias reads the last anchor of its name above it. The text of an edit holds
+/// [`token::aliases`] tells which anchor an alias reads. The text of an edit holds
 /// no anchor, since [`spell`] copies none, but for the one that
 /// [`style::replace_value`] keeps at its start.
 fn lost_anchor(doc: &Arc<Doc>, writes: &[Write], step: Span) -> Option<Diagnostic> {
@@ -1086,32 +1093,17 @@ fn lost_anchor(doc: &Arc<Doc>, writes: &[Write], step: Span) -> Option<Diagnosti
             .is_some_and(|edit| edit.range.contains(&at))
     };
 
-    // An anchor or an alias is two tokens, its mark and then its name.
-    let mut marks = doc
-        .tokens_in(0..doc.text().len())
-        .iter()
-        .filter(|token| token.kind == TokenKind::TypeName)
-        .map(|token| (token.span().start, &doc.text()[token.span()]));
-    let mut anchors: HashMap<&str, usize> = HashMap::new();
-    while let Some((at, mark)) = marks.next() {
-        if mark != "&" && mark != "*" {
-            continue;
-        }
-
-        let (_, name) = marks.next()?;
-        if mark == "&" {
-            anchors.insert(name, at);
-            continue;
-        }
-        if anchors.get(name).is_some_and(|&anchor| gone(anchor)) && !gone(at) {
-            return Some(Diagnostic::new(
-                Code::Alias,
-                step,
-                format!("`*{name}` reads an anchor in a value that this `set` replaces"),
-            ));
-        }
-    }
-    None
+    let tokens = doc.tokens_in(0..doc.text().len());
+    let lost = token::aliases(doc.text(), tokens)
+        .find(|alias| alias.anchor.is_some_and(gone) && !gone(alias.span.start))?;
+    Some(Diagnostic::new(
+        Code::Alias,
+        step,
+        format!(
+            "`*{}` reads an anchor in a value that this `set` replaces",
+            lost.name
+        ),
+    ))
 }
 
 /// The `E-type` at `step` of the values `written` where a merge key that they
