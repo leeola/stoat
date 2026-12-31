@@ -5049,6 +5049,51 @@ fn a_text_strip_float_sets_its_first_row_27_pixels_under_its_body_top() {
     expect_checks(&shot, &mut home, &checks, "float_strip_first_row");
 }
 
+/// Each of six data panes side by side draws its text on the pixel rows of its
+/// line numbers.
+///
+/// A pane's strip ends inside a cell, so the terminal raises the cells of its
+/// text 9 px to stand right under the strip. The program places the line
+/// numbers there itself. The first text row of each pane takes the pixel rows
+/// 63 to 80.
+///
+/// The first five panes are 25 cells wide, hold the same text, and lack the
+/// focus, so the fifth pane reads 900 px right of the first as the first does.
+/// The sixth pane has the focus, and its cursor line fills its first text row.
+/// At pixel column 1212, between the row's `[` and its note, the pixel rows 62
+/// and 81 read the base on either side of that fill. The row's number draws in
+/// the pixel columns 1165 to 1171, with its ink in the same pixel rows.
+#[test]
+fn six_data_panes_draw_their_text_beside_its_line_numbers() {
+    let mut home = support::scratch_home();
+    let shot = settled_frame(
+        home.path(),
+        "data-view",
+        "orders.json",
+        &"<Space>as<Settle>".repeat(5),
+    );
+    let first_row: Vec<[u8; 3]> = (62..82).map(|y| pixel(&shot, 1212, y)).collect();
+    let number_ink = |y, rows| {
+        pixels_where(&shot, (1165, y, 7, rows), |[r, g, b]| {
+            r.max(g).max(b) > 0x80
+        })
+    };
+
+    let checks = [
+        (
+            "the fifth pane reads as the first",
+            (59..856).all(|y| (9..225).all(|x| pixel(&shot, x, y) == pixel(&shot, x + 900, y))),
+        ),
+        (
+            "the sixth pane's first text row on the pixel rows 63 to 80",
+            first_row == [vec![BASE], vec![DATA_CURSOR_LINE; 18], vec![BASE]].concat(),
+        ),
+        ("its number's ink in those rows", number_ink(63, 18) > 0),
+        ("no number's ink over them", number_ink(59, 4) == 0),
+    ];
+    expect_checks(&shot, &mut home, &checks, "six_data_panes");
+}
+
 /// The Blame Card under a risen cursor line stands 4 px under the line, as it
 /// stands under a line at rest.
 ///

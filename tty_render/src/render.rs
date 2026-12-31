@@ -404,10 +404,13 @@ impl Cover {
 }
 
 /// The most inset rects one frame draws.
-const MAX_LIFTS: usize = 4;
+///
+/// A multiple of four, since the shader reads the rises and the first holes of
+/// the rects in fours.
+const MAX_LIFTS: usize = 16;
 
 /// The most held panel rects one frame keeps in place under the inset rects.
-const MAX_HOLES: usize = 6;
+const MAX_HOLES: usize = 16;
 
 /// The rows of the grid's inset rects that draw risen this frame, for the
 /// passes that place the live grid's cells.
@@ -419,8 +422,8 @@ const MAX_HOLES: usize = 6;
 /// place against that rect, so a box declared over the rect stays over the
 /// cells it was declared on.
 ///
-/// At most four insets and six held panel rects per frame draw, and later ones
-/// are ignored. Cell borders and cell scales stay on the cell grid.
+/// At most sixteen insets and sixteen held panel rects per frame draw, and
+/// later ones are ignored. Cell borders and cell scales stay on the cell grid.
 ///
 /// See also:
 /// - [`Grid::rise_at`] for the rule each cell's rise follows.
@@ -446,7 +449,7 @@ pub(crate) struct CellLifts {
 impl CellLifts {
     /// The lifts of `grid`'s insets at the cell size of `metrics`.
     ///
-    /// The first four rects count, a rect whose inset rounds to no rise
+    /// The first sixteen rects count, a rect whose inset rounds to no rise
     /// included, so the first rect that raises a cell sets its rise as it does
     /// on the terminal's grid.
     pub(crate) fn of(grid: &Grid, metrics: CellMetrics) -> CellLifts {
@@ -577,8 +580,9 @@ impl CellLifts {
 
 /// [`CellLifts`] laid out as the `Lifts` struct in `shaders/lift.wgsl`.
 ///
-/// Every array entry fills a 16-byte slot, and the pad rounds the struct up to
-/// the 16-byte multiple WGSL sizes it to.
+/// An array entry of a WGSL uniform fills a 16-byte slot, so the rises and the
+/// first holes lie four to an entry there. The pad rounds the struct up to the
+/// 16-byte multiple WGSL sizes it to.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, PartialEq)]
 pub(crate) struct LiftsUniform {
@@ -652,11 +656,11 @@ const MAX_COMPOSITE_POOLS: usize = 32;
 ///
 /// A dynamic uniform offset has to be a multiple of the adapter's
 /// `min_uniform_buffer_offset_alignment`, and 256 is the ceiling any adapter is
-/// guaranteed to accept. The background pass's globals are larger than 256
-/// bytes, so a slot is two of those units. Each pass asserts at compile time
+/// guaranteed to accept. The background pass's globals are larger than 768
+/// bytes, so a slot is four of those units. Each pass asserts at compile time
 /// that its globals fit one slot, because a struct that outgrows the stride
 /// writes into the next slot with no error.
-pub(crate) const GLOBALS_SLOT_STRIDE: u64 = 512;
+pub(crate) const GLOBALS_SLOT_STRIDE: u64 = 1024;
 
 /// Slots a pass's globals buffer holds: one per pool, plus the live grid's.
 pub(crate) const GLOBALS_SLOTS: usize = MAX_COMPOSITE_POOLS + 1;
@@ -1982,6 +1986,50 @@ mod tests {
                 [true, false],
                 on_grid
             ),
+        );
+    }
+
+    /// A frame raises the rows of sixteen rects and holds the cells of sixteen
+    /// boxes, and a seventeenth rect moves nothing.
+    ///
+    /// Each rect is a column wide and raises its rows 1 and 2 by 12 px. A panel
+    /// declared after the rects holds each column's row 2.
+    #[test]
+    fn a_frame_raises_sixteen_rects() {
+        let risen = |cols: u16| {
+            let mut grid = Grid::new(3, usize::from(cols));
+            let rects: Vec<GridInset> = (0..cols)
+                .map(|left| GridInset {
+                    top: 0,
+                    left,
+                    width: 1,
+                    height: 3,
+                    inset: 4,
+                    seq: 0,
+                })
+                .collect();
+            grid.set_insets(&rects);
+            let over_row_2 = |left| Panel {
+                top: 2,
+                left,
+                ..panel(1, false)
+            };
+            grid.set_panels((0..cols).map(over_row_2).collect());
+
+            let lifts = CellLifts::of(&grid, metrics());
+            [1, 2].map(|row| {
+                (0..usize::from(cols))
+                    .map(|col| lifts.rise_at(row, col))
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        assert_eq!(
+            [risen(6), risen(17)],
+            [
+                [vec![12.0; 6], vec![0.0; 6]],
+                [[vec![12.0; 16], vec![0.0]].concat(), vec![0.0; 17]],
+            ],
         );
     }
 

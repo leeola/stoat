@@ -1496,7 +1496,7 @@ mod tests {
     fn a_risen_row_tiles_with_the_rows_around_it() {
         let (device, queue) = require_headless_device();
         let mut pass = BackgroundPass::new(&device, TextureFormat::Rgba8Unorm, CELL_METRICS);
-        let mut grid = striped_grid();
+        let mut grid = striped_grid(CELLS);
         grid.set_insets(&[half_cell_inset()]);
         grid.get_mut(1, 1).bg = SKIP;
         let rgba = live_frame(&device, &queue, &mut pass, &grid);
@@ -1520,6 +1520,10 @@ mod tests {
     /// the last risen row or has a risen row under it. A second inset that
     /// raises the held cell 4 px, less than the row under it rises, leaves that
     /// row its top on the cell edge.
+    ///
+    /// The last column is that of a panel over the fourth of four panes, whose
+    /// second inset is the fifth of the frame. It tiles as the column of a panel
+    /// over a lone pane.
     #[test]
     fn a_cell_under_a_later_floating_panel_keeps_its_place() {
         let (device, queue) = require_headless_device();
@@ -1532,8 +1536,13 @@ mod tests {
             inset: 12,
             ..inset(seq)
         };
+        let beside = |seq| GridInset {
+            left: 1,
+            width: 1,
+            ..shallow(seq)
+        };
         let mut column = |row: u16, backdrop: bool, seq: u32, insets: &[GridInset]| {
-            let mut grid = striped_grid();
+            let mut grid = striped_grid(CELLS);
             grid.set_insets(insets);
             grid.set_panels(vec![Panel {
                 backdrop,
@@ -1552,6 +1561,12 @@ mod tests {
                 column(2, false, 2, &[inset(1), inset(3)]),
                 column(1, false, 2, &[inset(1), inset(3)]),
                 column(1, false, 2, &[inset(1), shallow(3)]),
+                column(
+                    1,
+                    false,
+                    5,
+                    &[beside(1), beside(2), beside(3), inset(4), inset(6)],
+                ),
             ],
             [
                 stripe_runs([8, 24, 16, 16]),
@@ -1561,8 +1576,52 @@ mod tests {
                 stripe_runs([8, 16, 24, 16]),
                 stripe_runs([8, 16, 24, 16]),
                 stripe_runs([12, 20, 16, 16]),
+                stripe_runs([8, 16, 24, 16]),
             ],
         );
+    }
+
+    /// Each of sixteen rects side by side raises its own column by its own
+    /// rise, so a window of many panes draws each pane's rows under its head.
+    ///
+    /// Column `c` is 4 px wide and its rows rise `c` px. A panel over row 2 of
+    /// each pair of columns is declared between their rects, so it holds the
+    /// left column's cell and leaves the right one's to rise.
+    #[test]
+    fn each_of_sixteen_rects_raises_its_own_column() {
+        let (device, queue) = require_headless_device();
+        let metrics = CellMetrics {
+            width: 4.0,
+            ..CELL_METRICS
+        };
+        let mut pass = BackgroundPass::new(&device, TextureFormat::Rgba8Unorm, metrics);
+        let mut grid = striped_grid(16);
+        let rects: Vec<GridInset> = (0..16u8)
+            .map(|col| GridInset {
+                left: col.into(),
+                width: 1,
+                inset: 16 - col,
+                seq: 2 * u32::from(col),
+                ..half_cell_inset()
+            })
+            .collect();
+        grid.set_insets(&rects);
+        let over_pair = |left: u16| Panel {
+            width: 2,
+            seq: 2 * u32::from(left) + 1,
+            ..panel_at(2, left)
+        };
+        grid.set_panels((0..16).step_by(2).map(over_pair).collect());
+        let rgba = live_frame(&device, &queue, &mut pass, &grid);
+
+        let columns: Vec<_> = (0..16).map(|col| runs_down(&rgba, 4 * col + 2)).collect();
+        let expected: Vec<_> = (0..16)
+            .map(|rise| match rise % 2 {
+                0 => stripe_runs([16 - rise, 16 + rise, 16, 16]),
+                _ => stripe_runs([16 - rise, 16, 16 + rise, 16]),
+            })
+            .collect();
+        assert_eq!(columns, expected);
     }
 
     /// A grid draws the same frame once its insets clear as before it had any,
@@ -1571,7 +1630,7 @@ mod tests {
     fn a_grid_without_an_inset_draws_the_same_frame() {
         let (device, queue) = require_headless_device();
         let mut pass = BackgroundPass::new(&device, TextureFormat::Rgba8Unorm, CELL_METRICS);
-        let mut grid = striped_grid();
+        let mut grid = striped_grid(CELLS);
         let plain = live_frame(&device, &queue, &mut pass, &grid);
         grid.set_insets(&[half_cell_inset()]);
         let risen = live_frame(&device, &queue, &mut pass, &grid);
@@ -1820,12 +1879,12 @@ mod tests {
         grid
     }
 
-    /// A [`CELLS`]-square grid whose row `r` has the background
+    /// A grid of `cols` columns whose row `r` has the background
     /// [`STRIPES`]`[r]`.
-    fn striped_grid() -> Grid {
-        let mut grid = Grid::new(CELLS, CELLS);
+    fn striped_grid(cols: usize) -> Grid {
+        let mut grid = Grid::new(CELLS, cols);
         for (row, &color) in STRIPES.iter().enumerate() {
-            for col in 0..CELLS {
+            for col in 0..cols {
                 grid.get_mut(row, col).bg = color;
             }
         }
@@ -1856,12 +1915,15 @@ mod tests {
         render_rgba(device, queue, CLEARED, |render_pass| pass.draw(render_pass))
     }
 
-    /// The colors down the pixel column through the middle of column `col` of
-    /// `rgba`, a frame of the [`TARGET`] square, as runs of a color and its
-    /// length in pixels.
+    /// The [`runs_down`] the middle of column `col` of a [`CELLS`]-wide grid.
     fn column_runs(rgba: &[u8], col: usize) -> Vec<([u8; 3], usize)> {
         let cell = TARGET as usize / CELLS;
-        let x = col * cell + cell / 2;
+        runs_down(rgba, col * cell + cell / 2)
+    }
+
+    /// The colors down pixel column `x` of `rgba`, a frame of the [`TARGET`]
+    /// square, as runs of a color and its length in pixels.
+    fn runs_down(rgba: &[u8], x: usize) -> Vec<([u8; 3], usize)> {
         let mut runs: Vec<([u8; 3], usize)> = Vec::new();
         for y in 0..TARGET as usize {
             let at = (y * TARGET as usize + x) * 4;

@@ -336,8 +336,9 @@ reports that cell. Cell borders, cell scales, sketches, and minimap strips
 stay on the cell grid, and the text runs, bars, panels, and icons stay where
 they are declared. The frame is a decoration of its lane. A lane declared
 again without it holds none, and a `reset` clears it. A terminal draws at most
-four rects per frame and ignores the rest. A terminal below version 45 ignores
-the frame, so send a grid inset only to a terminal at version 45 or later.
+sixteen rects per frame and ignores the rest. A terminal below version 45
+ignores the frame, so send a grid inset only to a terminal at version 45 or
+later.
 
 From protocol version 46, a `nudge` also moves every `sketch_*` frame after
 it, as it moves a text run, a bar, and a panel, so a mark can stand on rows

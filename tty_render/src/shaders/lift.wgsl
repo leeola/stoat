@@ -8,11 +8,14 @@
 // the right and bottom exclusive. Each rect's rise is in pixels. The holes keep
 // declaration order, and a rect's first_hole is the first hole declared after
 // it, so the holes from there on hold the rect's cells.
+//
+// An array entry in a uniform takes 16 bytes, so the rises and the first holes
+// lie four to an entry, those of rect i at [i / 4][i % 4].
 struct Lifts {
-    rects: array<vec4<f32>, 4>,
-    rise: vec4<f32>,
-    holes: array<vec4<f32>, 6>,
-    first_hole: vec4<u32>,
+    rects: array<vec4<f32>, 16>,
+    rise: array<vec4<f32>, 4>,
+    holes: array<vec4<f32>, 16>,
+    first_hole: array<vec4<u32>, 4>,
     count: u32,
     hole_count: u32,
     pad0: u32,
@@ -27,7 +30,8 @@ fn lift_contains(rect: vec4<f32>, cell: vec2<f32>) -> bool {
 // Whether a hole declared after rect `rect` covers `cell`, which keeps its place
 // against that rect.
 fn lift_held(cell: vec2<f32>, rect: u32) -> bool {
-    for (var i = globals.lifts.first_hole[rect]; i < globals.lifts.hole_count; i = i + 1u) {
+    let first = globals.lifts.first_hole[rect / 4u][rect % 4u];
+    for (var i = first; i < globals.lifts.hole_count; i = i + 1u) {
         if lift_contains(globals.lifts.holes[i], cell) {
             return true;
         }
@@ -53,7 +57,7 @@ fn lift_rise(cell: vec2<f32>) -> f32 {
     if rect == globals.lifts.count {
         return 0.0;
     }
-    return globals.lifts.rise[rect];
+    return globals.lifts.rise[rect / 4u][rect % 4u];
 }
 
 // The pixels `cell` draws above its place where `above` is the cell over it.
@@ -65,7 +69,7 @@ fn lift_rise_under(cell: vec2<f32>, above: vec2<f32>) -> f32 {
     if rect == globals.lifts.count {
         return 0.0;
     }
-    let rise = globals.lifts.rise[rect];
+    let rise = globals.lifts.rise[rect / 4u][rect % 4u];
     if lift_held(above, rect) && lift_rise(above) < rise {
         return 0.0;
     }
