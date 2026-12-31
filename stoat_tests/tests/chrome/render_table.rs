@@ -7080,6 +7080,26 @@ fn the_focused_query_draws_a_fifteen_px_cursor() {
     );
 }
 
+/// A cursor on an emoji covers the one cell of the emoji, so the chars behind
+/// it draw as they do behind a letter.
+#[test]
+fn a_query_cursor_on_an_emoji_keeps_the_chars_behind_it() {
+    let line = |glyph: &str| {
+        let mut h = shown_in_pixels("sales.csv", SALES_CSV);
+        h.type_keys("i");
+        h.type_text(&format!("{glyph}b"));
+        h.type_keys("Escape Home");
+        h.snapshot();
+        let [top, ..] = frame_inner(&h);
+        let mut runs = grid_runs(&h, top + 4);
+        for (.., text) in &mut runs {
+            *text = text.replace(glyph, "x");
+        }
+        runs
+    };
+    assert_eq!(line("\u{2764}\u{fe0f}"), line("x"));
+}
+
 /// A selection in a focused pixel query washes the chars it covers but the
 /// cursor's, from where the first of them draws at the Ui advance. The line's
 /// only other bar is its gutter's rule.

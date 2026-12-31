@@ -1180,15 +1180,8 @@ pub(crate) fn paint_selections(
 
     let covered = rope.chars_at_batch(&cursor_cells.iter().map(|&(o, _, _)| o).collect::<Vec<_>>());
     for (&(_, x, y), covered) in cursor_cells.iter().zip(covered) {
-        let cell = &mut buf[(x, y)];
-        let existing_char = cell.symbol().chars().next().unwrap_or(' ');
-        let char_to_paint = if existing_char == '\0' {
-            ' '
-        } else {
-            existing_char
-        };
-        cell.set_char(char_to_paint);
-        cell.set_style(cursor_style);
+        buf[(x, y)].set_style(cursor_style);
+
         // A block cursor covers the character it sits on, so a wide one takes
         // both of its columns rather than reading as half covered. The trailing
         // column carries no character of its own, so only its style changes.

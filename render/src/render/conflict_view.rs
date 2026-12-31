@@ -391,10 +391,7 @@ fn render_conflict_cursor(
     if stoatty {
         editor.cursor_screen_cell = Some((x, y));
     } else {
-        let cell = &mut buf[(x, y)];
-        let existing = cell.symbol().chars().next().unwrap_or(' ');
-        cell.set_char(if existing == '\0' { ' ' } else { existing });
-        cell.set_style(cursor_style);
+        buf[(x, y)].set_style(cursor_style);
     }
 }
 

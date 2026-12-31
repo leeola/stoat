@@ -2090,23 +2090,51 @@ fn a_diff_view_match_keeps_its_cursor_block_while_the_prompt_is_open() {
     assert_eq!(block_triple(&mut h, "d", 4), [false, true, false]);
 }
 
-/// The conflict view's center column takes the same cursor as a plain pane.
-#[test]
-fn a_conflict_view_match_keeps_its_cursor_block_while_the_prompt_is_open() {
+/// The merge view of a file whose three sides share the first line `line`.
+fn merge_view(line: &str) -> stoat::test_harness::TestHarness {
     let mut h = stoat::test_harness::TestHarness::with_size(90, 12);
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
+    let [base, ours, theirs] = ["base", "ours", "theirs"].map(|side| format!("{line}\n{side}\n"));
     h.fake_git()
         .add_repo("/repo")
         .with_fs(h.fake_fs())
-        .conflicted_file(
-            "f.txt",
-            Some("abc def\nbase\n"),
-            Some("abc def\nours\n"),
-            Some("abc def\ntheirs\n"),
-        );
+        .conflicted_file("f.txt", Some(&base), Some(&ours), Some(&theirs));
     dispatch(&mut h.stoat, &Conflict);
     h.settle();
+    h
+}
+
+/// The conflict view's center column takes the same cursor as a plain pane.
+#[test]
+fn a_conflict_view_match_keeps_its_cursor_block_while_the_prompt_is_open() {
+    let mut h = merge_view("abc def");
     assert_eq!(block_triple(&mut h, "d", 4), [false, true, false]);
+}
+
+/// A cursor block covers a char together with the marks that sit on it.
+#[test]
+fn a_cursor_block_keeps_the_marks_of_its_char() {
+    let mut file = stoat::test_harness::TestHarness::with_size(40, 6);
+    file.seed_focused_buffer("abc e\u{301}f");
+
+    let merge = merge_view("abc e\u{301}f");
+    for (view, mut h) in [("a file", file), ("a merge", merge)] {
+        h.type_keys("/");
+        h.type_text("e\u{301}");
+        h.stoat.drive_background();
+        h.snapshot();
+
+        let text = pane_editor(&h)
+            .text_rect
+            .expect("the pane painted its text");
+        let buf = h.rendered_buffer();
+        let covered = buf[(text.x + 4, text.y)].symbol();
+        assert_eq!(
+            (block_at(&h, buf, 4), covered),
+            (true, "e\u{301}"),
+            "{view}"
+        );
+    }
 }
 
 /// The status row shows a search longer than the row around its caret.
