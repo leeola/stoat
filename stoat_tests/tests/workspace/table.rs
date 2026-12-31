@@ -12031,6 +12031,29 @@ fn a_query_that_drops_a_hidden_column_forgets_it() {
     );
 }
 
+/// A hidden column stays out of the grid while a filter is typed, also when the
+/// typing rests on a filter that keeps no record of a file without a header.
+#[test]
+fn a_hidden_column_stays_hidden_while_a_filter_is_typed() {
+    let text = r#"[{"id": 1, "name": "mug"}, {"id": 2, "name": "tee"}]"#;
+    let mut h = shown_table("items.json", text, 24);
+    write(&mut h, "space T c");
+    cursor_on(&mut h, 0, "name");
+    write(&mut h, "m k Enter i");
+
+    let grids = ["", "filter i", "d > 1"].map(|typed| {
+        h.type_text(typed);
+        h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+        h.settle();
+        let result = &focused_table(&h).result;
+        (names(result).join(" "), result.rows.len())
+    });
+    assert_eq!(
+        grids,
+        [("id", 2), ("", 0), ("id", 1)].map(|(names, rows)| (names.to_string(), rows)),
+    );
+}
+
 /// Each entry says what it does, and each clause entry the step it adds, from
 /// the value under the cursor.
 #[test]
@@ -14496,7 +14519,8 @@ fn an_apply_reruns_the_other_tables_over_the_database() {
 
 /// Each field of the result writes one column under its own name, also a name
 /// Kit puts in backticks. A hidden column of a result with no row writes one
-/// too, after the shown ones, and a Path Column writes its outermost field.
+/// too, after the shown ones, unless the query drops it, and a Path Column
+/// writes its outermost field.
 #[test]
 fn apply_writes_each_field_under_its_own_name() {
     let written = |query: &str, hidden: &[&str]| {
@@ -14529,11 +14553,13 @@ fn apply_writes_each_field_under_its_own_name() {
                 "filter qty > 5 | select {sku, `odd key`.b, a.c, a.d} | into out",
                 &["`odd key`.b", "a.c", "a.d"],
             ),
+            written("filter qty > 5 | select {sku} | into out", &["qty"]),
         ],
         [
-            ["sku", "unit price", "qty"],
-            ["sku", "qty", "unit price"],
-            ["sku", "odd key", "a"],
+            vec!["sku", "unit price", "qty"],
+            vec!["sku", "qty", "unit price"],
+            vec!["sku", "odd key", "a"],
+            vec!["sku"],
         ],
     );
 }

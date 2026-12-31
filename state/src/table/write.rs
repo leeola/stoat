@@ -602,32 +602,21 @@ fn file_text(
 /// a result of no row still writes its columns.
 ///
 /// A Path Column such as `customer.tier` gives its outermost field, since a
-/// written row holds each field whole. A hidden column keeps only its name.
-/// Rows carry their hidden fields, so the names count only when no row came.
+/// written row holds each field whole. Rows carry their hidden fields, so the
+/// hidden columns of the result count only when no row came.
 fn seed_fields(table: &TableState) -> Vec<Arc<str>> {
-    let hidden: &[String] = match table.result.rows.is_empty() {
-        true => &table.hidden,
-        false => &[],
-    };
-    let shown = table
-        .result
+    let result = &table.result;
+    let hidden = result
+        .counted
+        .iter()
+        .filter(|column| result.rows.is_empty() && table.hidden.contains(&column.name));
+
+    result
         .columns
         .iter()
-        .filter_map(|column| column.path.first().cloned());
-    let hidden = hidden.iter().map(|name| Arc::from(outermost(name)));
-    shown.chain(hidden).collect()
-}
-
-/// The outermost field of the column `name`, which is Kit text that puts some
-/// keys in backticks, such as `` `unit price`.low ``.
-fn outermost(name: &str) -> &str {
-    let Some(quoted) = name.strip_prefix('`') else {
-        return name.split_once('.').map_or(name, |(field, _)| field);
-    };
-    match quoted.split_once("`.") {
-        Some((field, _)) => field,
-        None => quoted.strip_suffix('`').unwrap_or(quoted),
-    }
+        .chain(hidden)
+        .filter_map(|column| column.path.first().cloned())
+        .collect()
 }
 
 /// Take out of `ws`'s tables each write whose job has ended, with how it

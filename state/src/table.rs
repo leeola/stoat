@@ -1007,6 +1007,8 @@ pub struct TableResult {
     pub columns: Vec<Column>,
     /// The columns of [`Self::rows`] with the hidden ones among them, which the
     /// next rows of the run extend.
+    ///
+    /// A run that keeps no row has the columns of its header here.
     counted: Vec<Column>,
     /// The width of each of [`Self::columns`] in cells, from
     /// [`column_widths`].
@@ -1948,8 +1950,10 @@ pub struct TableState {
     pub held_apply: Option<(u64, WriteSet)>,
     /// The names of the columns the grid leaves out, which outlive a run.
     ///
-    /// A name stays while a run's columns carry it, so a query that drops the
-    /// column also forgets that it was hidden.
+    /// A name goes at the end of a run whose rows have no such column, so a query
+    /// that drops the column also forgets that it was hidden. A run that keeps no
+    /// row drops none, since a file without a header has its columns from its
+    /// rows alone.
     pub hidden: Vec<String>,
     /// The catalog panel this view shows at its left, held by a view a
     /// `.duckdb` file opened and by each view that a row of the panel shows.
@@ -3940,6 +3944,7 @@ impl TableState {
             TableMsg::Refused(diagnostics) => self.refuse_all(query, diagnostics),
             TableMsg::Header(columns) => {
                 self.clear_once();
+                self.result.counted = columns.clone();
                 self.set_columns(columns);
             },
             TableMsg::Gaps(gaps) => {
@@ -4027,12 +4032,22 @@ impl TableState {
     }
 
     /// Take in `summary`, the end of a run that has sent all its rows.
+    ///
+    /// Each name of [`Self::hidden`] that the rows have no column for goes here,
+    /// where all the columns are known.
     fn finish(&mut self, summary: Summary) {
         self.clear_once();
         self.result.summary = Some(summary);
         self.result.running = false;
         self.scan = None;
         self.unwritable = None;
+
+        if !self.result.rows.is_empty() {
+            let counted = &self.result.counted;
+            self.hidden
+                .retain(|name| counted.iter().any(|column| column.name == *name));
+        }
+
         if self.streamed.is_none() {
             self.count_facts();
             self.make_report();
@@ -4276,11 +4291,9 @@ impl TableState {
     /// [`Self::fit_widths`] and with their [`TableResult::keys`] found, and
     /// list the open row's detail rows over them.
     ///
-    /// A hidden name that no column of `columns` carries leaves
-    /// [`Self::hidden`].
+    /// A hidden name that none of `columns` has stays in [`Self::hidden`] until
+    /// the run ends, since a later row can be the first to hold its column.
     fn set_columns(&mut self, mut columns: Vec<Column>) {
-        self.hidden
-            .retain(|name| columns.iter().any(|column| column.name == *name));
         columns.retain(|column| !self.hidden.contains(&column.name));
         self.result.keys = key_columns(&columns, &self.result.rows);
         self.result.columns = columns;
@@ -8241,6 +8254,45 @@ mod tests {
         assert_eq!(
             (table.result.columns, table.hidden),
             (shape::columns(&rows)[1..].to_vec(), vec!["a".to_string()]),
+        );
+    }
+
+    /// A hidden name leaves the table only at the end of a run that kept rows,
+    /// none of which holds the column.
+    #[test]
+    fn a_hidden_column_that_a_later_row_holds_stays_hidden() {
+        let ran = |messages: Vec<TableMsg>| {
+            let (mut table, tx) = fed();
+            table.hidden = vec!["a".to_string()];
+            for message in messages.into_iter().chain([done()]) {
+                feed(&mut table, &tx, [message]);
+            }
+
+            let shown: Vec<String> = table
+                .result
+                .columns
+                .into_iter()
+                .map(|column| column.name)
+                .collect();
+            (shown.join(" "), table.hidden.join(" "))
+        };
+        let row_by_row = |text| {
+            json_rows(text)
+                .into_iter()
+                .map(|row| TableMsg::Event(Event::Rows(vec![row])))
+                .collect()
+        };
+        let header = shape::columns(&json_rows(r#"[{"a": 1, "b": 2}]"#));
+
+        assert_eq!(
+            [
+                ran(row_by_row(r#"[{"b": 2}, {"a": 1, "b": 3}]"#)),
+                ran(row_by_row(r#"[{"b": 2}, {"b": 3}]"#)),
+                ran(vec![TableMsg::Header(header)]),
+                ran(vec![]),
+            ],
+            [("b", "a"), ("b", ""), ("b", "a"), ("", "a")]
+                .map(|(shown, hidden)| (shown.to_string(), hidden.to_string())),
         );
     }
 
