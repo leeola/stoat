@@ -48,7 +48,8 @@ pub trait FsWatchHost: Send + Sync {
     ///
     /// A watch can end with its directory, when that is deleted or moved away.
     /// A directory that is made at `path` again needs another call, also while
-    /// the path still has a token.
+    /// the path still has a token. The events for `path` are those of the
+    /// directory that stood there at the last call.
     fn watch(&self, path: &Path) -> io::Result<WatchToken>;
 
     /// Begin watching `path` and everything beneath it. Like
@@ -123,9 +124,19 @@ struct LocalFsWatcherInner {
     watcher: RecommendedWatcher,
     next_id: u64,
     tokens: BTreeMap<WatchToken, PathBuf>,
-    /// How many tokens a path has, and the mode that serves all of them. notify
-    /// itself keeps the mode of the last call.
-    refs: BTreeMap<PathBuf, (usize, RecursiveMode)>,
+    refs: BTreeMap<PathBuf, PathWatch>,
+}
+
+/// What the tokens of one path share.
+#[derive(Clone, Copy)]
+struct PathWatch {
+    /// How many tokens the path has.
+    count: usize,
+    /// The mode that serves all of them. notify itself keeps the mode of the
+    /// last call.
+    mode: RecursiveMode,
+    /// The [`directory_id`] that `path` had at the last call.
+    dir: Option<(u64, u64)>,
 }
 
 impl LocalFsWatcher {
@@ -184,21 +195,31 @@ impl LocalFsWatcher {
 
     fn watch_with_mode(&self, path: &Path, mode: RecursiveMode) -> io::Result<WatchToken> {
         let mut inner = self.inner.lock().expect("LocalFsWatcher poisoned");
-        let (prior, mode) = match inner.refs.get(path) {
-            Some(&(prior, RecursiveMode::Recursive)) => (prior, RecursiveMode::Recursive),
-            Some(&(prior, RecursiveMode::NonRecursive)) => (prior, mode),
-            None => (0, mode),
+        let dir = directory_id(path);
+        let held = inner.refs.get(path).copied();
+        let mode = match held {
+            Some(held) if held.mode == RecursiveMode::Recursive => held.mode,
+            _ => mode,
         };
 
         // An inotify watch belongs to a directory and not to its path, so the
         // count cannot tell whether the directory that stands there has one.
         // Where it does, the call changes nothing. FSEvents watches the path,
         // and each call there restarts its stream.
-        if prior == 0 || cfg!(target_os = "linux") {
+        if held.is_none() || cfg!(target_os = "linux") {
+            // A directory that moved away keeps its watch. notify goes on to
+            // report it under this path, and its deletion ends the watch that
+            // the path has by then.
+            if held.is_some_and(|held| held.dir != dir) {
+                let _ = inner.watcher.unwatch(path);
+            }
             inner.watcher.watch(path, mode).map_err(notify_to_io)?;
         }
 
-        inner.refs.insert(path.to_path_buf(), (prior + 1, mode));
+        let count = held.map_or(0, |held| held.count) + 1;
+        inner
+            .refs
+            .insert(path.to_path_buf(), PathWatch { count, mode, dir });
         let token = WatchToken(inner.next_id);
         inner.next_id += 1;
         inner.tokens.insert(token, path.to_path_buf());
@@ -221,9 +242,9 @@ impl FsWatchHost for LocalFsWatcher {
             return;
         };
         let drop_path = match inner.refs.get_mut(&path) {
-            Some((count, _)) => {
-                *count = count.saturating_sub(1);
-                *count == 0
+            Some(held) => {
+                held.count = held.count.saturating_sub(1);
+                held.count == 0
             },
             None => false,
         };
@@ -300,6 +321,24 @@ fn translate_event_kind(kind: &NotifyEventKind) -> Option<FsEventKind> {
 
 fn notify_to_io(err: notify::Error) -> io::Error {
     io::Error::other(format!("notify: {err}"))
+}
+
+/// What tells the directory at `path` from another one that takes its place, or
+/// `None` when nothing stands there.
+///
+/// A directory made after the other one is deleted can get the same answer. No
+/// watch is left of that one.
+#[cfg(unix)]
+fn directory_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn directory_id(_path: &Path) -> Option<(u64, u64)> {
+    None
 }
 
 #[cfg(test)]
@@ -456,6 +495,33 @@ mod tests {
                 [first, after_a_delete, after_a_move],
                 [["dir", "dir/file"]; 3]
             );
+        }
+
+        /// An inotify watch goes along with a directory that moves away. There it
+        /// still reports under the path it was made for, and its deletion ends the
+        /// watch that the path has by then.
+        #[test]
+        fn a_path_reports_the_directory_that_stands_there() {
+            let root = TempDir::new().expect("a temporary directory");
+            let [dir, moved] = ["dir", "moved"].map(|name| root.path().join(name));
+            let watcher = LocalFsWatcher::new().expect("a watcher");
+            fs::create_dir(&dir).expect("a directory");
+            watcher.watch(&dir).expect("a watch");
+
+            fs::rename(&dir, &moved).expect("a directory to move");
+            fs::create_dir(&dir).expect("a directory");
+            watcher.watch(&dir).expect("a watch");
+            fs::write(moved.join("elsewhere"), "").expect("a file");
+            fs::write(dir.join("one"), "").expect("a file");
+            let mut names = created_until(&watcher, root.path(), "dir/one");
+
+            fs::remove_dir_all(&moved).expect("a directory to delete");
+            // notify's thread answers this call after it read the deletion.
+            watcher.watch(root.path()).expect("a watch");
+            fs::write(dir.join("two"), "").expect("a file");
+            names.extend(created_until(&watcher, root.path(), "dir/two"));
+
+            assert_eq!(names, ["dir/one", "dir/two"]);
         }
 
         /// A linked worktree of a bare repository watches `refs` whole, and the
