@@ -147,6 +147,18 @@ pub fn display_path(path: &Path, git_root: &Path, max_cols: usize) -> String {
     format!("{ellipsis}{tail}")
 }
 
+/// `path` as a person typed it, with a leading `~` written as the directory
+/// `home`.
+///
+/// Only a `~` that is the whole first component stands for `home`. A path such
+/// as `~user/x` stays as typed, and with no `home` every path does.
+pub fn expand_home(path: &Path, home: Option<&Path>) -> PathBuf {
+    match home.zip(path.strip_prefix("~").ok()) {
+        Some((home, rest)) => home.join(rest),
+        None => path.to_path_buf(),
+    }
+}
+
 /// `path` as an absolute path with no `.` and no `..` in it, where a relative
 /// one starts at `base`.
 ///
@@ -200,6 +212,18 @@ mod tests {
 
     fn p(s: &str) -> &Path {
         Path::new(s)
+    }
+
+    #[test]
+    fn a_leading_tilde_alone_stands_for_the_home_folder() {
+        let typed = ["~", "~/x", "~user/x", "a/~/x", "/x"];
+        let read = |home| typed.map(|path| expand_home(p(path), home));
+        let paths = |paths: [&str; 5]| paths.map(PathBuf::from);
+        assert_eq!(
+            read(Some(p("/home/lee"))),
+            paths(["/home/lee", "/home/lee/x", "~user/x", "a/~/x", "/x"]),
+        );
+        assert_eq!(read(None), paths(typed));
     }
 
     #[test]

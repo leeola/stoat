@@ -2319,19 +2319,40 @@ fn palette_cd_nonexistent_leaves_root() {
     );
 }
 
+/// The folder list has a row for `~/proj`, and Enter takes the row. The other
+/// two run as typed.
 #[test]
 fn palette_cd_expands_tilde() {
+    let roots = ["~", "~/proj", "~/proj/"].map(|typed| {
+        let mut h = TestHarness::default();
+        h.fake_env().set("HOME", "/home/tester");
+        h.fake_fs().insert_dir("/home/tester/proj");
+        h.stoat.active_workspace_mut().git_root = PathBuf::from("/elsewhere");
+
+        h.type_text(&format!(":cd {typed}"));
+        h.type_keys("enter");
+        h.stoat.active_workspace().git_root.clone()
+    });
+
+    assert_eq!(
+        roots,
+        ["/home/tester", "/home/tester/proj", "/home/tester/proj"].map(PathBuf::from),
+    );
+}
+
+#[test]
+fn palette_open_expands_tilde() {
     let mut h = TestHarness::default();
     h.fake_env().set("HOME", "/home/tester");
-    h.fake_fs().insert_dir("/home/tester/proj");
-    h.stoat.active_workspace_mut().git_root = PathBuf::from("/elsewhere");
+    h.fake_fs()
+        .insert_file("/home/tester/notes.md", b"at home\n");
 
-    h.type_text(":cd ~/proj");
+    h.type_text(":open ~/notes.md");
     h.type_keys("enter");
 
     assert_eq!(
-        h.stoat.active_workspace().git_root,
-        PathBuf::from("/home/tester/proj"),
+        h.stoat.active_workspace().buffers.open_paths(),
+        [PathBuf::from("/home/tester/notes.md")],
     );
 }
 

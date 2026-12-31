@@ -75,6 +75,7 @@ use crate::{
     keymap_state::{self, ActiveModal, StoatKeymapState},
     merge_view::Side,
     pane::{Axis, Direction, DockSide, FocusTarget},
+    paths,
     pending_chord::{
         DiagnosticDirection, FindKind, LastMotion, NavDirection, NavKind, NodeBound, ParaDir,
         SiblingDir,
@@ -93,7 +94,7 @@ pub(crate) use palette::{
 };
 pub use pane::close_pane_by_id;
 pub(crate) use pane::{retire_pane, retire_parked_pane, retire_window_layout_pane};
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 use stoat_action::{
     Action, ActionKind, AutoReload, AutoReloadConfig, DiffFiles, Dump, FocusPane, GitAdd,
     GitCheckout, GitLs, GitMerge, GitRebase, GitReset, GitReview, GitStashPush, GotoTab, Mosh,
@@ -403,7 +404,9 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
                 .as_any()
                 .downcast_ref::<OpenFile>()
                 .expect("OpenFile action downcast");
-            crate::buffer_lifecycle::open_file(stoat, &open.path, OpenOrigin::Named);
+            let home = stoat.env_host.var("HOME").map(PathBuf::from);
+            let path = paths::expand_home(&open.path, home.as_deref());
+            crate::buffer_lifecycle::open_file(stoat, &path, OpenOrigin::Named);
             UpdateEffect::Redraw
         },
         ActionKind::OpenConfig => {
@@ -1935,7 +1938,7 @@ pub fn focused_pane_jumplist(stoat: &mut Stoat) -> Option<&mut JumpList> {
 /// The modal puts the pane in normal mode, where the modal's keys bind.
 fn quit_all(stoat: &mut Stoat) -> UpdateEffect {
     let mut dirty: Vec<crate::buffer_registry::DirtyBuffer> = Vec::new();
-    let mut git_root: Option<std::path::PathBuf> = None;
+    let mut git_root: Option<PathBuf> = None;
     for ws in stoat.workspaces.values() {
         let ws_dirty = ws.buffers.dirty_buffers();
         if !ws_dirty.is_empty() && git_root.is_none() {

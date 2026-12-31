@@ -5,6 +5,7 @@ use crate::{
     input_view::{InputView, SubmitTarget},
     jobs,
     pane::View,
+    paths,
     table::history,
     view_lifecycle::EditorDisposal,
     window::WindowId,
@@ -883,16 +884,9 @@ pub fn set_cwd(stoat: &mut Stoat, path: &str) {
     }
 
     let candidate = {
-        let tilde = if path == "~" {
-            Some("")
-        } else {
-            path.strip_prefix("~/")
-        };
-        match tilde.zip(stoat.env_host.var("HOME")) {
-            Some((rest, home)) => Path::new(&home).join(rest),
-            None if Path::new(path).is_absolute() => Path::new(path).to_path_buf(),
-            None => stoat.active_workspace().git_root.join(path),
-        }
+        let home = stoat.env_host.var("HOME").map(PathBuf::from);
+        let typed = paths::expand_home(Path::new(path), home.as_deref());
+        stoat.active_workspace().git_root.join(typed)
     };
 
     match stoat.fs_host.canonicalize(&candidate) {
