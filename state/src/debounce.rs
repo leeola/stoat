@@ -267,6 +267,10 @@ impl<'a> DepartedPaths<'a> {
 /// events, which the next turn takes ahead of the host's queue under the same
 /// cap.
 ///
+/// The root of a working tree is the exception. An event there, or on the
+/// tree's git directory, can be the last one of that tree. Its workspaces look
+/// for the tree again from then on, and read all of it once it is back.
+///
 /// The follow test, the ignore verdict, and the `.git` test read
 /// [`repo_root`](crate::workspace::Workspace::repo_root), and the finder and
 /// the index read the workspace root, which sits at or below it. A linked
@@ -283,6 +287,7 @@ pub fn drain_fs_watch_events(stoat: &mut Stoat) {
         let queued = stoat.fs_watch_backlog.pop_front();
         let Some((path, kind)) = queued.or_else(|| {
             let event = host.try_recv()?;
+            stoat.note_left_trees(&event.path, event.kind);
             keep_for_workspaces_behind(stoat, &event.path, event.kind);
             Some((event.path, event.kind))
         }) else {
@@ -417,6 +422,7 @@ pub fn drain_fs_watch_events(stoat: &mut Stoat) {
             // no event.
             if matches!(kind, FsEventKind::Created | FsEventKind::Renamed)
                 && arrived.as_ref().is_some_and(|meta| meta.is_dir)
+                && path != repo_root
                 && !dir_ignored(stoat, &path, &repo_root, &mut repo)
             {
                 adopt_directory(stoat, &path);

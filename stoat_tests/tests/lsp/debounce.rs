@@ -7,7 +7,8 @@ use std::{
     time::Duration,
 };
 use stoat::{
-    action_handlers::workspace::{close_workspace, switch_active_workspace},
+    action_handlers::workspace::{close_workspace, set_cwd, switch_active_workspace},
+    app::REPO_RETRY,
     debounce::{
         FS_WATCH_DEBOUNCE, FS_WATCH_DRAIN_CAP, WORKSPACE_AUTOSAVE_THROTTLE, arm_workspace_autosave,
         drain_fs_watch_events, drain_pending_workspace_autosave,
@@ -1256,6 +1257,320 @@ fn a_closed_workspace_leaves_nothing_to_the_next_one() {
         ),
         (away, 0, 0, false),
     );
+}
+
+/// Nothing reports the return of a tree. The one that stands there by then can
+/// hold other files.
+#[test]
+fn a_root_that_comes_back_is_watched_and_read_again() {
+    let seen = [
+        ("/repo", FsEventKind::Removed),
+        ("/repo", FsEventKind::Renamed),
+        ("/repo/.git", FsEventKind::Created),
+    ]
+    .map(|(path, kind)| {
+        let mut h = ignored_dir_harness();
+        h.fake_fs().insert_file("/repo/calls.rs", CALLS);
+        h.fake_fs().insert_file("/repo/old.rs", "fn old() {}\n");
+        h.stoat.start_index_build();
+        let entered = tree_state(&mut h);
+
+        h.fake_fs()
+            .remove_file(Path::new("/repo/old.rs"))
+            .expect("a seeded file");
+        h.fake_fs()
+            .insert_file("/repo/made.rs", "fn one() {}\n\nfn two() {}\n");
+        h.fake_fs_watcher().inject(path, kind);
+        drain_fs_watch_events(&mut h.stoat);
+        let away = tree_state(&mut h).1;
+
+        h.advance_clock(REPO_RETRY);
+        (entered, away, tree_state(&mut h))
+    });
+
+    let read = (
+        (1, listed(&["a.rs", "calls.rs", "old.rs"]), [3, 1, 0]),
+        None,
+        (2, listed(&["a.rs", "calls.rs", "made.rs"]), [4, 1, 0]),
+    );
+    assert_eq!(seen, [read.clone(), read.clone(), read]);
+}
+
+/// What was read of git belongs to the repository before. The one around the
+/// root can take its place.
+#[test]
+fn a_repository_in_the_place_of_another_owes_its_diffs_and_counts() {
+    let reads = [true, false].map(|back| {
+        let mut h = ignored_dir_harness();
+        let [root, file] = ["/repo/side", "/repo/side/b.rs"].map(Path::new);
+        h.fake_git().add_repo(root);
+        h.fake_fs().insert_file(file, "b\n");
+        h.stoat.active_workspace_mut().git_root = root.to_path_buf();
+        h.stoat.watch_active_root();
+        h.open_file(file);
+        let git_reads = |h: &stoat::test_harness::TestHarness| {
+            let ws = h.stoat.active_workspace();
+            let id = ws.buffers.id_for_path(file).expect("open buffer");
+            (ws.diff_map_current(id), ws.tally_pending(), ws.diff_warmed)
+        };
+
+        if !back {
+            h.fake_git().remove_repo(root);
+        }
+        h.fake_fs_watcher().inject(root, FsEventKind::Removed);
+        drain_fs_watch_events(&mut h.stoat);
+        h.settle_diff_jobs();
+        h.stoat.active_workspace_mut().diff_warmed = true;
+        let away = git_reads(&h);
+        h.advance_clock(REPO_RETRY);
+        (away, git_reads(&h))
+    });
+
+    let owed = ((true, false, true), (false, true, false));
+    assert_eq!(reads, [owed; 2]);
+}
+
+/// Another tree can keep what the one before ignored.
+#[test]
+fn a_root_that_comes_back_follows_its_own_ignore_rules() {
+    let mut h = ignored_dir_harness();
+    h.fake_git().add_repo("/repo").ignored("out");
+    h.stoat.watch_active_root();
+    let reads = |h: &mut stoat::test_harness::TestHarness| {
+        h.fake_fs_watcher()
+            .inject("/repo/out/gen.rs", FsEventKind::Modified);
+        drain_fs_watch_events(&mut h.stoat);
+        !h.stoat.index_pending_external_edits.is_empty()
+    };
+    let before = reads(&mut h);
+
+    h.fake_git().remove_repo("/repo");
+    h.fake_git().add_repo("/repo");
+    h.fake_fs_watcher().inject("/repo", FsEventKind::Renamed);
+    drain_fs_watch_events(&mut h.stoat);
+    h.advance_clock(REPO_RETRY);
+
+    assert_eq!([before, reads(&mut h)], [false, true]);
+}
+
+/// git takes the `.git` of a linked worktree away before its files, so a look
+/// in between finds the main checkout around them.
+#[test]
+fn the_looks_for_a_tree_go_on_until_it_is_back() {
+    let mut h = ignored_dir_harness();
+    let [main, side] = ["/repo", "/repo/side"].map(PathBuf::from);
+    h.fake_git().add_repo(&side);
+    h.stoat.active_workspace_mut().git_root = side.clone();
+    h.stoat.start_index_build();
+    h.advance_clock(REPO_RETRY);
+
+    h.fake_git().remove_repo(&side);
+    h.fake_fs_watcher()
+        .inject("/repo/side/.git", FsEventKind::Removed);
+    drain_fs_watch_events(&mut h.stoat);
+    h.settle();
+    let watched = h.stoat.root_is_watched();
+    let mut found = vec![(h.stoat.active_workspace().repo_root.clone(), watched)];
+
+    let steps: [fn(&stoat::test_harness::TestHarness); 5] = [
+        |_| {},
+        |h| h.fake_fs_watcher().inject("/repo", FsEventKind::Renamed),
+        |h| h.fake_git().remove_repo("/repo"),
+        |h| drop(h.fake_git().add_repo("/repo")),
+        |h| drop(h.fake_git().add_repo("/repo/side")),
+    ];
+    for step in steps {
+        step(&h);
+        drain_fs_watch_events(&mut h.stoat);
+        h.advance_clock(REPO_RETRY);
+        let watched = h.stoat.root_is_watched();
+        found.push((h.stoat.active_workspace().repo_root.clone(), watched));
+    }
+
+    assert_eq!(
+        found,
+        [
+            (Some(side.clone()), false),
+            (Some(main.clone()), true),
+            (Some(main.clone()), true),
+            (None, false),
+            (Some(main), true),
+            (Some(side), true),
+        ],
+    );
+}
+
+/// The files stay when only their `.git` goes.
+#[test]
+fn a_root_that_lost_its_repository_keeps_its_index() {
+    let mut h = ignored_dir_harness();
+    h.fake_fs().insert_file("/repo/calls.rs", CALLS);
+    h.stoat.start_index_build();
+    let entered = tree_state(&mut h).2;
+
+    h.fake_git().remove_repo("/repo");
+    h.fake_fs_watcher()
+        .inject("/repo/.git", FsEventKind::Removed);
+    drain_fs_watch_events(&mut h.stoat);
+    h.advance_clock(FS_WATCH_DEBOUNCE);
+    h.settle_diff_jobs();
+    let _ = h.stoat.redraw_notify.notified().now_or_never();
+    h.advance_clock(REPO_RETRY);
+
+    let redraws = h.stoat.redraw_notify.notified().now_or_never().is_some();
+    let root = h.stoat.active_workspace().repo_root.clone();
+    assert_eq!((redraws, root, tree_state(&mut h).2), (true, None, entered));
+}
+
+/// The folder of a worktree that is gone can come back as one of the main
+/// checkout.
+#[test]
+fn a_lost_root_made_again_in_the_repository_around_it_is_adopted() {
+    let mut h = ignored_dir_harness();
+    let side = PathBuf::from("/repo/side");
+    h.fake_git().add_repo(&side);
+    h.stoat.active_workspace_mut().git_root = side.clone();
+    h.stoat.start_index_build();
+    h.settle();
+
+    h.fake_git().remove_repo(&side);
+    h.fake_fs_watcher().inject(&side, FsEventKind::Removed);
+    drain_fs_watch_events(&mut h.stoat);
+    h.advance_clock(REPO_RETRY);
+    let before = h.fake_fs_watcher().watch_count(&side);
+    h.fake_fs().insert_file("/repo/side/a.rs", "");
+    h.fake_fs_watcher().inject(&side, FsEventKind::Created);
+    drain_until_quiet(&mut h);
+
+    assert_eq!(h.fake_fs_watcher().watch_count(&side) - before, 1);
+}
+
+/// With the keyboard at rest nothing else wakes the loop.
+#[test]
+fn a_tree_that_is_away_wakes_the_loop_for_each_look() {
+    let mut h = ignored_dir_harness();
+    h.fake_git().add_repo("/other");
+    h.fake_fs().insert_file("/other/b.rs", "");
+    h.stoat.start_index_build();
+    h.fake_git().remove_repo("/repo");
+    h.fake_fs_watcher().inject("/repo", FsEventKind::Removed);
+    drain_fs_watch_events(&mut h.stoat);
+    h.settle();
+
+    let wakes = |h: &mut stoat::test_harness::TestHarness| {
+        let _ = h.stoat.drain_notify.notified().now_or_never();
+        h.advance_clock(REPO_RETRY);
+        h.stoat.drain_notify.notified().now_or_never().is_some()
+    };
+    let away = [wakes(&mut h), wakes(&mut h)];
+    set_cwd(&mut h.stoat, "/other");
+    h.advance_clock(REPO_RETRY);
+
+    assert_eq!((away, wakes(&mut h)), ([true, true], false));
+}
+
+/// A removal that was missed is of the tree before. The one in its place can
+/// hold the file again.
+#[test]
+fn a_root_replaced_behind_another_workspace_is_read_again_on_the_way_back() {
+    let (mut h, home, away) = two_workspaces();
+    h.fake_fs().insert_file("/repo/calls.rs", CALLS);
+    h.stoat.start_index_build();
+    let entered = tree_state(&mut h);
+
+    switch_active_workspace(&mut h.stoat, away);
+    for left in ["/repo/calls.rs", "/repo"] {
+        h.fake_fs_watcher().inject(left, FsEventKind::Removed);
+    }
+    drain_until_quiet(&mut h);
+    switch_active_workspace(&mut h.stoat, home);
+    let back = tree_state(&mut h);
+    drain_until_quiet(&mut h);
+
+    let read = |watches| (watches, listed(&["a.rs", "calls.rs"]), [2, 1, 0]);
+    assert_eq!(
+        (entered, back, tree_state(&mut h)),
+        (read(1), read(2), read(2)),
+    );
+}
+
+#[test]
+fn a_root_replaced_after_a_cd_away_is_watched_at_its_next_entry() {
+    let mut h = ignored_dir_harness();
+    h.fake_git().add_repo("/other");
+    h.fake_fs().insert_file("/other/b.rs", "");
+    h.stoat.start_index_build();
+
+    set_cwd(&mut h.stoat, "/other");
+    h.fake_fs_watcher().inject("/repo", FsEventKind::Removed);
+    drain_fs_watch_events(&mut h.stoat);
+    set_cwd(&mut h.stoat, "/repo");
+
+    assert_eq!(tree_state(&mut h).0, 2);
+}
+
+/// A linked worktree has its git files in the main checkout.
+#[test]
+fn an_event_on_a_root_or_its_git_directories_ends_the_watch() {
+    let ends = [
+        ("/side", FsEventKind::Created),
+        ("/side/.git", FsEventKind::Renamed),
+        ("/repo/.git/worktrees/side", FsEventKind::Removed),
+        ("/repo/.git", FsEventKind::Removed),
+        ("/side", FsEventKind::Modified),
+        ("/side/.git", FsEventKind::Modified),
+        ("/side/a.rs", FsEventKind::Removed),
+        ("/repo/.git/index", FsEventKind::Renamed),
+    ]
+    .map(|(path, kind)| {
+        let mut h = ignored_dir_harness();
+        h.fake_git()
+            .add_repo("/side")
+            .git_dirs("/repo/.git/worktrees/side", "/repo/.git");
+        h.stoat.active_workspace_mut().git_root = PathBuf::from("/side");
+        h.stoat.watch_active_root();
+        h.settle();
+
+        h.fake_fs_watcher().inject(path, kind);
+        drain_fs_watch_events(&mut h.stoat);
+        !h.stoat.root_is_watched()
+    });
+
+    assert_eq!(ends, [true, true, true, true, false, false, false, false]);
+}
+
+/// A function that calls another one, which are two symbols and one edge.
+const CALLS: &str = "fn f() {\n    g();\n}\n\nfn g() {}\n";
+
+/// How many watches `/repo` got, the names of the source files in the filed list
+/// of the active root while it stands, and the symbols, the edges and the
+/// unresolved edges of its index.
+fn tree_state(
+    h: &mut stoat::test_harness::TestHarness,
+) -> (usize, Option<Vec<String>>, [usize; 3]) {
+    h.settle();
+    h.stoat.drain_index_updates();
+
+    let sources = h.stoat.finder_list().map(|list| {
+        let mut names: Vec<String> = list
+            .iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+            .filter_map(|path| Some(path.file_name()?.to_str()?.to_string()))
+            .collect();
+        names.sort_unstable();
+        names
+    });
+    let stats = h.stoat.active_workspace().code_graph.stats();
+    (
+        h.fake_fs_watcher().watch_count(Path::new("/repo")),
+        sources,
+        [stats.symbols, stats.edges, stats.unresolved_edges],
+    )
+}
+
+/// The list of [`tree_state`] that holds `names`.
+fn listed(names: &[&str]) -> Option<Vec<String>> {
+    Some(names.iter().map(|name| name.to_string()).collect())
 }
 
 /// The [`ignored_dir_harness`] with `/repo/a.rs` open and its diff and counts

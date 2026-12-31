@@ -178,9 +178,12 @@ pub fn switch_active_workspace(stoat: &mut Stoat, next: WorkspaceId) {
         });
     }
 
-    stoat.start_index_build();
     if from != next {
         debounce::hand_over_file_events(stoat, from);
+    }
+    // After the events are here, since a tree that came back drops them.
+    stoat.start_index_build();
+    if from != next {
         let ws = stoat.active_workspace();
         tracing::info!(
             target: "stoat::workspace",

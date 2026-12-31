@@ -94,6 +94,17 @@ impl FakeGit {
         }
     }
 
+    /// Take the repository at `workdir` away, as the deletion of its `.git` does.
+    ///
+    /// A look below `workdir` finds the repository around it from then on, or
+    /// none. A handle opened before keeps its contents.
+    pub fn remove_repo(&self, workdir: impl AsRef<Path>) {
+        let workdir = workdir.as_ref();
+        let mut state = self.state.lock().expect("FakeGit lock poisoned");
+        state.repos.remove(workdir);
+        state.discover_index.retain(|(_, found)| found != workdir);
+    }
+
     /// Read the full (possibly multi-line) commit message for `sha`
     /// in `workdir`, or `None` if the repo or commit is unknown. Used
     /// by tests that need to verify the complete body, not just the

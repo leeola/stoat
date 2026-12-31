@@ -2536,6 +2536,32 @@ fn live_reload_reads_what_changed_behind_another_workspace() {
     );
 }
 
+/// No event tells which files differ in the tree that came back.
+#[test]
+fn live_reload_reads_the_open_files_of_a_tree_that_came_back() {
+    let cases = [(true, false), (true, true), (false, false)];
+    let texts = cases.map(|(live_reload, behind)| {
+        let mut h = changed_repo();
+        let id = open_plain(&mut h, Path::new("/repo"), "a.txt", b"before\n");
+        h.stoat.live_reload = live_reload;
+        let (home, away) = second_workspace(&mut h);
+        if behind {
+            switch_active_workspace(&mut h.stoat, away);
+        }
+
+        h.fake_fs().insert_file("/repo/a.txt", "after\n");
+        watched_write(&mut h, "/repo", FsEventKind::Removed);
+        if behind {
+            switch_active_workspace(&mut h.stoat, home);
+        }
+        h.advance_clock(app::REPO_RETRY);
+        h.advance_clock(FS_WATCH_DEBOUNCE);
+        h.buffer_text(id)
+    });
+
+    assert_eq!(texts, ["after\n", "after\n", "before\n"].map(String::from));
+}
+
 #[test]
 fn live_reload_leaves_a_last_line_cursor_put() {
     let mut h = TestHarness::default();

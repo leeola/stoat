@@ -250,8 +250,15 @@ pub struct Workspace {
     ///
     /// A miss older than the retry interval resolves again on the next input
     /// event, so a repository made under the root after the miss still binds
-    /// the git keys.
+    /// the git keys. The departure of [`Self::left_tree`] counts as a miss.
     pub(crate) repo_root_at: Option<Instant>,
+    /// The working tree that [`Self::repo_root`] was when its root or its `.git`
+    /// left the disk, until it is back.
+    ///
+    /// The repository around the root can stand in for it meanwhile. A linked
+    /// worktree often lies inside the main checkout, and git takes its `.git`
+    /// away before the files.
+    pub(crate) left_tree: Option<PathBuf>,
     /// The workspace's resolved project environment, loaded from direnv.
     pub env: crate::project_env::WorkspaceEnv,
     /// Whether the background diff-cache warm has run for this workspace's
@@ -664,6 +671,17 @@ impl GitDirs {
                     .any(|shared| rest.starts_with(shared))
             })
     }
+
+    /// Whether the checkout at `tree` is another one, or none, once something
+    /// else stands at `path`.
+    ///
+    /// Such a path is the root, its `.git`, or a directory of the git files.
+    pub(crate) fn rest_on(&self, tree: &Path, path: &Path) -> bool {
+        let in_tree = path
+            .strip_prefix(tree)
+            .is_ok_and(|rest| rest.as_os_str().is_empty() || rest.as_os_str() == ".git");
+        in_tree || path == self.own || path == self.common
+    }
 }
 
 /// One command parked on a buffer until the buffer closes.
@@ -774,6 +792,7 @@ impl Workspace {
             missed_events: MissedEvents::default(),
             repo_root_for: None,
             repo_root_at: None,
+            left_tree: None,
             env: crate::project_env::WorkspaceEnv::default(),
             diff_warmed: false,
             restored_in_background: false,
@@ -3378,12 +3397,14 @@ impl Workspace {
         self.index_jobs.insert(buffer_id, task);
     }
 
-    /// Start the code index over, for a [`Self::git_root`] that moved.
+    /// Start the code index over, for a [`Self::git_root`] that moved, or that
+    /// another working tree took the place of.
     ///
     /// The index knows a file by its path below the root, so nothing in it holds
-    /// for another root, and neither does a trail over its symbols. No job of
-    /// the root before reaches the workspace from here on, and a build of that
-    /// root stops its scan.
+    /// for another root, and neither does a trail over its symbols. A build adds
+    /// to the index and takes nothing out, so what only the tree before held
+    /// goes here. No job of the root before reaches the workspace from here on,
+    /// and a build of that root stops its scan.
     ///
     /// Each open buffer is indexed again, by its own text. The files on disk
     /// take a [`crate::app::Stoat::start_index_build`].

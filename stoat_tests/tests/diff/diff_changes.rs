@@ -11,6 +11,7 @@ use std::{
 use stoat::{
     EventLoop,
     action_handlers::dispatch,
+    app::REPO_RETRY,
     auto_reload,
     buffer::BufferId,
     buffer_registry::AutoReloadMode,
@@ -2168,6 +2169,25 @@ fn a_write_to_a_stacked_file_rereads_it_with_live_reload_off() {
         excerpt_texts(&h),
         [("a.txt", "A\nB\n".to_string(), one_hunk(2, 1))],
         "the excerpt should diff the written text",
+    );
+}
+
+/// No event tells which files differ in the tree that came back.
+#[test]
+fn a_tree_that_came_back_rereads_a_stacked_file_with_live_reload_off() {
+    let mut h = settled_stack(&[("a.txt", "a\n", "A\n")]);
+    h.stoat.live_reload = false;
+    h.stoat.watch_active_root();
+    h.fake_fs().insert_file("/repo/a.txt", "A\nB\n");
+    h.fake_fs_watcher().inject("/repo", FsEventKind::Removed);
+    debounce::drain_fs_watch_events(&mut h.stoat);
+    h.advance_clock(REPO_RETRY);
+    h.advance_clock(FS_WATCH_DEBOUNCE);
+    h.settle_diff_jobs();
+
+    assert_eq!(
+        excerpt_texts(&h),
+        [("a.txt", "A\nB\n".to_string(), one_hunk(2, 1))],
     );
 }
 

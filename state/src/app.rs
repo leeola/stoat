@@ -3,7 +3,7 @@ use crate::keymap;
 use crate::{
     agent_ipc::{AgentControl, AgentEvent},
     agent_status::AgentStatus,
-    auto_reload::{FLASH_FADE, FLASH_HOLD},
+    auto_reload::{self, FLASH_FADE, FLASH_HOLD, PendingAutoReload},
     badge::BadgeTray,
     blame::{ParentLanding, RestKey},
     buffer::BufferId,
@@ -524,6 +524,17 @@ fn watch_workspace_dirs(
     !failed.iter().any(|dir| fs.list_dir(dir).is_ok())
 }
 
+/// The watch of one working tree.
+pub(crate) struct TreeWatch {
+    git_dirs: GitDirs,
+    /// Whether every directory has its watch.
+    ///
+    /// The job of [`Stoat::watch_active_root`] sets it at its end. A tree with a
+    /// directory left out keeps it unset, since a file made there raises no
+    /// event.
+    whole: Arc<AtomicBool>,
+}
+
 /// The ancestor of `root` that is the repository's working tree root, spelled
 /// as `root` spells it.
 ///
@@ -625,6 +636,9 @@ const SESSION_SNAPSHOT_MIN_GAP: std::time::Duration = std::time::Duration::from_
 /// makes under a running session's root therefore reaches the `git` keymap
 /// predicate only through a look. The wait bounds the ancestor walk of a look
 /// to one per interval while the reader types outside a repository.
+///
+/// The look for a working tree that left the disk waits as long, and a timer
+/// starts it when no event does.
 pub const REPO_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Shortest gap between two wheel notches that both run a keymap binding.
@@ -2048,16 +2062,16 @@ pub struct Stoat {
     /// [`debounce::drain_fs_watch_events`] so an external edit stales the
     /// diffs it affects.
     pub fs_watch_host: Arc<dyn FsWatchHost>,
-    /// The roots whose directories [`Self::fs_watch_host`] watches, each with
-    /// whether its watch is whole.
+    /// The roots whose directories [`Self::fs_watch_host`] watches.
     ///
     /// A workspace entered again, or a second workspace on one root, then
     /// costs no walk of the tree.
     ///
-    /// The job of [`Self::watch_active_root`] sets a mark once every directory
-    /// has its watch. A tree with one left out keeps it unset, since a file made
-    /// there raises no event.
-    pub(crate) watched_roots: std::collections::HashMap<PathBuf, Arc<AtomicBool>>,
+    /// A tree that leaves the disk takes its watches along, so
+    /// [`Self::note_left_trees`] takes its root out.
+    pub(crate) watched_roots: std::collections::HashMap<PathBuf, TreeWatch>,
+    /// The wait before the next look for [`Workspace::left_tree`].
+    pub(crate) left_tree_timer: Option<stoat_scheduler::Task<()>>,
     /// Events for the active workspace that the host's queue does not hold.
     ///
     /// [`debounce::drain_fs_watch_events`] makes one for each entry of a
@@ -2097,7 +2111,7 @@ pub struct Stoat {
     /// the comparison walk the whole file, so both sit here rather than on the
     /// thread that paints. Holding the task keeps the read alive. Dropping it
     /// on quit cancels it.
-    pub(crate) pending_auto_reloads: Vec<crate::auto_reload::PendingAutoReload>,
+    pub(crate) pending_auto_reloads: Vec<PendingAutoReload>,
     /// Files changed outside the editor, waiting on the shared debounce window
     /// to be reindexed into the code graph.
     ///
@@ -3174,6 +3188,7 @@ impl Stoat {
             fs_host: Arc::new(LocalFs),
             fs_watch_host: Arc::new(NoopFsWatcher::new()),
             watched_roots: std::collections::HashMap::new(),
+            left_tree_timer: None,
             fs_watch_backlog: std::collections::VecDeque::new(),
             pending_diff_refresh: None,
             diff_refresh_tx,
@@ -5005,7 +5020,11 @@ impl Stoat {
             return true;
         }
         let whole = Arc::new(AtomicBool::new(false));
-        self.watched_roots.insert(tree.clone(), whole.clone());
+        let watch = TreeWatch {
+            git_dirs: git_dirs.clone(),
+            whole: whole.clone(),
+        };
+        self.watched_roots.insert(tree.clone(), watch);
 
         // The walk reads the tree, which blocks the run loop on a large repo,
         // so it runs on the blocking pool.
@@ -5031,9 +5050,52 @@ impl Stoat {
         let Some(tree) = self.active_workspace().repo_root.clone() else {
             return;
         };
-        if let Some(whole) = self.watched_roots.get_mut(&tree) {
-            *whole = Arc::default();
+        if let Some(watch) = self.watched_roots.get_mut(&tree) {
+            watch.whole = Arc::default();
         }
+    }
+
+    /// Records which watched trees left the disk with an event of `kind` on
+    /// `path`, or gave their place to another one.
+    ///
+    /// A watch belongs to the directory that stood there when it was made, so
+    /// such a root counts as unwatched. No event says when the tree is back,
+    /// because nothing watches the directory above a root. Each workspace in it
+    /// looks for it instead, through [`Self::sync_repo_root`].
+    pub(crate) fn note_left_trees(&mut self, path: &Path, kind: FsEventKind) {
+        if kind == FsEventKind::Modified {
+            return;
+        }
+        let left: Vec<PathBuf> = self
+            .watched_roots
+            .extract_if(|tree, watch| watch.git_dirs.rest_on(tree, path))
+            .map(|(tree, _)| tree)
+            .collect();
+        if left.is_empty() {
+            return;
+        }
+
+        let now = self.executor.now();
+        for ws in self.workspaces.values_mut() {
+            if let Some(tree) = ws.repo_root.as_ref().filter(|root| left.contains(root)) {
+                ws.left_tree.get_or_insert_with(|| tree.clone());
+                ws.repo_root_at = Some(now);
+            }
+        }
+        if self.active_workspace().left_tree.is_some() {
+            self.arm_left_tree_timer();
+        }
+    }
+
+    /// Wake the run loop for the next look for [`Workspace::left_tree`], which
+    /// no event announces.
+    fn arm_left_tree_timer(&mut self) {
+        let executor = self.executor.clone();
+        let wait = async move { executor.timer(REPO_RETRY).await };
+        self.left_tree_timer = Some(
+            self.executor
+                .spawn_with_redraw(self.drain_notify.clone(), wait),
+        );
     }
 
     /// Whether the files under the active workspace's root raise events when they
@@ -5054,7 +5116,7 @@ impl Stoat {
         let whole = self
             .watched_roots
             .get(tree)
-            .is_some_and(|whole| whole.load(Ordering::Acquire));
+            .is_some_and(|watch| watch.whole.load(Ordering::Acquire));
         if !whole || ws.git_root == *tree {
             return whole;
         }
@@ -5097,17 +5159,26 @@ impl Stoat {
     /// [`Self::update`] runs it for each event. A reader that also runs outside
     /// an event, as the changes view's pump does, runs it before it reads the
     /// root. An unchanged root inside a repository costs one path comparison.
+    ///
+    /// A tree that left the disk counts as a miss until it is back, and the
+    /// workspace keeps it until the first look. Whatever repository a look finds
+    /// in its place is watched, indexed and read like one that is entered.
     pub fn sync_repo_root(&mut self) {
         let ws = self.active_workspace();
         let resolved = ws.repo_root_for.as_deref() == Some(ws.git_root.as_path());
-        let fresh = ws.repo_root.is_some()
+        let left = ws.left_tree.is_some();
+        let fresh = (ws.repo_root.is_some() && !left)
             || ws
                 .repo_root_at
                 .is_some_and(|at| self.executor.now().duration_since(at) < REPO_RETRY);
         if resolved && fresh {
             return;
         }
-        self.resolve_repo_root();
+
+        let found = self.resolve_repo_root().is_some();
+        if left && found {
+            self.start_index_build();
+        }
     }
 
     /// Records the working tree root of the repository that holds the active
@@ -5117,6 +5188,9 @@ impl Stoat {
     /// `None` when the root is in no repository. Either way the root counts as
     /// resolved. [`Self::sync_repo_root`] skips it until it moves, or for a miss
     /// until [`REPO_RETRY`] passes.
+    ///
+    /// A repository that takes the place of [`Workspace::left_tree`] leaves the
+    /// workspace without an index, for [`Self::start_index_build`] to make.
     fn resolve_repo_root(&mut self) -> Option<(PathBuf, GitDirs)> {
         let root = self.active_workspace().git_root.clone();
         let found = self.git_host.discover(&root).map(|repo| {
@@ -5127,10 +5201,46 @@ impl Stoat {
 
         let now = self.executor.now();
         let ws = self.active_workspace_mut();
+        let left = ws.left_tree.take().filter(|left| root.starts_with(left));
+        let tree = found.as_ref().map(|(tree, _)| tree);
+        let back = tree == left.as_ref();
+        let replaced = left.is_some() && (back || tree != ws.repo_root.as_ref());
+
+        ws.left_tree = left.filter(|_| !back);
         (ws.repo_root, ws.git_dirs) = found.clone().unzip();
         ws.repo_root_for = Some(root);
         ws.repo_root_at = Some(now);
+
+        if ws.left_tree.is_some() {
+            self.arm_left_tree_timer();
+        }
+        if replaced {
+            self.redraw_notify.notify_one();
+        }
+        if replaced && found.is_some() {
+            self.forget_tree();
+        }
         found
+    }
+
+    /// Drop what the active workspace read of its tree, for another one that
+    /// stands in its place.
+    ///
+    /// The events that wait are of the tree before. One of them can take a file
+    /// off a list that has it again.
+    fn forget_tree(&mut self) {
+        let (executor, redraw) = (self.executor.clone(), self.redraw_notify.clone());
+        let ws = self.active_workspace_mut();
+        ws.reset_index(&executor, &redraw);
+        ws.invalidate_all_diffs();
+        ws.diff_warmed = false;
+
+        self.fs_watch_backlog.clear();
+        self.ignored_dir_cache.clear();
+        self.finder_path_epoch += 1;
+        if self.live_reload || !self.active_workspace().diff_changes_views.is_empty() {
+            auto_reload::catch_up_live_reload(self);
+        }
     }
 
     /// Kick off a background build of the active workspace's code index, unless
@@ -6022,6 +6132,9 @@ impl Stoat {
         let windows_save = debounce::drain_pending_windows_save(self);
         let signature_help = debounce::drain_pending_signature_help(self);
         let watched_file_walks = debounce::drain_watched_file_walks(self);
+        if self.active_workspace().left_tree.is_some() {
+            self.sync_repo_root();
+        }
 
         diff_refresh
             || code_search
@@ -9274,7 +9387,14 @@ mod tests {
         let mut stoat = Stoat::new(executor, Settings::default(), tree.clone());
         stoat.active_workspace_mut().repo_root = Some(tree.clone());
         let mark_of_the_job = Arc::new(AtomicBool::new(false));
-        stoat.watched_roots.insert(tree, mark_of_the_job.clone());
+        let watch = TreeWatch {
+            git_dirs: GitDirs {
+                own: tree.join(".git"),
+                common: tree.join(".git"),
+            },
+            whole: mark_of_the_job.clone(),
+        };
+        stoat.watched_roots.insert(tree, watch);
 
         stoat.note_unwatched_directory();
         mark_of_the_job.store(true, Ordering::Release);

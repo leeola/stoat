@@ -1328,7 +1328,7 @@ fn set_live_reload(stoat: &mut Stoat, on: bool) {
 /// neither ignored nor in an ignored directory, as the drain decides for a
 /// write. A log outside the working tree moves on every line, and the rule
 /// keeps the follow off it.
-fn catch_up_live_reload(stoat: &mut Stoat) {
+pub(crate) fn catch_up_live_reload(stoat: &mut Stoat) {
     let (repo_root, moved) = {
         let ws = stoat.active_workspace();
         let repo_root = ws.tree_root().to_path_buf();
