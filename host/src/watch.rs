@@ -481,6 +481,20 @@ mod tests {
             names
         }
 
+        /// Waits until `watcher` has queued an event on `path`, and gives up after
+        /// ten seconds.
+        ///
+        /// Events come in order, so what the disk raised before that one is queued
+        /// too. The return of a call to the watcher does not tell this, because
+        /// notify's thread can answer it before it reads the events that wait.
+        fn wait_until_queued(watcher: &LocalFsWatcher, path: &Path) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let queued = || watcher.queue.lock().expect("the queue").contains_key(path);
+            while Instant::now() < deadline && !queued() {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+
         /// The count of a path outlives its directory, and it must not stand in
         /// for a watch on the directory that takes the path next.
         #[test]
@@ -544,7 +558,7 @@ mod tests {
         fn a_late_deletion_leaves_the_arrival_at_its_path_in_the_queue() {
             let root = TempDir::new().expect("a temporary directory");
             let [tree, moved] = ["tree", "moved"].map(|name| root.path().join(name));
-            let dir = tree.join("dir");
+            let [dir, last] = ["dir", "last"].map(|name| tree.join(name));
             let watcher = LocalFsWatcher::new().expect("a watcher");
             for made in [&tree, &dir] {
                 fs::create_dir(made).expect("a directory");
@@ -552,19 +566,24 @@ mod tests {
             }
 
             fs::rename(&tree, &moved).expect("a tree to move");
+            wait_until_queued(&watcher, &tree);
             fs::create_dir(&tree).expect("a directory");
             watcher.watch(&tree).expect("a watch");
             fs::create_dir(&dir).expect("a directory");
             fs::remove_dir_all(&moved).expect("a tree to delete");
-            // notify's thread answers this call after it read the deletion.
-            watcher.watch(&tree).expect("a watch");
+            fs::create_dir(&last).expect("a directory");
+            wait_until_queued(&watcher, &last);
 
             let queued: Vec<_> = iter::from_fn(|| watcher.try_recv())
                 .map(|event| (event.path, event.kind))
                 .collect();
             assert_eq!(
                 queued,
-                [(tree, FsEventKind::Renamed), (dir, FsEventKind::Renamed)]
+                [
+                    (tree, FsEventKind::Renamed),
+                    (dir, FsEventKind::Renamed),
+                    (last, FsEventKind::Created),
+                ]
             );
         }
 
