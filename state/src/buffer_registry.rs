@@ -781,6 +781,23 @@ impl BufferRegistry {
         out
     }
 
+    /// Every buffer over a file at or below `path` that holds at most one byte.
+    ///
+    /// A buffer over a missing file is one of these, since its text is a lone
+    /// newline.
+    pub(crate) fn blank_below(&self, path: &Path) -> impl Iterator<Item = BufferId> {
+        self.buffers
+            .iter()
+            .filter(move |(_, entry)| {
+                entry.buffer.read().expect("buffer poisoned").rope().len() < 2
+                    && entry
+                        .path
+                        .as_ref()
+                        .is_some_and(|held| held.starts_with(path))
+            })
+            .map(|(&id, _)| id)
+    }
+
     /// Every buffer in the registry, path-bound ones first by path and scratch
     /// buffers after by id.
     ///

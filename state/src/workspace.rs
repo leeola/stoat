@@ -30,7 +30,7 @@ use crate::{
     editor_state::{EditorId, EditorState},
     git_status::Note,
     host::{
-        GitHost,
+        FsHost, GitHost,
         git::{FileChange, HunkTallies, MergeState},
     },
     input_history::InputHistory,
@@ -2241,6 +2241,17 @@ impl Workspace {
         self.diff.stale_tally();
     }
 
+    /// Diff each blank buffer again whose file lies at or below `path`, which
+    /// arrived in the working tree or left it.
+    ///
+    /// Such a buffer shows a removal for as long as the disk lacks its file, so
+    /// its diff goes stale with no edit of its text. See [`diff::file_removed`].
+    pub fn stale_blank_diffs(&mut self, path: &Path) {
+        for id in self.buffers.blank_below(path) {
+            self.diff.invalidate(id, None);
+        }
+    }
+
     /// Stale every buffer's diff map and blame. See [`DiffState::invalidate_all`]
     /// and [`BlameState::invalidate_all`].
     pub fn invalidate_all_diffs(&mut self) {
@@ -2318,6 +2329,7 @@ impl Workspace {
     pub(crate) fn want_diff_map(
         &mut self,
         executor: &Executor,
+        fs_host: &Arc<dyn FsHost>,
         git_host: &Arc<dyn GitHost>,
         language_registry: &LanguageRegistry,
         syntax_styles: &SyntaxStyles,
@@ -2330,6 +2342,7 @@ impl Workspace {
             &self.buffers,
             &self.git_root,
             executor,
+            fs_host,
             git_host,
             language_registry,
             syntax_styles,
@@ -2602,9 +2615,11 @@ impl Workspace {
     ///
     /// The visible set is collected here, since which buffers are on screen is
     /// a question about panes and editors rather than about diffs.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn drive_diff_jobs(
         &mut self,
         executor: &Executor,
+        fs_host: &Arc<dyn FsHost>,
         git_host: &Arc<dyn GitHost>,
         language_registry: &Arc<LanguageRegistry>,
         syntax_styles: &SyntaxStyles,
@@ -2619,6 +2634,7 @@ impl Workspace {
             &self.git_root,
             &visible,
             executor,
+            fs_host,
             git_host,
             language_registry,
             syntax_styles,

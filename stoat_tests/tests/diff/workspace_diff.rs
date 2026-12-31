@@ -12,11 +12,13 @@ use stoat::{
     app,
     buffer::BufferId,
     buffer_lifecycle::{OPEN_SYNC_MAX_BYTES, install_pending_opens},
+    debounce,
     diff_map::{
         DiffHunk, DiffHunkStatus, DiffMap, DiffStatus, GutterMark, MarkKind, MarkState,
         ProseChange, StagedMark,
     },
     display_map::syntax_theme::highlight_id_for_key,
+    host::{FsEventKind, FsHost},
     pane::View,
     test_fixture::workspace_diff::span_prose,
     test_harness::{TestHarness, editor},
@@ -2415,6 +2417,90 @@ fn a_staged_removal_reads_staged() {
         (1, 0),
         "git rm already put the removal in the index"
     );
+}
+
+/// A file on the disk can hold the lone newline that a removed file opens with.
+/// It diffs as the text it is, so a file that git holds that way has no change.
+#[test]
+fn a_file_of_one_blank_line_shows_no_removal() {
+    let marks = |head: &str| {
+        let map = based_harness(None, "", head, "\n");
+        let hunks: Vec<_> = map
+            .hunks()
+            .map(|hunk| (hunk.status, hunk.buffer_line_range.clone()))
+            .collect();
+        (hunks, map.staged_counts())
+    };
+
+    assert_eq!(
+        (marks("\n"), marks("a\nb\n")),
+        (
+            (vec![], (0, 0)),
+            (vec![(DiffHunkStatus::Modified, 0..1)], (0, 1)),
+        ),
+    );
+}
+
+/// A blank buffer shows a removal for as long as the disk lacks its file,
+/// whether the file went and came on its own or with its folder.
+#[test]
+fn a_blank_buffer_follows_its_file_off_the_disk_and_back() {
+    const FILE: &str = "/repo/sub/blank.rs";
+    let mut h = TestHarness::with_size(80, 24);
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
+    h.fake_git()
+        .add_repo("/repo")
+        .head_file("sub/blank.rs", "\n");
+    h.open_file(Path::new(FILE));
+    let buffer_id = h.stoat.focused_editor_ids().expect("focused editor").1;
+    h.settle_diff_map(buffer_id);
+
+    let shown = [
+        (FILE, FsEventKind::Created),
+        (FILE, FsEventKind::Removed),
+        ("/repo/sub", FsEventKind::Renamed),
+        ("/repo/sub", FsEventKind::Renamed),
+    ]
+    .map(|(moved, kind)| {
+        let fs = h.fake_fs();
+        match fs.exists(Path::new(FILE)) {
+            true => fs.remove_file(Path::new(FILE)).expect("the file is there"),
+            false => fs.insert_file(FILE, b"\n"),
+        }
+        h.fake_fs_watcher().inject(Path::new(moved), kind);
+        debounce::drain_fs_watch_events(&mut h.stoat);
+        h.settle_diff_map(buffer_id);
+        unstaged_hunks(&h, buffer_id)
+    });
+
+    let removal = vec![DiffHunkStatus::Deleted];
+    assert_eq!(shown, [vec![], removal.clone(), vec![], removal]);
+}
+
+/// A save puts a removed file back on the disk with the text of its buffer, so
+/// the buffer shows that text in place of the removal.
+#[test]
+fn a_saved_blank_buffer_shows_no_removal() {
+    let (mut h, buffer_id) = removed_file_harness("a\nb\n", false);
+    h.type_text(":w");
+    h.type_keys("enter");
+    h.settle_diff_map(buffer_id);
+
+    assert_eq!(unstaged_hunks(&h, buffer_id), [DiffHunkStatus::Modified]);
+}
+
+/// The status of each hunk in `buffer_id`'s installed diff map that the index
+/// does not hold.
+fn unstaged_hunks(h: &TestHarness, buffer_id: BufferId) -> Vec<DiffHunkStatus> {
+    let ws = h.stoat.active_workspace();
+    let buffer = ws.buffers.get(buffer_id).expect("buffer");
+    let guard = buffer.read().expect("poisoned");
+    let diff_map = guard.diff_map.as_ref().expect("diff map populated");
+    diff_map
+        .hunks()
+        .filter(|hunk| !hunk.staged())
+        .map(|hunk| hunk.status)
+        .collect()
 }
 
 /// A harness holding one repo file that HEAD has and the working tree does

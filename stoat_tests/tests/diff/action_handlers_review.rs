@@ -2464,6 +2464,30 @@ fn a_file_removed_from_disk_stages_its_deletion() {
     );
 }
 
+/// A file that holds nothing, or one blank line, is still in the working tree.
+/// The press stages its text rather than a removal.
+#[test]
+fn an_emptied_file_stages_its_text() {
+    let staged = |text: &str| {
+        let mut h = TestHarness::with_size(80, 14);
+        h.stage_review_scenario("/work", &[("a.rs", "a\nb\n", text)]);
+        press_in(&mut h, "a.rs", 0, &stoat_action::ToggleStageHunk)
+    };
+    let patch = |hunk: &str| {
+        vec![format!(
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n{hunk}"
+        )]
+    };
+
+    assert_eq!(
+        (staged(""), staged("\n")),
+        (
+            patch("@@ -1,2 +1,0 @@\n-a\n-b\n"),
+            patch("@@ -1,2 +1,1 @@\n-a\n+\n-b\n"),
+        ),
+    );
+}
+
 /// An unstage takes a file HEAD does not hold out of the index only when no
 /// line of it stays staged, from the hunk key and the line key alike.
 #[test]

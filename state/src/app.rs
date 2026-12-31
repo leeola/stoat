@@ -8505,6 +8505,7 @@ impl Stoat {
             workspaces,
             active_workspace,
             executor,
+            fs_host,
             git_host,
             language_registry,
             syntax_styles,
@@ -8514,6 +8515,7 @@ impl Stoat {
         } = self;
         workspaces[*active_workspace].drive_diff_jobs(
             executor,
+            fs_host,
             git_host,
             language_registry,
             syntax_styles,

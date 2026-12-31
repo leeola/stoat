@@ -971,28 +971,40 @@ fn queue_stage(stoat: &mut Stoat, unit: AmendUnit) -> UpdateEffect {
             },
         };
 
+        let fs_host = stoat.fs_host.clone();
         Some(Box::new(move || {
             let buffer_text = text.to_string();
+            let removed = diff::file_removed(&*fs_host, &path, &buffer_text);
             let root = repo.workdir().unwrap_or(git_root);
             let rel = path.strip_prefix(&root).unwrap_or(&path);
             let outcome = match (target, unit) {
-                (None, AmendUnit::Hunk) => index_hunk(&*repo, &path, rel, &buffer_text, cursor_row),
+                (None, AmendUnit::Hunk) => {
+                    index_hunk(&*repo, &path, rel, &buffer_text, removed, cursor_row)
+                },
                 (None, AmendUnit::Line) => index_rows(
                     &*repo,
                     &path,
                     rel,
                     &buffer_text,
+                    removed,
                     cursor_row..cursor_row + 1,
                     LINE_MESSAGES,
                 ),
-                (None, AmendUnit::Rows(rows)) => {
-                    index_rows(&*repo, &path, rel, &buffer_text, rows, RUN_MESSAGES)
-                },
+                (None, AmendUnit::Rows(rows)) => index_rows(
+                    &*repo,
+                    &path,
+                    rel,
+                    &buffer_text,
+                    removed,
+                    rows,
+                    RUN_MESSAGES,
+                ),
                 (Some(target), unit) => match amend::amended_file(
                     &*repo,
                     &target,
                     &path,
                     &buffer_text,
+                    removed,
                     cursor_row,
                     unit,
                 ) {
@@ -1220,10 +1232,11 @@ fn index_hunk(
     path: &Path,
     rel: &Path,
     buffer_text: &str,
+    removed: bool,
     cursor_row: u32,
 ) -> StageOutcome {
     let nothing = || StageOutcome::Unchanged("no hunk under the cursor".to_string());
-    let Some(texts) = read_staging_texts(repo, path, buffer_text) else {
+    let Some(texts) = read_staging_texts(repo, path, buffer_text, removed) else {
         return nothing();
     };
 
@@ -1255,8 +1268,13 @@ fn index_hunk(
 ///
 /// A file that no blob holds and that is no untracked work logs as such,
 /// because its press reports the same status as a row that no hunk covers.
-fn read_staging_texts(repo: &dyn GitRepo, path: &Path, buffer_text: &str) -> Option<StagingTexts> {
-    let Some(texts) = staging_texts(repo, path) else {
+fn read_staging_texts(
+    repo: &dyn GitRepo,
+    path: &Path,
+    buffer_text: &str,
+    removed: bool,
+) -> Option<StagingTexts> {
+    let Some(texts) = staging_texts(repo, path, removed) else {
         tracing::debug!(
             target: "stoat::review",
             path = %path.display(),
@@ -1269,6 +1287,7 @@ fn read_staging_texts(repo: &dyn GitRepo, path: &Path, buffer_text: &str) -> Opt
         path = %path.display(),
         head = texts.head.is_some(),
         in_index = texts.in_index,
+        removed,
         index_lines = texts.index.lines().count(),
         buffer_lines = buffer_text.lines().count(),
         "staging texts read"
@@ -1285,6 +1304,10 @@ struct StagingTexts {
     /// False for an untracked file, whose empty index text stands for no entry,
     /// so its stage creates one.
     in_index: bool,
+    /// True for a file gone from the working tree, so its stage takes it out
+    /// of the index. Its buffer's text says so only together with the disk,
+    /// see [`diff::file_removed`].
+    removed: bool,
 }
 
 /// HEAD's and the index's text for `path`, for a press that stages or
@@ -1301,7 +1324,7 @@ struct StagingTexts {
 /// An untracked file reads as empty index text with no entry behind it, so its
 /// stage adds the file to the index. [`None`] when no blob holds the file and
 /// the repo ignores it or it lies outside the workdir.
-fn staging_texts(repo: &dyn GitRepo, path: &Path) -> Option<StagingTexts> {
+fn staging_texts(repo: &dyn GitRepo, path: &Path, removed: bool) -> Option<StagingTexts> {
     let head = repo
         .head_content(path)
         .or_else(|| repo.head_content(&repo.rename_source(path)?));
@@ -1310,12 +1333,14 @@ fn staging_texts(repo: &dyn GitRepo, path: &Path) -> Option<StagingTexts> {
             head,
             index,
             in_index: true,
+            removed,
         });
     }
     diff::untracked_in_tree(repo, path).then(|| StagingTexts {
         head: None,
         index: String::new(),
         in_index: false,
+        removed,
     })
 }
 
@@ -1331,7 +1356,7 @@ fn stage_hunk_patch(
     cursor_row: u32,
 ) -> Option<String> {
     let index_text = texts.index.as_str();
-    let (buffer_text, removes_file) = stage_post_image(buffer_text);
+    let buffer_text = stage_post_image(buffer_text, texts.removed);
     let hunks = line_hunks(index_text, buffer_text);
     log_hunks_near(
         "stage hunk",
@@ -1357,21 +1382,21 @@ fn stage_hunk_patch(
         buffer_text,
         &hunks,
         k,
-        removes_file,
+        texts.removed,
         !texts.in_index,
     )
 }
 
-/// The text a stage diffs the index against, and whether it stands for a file
-/// removed from the working tree.
+/// The text a stage diffs the index or the commit against, where `removed`
+/// marks a file gone from the working tree.
 ///
 /// A removed file opens as a lone newline, which a diff reads as one blank
-/// line. It stages as empty text instead, so the patch removes the file rather
+/// line. It stages as empty text instead, so the stage removes the file rather
 /// than writing a blob that holds one blank line.
-fn stage_post_image(buffer_text: &str) -> (&str, bool) {
-    match diff::buffer_removed(buffer_text) {
-        true => ("", true),
-        false => (buffer_text, false),
+pub(super) fn stage_post_image(buffer_text: &str, removed: bool) -> &str {
+    match removed {
+        true => "",
+        false => buffer_text,
     }
 }
 
@@ -1433,11 +1458,12 @@ fn index_rows(
     path: &Path,
     rel: &Path,
     buffer_text: &str,
+    removed: bool,
     rows: Range<u32>,
     (staged, unstaged, nothing): (&'static str, &'static str, &'static str),
 ) -> StageOutcome {
     let unchanged = || StageOutcome::Unchanged(nothing.to_string());
-    let Some(texts) = read_staging_texts(repo, path, buffer_text) else {
+    let Some(texts) = read_staging_texts(repo, path, buffer_text, removed) else {
         return unchanged();
     };
     let rel = rel.to_string_lossy();
@@ -1548,7 +1574,7 @@ fn stage_rows_patch(
     rows: Range<u32>,
 ) -> Vec<String> {
     let index_text = texts.index.as_str();
-    let (buffer_text, removes_file) = stage_post_image(buffer_text);
+    let buffer_text = stage_post_image(buffer_text, texts.removed);
     let hunks = line_hunks(index_text, buffer_text);
     log_hunks_near(
         "stage rows",
@@ -1568,7 +1594,7 @@ fn stage_rows_patch(
                 index_text,
                 buffer_text,
                 &kept,
-                removes_file,
+                texts.removed,
                 !texts.in_index,
             ))
         })
@@ -1684,6 +1710,7 @@ mod tests {
             head: Some(HEAD.to_string()),
             index: HEAD.to_string(),
             in_index: true,
+            removed: false,
         };
 
         assert_eq!(

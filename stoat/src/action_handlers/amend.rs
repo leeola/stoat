@@ -13,7 +13,7 @@ use crate::{
     rebase::RebasePause,
     review_apply::base_line_range,
     review_walk::ReturnRef,
-    workspace::diff::{DiffBase, RevOrigin},
+    workspace::diff::{self, DiffBase, RevOrigin},
 };
 use std::{ops::Range, path::Path};
 
@@ -146,25 +146,41 @@ pub(super) fn amend_route(stoat: &Stoat, repo: &dyn GitRepo, path: &Path) -> Ame
 /// Neither direction writes the working tree, which is what makes an
 /// amended-out hunk read as unstaged rather than disappear.
 ///
-/// A cursor on no change returns `Err` with the status that says so.
+/// The commit stops holding the file, which answers `None` for its text, when
+/// the last line goes in of a file that is `removed` from the working tree, or
+/// out of a file that the commit adds.
+///
+/// A cursor on no change returns `Err` with the status that says so. So does a
+/// file that neither the commit nor its base holds and that is no new work,
+/// see [`diff::is_new_work`]. It has no diff on screen either.
 pub(super) fn amended_file(
     repo: &dyn GitRepo,
     target: &AmendTarget,
     path: &Path,
     buffer_text: &str,
+    removed: bool,
     cursor_row: u32,
     unit: AmendUnit,
-) -> Result<(String, &'static str), &'static str> {
+) -> Result<(Option<String>, &'static str), &'static str> {
+    let (into, out_of, nothing) = unit.messages();
+
     // Read from the commit rather than from HEAD. They name the same content
     // while the tree stands here, but the amend rewrites one particular commit,
     // and reading it by sha is what keeps those two from drifting apart.
-    let head = repo.content_at(&target.head_sha, path).unwrap_or_default();
-    let parent = match &target.base_sha {
-        Some(sha) => repo.content_at(sha, path).unwrap_or_default(),
-        None => String::new(),
-    };
+    let head = repo.content_at(&target.head_sha, path);
+    let parent = target
+        .base_sha
+        .as_ref()
+        .and_then(|sha| repo.content_at(sha, path));
+    if head.is_none() && parent.is_none() && !diff::is_new_work(repo, path) {
+        return Err(nothing);
+    }
+    let added = parent.is_none();
+    let head = head.unwrap_or_default();
+    let parent = parent.unwrap_or_default();
 
-    let amend_in = || amended_content(&head, buffer_text, &head, cursor_row, true, &unit);
+    let post_image = review::stage_post_image(buffer_text, removed);
+    let amend_in = || amended_content(&head, post_image, &head, cursor_row, true, &unit);
     // Amending out diffs the parent against the commit, so it reads the
     // commit's rows. An edit above the hunk moves the buffer rows off those.
     let amend_out = || {
@@ -184,15 +200,17 @@ pub(super) fn amended_file(
             &head_unit,
         )
     };
-    let (into, out_of, nothing) = unit.messages();
+    // Empty text does not tell a file that is gone from one that holds zero
+    // bytes, so the side the text comes from decides.
+    let held = |text: String, gone: bool| Some(text).filter(|text| !gone || !text.is_empty());
     amend_in()
-        .map(|text| (text, into))
-        .or_else(|| amend_out().map(|text| (text, out_of)))
+        .map(|text| (held(text, removed), into))
+        .or_else(|| amend_out().map(|text| (held(text, added), out_of)))
         .ok_or(nothing)
 }
 
-/// Write `amended` into the commit at `rel`, rewrite the commit, and carry the
-/// walk's branch onto the result.
+/// Write `amended` into the commit at `rel`, or take `rel` out of it for a
+/// `None`, rewrite the commit, and carry the walk's branch onto the result.
 ///
 /// A walk that stands on a branch carries that branch onto the rewritten
 /// commit. The walk reached the commit by detaching HEAD, so the amend writes
@@ -204,11 +222,11 @@ pub(super) fn write_amend(
     repo: &dyn GitRepo,
     target: &AmendTarget,
     rel: &Path,
-    amended: String,
+    amended: Option<String>,
     message: &'static str,
 ) -> StageOutcome {
     // One path, so every other blob in the commit keeps the entry it had.
-    let updates = [(rel.to_path_buf(), Some(amended))];
+    let updates = [(rel.to_path_buf(), amended)];
     let tree = match repo.tree_with_updates(&target.head_sha, &updates) {
         Ok(tree) => tree,
         Err(err) => {

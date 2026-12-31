@@ -14,6 +14,7 @@ use stoat::{
         diff::{DiffBase, PairBase},
     },
 };
+use stoat_action::Action;
 
 /// A repo whose tip commit rewrites one line, walked onto so the tree,
 /// HEAD, and the diff base are all where the transport needs them.
@@ -254,9 +255,8 @@ fn an_amend_re_anchors_its_commit_after_the_cursor_steps_off() {
     );
 }
 
-/// A root commit has no parent to read, so the base is the empty tree.
-/// Amending its content out empties the file rather than restoring text no
-/// earlier commit ever held.
+/// A root commit has no parent to read, so the base is the empty tree, which
+/// holds no file. Amending all of a file out takes the file out of the commit.
 #[test]
 fn a_root_commit_amends_against_the_empty_tree() {
     let mut h = walking_a_root_commit("a\nb\nc\n");
@@ -266,9 +266,134 @@ fn a_root_commit_amends_against_the_empty_tree() {
     h.settle();
 
     assert_eq!(
-        committed(&h).as_deref(),
-        Some(""),
-        "the commit gave back everything it introduced",
+        committed(&h),
+        None,
+        "the commit should give back everything it introduced",
+    );
+}
+
+/// The text the tip commit holds for `f.rs` once `press` runs on its first
+/// row, or `None` when the commit holds no such file.
+///
+/// The commit takes the file from `base` to `tip`, and `disk` is the file in
+/// the working tree. A `None` among the three stands for no file there.
+fn amended(
+    press: &dyn Action,
+    base: Option<&str>,
+    tip: Option<&str>,
+    disk: Option<&str>,
+) -> Option<String> {
+    let files = |a, text: Option<_>| -> Vec<(&str, &str)> {
+        let file = text.map(|text| ("f.rs", text));
+        [("a.rs", a)].into_iter().chain(file).collect()
+    };
+    let (parent, commit) = (files("a\n", base), files("b\n", tip));
+
+    let mut h = TestHarness::with_size(80, 14);
+    h.seed_linear_history(
+        "/repo",
+        &[("c1", "root", &parent), ("c2", "change", &commit)],
+    );
+    {
+        let mut repo = h.fake_git().add_repo("/repo");
+        repo.branch("main", "c2").set_head_branch("main");
+        for (rel, text) in &commit {
+            repo.head_file(rel, text);
+        }
+    }
+    h.stoat.active_workspace_mut().git_root = "/repo".into();
+    h.fake_fs().insert_file("/repo/a.rs", b"b\n");
+    if let Some(text) = disk {
+        h.fake_fs().insert_file("/repo/f.rs", text.as_bytes());
+    }
+
+    walk_onto(&mut h, "c2");
+    h.open_file(Path::new("/repo/f.rs"));
+    cursor_to(&mut h, 0);
+    stoat::action_handlers::dispatch(&mut h.stoat, press);
+    h.settle();
+
+    let repo = h.stoat.git_host.discover(Path::new("/repo")).expect("repo");
+    let head = repo.resolve_rev("HEAD").expect("HEAD");
+    repo.commit_tree(&head)
+        .expect("the tree")
+        .remove(Path::new("f.rs"))
+}
+
+/// An amend in takes the file as the working tree has it, and an amend out as
+/// the commit's base has it, also when that side has no file or an empty one.
+#[test]
+fn an_amend_moves_the_presence_of_a_file_with_its_text() {
+    const TEXT: Option<&str> = Some("x\ny\n");
+    let (hunk, line) = (
+        &stoat_action::ToggleStageHunk,
+        &stoat_action::ToggleStageLine,
+    );
+    assert_eq!(
+        [
+            ("removed", amended(hunk, TEXT, TEXT, None)),
+            ("removed, one line", amended(line, TEXT, TEXT, None)),
+            ("emptied", amended(hunk, TEXT, TEXT, Some(""))),
+            ("blanked", amended(hunk, TEXT, TEXT, Some("\n"))),
+            ("untracked", amended(hunk, None, None, TEXT)),
+            ("added by the commit", amended(hunk, None, TEXT, TEXT)),
+            ("added, one line", amended(line, None, TEXT, TEXT)),
+            ("filled by the commit", amended(hunk, Some(""), TEXT, TEXT)),
+            ("deleted by the commit", amended(hunk, TEXT, None, None)),
+        ]
+        .map(|(case, text)| (case, text.as_deref().map(str::to_string))),
+        [
+            ("removed", None),
+            ("removed, one line", Some("y\n")),
+            ("emptied", Some("")),
+            ("blanked", Some("\n")),
+            ("untracked", TEXT),
+            ("added by the commit", None),
+            ("added, one line", Some("y\n")),
+            ("filled by the commit", Some("")),
+            ("deleted by the commit", TEXT),
+        ]
+        .map(|(case, text)| (case, text.map(str::to_string))),
+    );
+}
+
+/// A file that the repository ignores is no work, so a walk shows no diff over
+/// it and a press leaves it out of the commit. The index can hold such a file
+/// all the same, and git then tracks it as any other.
+#[test]
+fn an_ignored_file_joins_the_commit_only_when_the_index_holds_it() {
+    let pressed = |tracked: bool| {
+        let mut h = walking_the_tip();
+        {
+            let mut repo = h.fake_git().add_repo("/repo");
+            repo.ignored("x.log");
+            if tracked {
+                repo.index_file("x.log", "noise\n");
+            }
+        }
+        h.fake_fs().insert_file("/repo/x.log", b"noise\n");
+        h.open_file(Path::new("/repo/x.log"));
+        let buffer_id = h.stoat.focused_editor_ids().expect("editor").1;
+        h.settle_diff_map(buffer_id);
+
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ToggleStageHunk);
+        h.settle();
+
+        let ws = h.stoat.active_workspace();
+        let shows_diff = ws
+            .buffers
+            .get(buffer_id)
+            .is_some_and(|buffer| buffer.read().expect("poisoned").diff_map.is_some());
+        let repo = h.stoat.git_host.discover(Path::new("/repo")).expect("repo");
+        let head = repo.resolve_rev("HEAD").expect("HEAD");
+        (shows_diff, repo.commit_tree(&head).expect("the tree"))
+    };
+
+    let tip = ("a.rs".into(), "a\nb\nX\n".to_string());
+    let added = ("x.log".into(), "noise\n".to_string());
+    assert_eq!(
+        (pressed(false), pressed(true)),
+        ((false, [tip.clone()].into()), (true, [tip, added].into())),
     );
 }
 

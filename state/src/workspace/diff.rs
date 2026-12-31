@@ -718,6 +718,7 @@ impl DiffState {
         buffers: &BufferRegistry,
         git_root: &Path,
         executor: &Executor,
+        fs_host: &Arc<dyn FsHost>,
         git_host: &Arc<dyn GitHost>,
         language_registry: &LanguageRegistry,
         syntax_styles: &SyntaxStyles,
@@ -767,6 +768,7 @@ impl DiffState {
         };
 
         let task = executor.spawn_blocking({
+            let fs_host = fs_host.clone();
             let git_host = git_host.clone();
             let git_root = git_root.to_path_buf();
             let redraw = redraw_notify.clone();
@@ -778,6 +780,7 @@ impl DiffState {
             let tree_cache = whole.then(|| self.tree_cache.clone());
             move || {
                 let out = run_diff_job(
+                    &*fs_host,
                     &*git_host,
                     &git_root,
                     path,
@@ -992,6 +995,7 @@ impl DiffState {
         git_root: &Path,
         visible: &[BufferId],
         executor: &Executor,
+        fs_host: &Arc<dyn FsHost>,
         git_host: &Arc<dyn GitHost>,
         language_registry: &Arc<LanguageRegistry>,
         syntax_styles: &SyntaxStyles,
@@ -1101,6 +1105,7 @@ impl DiffState {
                 .map(|state| state.tree.clone());
 
             let task = executor.spawn_blocking({
+                let fs_host = fs_host.clone();
                 let git_host = git_host.clone();
                 let git_root = git_root.to_path_buf();
                 let redraw = redraw_notify.clone();
@@ -1112,6 +1117,7 @@ impl DiffState {
                 let tree_cache = self.tree_cache.clone();
                 move || {
                     let out = run_diff_job(
+                        &*fs_host,
                         &*git_host,
                         &git_root,
                         path,
@@ -1658,6 +1664,7 @@ pub fn request_diff_map(
     }
 
     let executor = stoat.executor.clone();
+    let fs_host = stoat.fs_host.clone();
     let git_host = stoat.git_host.clone();
     let language_registry = stoat.language_registry.clone();
     let syntax_styles = stoat.syntax_styles.clone();
@@ -1666,6 +1673,7 @@ pub fn request_diff_map(
     let name = landing.as_ref().map(DiffLanding::name);
     let unwanted = stoat.active_workspace_mut().want_diff_map(
         &executor,
+        &fs_host,
         &git_host,
         &language_registry,
         &syntax_styles,
@@ -1768,6 +1776,7 @@ pub(crate) fn settle_timer(executor: &Executor, redraw_notify: &Arc<Notify>) -> 
 /// changeset.
 #[allow(clippy::too_many_arguments)]
 fn run_diff_job(
+    fs_host: &dyn FsHost,
     git_host: &dyn GitHost,
     git_root: &Path,
     path: PathBuf,
@@ -1787,6 +1796,7 @@ fn run_diff_job(
 ) -> DiffJobOutput {
     // Materialized only now that a job is committed, off the event-loop thread.
     let buffer_text = buffer_snapshot.visible_text.to_string();
+    let removed = file_removed(fs_host, &path, &buffer_text);
     // A miss is an answer, so it is filed back like a hit and the next settle
     // in an ignored buffer walks nothing.
     let base = match cached_base {
@@ -1798,6 +1808,7 @@ fn run_diff_job(
     let computed = base.as_ref().and_then(|base| {
         compute_diff_map(
             &buffer_text,
+            removed,
             language,
             has_grammar,
             syntax_styles,
@@ -2222,9 +2233,13 @@ pub(crate) type BaseHighlightCache = Arc<Mutex<BaseHighlightMemo>>;
 /// pass for its residue alone, so it offers every subtree that it held. A file
 /// with no hunk, no `language`, or a side over the byte limit answers no
 /// residue.
+///
+/// `removed` marks a buffer whose file is gone from the working tree, as
+/// [`file_removed`] answers it. The map then holds the removal as one hunk.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compute_diff_map(
     buffer_text: &str,
+    removed: bool,
     language: Option<&Arc<Language>>,
     has_grammar: bool,
     syntax_styles: &SyntaxStyles,
@@ -2264,7 +2279,7 @@ pub(super) fn compute_diff_map(
             .as_deref()
             .is_some_and(|from| !from.is_empty());
     let mut residue = None;
-    let mut diff_map = if buffer_removed(buffer_text) && had_content {
+    let mut diff_map = if removed && had_content {
         if base_text.is_empty() {
             // The removal is already in the base, so the staged mark the
             // text behind it yields below is all there is to show.
@@ -2277,7 +2292,7 @@ pub(super) fn compute_diff_map(
             // a review, the approval of the anchor's row decides.
             let staged = match &base.approved {
                 Some(approved) => approved.covers(&(0..1)),
-                None => buffer_removed(staged_text),
+                None => staged_text.is_empty(),
             };
             let unstaged_lines = match staged {
                 true => Vec::new(),
@@ -2452,15 +2467,16 @@ pub fn base_texts(
 ) -> Option<DiffBaseText> {
     match base_override {
         Some(DiffBase::Rev { sha, origin }) => {
-            let rev = Arc::new(match sha {
-                Some(sha) => repo.content_at(sha, path).unwrap_or_default(),
-                None => String::new(),
-            });
+            let rev = sha.as_ref().and_then(|sha| repo.content_at(sha, path));
+            let head = repo.head_content(path);
+            if rev.is_none() && head.is_none() && !is_new_work(repo, path) {
+                return None;
+            }
+
+            let rev = Arc::new(rev.unwrap_or_default());
             let staged = match origin {
                 RevOrigin::Review { .. } => rev.clone(),
-                RevOrigin::Named(_) | RevOrigin::ParentOf(_) => {
-                    Arc::new(repo.head_content(path).unwrap_or_default())
-                },
+                RevOrigin::Named(_) | RevOrigin::ParentOf(_) => Arc::new(head.unwrap_or_default()),
             };
             Some(DiffBaseText::new(rev, staged, None))
         },
@@ -2544,6 +2560,16 @@ fn working_tree_texts(repo: &dyn GitRepo, path: &Path) -> Option<(Arc<String>, A
     untracked_in_tree(repo, path).then(|| (Arc::default(), Arc::default(), true))
 }
 
+/// Whether `path`, which no commit at hand holds, is work that a commit can
+/// take.
+///
+/// git tracks a file that the index holds, also one that `git add -f` put there
+/// over an ignore rule. Every other file is new work where
+/// [`untracked_in_tree`] says so.
+pub fn is_new_work(repo: &dyn GitRepo, path: &Path) -> bool {
+    repo.index_content(path).is_some() || untracked_in_tree(repo, path)
+}
+
 /// Whether `path` lies inside the repo's workdir with no ignore rule over it.
 ///
 /// A file no blob holds is new work only there. The two files that keep no
@@ -2577,15 +2603,26 @@ fn moved_base(repo: &dyn GitRepo, path: &Path) -> Option<(Arc<String>, Arc<Strin
     Some((Arc::new(head), Arc::new(index)))
 }
 
-/// Whether `buffer_text` stands for a file that is no longer in the working
-/// tree.
+/// Whether `buffer_text`, the text of the buffer over `path`, stands for a file
+/// that is no longer in the working tree.
 ///
 /// A removed file still opens. The read misses and the open path substitutes a
-/// lone newline, so the buffer holds `"\n"` rather than nothing. A test for an
-/// empty string alone therefore misses every real removal and catches only a
-/// file that exists holding zero bytes.
-pub fn buffer_removed(buffer_text: &str) -> bool {
-    buffer_text.is_empty() || buffer_text == "\n"
+/// lone newline, so the buffer holds `"\n"` rather than nothing. A file on the
+/// disk can hold that text too, or none, so such a text costs a look at the
+/// disk. Every other text answers without one. A folder that took the place of
+/// the file leaves it removed.
+///
+/// The answer can change with no edit of the text. See
+/// [`Workspace::stale_blank_diffs`] for what keeps a diff in step.
+pub fn file_removed(fs_host: &dyn FsHost, path: &Path, buffer_text: &str) -> bool {
+    let on_disk = || {
+        fs_host
+            .metadata(path)
+            .ok()
+            .flatten()
+            .is_some_and(|meta| !meta.is_dir)
+    };
+    matches!(buffer_text, "" | "\n") && !on_disk()
 }
 
 /// Highlight `base_text` for the diff view's left column, per base line.
@@ -2848,11 +2885,12 @@ fn changed_byte_ranges(input: &ReviewFileInput) -> Vec<Range<usize>> {
 mod tests {
     use super::{
         BaseHighlightCache, BaseHighlightMemo, DiffBase, DiffBaseText, changed_byte_ranges,
-        compute_base_highlights, compute_diff_map, diff_sides,
+        compute_base_highlights, compute_diff_map, diff_sides, file_removed,
     };
     use crate::{
         diff_map::{BaseHighlights, DiffHunkStatus, DiffMap, MarkKind, ProseChange, StagedMark},
         display_map::syntax_theme::{self, SyntaxStyles},
+        host::FakeFs,
         review::ReviewFileInput,
         review_approval::ApprovedRows,
         test_fixture::workspace_diff::span_prose,
@@ -2960,6 +2998,7 @@ mod tests {
         let whole_diff = TreeCache::default();
         compute_diff_map(
             buffer,
+            false,
             Some(&language),
             true,
             &styles,
@@ -2998,6 +3037,7 @@ mod tests {
         let hunks = |buffer_tree| {
             compute_diff_map(
                 buffer,
+                false,
                 Some(&language),
                 true,
                 &styles,
@@ -3048,6 +3088,7 @@ mod tests {
 
         let diff_map = compute_diff_map(
             text,
+            false,
             Some(&language),
             true,
             &styles,
@@ -3070,7 +3111,8 @@ mod tests {
         );
     }
 
-    /// The map the line pass alone builds for `buffer` against `base`.
+    /// The map the line pass alone builds for `buffer` against `base`. A lone
+    /// newline stands for a removed file.
     fn plain_diff(buffer: &str, base: &DiffBaseText) -> DiffMap {
         line_pass_diff(buffer, base, false)
     }
@@ -3079,6 +3121,7 @@ mod tests {
     fn line_pass_diff(buffer: &str, base: &DiffBaseText, has_grammar: bool) -> DiffMap {
         compute_diff_map(
             buffer,
+            buffer == "\n",
             None,
             has_grammar,
             &SyntaxStyles::from_theme(&Theme::empty()),
@@ -3091,6 +3134,25 @@ mod tests {
         .map
     }
 
+    /// A blank text stands for a removed file only when no file is at its path.
+    /// A folder there is none.
+    #[test]
+    fn a_blank_text_is_a_removed_file_only_without_a_file_on_the_disk() {
+        let fs = FakeFs::new();
+        fs.insert_file("/blank", b"\n");
+        fs.insert_file("/folder/file", b"x\n");
+        let removed = |path: &str, text: &str| file_removed(&fs, Path::new(path), text);
+
+        assert_eq!(
+            [
+                ["", "\n", "x\n"].map(|text| removed("/gone", text)),
+                ["", "\n", "x\n"].map(|text| removed("/blank", text)),
+                ["", "\n", "x\n"].map(|text| removed("/folder", text)),
+            ],
+            [[true, true, false], [false; 3], [true, true, false]],
+        );
+    }
+
     /// A removed file keeps one hunk, and still offers the code that it held
     /// to the pairing across files.
     #[test]
@@ -3101,6 +3163,7 @@ mod tests {
         let base = "fn a() { one(1); }\nfn b() { two(2); }\n";
         let computed = compute_diff_map(
             "\n",
+            true,
             Some(&language),
             true,
             &SyntaxStyles::from_theme(&Theme::empty()),

@@ -585,8 +585,7 @@ fn write_buffer_to_disk(
         held = true,
         "saved buffer"
     );
-    // The bytes reached the disk, which is what the repo-wide tally reads.
-    stoat.active_workspace_mut().stale_hunk_tally();
+    stale_disk_readers(stoat, path);
     if let Some(mtime) = stoat
         .fs_host
         .metadata(path)
@@ -832,8 +831,7 @@ fn finish_pending_save(stoat: &mut Stoat, pending: &PendingSave) {
         held,
         "saved buffer"
     );
-    // The bytes reached the disk, which is what the repo-wide tally reads.
-    stoat.active_workspace_mut().stale_hunk_tally();
+    stale_disk_readers(stoat, &pending.path);
     if let Some(mtime) = stoat
         .fs_host
         .metadata(&pending.path)
@@ -876,6 +874,16 @@ fn finish_pending_save(stoat: &mut Stoat, pending: &PendingSave) {
         return;
     };
     notify_did_save(stoat, pending.buffer_id, &pending.path, &rope);
+}
+
+/// Stale what reads the disk, once a save has put its bytes at `path`.
+///
+/// The repo-wide tally counts the lines there. A blank buffer over the file
+/// shows a removal only while the file is missing.
+fn stale_disk_readers(stoat: &mut Stoat, path: &Path) {
+    let ws = stoat.active_workspace_mut();
+    ws.stale_hunk_tally();
+    ws.stale_blank_diffs(path);
 }
 
 /// Re-apply the config just written to `path`, when it is one of the two this

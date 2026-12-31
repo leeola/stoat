@@ -232,6 +232,9 @@ impl<'a> DepartedPaths<'a> {
 /// per drain. Another tool's write moves the counts that the changes view and
 /// the status bar read, also for a file with no open buffer.
 ///
+/// A path that arrives or departs diffs the blank buffers at or below it again,
+/// since such a buffer shows a removal for as long as its file is missing.
+///
 /// A file that a language server's registered watchers name also goes to that
 /// server, in one `workspace/didChangeWatchedFiles` notification at the end of
 /// the turn. The server turned its own watcher off when it registered them, so
@@ -435,6 +438,8 @@ pub fn drain_fs_watch_events(stoat: &mut Stoat) {
             if path.starts_with(&git_root) {
                 reindex_departed_files(stoat, &path, &git_root);
             }
+
+            stoat.active_workspace_mut().stale_blank_diffs(&path);
         }
 
         if in_git_dir {
