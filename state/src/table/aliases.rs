@@ -12,6 +12,7 @@
 use super::hosted;
 use crate::data_yaml;
 use std::{
+    cmp::Ordering,
     collections::{HashMap, HashSet},
     iter,
     sync::Arc,
@@ -39,9 +40,9 @@ type Pair = (Option<NodeRef>, Option<NodeRef>);
 /// as `retries, timeout move`.
 ///
 /// A key that a mapping has itself hides the merged one, so its merge key does not
-/// read that one. Nor does an alias in the list of a merge key read a key that a
-/// record before it holds. An alias inside the text that an edit replaces has no
-/// note.
+/// read that one. A later merge key hides the keys of an earlier one as well, and a
+/// record in the list of a merge key those of the records after it. An alias inside
+/// the text that an edit replaces has no note.
 ///
 /// `edits` are in range order and do not overlap, and `yaml` is the grammar `doc`
 /// was read with. A document of another format has no alias.
@@ -131,7 +132,7 @@ fn note(was: &NodeRef, is: &NodeRef) -> Option<String> {
     let (tops, read) = match [was, is].map(merged_into) {
         [Some(before), Some(after)] => {
             let mut entries = paired(&before, &after);
-            entries.retain(|entry| read_through(was, entry));
+            entries.retain(|entry| read_through([was, is], entry));
             ([before, after], entries)
         },
         _ => {
@@ -169,21 +170,38 @@ fn merged_into(alias: &NodeRef) -> Option<NodeRef> {
     merge.parent().filter(|_| merge.form() == Form::Merge)
 }
 
-/// Whether a mapping that merges `alias` reads `entry`, one of its keys in the two
-/// texts, through that alias.
+/// Whether a mapping that merges an alias reads `entry`, one of its keys in the two
+/// texts, through that alias, which is one of `aliases` in each.
 ///
-/// The first record of a list that holds a key gives its value. Where the texts
-/// read a key from two records, the earlier one lost or gained it, so the value
-/// moves through that one.
-fn read_through(alias: &NodeRef, (was, is): &Pair) -> bool {
+/// Where the texts read a key from two records, the one that wins over the other lost
+/// or gained it, so the value moves through that one.
+fn read_through(aliases: [&NodeRef; 2], (was, is): &Pair) -> bool {
     let merged = |entry: &NodeRef| entry.form() == Form::Merged;
     if !is.as_ref().or(was.as_ref()).is_some_and(merged) {
         return false;
     }
 
-    let place = |entry: &NodeRef| Some(entry.original()?.parent()?.position());
-    let first = [was, is].into_iter().flatten().filter_map(place).min();
-    alias.form() == Form::Merge || first == Some(alias.position())
+    let strongest = iter::zip(aliases, [was, is])
+        .filter_map(|(alias, entry)| strength(entry.as_ref()?, alias))
+        .max();
+    strongest == Some(Ordering::Equal)
+}
+
+/// How the record that gives `entry`, a merged entry of a mapping, stands to the one
+/// that `alias` reads there, greater when it wins over it.
+///
+/// The record of a later merge key wins over that of an earlier one, and of the records
+/// in one list the first one wins.
+fn strength(entry: &NodeRef, alias: &NodeRef) -> Option<Ordering> {
+    // An entry stands at the end of the merge key that brings it in.
+    let at = entry.span().start;
+    if alias.form() == Form::Merge {
+        return Some(at.cmp(&alias.span().end));
+    }
+
+    let place = entry.original()?.parent()?.position();
+    let merge = at.cmp(&alias.parent()?.span().end);
+    Some(merge.then(alias.position().cmp(&place)))
 }
 
 /// The values at or inside those of `read` that are not alike in the two texts, in
@@ -409,6 +427,34 @@ mod tests {
                 noted(&[(5, "q moves to 2")]),
                 noted(&[(5, "r moves to 5")]),
             ],
+        );
+    }
+
+    /// Each of two merge keys notes what the mapping reads through it. A later one hides a
+    /// key of an earlier one, and notes a key that its record loses or gains, whatever
+    /// place the key has in a list.
+    #[test]
+    fn each_of_two_merge_keys_notes_what_moves_through_it() {
+        let text = concat!(
+            "x: &x {a: 1, c: 1}\ny: &y {a: 2, b: 2}\n",
+            "m:\n  <<: *x\n  <<: *y\n",
+            "n:\n  <<: [*y, {c: 3}]\n  <<: *x\n",
+        );
+        let (x, y) = ("a: 1, c: 1", "a: 2, b: 2");
+        let cases = [
+            (x, "a: 5, c: 1", &[(8, "a moves to 5")][..]),
+            (x, "a: 1, c: 5", &[(4, "c moves to 5"), (8, "c moves to 5")]),
+            (x, "c: 1", &[(8, "a moves to 2")]),
+            (x, "a: 1, c: 1, b: 5", &[(8, "b moves to 5")]),
+            (y, "a: 5, b: 2", &[(5, "a moves to 5")]),
+            (y, "a: 2, b: 5", &[(5, "b moves to 5"), (7, "b moves to 5")]),
+            (y, "b: 2", &[(5, "a moves to 1")]),
+            (y, "a: 2, b: 2, c: 5", &[(5, "c moves to 5")]),
+        ];
+
+        assert_eq!(
+            cases.map(|(from, to, _)| moved(text, &[(from, to)])),
+            cases.map(|(_, _, notes)| noted(notes)),
         );
     }
 

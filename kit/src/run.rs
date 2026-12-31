@@ -2349,7 +2349,7 @@ mod tests {
     };
     use std::{
         cell::Cell,
-        collections::HashMap,
+        collections::{HashMap, HashSet},
         iter,
         ops::Range,
         sync::{Arc, Mutex},
@@ -7711,7 +7711,7 @@ mod tests {
         builder.close(12);
         let mapping = builder.open_record(Some("m"), 18);
         builder.key_span(18..20);
-        builder.merge(22..24, "x", &["b"]);
+        builder.merge(22..24, "x", &HashSet::from(["b"]));
         builder.key_span(27..28);
         builder.scalar(Some("b"), 30..31, Scalar::Int(2));
         builder.close(31);

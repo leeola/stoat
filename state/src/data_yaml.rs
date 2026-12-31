@@ -11,7 +11,7 @@
 //! See also:
 //! - [`crate::table::read_doc`], which reads a `.yaml` or `.yml` table's source with [`read`].
 
-use std::{borrow::Cow, iter, ops::Range, sync::Arc};
+use std::{borrow::Cow, collections::HashSet, iter, ops::Range, sync::Arc};
 use stoat_kit::{
     doc::{
         Doc, DocBuilder, Form, Format, MergedKeys, NodeId, json,
@@ -405,28 +405,35 @@ impl<'a> Walk<'a> {
     /// Reads the entries of `mapping`, a mapping or an error node in a
     /// record's place, into the record opened last.
     ///
-    /// The first `<<` whose value is an alias, a record or a list of records is a
-    /// merge key. It merges in the entries of those records, and each entry of the
-    /// mapping whose key one of them holds overrides the merged one, before the
-    /// `<<` or after it. A key with no value, as `b` in `{a: 1, b}`, reads as a
-    /// null. Of a broken stretch inside the mapping, only the pairs read.
+    /// Each `<<` whose value is an alias, a record or a list of records is a merge
+    /// key. It merges in the entries of those records, and an entry of a later one
+    /// replaces that of an earlier one. Each entry of the mapping whose key one of
+    /// them holds overrides the merged one, before the `<<` or after it.
+    ///
+    /// A key with no value, as `b` in `{a: 1, b}`, reads as a null. Of a broken
+    /// stretch inside the mapping, only the pairs read.
     fn entries(&mut self, mapping: Node<'_>) {
         let flow = mapping.kind() == "flow_mapping";
-        let parts = flattened(mapping);
-        let merges = parts.iter().any(|&(part, _)| self.is_merge_key(part));
-        let keys: Vec<(Node<'_>, Cow<'a, str>)> = match merges {
-            true => parts
+        let parts: Vec<(Node<'_>, bool, bool)> = flattened(mapping)
+            .into_iter()
+            .map(|(part, broken)| (part, broken, self.is_merge_key(part)))
+            .collect();
+
+        let merges = parts.iter().filter(|(.., is_merge)| *is_merge).count();
+        let keys: Vec<Cow<'a, str>> = match merges {
+            0 => Vec::new(),
+            _ => parts
                 .iter()
-                .filter(|&&(part, broken)| is_entry(part, flow && !broken))
-                .map(|&(part, _)| (part, self.key_text(part)))
+                .filter(|&&(part, broken, is_merge)| !is_merge && is_entry(part, flow && !broken))
+                .map(|&(part, ..)| self.key_text(part))
                 .collect(),
-            false => Vec::new(),
         };
+        let skip: HashSet<&str> = keys.iter().map(|key| &**key).collect();
 
         let mut own = Vec::new();
-        let mut merged = None;
+        let mut merged = MergedKeys::new();
         let mut last = None;
-        for (part, broken) in parts {
+        for (part, broken, is_merge) in parts {
             if !is_entry(part, flow && !broken) {
                 if part.kind() == ","
                     && !broken
@@ -437,12 +444,13 @@ impl<'a> Walk<'a> {
                 continue;
             }
 
-            if merges && merged.is_none() && self.is_merge_key(part) {
-                let others = keys.iter().filter(|(other, _)| *other != part);
-                let skip: Vec<&str> = others.map(|(_, key)| &**key).collect();
+            if is_merge {
                 let (id, read) = self.merge(part, &skip);
                 last = Some(id);
-                merged = read;
+                match read {
+                    Some(read) => merged.extend(read),
+                    None => own.push((Cow::Borrowed("<<"), id)),
+                }
                 continue;
             }
 
@@ -451,13 +459,13 @@ impl<'a> Walk<'a> {
             own.push((key, id));
         }
 
-        let Some(merged) = merged else {
-            return;
-        };
         for (key, id) in own {
             if let Some(name) = merged.get(&*key) {
                 self.builder.overrides(id, name.as_deref());
             }
+        }
+        if merges > 1 {
+            self.builder.settle_merges();
         }
     }
 
@@ -476,7 +484,7 @@ impl<'a> Walk<'a> {
                 _ if is_pair(part) => {
                     let id = self.builder.open_record(None, part.start_byte());
                     if self.is_merge_key(part) {
-                        self.merge(part, &[]);
+                        self.merge(part, &HashSet::new());
                     } else {
                         self.entry(part);
                     }
@@ -528,7 +536,7 @@ impl<'a> Walk<'a> {
     /// Answers the `<<` entry and the keys of the records it reads, or `None` where
     /// its value is neither an alias nor a record nor a list of records, so that it
     /// merges nothing.
-    fn merge(&mut self, pair: Node<'_>, skip: &[&str]) -> (NodeId, Option<MergedKeys>) {
+    fn merge(&mut self, pair: Node<'_>, skip: &HashSet<&str>) -> (NodeId, Option<MergedKeys>) {
         let value = pair
             .child_by_field_name("value")
             .and_then(|value| parts(value).1);
@@ -3621,6 +3629,75 @@ x: 1
         );
     }
 
+    /// A mapping merges each of its merge keys. A later one gives the value of a key that
+    /// both read, also where its anchor stands between the two. A key of the mapping's
+    /// own wins over each, as does a `<<` that merges nothing over a merged `<<`.
+    #[test]
+    fn a_later_merge_key_wins_over_an_earlier_one() {
+        let cases = [
+            (
+                "<<: *a\n  <<: *b",
+                "<< Merge *a, p Merged *a 1, << Merge *b, q Merged *b 2, r Overrides *b 3",
+            ),
+            (
+                "<<: *b\n  <<: *a",
+                "<< Merge *b, << Merge *a, p Merged *a 1, q Merged *a 1, r Overrides *b 3",
+            ),
+            (
+                "<<: *a\n  k: &e {q: 5}\n  <<: *e",
+                "<< Merge *a, p Merged *a 1, k Plain, << Merge *e, q Merged *e 5, r Plain 3",
+            ),
+            (
+                "q: 9\n  <<: *a\n  p: 8\n  <<: *b",
+                "q Overrides *b 9, << Merge *a, p Overrides *a 8, << Merge *b, r Overrides *b 3",
+            ),
+            (
+                "<<: [*a, *b]\n  <<: {q: 7}",
+                "<< Merge, p Merged *a 1, << Merge, q Merged 7, r Overrides *b 3",
+            ),
+            (
+                "<<: {p: 7, s: 7, s: 8}\n  <<: *l",
+                "<< Merge, s Merged 7, s Merged 8, << Merge *l, q Merged *l 2, p Merged *l 1, r Overrides *l 3",
+            ),
+            (
+                "<<: *a\n  \"<<\": *b",
+                "<< Merge *a, p Merged *a 1, q Merged *a 1, << Alias *b, r Plain 3",
+            ),
+            (
+                "<<: {'<<': 7}\n  <<: {p: 9}",
+                "<< Merge, << Merged 7, << Merge, p Merged 9, r Plain 3",
+            ),
+            (
+                "<<: 5\n  <<: {'<<': 7}",
+                "<< Overrides 5, << Merge, r Plain 3",
+            ),
+        ];
+
+        assert_eq!(
+            cases.map(|(entry, _)| merging(entry)),
+            cases.map(|(_, entries)| entries.to_string()),
+        );
+    }
+
+    /// An entry that a later merge key replaces stands nowhere in the mapping, so the
+    /// entries around it are neighbors, also in a copy of the mapping.
+    #[test]
+    fn the_entries_around_a_replaced_one_are_neighbors() {
+        let doc =
+            doc("a: &a {p: {t: 1}, q: 1}\nm: &m {<<: *a, k: &b {q: 2, p: 3}, <<: *b}\nn: *m\n");
+        let mappings = ["m", "n"].map(|name| child(&doc.root(), name));
+        let read = mappings.map(|mapping| {
+            let last = mapping.children().pop();
+            let back: Vec<String> = iter::successors(last, NodeRef::previous_sibling)
+                .map(|node| format!("{} {}", node.position(), node.key().unwrap_or_default()))
+                .collect();
+            (mapping.len(), back.join(", "))
+        });
+
+        let entries = "4 p, 3 q, 2 <<, 1 k, 0 <<".to_string();
+        assert_eq!(read, [(Some(5), entries.clone()), (Some(5), entries)]);
+    }
+
     /// A pair that is an item of a list is a mapping of one entry, so a merge key
     /// there merges under the same rules.
     #[test]
@@ -3796,18 +3873,17 @@ x: 1
         );
     }
 
-    /// The copy of a record holds the entries that its merge key took from a list, and
-    /// no `<<`.
+    /// The copy of a record holds the entries that its merge keys took from two records,
+    /// and no `<<`.
     #[test]
-    fn a_copy_spells_what_a_list_merged_in() {
-        let file = |d: &str| {
-            format!(
-                "a: &a {{p: 1, q: 1}}\nb: &b {{q: 2, r: 2}}\nc: {{<<: [*a, *b], r: 3}}\nd: {d}\n"
-            )
+    fn a_copy_spells_what_two_records_merged_in() {
+        let merges = ["<<: [*a, *b]", "<<: *b, <<: *a"];
+        let file = |merge: &str, d: &str| {
+            format!("a: &a {{p: 1, q: 1}}\nb: &b {{q: 2, r: 2}}\nc: {{{merge}, r: 3}}\nd: {d}\n")
         };
         assert_eq!(
-            set_over(&file("0"), "set {d = c}"),
-            file("{p: 1, q: 1, r: 3}"),
+            merges.map(|merge| set_over(&file(merge, "0"), "set {d = c}")),
+            merges.map(|merge| file(merge, "{p: 1, q: 1, r: 3}")),
         );
     }
 
@@ -3914,6 +3990,7 @@ x: 1
             ("x: &x {a: 1}\nm: {<<: *x}\n", "null"),
             ("&k x: !t &x # n\n  a: &a 1\nm:\n  - <<: *x\n", "5"),
             ("y: &y {x: 1}\n<<: *y\nx: &x {a: 1}\nm: {<<: *x}\n", "[1]"),
+            ("y: &y {a: 1}\nx: &x {b: 2}\nm: {<<: *y, <<: *x}\n", "5"),
             ("x: &x {a: 1}\nl: [<<: *x]\n", "5"),
         ];
         assert_eq!(
@@ -4196,6 +4273,28 @@ x: 1
 
         assert_eq!(
             cases.map(|(fields, _)| set_over(&file([a, l, "", ""]), &format!("set {{{fields}}}"))),
+            cases.map(|(_, edited)| file(edited)),
+        );
+    }
+
+    /// A mapping reads the value of the later of two merge keys, so it takes a key of its
+    /// own where that one changes and none where the earlier one does.
+    #[test]
+    fn a_value_merged_twice_stays_until_the_later_one_changes() {
+        let file = |[x, y, m]: [&str; 3]| {
+            format!("x: &x {{{x}}}\ny: &y {{{y}}}\nm: {{<<: *x, <<: *y{m}}}\n")
+        };
+        let (x, y) = ("a: 1, c: 1", "a: 2, b: 2");
+        let cases = [
+            ("m.a = 2, m.b = 2, m.c = 1", [x, y, ""]),
+            ("x.a = 5, m.a = 2", ["a: 5, c: 1", y, ""]),
+            ("y.a = 5, m.a = 2", [x, "a: 5, b: 2", ", a: 2"]),
+            ("x.c = 5, m.c = 1", ["a: 1, c: 5", y, ", c: 1"]),
+            ("m.a = 1", [x, y, ", a: 1"]),
+        ];
+
+        assert_eq!(
+            cases.map(|(fields, _)| set_over(&file([x, y, ""]), &format!("set {{{fields}}}"))),
             cases.map(|(_, edited)| file(edited)),
         );
     }

@@ -297,6 +297,9 @@ pub struct NodeRef {
 ///
 /// Siblings link from their parent's `first_child` through `next_sibling`,
 /// so a node has one size whatever it holds.
+///
+/// A merged entry that [`DocBuilder::settle_merges`] takes out of its record stays
+/// in the arena under that record. No sibling links to it, and it links to none.
 #[derive(Clone, Debug)]
 struct Node {
     kind: NodeKind,
@@ -942,7 +945,13 @@ impl DocBuilder {
     ///
     /// See also:
     /// - [`Self::merge_value`] for a merge key whose own text holds the records.
-    pub fn merge(&mut self, span: Range<usize>, name: &str, skip: &[&str]) -> (NodeId, MergedKeys) {
+    /// - [`Self::settle_merges`] for a mapping with several merge keys.
+    pub fn merge(
+        &mut self,
+        span: Range<usize>,
+        name: &str,
+        skip: &HashSet<&str>,
+    ) -> (NodeId, MergedKeys) {
         let merge = self.push(NodeKind::Null, Some("<<"), span);
         let read = self
             .anchored(name)
@@ -967,7 +976,7 @@ impl DocBuilder {
     ///
     /// Any other value answers `None` and stays a field of the name `<<`, and so
     /// does a value that [`Self::alias`] would not copy because of its size.
-    pub fn merge_value(&mut self, id: NodeId, skip: &[&str]) -> Option<MergedKeys> {
+    pub fn merge_value(&mut self, id: NodeId, skip: &HashSet<&str>) -> Option<MergedKeys> {
         self.copyable(id)?;
         let records = self.records_of(id)?;
         self.set_form(id, Form::Merge);
@@ -978,10 +987,58 @@ impl DocBuilder {
     /// wins over one that the merge key reads.
     ///
     /// The value of that one comes through the anchor `name`, as [`MergedKeys`]
-    /// holds it.
+    /// holds it. Of several merge keys that read the key, the last one counts.
     pub fn overrides(&mut self, id: NodeId, name: Option<&str>) {
         let name = name.map(|name| self.intern(name));
         self.through(id, Form::Overrides, name);
+    }
+
+    /// Takes out of the record opened last each merged entry that another entry of it
+    /// replaces.
+    ///
+    /// An entry of a later merge key replaces that of an earlier one, and an entry of
+    /// the mapping's own replaces both. A reader calls this after the last entry of a
+    /// mapping with several merge keys, since the anchor that a later one reads can
+    /// stand between the two.
+    pub fn settle_merges(&mut self) {
+        let Some(&(record, _)) = self.open.last() else {
+            return;
+        };
+        let entries: Vec<NodeId> = self.children(record).collect();
+        let read = |id: NodeId| (self.nodes[index(id)].form, self.nodes[index(id)].key);
+
+        let mut taken: HashSet<Option<u32>> = entries
+            .iter()
+            .map(|&id| read(id))
+            .filter(|(form, _)| !matches!(form, Form::Merge | Form::Merged))
+            .map(|(_, key)| key)
+            .collect();
+
+        // A record can hold a key twice, so the keys of a merge key are taken only once
+        // all of its entries are seen.
+        let mut brought = Vec::new();
+        let mut kept = Vec::with_capacity(entries.len());
+        for &id in entries.iter().rev() {
+            let (form, key) = read(id);
+            match form {
+                Form::Merged if taken.contains(&key) => continue,
+                Form::Merged => brought.push(key),
+                Form::Merge => taken.extend(brought.drain(..)),
+                _ => {},
+            }
+            kept.push(id);
+        }
+        kept.reverse();
+
+        for id in entries {
+            self.nodes[index(id)].next_sibling = None;
+        }
+        for (position, &id) in kept.iter().enumerate() {
+            let node = &mut self.nodes[index(id)];
+            node.position = offset(position);
+            node.next_sibling = kept.get(position + 1).copied();
+        }
+        self.nodes[index(record)].child_count = offset(kept.len());
     }
 
     pub fn set_columns(&mut self, columns: Vec<DocColumn>) {
@@ -1130,14 +1187,11 @@ impl DocBuilder {
         merge: NodeId,
         records: Vec<NodeId>,
         name: Option<u32>,
-        skip: &[&str],
+        skip: &HashSet<&str>,
     ) -> MergedKeys {
         self.copied += records.len();
         let end = self.nodes[index(merge)].end as usize;
-        let mut taken: HashSet<u32> = skip
-            .iter()
-            .filter_map(|key| self.interned.get(*key).copied())
-            .collect();
+        let mut taken: HashSet<u32> = HashSet::new();
         let mut keys = MergedKeys::new();
         for record in records {
             let element = &self.nodes[index(record)];
@@ -1153,11 +1207,11 @@ impl DocBuilder {
                     continue;
                 };
                 read.push(key);
-                if taken.contains(&key) {
+                let text = Arc::clone(&self.strings[key as usize]);
+                if taken.contains(&key) || skip.contains(&*text) {
                     continue;
                 }
                 if let Some(run) = self.subtree(entry) {
-                    let text = Arc::clone(&self.strings[key as usize]);
                     let copy = self.copy(entry, run, Some(&text), end..end);
                     self.through(copy, Form::Merged, name);
                 }
@@ -1371,14 +1425,20 @@ impl NodeRef {
         // node just before this one is the last of the previous sibling's
         // subtree, or the parent itself for a first child. The walk up from
         // it costs that subtree's depth, not this node's position.
+        //
+        // An entry that a later merge key replaced can stand between the two, and
+        // links to no sibling.
         let parent = self.node().parent;
         let mut id = NodeId(self.id.0.checked_sub(1)?);
         while Some(id) != parent {
             let node = &self.doc.nodes[index(id)];
-            if node.parent == parent {
+            if node.next_sibling == Some(self.id) {
                 return Some(self.with(id));
             }
-            id = node.parent?;
+            id = match node.parent == parent {
+                true => NodeId(id.0.checked_sub(1)?),
+                false => node.parent?,
+            };
         }
         None
     }

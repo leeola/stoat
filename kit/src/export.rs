@@ -439,7 +439,7 @@ mod tests {
         syntax::parser,
         value::Scalar,
     };
-    use std::sync::Arc;
+    use std::{collections::HashSet, sync::Arc};
 
     /// The file that `into "path"` writes of the records of `doc`.
     fn written(path: &str, doc: Arc<Doc>) -> Result<FileOutput, Diagnostic> {
@@ -500,7 +500,7 @@ mod tests {
         builder.close(12);
         let mapping = builder.open_record(Some("m"), 18);
         builder.mark_record(mapping);
-        builder.merge(22..24, "x", &["b"]);
+        builder.merge(22..24, "x", &HashSet::from(["b"]));
         builder.scalar(Some("b"), 30..31, Scalar::Int(2));
         builder.close(31);
         builder.close(31);
