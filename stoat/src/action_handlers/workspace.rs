@@ -9,7 +9,7 @@ use crate::{
     view_lifecycle::EditorDisposal,
     window::WindowId,
     workspace::{
-        LayoutSlot, Workspace, WorkspaceId, WorkspaceUid, persist,
+        LayoutSlot, SavedSession, Workspace, WorkspaceId, WorkspaceUid, persist,
         registry::{self, RegistryEntry},
         state_path_for,
     },
@@ -61,9 +61,9 @@ pub(super) fn copy_workspace(stoat: &mut Stoat) -> UpdateEffect {
 
     stoat.save_workspace(stoat.active_workspace);
 
-    // The fresh workspace carries the copy's identity from the start, as a
-    // picker activation does, so it shows the copy's name before the replay
-    // lands.
+    // The fresh workspace carries the copy's identity from the start, so it
+    // shows the copy's name before the replay lands. No file holds the copy
+    // yet, so a save before that overwrites nothing.
     let mut ws = Workspace::new(git_root, &stoat.executor, stoat.redraw_notify.clone());
     ws.uid = state.uid;
     ws.name = state.name.clone();
@@ -410,6 +410,9 @@ fn deleted_status(basename: &str, subs: usize) -> String {
 /// workspace with no save path, because persistence is off or the workspace is
 /// fresh, leaves no session to list, so its row goes.
 ///
+/// A session that is still restoring is whole on disk, so its row stays and
+/// restores that. What the workspace saved meanwhile is a session of its own.
+///
 /// The active row is refused, because the picker's own input lives in it. A
 /// saved row is refused, because it has no open session. A failed save keeps
 /// the workspace open, because a close after it ends state that no file holds.
@@ -444,10 +447,10 @@ pub fn workspace_picker_close_session(stoat: &mut Stoat) -> UpdateEffect {
     // a queued write lands nothing.
     stoat.pending_workspace_saves.remove(&id);
     release_workspace(stoat, id);
-    stoat.workspaces.remove(id);
+    let restoring = stoat.workspaces.remove(id).and_then(|ws| ws.restoring);
 
     if let Some(picker) = stoat.workspace_picker.as_mut() {
-        match state_path {
+        match restoring.map(|session| session.path).or(state_path) {
             Some(path) => picker.mark_closed(entry_idx, path),
             None => picker.remove_entries(&[entry_idx]),
         }
@@ -457,15 +460,16 @@ pub fn workspace_picker_close_session(stoat: &mut Stoat) -> UpdateEffect {
 }
 
 /// Remove the session files of the open workspace `id`, after stopping every
-/// write still queued for it.
+/// write still queued for it. The files of a session that is still restoring
+/// into it go too.
 ///
 /// The blocking pool runs a save it already holds whatever happens to its
 /// task, and that write puts the files back unless the gate stops it. The
 /// retire and the removal run on the pool too, so nothing here waits. There
 /// the retire waits for a write in progress and stops every later one.
 ///
-/// The files resolve against the real state directory, so their removal sits
-/// behind [`Stoat::persistence_disabled`].
+/// The workspace's own files resolve against the real state directory, so their
+/// removal sits behind [`Stoat::persistence_disabled`].
 fn remove_open_session(stoat: &Stoat, id: WorkspaceId) {
     let ws = &stoat.workspaces[id];
     let gate = Arc::clone(&ws.save_gate);
@@ -474,13 +478,14 @@ fn remove_open_session(stoat: &Stoat, id: WorkspaceId) {
     } else {
         state_path_for(&ws.git_root, ws.uid, &*stoat.fs_host).ok()
     };
+    let restoring = ws.restoring.as_ref().map(|session| session.path.clone());
     let fs = Arc::clone(&stoat.fs_host);
     stoat
         .executor
         .spawn_blocking(move || {
             gate.retire();
-            if let Some(path) = path {
-                remove_session_files(&*fs, &path);
+            for path in path.iter().chain(&restoring) {
+                remove_session_files(&*fs, path);
             }
         })
         .detach();
@@ -584,8 +589,8 @@ pub fn workspace_picker_close(stoat: &mut Stoat) -> UpdateEffect {
 ///
 /// A fresh active workspace gets no row when another row exists. It holds
 /// nothing, and Enter on its row only closes the finder, so the selection
-/// starts on a session to enter. The row stays when a saved session carries
-/// the workspace's uid, because that workspace is a restore in flight.
+/// starts on a session to enter. The row stays when the workspace stands for a
+/// saved session, because that workspace is a restore in flight.
 ///
 /// The mode drops to normal first, because the picker's own input takes insert
 /// and the editor underneath must not keep a mode it no longer owns.
@@ -598,7 +603,7 @@ pub fn open_workspace_picker(stoat: &mut Stoat) -> UpdateEffect {
 pub fn open_workspace_picker_over(stoat: &mut Stoat, inactive: Vec<RegistryEntry>) -> UpdateEffect {
     let omit_active = {
         let ws = stoat.active_workspace();
-        ws.is_fresh() && !inactive.iter().any(|reg| reg.meta.uid == ws.uid)
+        ws.is_fresh() && !inactive.iter().any(|reg| reg.meta.uid == ws.session_uid())
     };
 
     stoat.set_focused_mode("normal".into());
@@ -686,12 +691,13 @@ pub fn workspace_picker_select(stoat: &mut Stoat) -> UpdateEffect {
                 stoat.save_workspace(stoat.active_workspace);
                 switch_active_workspace(stoat, id);
             },
-            (None, Some(state_path)) => {
-                let git_root = entry.git_root.clone();
-                let uid = entry.uid;
-                let name = entry.basename.clone();
-                let parent = entry.parent;
-                activate_inactive_workspace(stoat, git_root, uid, name, parent, state_path);
+            (None, Some(path)) => {
+                let session = SavedSession {
+                    uid: entry.uid,
+                    name: entry.basename.clone(),
+                    path,
+                };
+                activate_inactive_workspace(stoat, entry.git_root.clone(), entry.parent, session);
             },
             (None, None) => return UpdateEffect::Redraw,
         },
@@ -769,24 +775,22 @@ fn drop_omitted_fresh_workspace(stoat: &mut Stoat, picker: &WorkspacePicker) {
 /// Bring a persisted-but-closed workspace back into the running instance and
 /// switch to it, returning the id of the newly inserted workspace.
 ///
-/// The fresh workspace carries the on-disk `uid`, `name`, and `parent` from the
-/// start, so a save triggered before the restore lands (a quit mid-restore)
-/// rewrites the same state file rather than forking a new one. The outgoing
-/// workspace is saved, focus switches, and a restore spawns to replace the fresh
-/// panes with the persisted session.
+/// The fresh workspace stands for `session` from the start, and becomes it when
+/// the restore lands. A save triggered before that (a quit mid-restore) writes a
+/// state file of its own and leaves the session's alone. The outgoing workspace
+/// is saved, focus switches, and a restore spawns to replace the fresh panes
+/// with the persisted session.
 fn activate_inactive_workspace(
     stoat: &mut Stoat,
     git_root: PathBuf,
-    uid: WorkspaceUid,
-    name: String,
     parent: Option<WorkspaceUid>,
-    state_path: PathBuf,
+    session: SavedSession,
 ) -> WorkspaceId {
     stoat.save_workspace(stoat.active_workspace);
+    let state_path = session.path.clone();
 
     let mut ws = Workspace::new(git_root, &stoat.executor, stoat.redraw_notify.clone());
-    ws.uid = uid;
-    ws.name = name;
+    ws.restoring = Some(session);
     ws.parent = parent;
     ws.layout(stoat.layout_size());
 
@@ -944,9 +948,8 @@ pub fn set_cwd(stoat: &mut Stoat, path: &str) {
 /// The session file of the active workspace that a `:cd` carries to the new
 /// root, read before the root changes.
 ///
-/// [`None`] with persistence off, and for a fresh workspace. A picker restore
-/// into a fresh workspace reads the file under its uid until the restore
-/// lands, so the file stays where it is.
+/// [`None`] with persistence off, and for a fresh workspace. No save writes a
+/// fresh workspace, so a move only removes what its uid has on disk.
 fn session_to_carry(stoat: &Stoat) -> Option<PathBuf> {
     let ws = stoat.active_workspace();
     if stoat.persistence_disabled || ws.is_fresh() {

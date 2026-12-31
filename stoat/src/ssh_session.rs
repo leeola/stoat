@@ -275,7 +275,7 @@ pub fn spawn_armed(stoat: &mut Stoat) -> UpdateEffect {
     // it is gone, with nothing else to keep in step.
     let mut remote_args = vec![
         "--attachable".to_owned(),
-        stoat.active_workspace().uid.to_string(),
+        stoat.active_workspace().session_uid().to_string(),
     ];
     remote_args.extend(args);
 

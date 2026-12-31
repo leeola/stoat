@@ -161,6 +161,16 @@ pub struct Tab {
     pub name: Option<String>,
 }
 
+/// A session on disk that a restore brings into a workspace.
+#[derive(Debug, Clone)]
+pub struct SavedSession {
+    pub uid: WorkspaceUid,
+    /// The name that a list of sessions shows for it.
+    pub name: String,
+    /// The state file, which the restore reads.
+    pub path: PathBuf,
+}
+
 /// A self-contained editing context: its own buffers, editors, pane layout, and
 /// git root. Workspaces are owned by the root [`crate::app::Stoat`]
 /// and can run in the background; switching between workspaces is a render-target
@@ -182,6 +192,13 @@ pub struct Workspace {
     /// [`Workspace::new`] and preserved by [`crate::workspace::persist`] on
     /// save/load. Doubles as the on-disk filename.
     pub uid: WorkspaceUid,
+    /// The saved session that this workspace takes in once its restore ends.
+    ///
+    /// The restore reads the session's file off the run loop, and a save writes
+    /// the file under [`Self::uid`]. So the workspace keeps a uid and a name of
+    /// its own until the session installs, and what the reader writes meanwhile
+    /// saves beside the session rather than over it.
+    pub restoring: Option<SavedSession>,
     /// User-facing display name. Defaults to a deterministic
     /// adjective+animal pair derived from [`Self::uid`] (see
     /// [`crate::workspace::name::default_workspace_name`]). Empty string opts
@@ -731,6 +748,7 @@ impl Workspace {
         Self {
             id: WorkspaceId::default(),
             uid,
+            restoring: None,
             name,
             parent: None,
             global_holder: false,
@@ -1931,25 +1949,26 @@ impl Workspace {
     /// The name this workspace shows.
     ///
     /// That is [`Self::name`] when it is set, else the file name of
-    /// [`Self::git_root`], else `(unnamed)`.
+    /// [`Self::git_root`], else `(unnamed)`. While a session restores into the
+    /// workspace, it shows that one's name.
     pub fn display_name(&self) -> &str {
-        display_name_of(&self.name, &self.git_root)
+        display_name_of(self.restoring.as_ref(), &self.name, &self.git_root)
     }
 
-    /// The uid that names this workspace's family, its parent's or its own.
-    pub fn family_root(&self) -> WorkspaceUid {
-        self.parent.unwrap_or(self.uid)
-    }
-
-    /// Give this workspace a new uid and the default name that goes with it.
+    /// The uid of the session that this workspace stands for.
     ///
-    /// The uid names the workspace's session file. A workspace that holds
-    /// state a session file never saw, under that file's uid, overwrites the
-    /// session at its next save, so it takes a new uid and saves to a file of
-    /// its own.
-    pub(crate) fn fork_identity(&mut self, executor: &Executor) {
-        self.uid = WorkspaceUid::now(executor);
-        self.name = name::default_workspace_name(self.uid);
+    /// That is [`Self::uid`], or the uid of a session on disk while that one
+    /// restores into the workspace. A list of sessions goes by this, because the
+    /// two are one session to the reader.
+    pub fn session_uid(&self) -> WorkspaceUid {
+        self.restoring
+            .as_ref()
+            .map_or(self.uid, |session| session.uid)
+    }
+
+    /// The uid that names this workspace's family, its parent's or its session's.
+    pub fn family_root(&self) -> WorkspaceUid {
+        self.parent.unwrap_or(self.session_uid())
     }
 
     /// True when the user did nothing in this workspace.
@@ -3435,12 +3454,17 @@ impl Workspace {
     }
 }
 
-/// The name a workspace with `name` and `git_root` shows, as
+/// The name a workspace with `restoring`, `name` and `git_root` shows, as
 /// [`Workspace::display_name`] answers it.
 ///
-/// It borrows the two fields alone. A frame holds the name while it paints the
+/// It borrows the three fields alone. A frame holds the name while it paints the
 /// panes, and that paint borrows the rest of the workspace mutably.
-pub fn display_name_of<'a>(name: &'a str, git_root: &'a Path) -> &'a str {
+pub fn display_name_of<'a>(
+    restoring: Option<&'a SavedSession>,
+    name: &'a str,
+    git_root: &'a Path,
+) -> &'a str {
+    let name = restoring.map_or(name, |session| &session.name);
     if !name.is_empty() {
         return name;
     }

@@ -3053,10 +3053,10 @@ fn install_pending_workspace_restores(stoat: &mut Stoat) {
 
 /// Install the workspace restore `pending`, or drop it.
 ///
-/// The "restoring session" badge clears regardless of outcome. A
-/// read or parse error logs and leaves the fresh workspace in place. A
-/// target the user edited while the restore ran, no longer
-/// [`Workspace::is_fresh`], is left untouched so live state is never
+/// The "restoring session" badge clears and [`Workspace::restoring`] ends
+/// regardless of outcome. A read or parse error logs and leaves the fresh
+/// workspace in place. A target the user edited while the restore ran, no
+/// longer [`Workspace::is_fresh`], is left untouched so live state is never
 /// clobbered. Otherwise the buffers and panes install, and a restored layout
 /// for a window that is not open merges into the main layout. While the
 /// start's reopen of the remembered windows waits, that layout stays parked
@@ -3070,8 +3070,8 @@ fn install_pending_workspace_restores(stoat: &mut Stoat) {
 /// target is seated on its main layout whichever window holds the focus, so
 /// its dock focus waits for the switch to it, which makes the same check.
 ///
-/// A restore that does not install leaves the session file alone. See
-/// [`Stoat::fork_unrestored`].
+/// A restore that does not install leaves the session file alone, because the
+/// workspace goes on under a uid of its own.
 fn install_workspace_restore(stoat: &mut Stoat, pending: PendingWorkspaceRestore) {
     let PendingWorkspaceRestore {
         workspace,
@@ -3080,6 +3080,7 @@ fn install_workspace_restore(stoat: &mut Stoat, pending: PendingWorkspaceRestore
     } = pending;
 
     if let Some(ws) = stoat.workspaces.get_mut(workspace) {
+        ws.restoring = None;
         ws.badges
             .remove_by_source(crate::badge::BadgeSource::SessionRestore);
     }
@@ -3092,9 +3093,6 @@ fn install_workspace_restore(stoat: &mut Stoat, pending: PendingWorkspaceRestore
                 ?err,
                 "failed to restore workspace state; starting fresh"
             );
-            if let Some(path) = &path {
-                stoat.fork_unrestored(workspace, path);
-            }
             return;
         },
     };
@@ -3108,9 +3106,6 @@ fn install_workspace_restore(stoat: &mut Stoat, pending: PendingWorkspaceRestore
             ?path,
             "workspace changed before session restore landed; dropping restore"
         );
-        if let Some(path) = &path {
-            stoat.fork_unrestored(workspace, path);
-        }
         return;
     }
 

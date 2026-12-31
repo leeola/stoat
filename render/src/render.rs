@@ -1601,7 +1601,7 @@ pub fn frame(
 
     let overlay_pane = overlay_pane(ws).filter(|_| overlays);
 
-    let workspace_name = workspace::display_name_of(&ws.name, &ws.git_root);
+    let workspace_name = workspace::display_name_of(ws.restoring.as_ref(), &ws.name, &ws.git_root);
 
     // Reading which buffer is focused costs nothing, so the server list settles
     // from that rather than re-deriving its names every frame.

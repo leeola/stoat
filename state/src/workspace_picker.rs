@@ -164,9 +164,9 @@ impl WorkspacePicker {
             .filter(|(_, ws)| !ws.global_holder)
             .map(|(id, ws)| PickerEntry {
                 id: Some(id),
-                basename: display_name(&ws.name, &ws.git_root),
+                basename: ws.display_name().to_owned(),
                 git_root: ws.git_root.clone(),
-                uid: ws.uid,
+                uid: ws.session_uid(),
                 parent: ws.parent,
                 status: if id == active {
                     WorkspaceStatus::Active

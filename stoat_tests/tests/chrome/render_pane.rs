@@ -4006,7 +4006,7 @@ fn a_global_pane_s_status_row_starts_with_the_global_tag() {
 fn a_focused_global_pane_s_row_leads_with_the_mode_chip_and_shows_no_session_name() {
     let (h, buf) = pinned_global_pane_cells(true);
     let ws = h.stoat.active_workspace();
-    let session = stoat::workspace::display_name_of(&ws.name, &ws.git_root);
+    let session = ws.display_name();
     let row = status_text(&buf, 41..80);
     assert_eq!(
         (

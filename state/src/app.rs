@@ -93,7 +93,6 @@ use serde_json::{Value, json};
 use slotmap::SlotMap;
 use std::{
     borrow::Cow,
-    ffi::OsStr,
     io,
     ops::Range,
     path::{Path, PathBuf},
@@ -759,10 +758,9 @@ pub enum SpawnScope {
 ///
 /// `outcome` carries the replayed buffer registry and the remaining workspace
 /// state, or the read/parse error. `path` names the session file that a
-/// `--continue` or picker restore read, for the log line and the identity fork.
-/// A workspace copy reads no file, so it holds `None` there. `workspace`
-/// identifies the restore target, which the install confirms is still fresh
-/// before it clobbers it.
+/// `--continue` or picker restore read, for the log line. A workspace copy reads
+/// no file, so it holds `None` there. `workspace` identifies the restore target,
+/// which the install confirms is still fresh before it clobbers it.
 pub struct PendingWorkspaceRestore {
     pub workspace: WorkspaceId,
     pub path: Option<PathBuf>,
@@ -5689,26 +5687,6 @@ impl Stoat {
             label: "restoring session".to_string(),
             detail: None,
         });
-    }
-
-    /// Give `workspace` a new identity when it still carries the uid of the
-    /// session file at `path`, which a restore that did not install leaves.
-    ///
-    /// A picker activation gives the fresh workspace the session's uid before
-    /// the restore lands, so a quit mid-restore rewrites that same file. A
-    /// restore that does not install leaves live state the file never held, and
-    /// a save of it under that uid destroys the session with its unsaved
-    /// buffer text.
-    ///
-    /// The check compares the file stem with the uid, so it reads no disk. A
-    /// `--continue` target carries a uid of its own, so it keeps it.
-    pub fn fork_unrestored(&mut self, workspace: WorkspaceId, path: &Path) {
-        let Some(ws) = self.workspaces.get_mut(workspace) else {
-            return;
-        };
-        if path.file_stem() == Some(OsStr::new(&ws.uid.to_string())) {
-            ws.fork_identity(&self.executor);
-        }
     }
 
     /// Persist a workspace's state, serializing it off this thread.

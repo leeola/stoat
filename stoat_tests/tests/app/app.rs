@@ -89,7 +89,7 @@ use stoat::{
     undercurl::UnderlineKind,
     view_lifecycle,
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME, WindowId},
-    workspace::{LayoutSlot, Workspace, WorkspaceId, WorkspaceUid, diff::DiffBase},
+    workspace::{LayoutSlot, SavedSession, Workspace, WorkspaceId, WorkspaceUid, diff::DiffBase},
 };
 use stoat_action::{CloseWindow, NewWindow, OpenFile, RenameWindow, SetWindowOrder};
 use stoat_config::{LineNumbers, MinimapMode, RepeatButton, Settings};
@@ -6713,75 +6713,6 @@ fn async_session_restore_drops_when_the_target_was_edited() {
             .is_none(),
         "the badge clears even when the restore is dropped"
     );
-}
-
-/// Saves the launch workspace's session as `{uid}.ron` and returns a fresh
-/// active workspace that carries that uid, as a picker activation leaves it,
-/// with the uid and the session path.
-///
-/// The test clock stands still, so every new uid reads the same instant. The
-/// clock moves on here so that a fork names a uid of its own.
-fn a_target_under_the_saved_uid(
-    h: &mut stoat::test_harness::TestHarness,
-) -> (WorkspaceId, WorkspaceUid, PathBuf) {
-    let uid = h.stoat.active_workspace().uid;
-    let state_path = PathBuf::from(format!("/state/hash/{uid}.ron"));
-    h.stoat.workspaces[h.stoat.active_workspace]
-        .save_state(&state_path, &*h.stoat.fs_host)
-        .expect("save state");
-
-    let target = h.create_workspace();
-    h.stoat.workspaces[target].uid = uid;
-    h.set_active_workspace(target);
-    h.advance_clock(std::time::Duration::from_secs(1));
-    (target, uid, state_path)
-}
-
-/// A restore dropped over an edited target gives the target a new uid, so its
-/// next save writes a file of its own and the saved session survives.
-#[test]
-fn a_dropped_session_restore_forks_the_target_identity() {
-    let mut h = stoat::test_harness::TestHarness::default();
-    let (target, uid, state_path) = a_target_under_the_saved_uid(&mut h);
-    let other = h.write_file("other.txt", "live\n");
-    h.open_file(&other);
-
-    h.stoat.spawn_workspace_restore(target, state_path);
-    h.settle();
-    h.stoat.drive_background();
-
-    assert_eq!(
-        (
-            h.stoat.workspaces[target].uid == uid,
-            stoat::test_harness::editor::focused_buffer_path(&h.stoat)
-        ),
-        (false, other),
-        "the live workspace keeps its file under a uid of its own",
-    );
-}
-
-/// A session file that fails to read leaves a target under the file's uid with
-/// a new uid, so a save of what the target holds next leaves the file alone. A
-/// file under another uid, as a `--continue` launch restores, leaves the
-/// target's uid in place.
-#[test]
-fn an_unreadable_session_forks_only_a_target_under_its_uid() {
-    let keeps_uid = |under_target_uid: bool| {
-        let mut h = stoat::test_harness::TestHarness::default();
-        let (target, uid, state_path) = a_target_under_the_saved_uid(&mut h);
-        let path = match under_target_uid {
-            true => state_path,
-            false => PathBuf::from("/state/hash/0000000000000001.ron"),
-        };
-        h.fake_fs().insert_file(&path, b"not ron");
-
-        h.stoat.spawn_workspace_restore(target, path);
-        h.settle();
-        h.stoat.drive_background();
-        h.stoat.workspaces[target].uid == uid
-    };
-
-    assert_eq!([keeps_uid(true), keeps_uid(false)], [false, true]);
 }
 
 #[test]
@@ -22147,6 +22078,39 @@ fn a_mosh_session_spawns_with_the_server_flag_and_the_escape_key_off() {
         h.stoat.pending_message.as_deref(),
         Some("mosh exited (1): Did not find mosh server startup message."),
         "and the exit report names mosh",
+    );
+}
+
+/// A remote outlives this editor under the uid of its session. For a session
+/// that is still restoring that is the uid on disk, which a restart finds again.
+#[test]
+fn a_remote_of_a_restoring_session_runs_under_the_uid_on_disk() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let fake = Arc::new(stoat::host::FakeTerminalSession::new());
+    let host = Arc::new(stoat::host::FakeTerminalHost::new(fake));
+    h.stoat.terminal_host = host.clone();
+    h.allow_host_swap();
+    install_passthrough(&mut h.stoat);
+    h.stoat.settings.ssh_program = Some("stoat".to_owned());
+
+    let uid = WorkspaceUid(0xbeef);
+    h.stoat.active_workspace_mut().restoring = Some(SavedSession {
+        uid,
+        name: "proj".to_owned(),
+        path: PathBuf::from("/state/hash/1.ron"),
+    });
+    ssh_session::connect(&mut h.stoat, ssh::Transport::Ssh, Some("box"), &[]);
+    ssh_session::spawn_armed(&mut h.stoat);
+
+    assert_eq!(
+        host.spawns()[0].args,
+        [
+            "-e",
+            "none",
+            "-t",
+            "box",
+            &format!("stoat --attachable {uid}")
+        ]
     );
 }
 

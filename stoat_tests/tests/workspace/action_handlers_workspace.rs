@@ -15,6 +15,7 @@ use stoat::{
     badge::BadgeSource,
     dump,
     dump::DumpId,
+    event_loop::EventLoop,
     host::{FakeTerminalHost, FakeTerminalSession, FsHost},
     input_view::{InputView, SubmitTarget},
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
@@ -132,10 +133,10 @@ fn selecting_inactive_row_activates_it_with_the_metas_uid_and_spawns_a_restore()
     let active = stoat.active_workspace();
     assert_eq!(
         (
-            active.uid,
+            active.session_uid(),
             active.parent,
             active.git_root.as_path(),
-            active.name.as_str()
+            active.display_name()
         ),
         (uid, Some(WorkspaceUid(7)), Path::new("/proj"), "proj"),
         "the new active workspace carries the meta's identity"
@@ -146,6 +147,13 @@ fn selecting_inactive_row_activates_it_with_the_metas_uid_and_spawns_a_restore()
             .find_by_source(BadgeSource::SessionRestore)
             .is_some(),
         "a session restore was spawned for the reactivated workspace"
+    );
+
+    let frame = harness.render_composited();
+    let painted: String = frame.content.iter().map(|cell| cell.symbol()).collect();
+    assert!(
+        painted.contains(" proj "),
+        "the frame should show the session's name"
     );
 }
 
@@ -279,7 +287,7 @@ fn cd_carries_the_saved_session_to_the_new_root() {
 }
 
 /// A fresh workspace leaves the session file under its uid in place on a
-/// `:cd`, since a picker restore into it reads that file until it lands.
+/// `:cd`, since it saves none under the new root.
 #[test]
 fn cd_in_a_fresh_workspace_leaves_the_session_file() {
     let mut harness = TestHarness::default();
@@ -532,6 +540,8 @@ fn picker_over_an_edited_launch(harness: &mut TestHarness) -> (WorkspaceId, Path
         state_path_for(&ws.git_root, ws.uid, &*harness.stoat.fs_host).expect("state path")
     };
 
+    // The test clock stands still, and a uid reads the clock.
+    harness.advance_clock(Duration::from_secs(1));
     harness.type_action("NewWorkspace()");
     open_workspace_picker_over(&mut harness.stoat, Vec::new());
     (launch, path)
@@ -583,6 +593,114 @@ fn closing_an_open_background_row_saves_it_and_lists_it_inactive() {
             Some("closed session alpha"),
         ),
         "the session leaves the instance, keeps its files, and lists as saved"
+    );
+}
+
+/// A session restores off the run loop, so the reader can write into its
+/// workspace first. That text is a session of its own. It saves beside the one
+/// that was picked, before the restore ends and after it, whatever saves it and
+/// whether the picked one can be read. The finder then lists the two apart.
+#[test]
+fn text_typed_while_a_session_restores_saves_beside_it() {
+    let saved_beside = |readable: bool, save: fn(&mut Stoat)| {
+        let mut harness = TestHarness::default();
+        harness.fake_fs().insert_file("/other/b.txt", "");
+        let (_, path) = picker_over_an_edited_launch(&mut harness);
+        workspace_picker_close_session(&mut harness.stoat);
+        if !readable {
+            harness.fake_fs().insert_file(&path, "not ron");
+        }
+        let files = [registry::meta_path_for(&path), path.clone()];
+        let session = |harness: &TestHarness| {
+            files.each_ref().map(|file| {
+                let mut bytes = Vec::new();
+                let read = harness.stoat.fs_host.read(file, &mut bytes);
+                read.ok().map(|_| bytes)
+            })
+        };
+        let before = session(&harness);
+
+        harness.hold_blocking();
+        workspace_picker_select(&mut harness.stoat);
+        harness.edit_focused(0..0, "typed");
+        for _ in 0..2 {
+            save(&mut harness.stoat);
+            harness.run_held_blocking();
+            harness.settle();
+            harness.stoat.drive_background();
+        }
+
+        stoat::action_handlers::dispatch(&mut harness.stoat, &stoat_action::SwitchWorkspace);
+        let picker = harness.stoat.workspace_picker.as_ref();
+        let rows = picker.expect("picker open").entries();
+        let alphas = rows.iter().filter(|row| row.basename == "alpha");
+        (
+            session(&harness) == before,
+            alphas.map(|row| &row.state_path).eq([&Some(path)]),
+            rows.len(),
+        )
+    };
+
+    let saves: [fn(&mut Stoat); 4] = [
+        |stoat| stoat.save_workspace(stoat.active_workspace),
+        |stoat| stoat.save_workspace_now(stoat.active_workspace),
+        |stoat| set_cwd(stoat, "/other"),
+        |stoat| {
+            stoat::action_handlers::dispatch(stoat, &stoat_action::NewWorkspace);
+            open_workspace_picker_over(stoat, Vec::new());
+            workspace_picker_close_session(stoat);
+        },
+    ];
+    for readable in [true, false] {
+        assert_eq!(
+            saves.map(|save| saved_beside(readable, save)),
+            [(true, true, 2); 4],
+            "readable: {readable}"
+        );
+    }
+}
+
+/// A session and the workspace that it restores into are one session to the
+/// reader, before the restore ends too and wherever a `:cd` takes the
+/// workspace. Its row closes to the session on disk, and a delete removes that.
+#[test]
+fn a_session_that_restores_lists_closes_and_deletes_as_one() {
+    let after = |act: fn(&mut Stoat) -> UpdateEffect| {
+        let mut harness = TestHarness::default();
+        harness.fake_fs().insert_file("/other/b.txt", "");
+        let (launch, path) = picker_over_an_edited_launch(&mut harness);
+        let uid = harness.stoat.workspaces[launch].uid;
+        workspace_picker_close_session(&mut harness.stoat);
+
+        let stoat = &mut harness.stoat;
+        workspace_picker_select(stoat);
+        set_cwd(stoat, "/other");
+        stoat::action_handlers::dispatch(stoat, &stoat_action::NewWorkspace);
+        let family = stoat.active_workspace().parent;
+        let mut saved = saved_session(uid, "alpha");
+        saved.state_path = path.clone();
+        open_workspace_picker_over(stoat, vec![saved]);
+        let rows = picker_rows(stoat);
+
+        act(stoat);
+        let picker = stoat.workspace_picker.as_ref().expect("picker open");
+        let row = picker.selected_entry().map(|row| row.state_path.clone());
+        harness.run_until_parked();
+        (
+            family == Some(uid),
+            rows,
+            row == Some(Some(path.clone())),
+            harness.stoat.fs_host.exists(&path),
+        )
+    };
+
+    let row = || vec!["alpha".to_string()];
+    assert_eq!(
+        [
+            after(workspace_picker_close_session),
+            after(workspace_picker_delete)
+        ],
+        [(true, row(), true, true), (true, row(), false, false)]
     );
 }
 
@@ -1485,7 +1603,7 @@ fn entering_a_session_from_a_fresh_launch_drops_the_launch_workspace() {
     assert_eq!(
         (
             stoat.workspaces.len(),
-            active.uid,
+            active.session_uid(),
             active.git_root.as_path()
         ),
         (1, WorkspaceUid(424242), Path::new("/proj")),
@@ -1508,7 +1626,10 @@ fn entering_a_session_from_a_touched_launch_keeps_the_launch_workspace() {
     workspace_picker_select(stoat);
 
     assert_eq!(
-        (stoat.workspaces.len(), stoat.active_workspace().uid),
+        (
+            stoat.workspaces.len(),
+            stoat.active_workspace().session_uid()
+        ),
         (2, WorkspaceUid(424242)),
         "an edited launch workspace stays open behind the session"
     );
@@ -1529,7 +1650,7 @@ fn entering_a_session_keeps_a_launch_workspace_edited_behind_the_picker() {
     assert_eq!(
         (
             harness.stoat.workspaces.len(),
-            harness.stoat.active_workspace().uid
+            harness.stoat.active_workspace().session_uid()
         ),
         (2, WorkspaceUid(424242)),
         "a workspace that took content behind the picker stays open"
@@ -1540,24 +1661,23 @@ fn entering_a_session_keeps_a_launch_workspace_edited_behind_the_picker() {
 fn entering_a_session_keeps_a_fresh_workspace_whose_restore_is_in_flight() {
     let mut harness = TestHarness::default();
     let stoat = &mut harness.stoat;
-    let uid = stoat.active_workspace().uid;
 
-    open_workspace_picker_over(
-        stoat,
-        vec![
-            saved_session(uid, "shadow"),
-            saved_session(WorkspaceUid(424242), "proj"),
-        ],
-    );
-    stoat
-        .workspace_picker
-        .as_mut()
-        .expect("picker open")
-        .select_next();
-    workspace_picker_select(stoat);
+    for _ in 0..2 {
+        open_workspace_picker_over(
+            stoat,
+            vec![
+                saved_session(WorkspaceUid(1), "shadow"),
+                saved_session(WorkspaceUid(424242), "proj"),
+            ],
+        );
+        workspace_picker_select(stoat);
+    }
 
     assert_eq!(
-        (stoat.workspaces.len(), stoat.active_workspace().uid),
+        (
+            stoat.workspaces.len(),
+            stoat.active_workspace().session_uid()
+        ),
         (2, WorkspaceUid(424242)),
         "a workspace a saved session restores into stays open"
     );
@@ -1812,7 +1932,7 @@ fn entering_a_session_drops_the_omitted_workspace_and_not_the_one_active_at_sele
         (
             stoat.workspaces.contains_key(launch),
             stoat.workspaces.contains_key(other),
-            stoat.active_workspace().uid
+            stoat.active_workspace().session_uid()
         ),
         (false, true, WorkspaceUid(424242)),
         "the launch workspace leaves and the one active at the press stays"
