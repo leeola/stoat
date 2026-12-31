@@ -9,15 +9,15 @@ use crate::{
 };
 use git2::{
     ApplyLocation, BlameOptions, Branch, BranchType, Commit, Delta, Diff, DiffDelta,
-    DiffFindOptions, DiffFormat, DiffLineType, DiffOptions, ErrorCode, Repository, RepositoryState,
-    Sort, StashApplyOptions, StashFlags, Status, StatusEntry, StatusOptions,
-    build::CheckoutBuilder,
+    DiffFindOptions, DiffFormat, DiffLineType, DiffOptions, ErrorCode, Index, IndexEntry,
+    Repository, RepositoryState, Sort, StashApplyOptions, StashFlags, Status, StatusEntry,
+    StatusOptions, build::CheckoutBuilder,
 };
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
 };
 use stoat_text::LineEnding;
@@ -1836,6 +1836,17 @@ fn with_crlf_hunk_lines(patch: &str) -> String {
     out
 }
 
+/// The stage-0 entry of `index` at `rel`, or `None` when it holds no such entry.
+///
+/// A path that leaves the repository has none. git2 panics on such a path, so it
+/// is never asked for one.
+fn staged_entry(index: &Index, rel: &Path) -> Option<IndexEntry> {
+    match rel.components().next()? {
+        Component::Normal(_) => index.get_path(rel, 0),
+        _ => None,
+    }
+}
+
 /// The mode of the stage-0 index entry at `rel`, or `None` when the index
 /// holds no such entry.
 fn index_mode(repo: &Repository, rel: &Path) -> Result<Option<u32>, git2::Error> {
@@ -1843,7 +1854,7 @@ fn index_mode(repo: &Repository, rel: &Path) -> Result<Option<u32>, git2::Error>
     // A held handle keeps the index it loaded first, and another process
     // sometimes rewrites the file after that load.
     index.read(false)?;
-    Ok(index.get_path(rel, 0).map(|entry| entry.mode))
+    Ok(staged_entry(&index, rel).map(|entry| entry.mode))
 }
 
 /// Put `mode` back on the index entry at `rel` after an apply that wrote it at
@@ -1851,7 +1862,7 @@ fn index_mode(repo: &Repository, rel: &Path) -> Result<Option<u32>, git2::Error>
 fn restore_index_mode(repo: &Repository, rel: &Path, mode: u32) -> Result<(), git2::Error> {
     let mut index = repo.index()?;
     index.read(false)?;
-    let Some(mut entry) = index.get_path(rel, 0) else {
+    let Some(mut entry) = staged_entry(&index, rel) else {
         return Ok(());
     };
     if entry.mode == mode {
@@ -1980,7 +1991,7 @@ fn quoted_line(text: &str) -> String {
 /// apply path quotes this text back in a rejected-patch reason, so it must
 /// describe the blob git applies against rather than the buffer's view of it.
 fn index_blob_text(repo: &Repository, rel: &Path) -> Option<String> {
-    let entry = repo.index().ok()?.get_path(rel, 0)?;
+    let entry = staged_entry(&repo.index().ok()?, rel)?;
     let blob = repo.find_blob(entry.id).ok()?;
     std::str::from_utf8(blob.content()).ok().map(String::from)
 }
@@ -4220,6 +4231,33 @@ mod tests {
             .map(|entry| String::from_utf8(entry.path).unwrap())
             .collect();
         assert_eq!(paths, ["a.txt", "b.txt", "c.txt"]);
+    }
+
+    /// git2 panics when it is asked for such a path.
+    #[test]
+    fn a_path_that_leaves_the_repository_has_no_index_content() {
+        let (dir, _repo, _shas) = seeded_repo();
+
+        assert_eq!(
+            discover(&dir).index_content(&dir.path().join("../x.txt")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_patch_of_a_path_that_leaves_the_repository_is_refused() {
+        let (dir, _repo, _shas) = seeded_repo();
+        let patch = "diff --git a/../x.txt b/../x.txt\n\
+                     --- a/../x.txt\n+++ b/../x.txt\n@@ -1 +1 @@\n-x\n+y\n";
+
+        assert_eq!(
+            discover(&dir)
+                .apply_to_index(patch)
+                .map_err(|err| err.to_string()),
+            Err("git backend failure: index does not contain '../x.txt' \
+                 (../x.txt: file not in index)"
+                .to_string()),
+        );
     }
 
     /// A tracked edit and then a tracked deletion each reach the index, an

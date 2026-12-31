@@ -105,15 +105,12 @@ pub(super) fn commits_open_review(stoat: &mut Stoat) -> UpdateEffect {
 ///
 /// Does nothing when no proposal opens.
 pub(super) fn open_review_agent_edits(stoat: &mut Stoat, edits: &[stoat_action::AgentEdit]) {
-    let git_root = stoat.active_workspace().git_root.clone();
     let mut base_texts: std::collections::HashMap<std::path::PathBuf, Arc<String>> =
         std::collections::HashMap::new();
     let mut first: Option<std::path::PathBuf> = None;
 
     for edit in edits {
-        // Join rather than test for absoluteness, since an absolute proposal
-        // path comes back from the join unchanged.
-        let path = git_root.join(&edit.path);
+        let path = crate::buffer_lifecycle::absolute_path(stoat, &edit.path);
         let Some(buffer_id) =
             crate::buffer_lifecycle::open_file_now(stoat, &path, OpenOrigin::Named)
         else {

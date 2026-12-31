@@ -73,19 +73,24 @@ fn agent_edits_land_as_unsaved_buffer_edits() {
 }
 
 /// The base travels with the proposals, since no revision holds what the
-/// agent read. It is keyed by absolute path, which is what the diff reads
-/// back.
+/// agent read. It is keyed by the path of the file's buffer, which is what the
+/// diff reads back.
 #[test]
 fn agent_edits_install_their_own_base() {
     let mut h = TestHarness::with_size(80, 14);
     h.stoat.active_workspace_mut().git_root = "/work".into();
     h.fake_fs().insert_file("/work/a.rs", b"old\n");
+    h.fake_fs().insert_file("/work/b.rs", b"stale\n");
 
-    h.open_agent_edit_review(&[("a.rs", "old\n", "new\n")]);
+    h.open_agent_edit_review(&[
+        ("a.rs", "old\n", "new\n"),
+        ("sub/../b.rs", "stale\n", "fresh\n"),
+    ]);
 
     assert_eq!(
         memory_base(&h),
-        vec![("/work/a.rs".to_string(), "old\n".to_string())],
+        [("/work/a.rs", "old\n"), ("/work/b.rs", "stale\n")]
+            .map(|(path, text)| (path.to_string(), text.to_string())),
         "the agent's own base is what the proposal diffs against",
     );
 }

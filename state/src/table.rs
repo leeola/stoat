@@ -5699,7 +5699,9 @@ impl SourceCatalog for TableCatalog {
         options: &[SourceOption],
     ) -> Result<Arc<dyn Relation>, SourceError> {
         let path = match source {
-            SourceName::File(path) => self.sources.root.join(path),
+            SourceName::File(path) => {
+                paths::resolve(&*self.sources.fs, &self.sources.root, Path::new(path))
+            },
             SourceName::Name([name]) => return self.bare(name, options),
             SourceName::Name([schema, name]) => {
                 return self

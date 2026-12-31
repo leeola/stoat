@@ -846,6 +846,29 @@ fn query_hover_returns_fake_hover() {
     assert_eq!(markup.value, "hover text");
 }
 
+#[test]
+fn query_hover_finds_an_open_file_through_a_parent_folder() {
+    let mut h = TestHarness::with_size(80, 24);
+    let root = seed(&mut h, &[("main.rs", "abc\n")]);
+    let path = root.join("main.rs");
+    open_buffer(&mut h, path.clone());
+    h.fake_lsp()
+        .set_hover(path.to_str().unwrap(), 0, 1, "hover text");
+
+    let uid = h.stoat.active_workspace().uid();
+    let (reply, mut answer) = oneshot::channel();
+    let hover = AgentQuery::Hover {
+        path: root.join("sub/../main.rs"),
+        line: 1,
+        col: 2,
+    };
+    answer_agent_query(&mut h.stoat, uid, hover, reply);
+    h.settle();
+
+    let hover = answer.try_recv().expect("hover reply");
+    assert_eq!(hover["contents"]["value"], "hover text");
+}
+
 /// The fake speaks UTF-16, where the two-byte `\u{e9}` is one unit, so byte
 /// column 4 of the first line is the server's character 2.
 #[test]

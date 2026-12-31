@@ -110,8 +110,8 @@ fn parent_target(sock: Option<String>, term_id: Option<String>) -> Option<(PathB
 ///
 /// The parent joins a relative path onto its own git root, which is the wrong
 /// base whenever this shell has cd'd elsewhere, so the shell resolves its own
-/// arguments first. Nothing is normalized. This is the same join the parent
-/// itself does.
+/// arguments first. A `..` stays in the path, because the parent takes it out of
+/// every path that it opens.
 fn absolutize(base: &Path, path: &Path) -> PathBuf {
     base.join(path)
 }

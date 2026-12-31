@@ -5,9 +5,12 @@
 //! under the user's home, and only print the absolute form when neither
 //! prefix applies.
 
-use crate::cell_text::{clip_to_last_cols, text_width};
+use crate::{
+    cell_text::{clip_to_last_cols, text_width},
+    host::FsHost,
+};
 use etcetera::{BaseStrategy, base_strategy::Xdg};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Render `path` for display, shortened against `context` when possible.
 ///
@@ -144,9 +147,35 @@ pub fn display_path(path: &Path, git_root: &Path, max_cols: usize) -> String {
     format!("{ellipsis}{tail}")
 }
 
+/// `path` as an absolute path with no `.` and no `..` in it, where a relative
+/// one starts at `base`.
+///
+/// A link in the path keeps its name. A `..` behind a link leads out of the
+/// folder that the link points at, as it does for the system, and not out of
+/// the folder that holds the link. Only a path with a `..` in it asks the disk.
+pub(crate) fn resolve(fs: &dyn FsHost, base: &Path, path: &Path) -> PathBuf {
+    let mut resolved = PathBuf::new();
+    for component in base.join(path).components() {
+        match component {
+            Component::CurDir => {},
+            Component::ParentDir => {
+                let is_link = matches!(fs.metadata(&resolved), Ok(Some(meta)) if meta.is_symlink);
+                if is_link && let Ok(folder) = fs.canonicalize(&resolved) {
+                    resolved = folder;
+                }
+                resolved.pop();
+            },
+            _ => resolved.push(component),
+        }
+    }
+    resolved
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::LocalFs;
+    use std::os::unix::fs::symlink;
 
     fn p(s: &str) -> &Path {
         Path::new(s)
@@ -198,6 +227,26 @@ mod tests {
     fn display_relative_empty_context_falls_back_to_tilde() {
         let out = display_relative_with_home(p("/home/lee/src/x"), p(""), Some(p("/home/lee")));
         assert_eq!(out, "~/src/x");
+    }
+
+    /// A link keeps its name, except where a `..` leads out of the folder that
+    /// it points at.
+    #[test]
+    fn a_parent_folder_behind_a_link_resolves_as_the_system_reads_it() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let root = LocalFs.canonicalize(dir.path()).expect("the folder");
+        for folder in ["far/dir/sub", "repo"] {
+            LocalFs.create_dir_all(&root.join(folder)).expect(folder);
+        }
+        symlink(root.join("far/dir"), root.join("repo/link")).expect("the link");
+
+        let resolved = ["link/sub/../a", "link/../a", "link/sub/../../a"]
+            .map(|path| resolve(&LocalFs, &root.join("repo"), p(path)));
+
+        assert_eq!(
+            resolved,
+            ["repo/link/a", "far/a", "far/a"].map(|path| root.join(path)),
+        );
     }
 
     /// A path past its cells keeps the end that fits behind an ellipsis, and a

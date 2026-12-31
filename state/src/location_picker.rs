@@ -10,6 +10,7 @@ use crate::{
     file_content,
     host::{FsHost, OffsetEncoding},
     lsp::util,
+    paths,
     picker::{PreviewSource, TargetPicker},
 };
 use lsp_types::Position;
@@ -105,11 +106,11 @@ pub fn parse_location_line(line: &str) -> Option<ParsedLocation> {
 /// The entries that `parsed` names, each at its byte offset in its file's
 /// text.
 ///
-/// A relative path joins `root`. An open file resolves against its buffer's
-/// rope in `open`, because the reader sees that text. Any other file reads
-/// through `fs`, one read for each path, and a file that does not read drops
-/// its entries. An entry with no text takes the text of the line it names. At
-/// most [`MAX_LOCATIONS`] entries return.
+/// A relative path joins `root`, and each `..` comes out of the path. An open
+/// file resolves against its buffer's rope in `open`, because the reader sees
+/// that text. Any other file reads through `fs`, one read for each path, and a
+/// file that does not read drops its entries. An entry with no text takes the
+/// text of the line it names. At most [`MAX_LOCATIONS`] entries return.
 ///
 /// Reads each file it names, so a caller runs it on a worker.
 pub fn resolve_locations(
@@ -121,7 +122,7 @@ pub fn resolve_locations(
     let mut read: HashMap<PathBuf, Option<Rope>> = HashMap::new();
     let mut entries = Vec::new();
     for location in parsed.into_iter().take(MAX_LOCATIONS) {
-        let path = root.join(&location.path);
+        let path = paths::resolve(fs, root, Path::new(&location.path));
         let rope = match open.get(&path) {
             Some(rope) => rope,
             None => {
@@ -248,9 +249,9 @@ mod tests {
         );
     }
 
-    /// A relative path joins the root. An open rope wins over the file, a
-    /// path that does not read gives no entry, and an empty text takes the
-    /// line's own text.
+    /// A relative path joins the root. An open rope wins over the file, also
+    /// for a path through a parent folder. A path that does not read gives no
+    /// entry, and an empty text takes the line's own text.
     #[test]
     fn resolve_locations_joins_the_root_and_finds_the_offset() {
         let fs = FakeFs::new();
@@ -276,11 +277,13 @@ mod tests {
             [
                 resolve(parsed("src/a.rs", 2, 5, "x"), &none),
                 resolve(parsed("src/a.rs", 2, 5, "x"), &open),
+                resolve(parsed("../repo/src/a.rs", 2, 5, "x"), &open),
                 resolve(parsed("src/gone.rs", 2, 5, "x"), &none),
                 resolve(parsed("src/a.rs", 2, 5, ""), &none),
             ],
             [
                 vec![entry(8, "x")],
+                vec![entry(7, "x")],
                 vec![entry(7, "x")],
                 Vec::new(),
                 vec![entry(8, "two three")],

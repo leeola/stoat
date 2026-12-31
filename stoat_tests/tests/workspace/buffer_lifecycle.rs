@@ -426,6 +426,43 @@ fn a_buffer_opens_with_no_pane_to_show_it() {
     );
 }
 
+/// Each spelling of a path opens the one buffer of the file it leads to. A `..`
+/// behind a link leads out of the folder that the link points at, as it does
+/// for the system. A link in any other place keeps its name.
+#[test]
+fn each_spelling_of_a_path_opens_the_file_it_leads_to() {
+    let mut h = TestHarness::default();
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
+    h.fake_fs().insert_dir("/far/dir");
+    h.fake_fs().insert_symlink("/repo/link", "/far/dir");
+
+    let rows = [
+        ("a.txt", "/repo/a.txt"),
+        ("./a.txt", "/repo/a.txt"),
+        ("sub/deep/../../a.txt", "/repo/a.txt"),
+        ("/repo/sub/../a.txt", "/repo/a.txt"),
+        ("../a.txt", "/a.txt"),
+        ("../../a.txt", "/a.txt"),
+        ("link/a.txt", "/repo/link/a.txt"),
+        ("link/sub/../a.txt", "/repo/link/a.txt"),
+        ("link/../a.txt", "/far/a.txt"),
+    ];
+    let opened = rows.map(|(spelled, _)| {
+        let id = open_file(&mut h.stoat, Path::new(spelled), OpenOrigin::Named)?;
+        let buffers = &h.stoat.active_workspace().buffers;
+        buffers.path_for(id).map(Path::to_path_buf)
+    });
+
+    let files = ["/a.txt", "/far/a.txt", "/repo/a.txt", "/repo/link/a.txt"];
+    assert_eq!(
+        (opened, path_buffers(&h)),
+        (
+            rows.map(|(_, path)| Some(PathBuf::from(path))),
+            files.map(PathBuf::from).to_vec(),
+        ),
+    );
+}
+
 /// A file that is open shows again at once, whatever its size, and nothing asks
 /// the disk for it. That holds for a jump into it too, and for an open that
 /// shows it in no pane.

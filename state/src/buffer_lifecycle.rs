@@ -22,7 +22,7 @@ use crate::{
     jumplist,
     lsp::session,
     pane::{FocusTarget, Pane, PaneId, View},
-    paths::display_name,
+    paths::{self, display_name},
     table::{self, SourceFormat, catalog, derived, relation},
     term_session::TermId,
     view_lifecycle::{
@@ -338,13 +338,13 @@ fn read_or_report(stoat: &mut Stoat, absolute: &Path) -> Option<OpenContent> {
     }
 }
 
-/// `path` as an absolute path, where a relative one starts at the active
-/// workspace's root.
+/// `path` as an absolute path with no `.` and no `..` in it, where a relative
+/// one starts at the active workspace's root.
+///
+/// A file opens under this path, so a lookup of an open file needs its path in
+/// this form.
 pub fn absolute_path(stoat: &Stoat, path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        return path.to_path_buf();
-    }
-    stoat.active_workspace().git_root.join(path)
+    paths::resolve(&*stoat.fs_host, &stoat.active_workspace().git_root, path)
 }
 
 /// Whether an open of `absolute`, whose metadata is `meta`, reads on the

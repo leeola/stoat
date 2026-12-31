@@ -28,6 +28,7 @@
 use crate::{
     agent_status::AgentHookEvent,
     app::Stoat,
+    buffer_lifecycle,
     host::LanguageServerFeature,
     input_parse::{self, InputStep},
     walkthrough::{self, RangeSpec},
@@ -769,6 +770,7 @@ pub fn answer_agent_query(
             let _ = reply.send(value);
         },
         AgentQuery::Hover { path, line, col } => {
+            let path = buffer_lifecycle::absolute_path(stoat, &path);
             let open = stoat
                 .workspaces
                 .iter()

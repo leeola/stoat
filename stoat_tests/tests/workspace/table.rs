@@ -8956,6 +8956,21 @@ fn an_open_buffer_and_its_file_are_one_source() {
     assert_eq!(texts(&h, "team"), ADA_POLAR);
 }
 
+/// A file source whose path goes through a parent folder reads the unsaved
+/// edits of the open buffer it leads to.
+#[test]
+fn a_file_source_through_a_parent_folder_reads_the_open_buffer() {
+    let mut h = TestHarness::with_size(80, 24);
+    polar_reps_open(&mut h);
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/test/data");
+    sales_query(
+        &mut h,
+        "join r = \"../reps.csv\" (rep == r.id)\nselect {order_id, team = r.team}",
+    );
+
+    assert_eq!(texts(&h, "team"), ADA_POLAR);
+}
+
 /// With no open buffer of the stem, a workspace file of it answers, and a file
 /// a table cannot read answers nothing.
 #[test]
