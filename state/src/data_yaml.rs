@@ -465,7 +465,8 @@ impl<'a> Walk<'a> {
     /// place, into the list opened last.
     ///
     /// An item with no value reads as a null, and a pair, as `a: 1` in
-    /// `[a: 1]`, as a record of its one entry.
+    /// `[a: 1]`, as a record of its one entry. A merge key merges there as in a
+    /// mapping.
     fn items(&mut self, sequence: Node<'_>) {
         let mut last = None;
         for (part, broken) in flattened(sequence) {
@@ -474,7 +475,11 @@ impl<'a> Walk<'a> {
                 "block_node" | "flow_node" => self.value(part, None, None),
                 _ if is_pair(part) => {
                     let id = self.builder.open_record(None, part.start_byte());
-                    self.entry(part);
+                    if self.is_merge_key(part) {
+                        self.merge(part, &[]);
+                    } else {
+                        self.entry(part);
+                    }
                     let end = self.span(part).end;
                     self.builder.close(end);
                     id
@@ -3390,7 +3395,8 @@ x: 1
 
     /// A line below a scalar that ends the file with no line break would add one
     /// to its text, except after `|-` or where the scalar has no text. The `a: 1`
-    /// of `[a: 1]` stands on no line of its own and takes no key either.
+    /// of `[a: 1]` stands on no line of its own and takes no key either, nor does
+    /// a merge key there.
     #[test]
     fn a_key_goes_in_only_where_it_changes_no_other_value() {
         let set = |text: &str, query: &str| {
@@ -3410,8 +3416,11 @@ x: 1
             ],
         );
         assert_eq!(
-            set("[a: 1]\n", "at this | set {c = 6}"),
-            refused("the file has no place for a new key in this record"),
+            [
+                set("[a: 1]\n", "at this | set {c = 6}"),
+                set("x: &x {a: 1}\nl: [<<: *x]\n", "at l | set {a = 5}"),
+            ],
+            [(); 2].map(|()| refused("the file has no place for a new key in this record")),
         );
     }
 
@@ -3612,6 +3621,27 @@ x: 1
         );
     }
 
+    /// A pair that is an item of a list is a mapping of one entry, so a merge key
+    /// there merges under the same rules.
+    #[test]
+    fn a_merge_key_can_be_the_one_pair_of_an_item() {
+        let doc = doc(
+            "x: &x {a: 1, c: 2}\nl: [<<: *x, b: 1, <<: [*x, {d: 3}], ? <<: {d: 3}, \"<<\": *x, <<: 4]\n",
+        );
+        let items = child(&doc.root(), "l").children();
+        assert_eq!(
+            items.iter().map(forms).collect::<Vec<_>>(),
+            [
+                "<< Merge *x, a Merged *x 1, c Merged *x 2",
+                "b Plain 1",
+                "<< Merge, a Merged *x 1, c Merged *x 2, d Merged 3",
+                "<< Merge, d Merged 3",
+                "<< Alias *x",
+                "<< Plain 4",
+            ],
+        );
+    }
+
     /// A list merges whole or not at all, so one with an element that is no record
     /// stays a field. So does any other value that is no record, and a key in quotes.
     #[test]
@@ -3660,14 +3690,19 @@ x: 1
     }
 
     /// The entries of a mapping of `entry` and `r: 3` over two anchored records and a
-    /// list of both, each by its key, its form, the anchor it comes through, and its
-    /// number.
+    /// list of both, as [`forms`] gives them.
     fn merging(entry: &str) -> String {
         let doc = doc(&format!(
             "a: &a {{p: 1, q: 1}}\nb: &b {{q: 2, r: 2}}\nl: &l [*b, *a]\nc:\n  {entry}\n  r: 3\n"
         ));
-        let entries = child(&doc.root(), "c").entries();
-        let entries: Vec<String> = entries
+        forms(&child(&doc.root(), "c"))
+    }
+
+    /// Each entry of `record` by its key, its form, the anchor it comes through, and
+    /// its number.
+    fn forms(record: &NodeRef) -> String {
+        let entries: Vec<String> = record
+            .entries()
             .iter()
             .map(|(key, node)| {
                 let alias = node.alias().map(|name| format!(" *{name}"));
@@ -3879,6 +3914,7 @@ x: 1
             ("x: &x {a: 1}\nm: {<<: *x}\n", "null"),
             ("&k x: !t &x # n\n  a: &a 1\nm:\n  - <<: *x\n", "5"),
             ("y: &y {x: 1}\n<<: *y\nx: &x {a: 1}\nm: {<<: *x}\n", "[1]"),
+            ("x: &x {a: 1}\nl: [<<: *x]\n", "5"),
         ];
         assert_eq!(
             refused.map(
