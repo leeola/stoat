@@ -98,8 +98,8 @@ pub fn add_step(text: &str, query: &Query, step: &str) -> TextEdit {
 /// so `Drop(14, 32)` in a RON file writes `tag "Drop" [14, 32]`.
 ///
 /// Kit has no spelling for a date or a timestamp outside the years 0 to 9999,
-/// which only a database holds, nor for a key with a backtick in it. The text
-/// for either does not read back.
+/// which only a database holds, nor for a key that holds a backtick or a line
+/// break. The text for either does not read back.
 pub fn literal(value: &Value) -> String {
     if let Some(node) = value.origin()
         && node.kind().is_number()
@@ -712,11 +712,15 @@ fn list(elements: &[Value]) -> String {
 }
 
 /// The literal of a record of `entries`, each key in backticks when it is no
-/// plain name.
+/// plain name or is the word of a literal.
+///
+/// An entry starts with an expression, so `true`, `false` and `null` read as
+/// values there. Any other word reads as a name before the `=`.
 fn record(entries: &[(Arc<str>, Value)]) -> String {
+    let bare = |name: &str| shape::is_plain(name) && !matches!(name, "true" | "false" | "null");
     let inner: Vec<String> = entries
         .iter()
-        .map(|(name, value)| match shape::is_plain(name) {
+        .map(|(name, value)| match bare(name) {
             true => format!("{name} = {}", literal(value)),
             false => format!("`{name}` = {}", literal(value)),
         })
@@ -837,7 +841,7 @@ mod tests {
     }
 
     /// A null, a bool, a negative int, a float with its `f`, a decimal at its
-    /// scale, a string with its escapes, a date, a list, a record with a key in
+    /// scale, a string with its escapes, a date, a list, a record with keys in
     /// backticks, a number read from a file as the file spells it, a quoted CSV
     /// cell's number without its quotes, a whole decimal with its decimal
     /// point, and a duration with no `@` each read back without a diagnostic.
@@ -871,6 +875,9 @@ mod tests {
             Value::Record(Arc::new(Record::new(vec![
                 (Arc::from("a"), Value::Int(1)),
                 (Arc::from("odd key"), Value::Null),
+                (Arc::from("true"), Value::Null),
+                (Arc::from("false"), Value::Null),
+                (Arc::from("null"), Value::Null),
             ]))),
             file,
             cell,
@@ -902,7 +909,7 @@ mod tests {
                     "\"say \\\"hi\\\"\\\\\\n\"",
                     "@2026-10-31",
                     "[1, \"a\"]",
-                    "{a = 1, `odd key` = null}",
+                    "{a = 1, `odd key` = null, `true` = null, `false` = null, `null` = null}",
                     "52.00",
                     "5",
                     "5.0",
