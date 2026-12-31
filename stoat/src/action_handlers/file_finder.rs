@@ -240,7 +240,7 @@ pub(super) fn open_file_finder(
             (paths, cache.display)
         })
         .unwrap_or_default();
-    let walk_epoch = stoat.finder_path_epoch;
+    let walk_epoch = stoat.walk_epoch();
     let walk = match &all_workspaces_roots {
         Some(roots) => Some(spawn_multi_workspace_walk(stoat, roots.clone())),
         None if seed_paths.is_empty() => Some(spawn_workspace_walk(stoat, git_root.clone())),
@@ -801,18 +801,24 @@ pub(crate) fn close_file_finder(stoat: &mut Stoat) {
         finder.core.pump_walk();
         let walk_ended = !finder.core.walking();
 
+        let epoch = finder
+            .walk_epoch
+            .filter(|_| walk_ended && stoat.root_is_watched());
+
         // A list of another root goes in any case. Events reach the list of the
         // active root alone, so what the other one holds may be out of date.
-        stoat.finder_path_cache = (walk_ended && stoat.root_is_watched()).then(|| {
-            // Taken before the paths, which it checks its rows against.
-            let display = finder.core.take_walk_display();
-            FinderPathCache {
-                root: mem::take(&mut finder.core.git_root),
-                paths: Arc::new(mem::take(&mut finder.core.all_paths)),
-                epoch: finder.walk_epoch,
-                display,
-            }
-        });
+        if epoch.is_some() || !stoat.finder_list_stands() {
+            stoat.finder_path_cache = epoch.map(|epoch| {
+                // Taken before the paths, which it checks its rows against.
+                let display = finder.core.take_walk_display();
+                FinderPathCache {
+                    root: mem::take(&mut finder.core.git_root),
+                    paths: Arc::new(mem::take(&mut finder.core.all_paths)),
+                    epoch,
+                    display,
+                }
+            });
+        }
     }
 }
 

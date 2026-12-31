@@ -21,7 +21,7 @@
 //! - [`crate::lsp::drain`] for the requests that hold and drop registrations.
 //! - [`crate::debounce::drain_fs_watch_events`] for the changes sent to them.
 
-use crate::{host::FsHost, lsp::util};
+use crate::{app::TreeWatch, host::FsHost, lsp::util};
 use globset::{Glob, GlobMatcher};
 use lsp_types::{
     DidChangeWatchedFilesRegistrationOptions, FileChangeType, FileSystemWatcher, GlobPattern,
@@ -146,6 +146,9 @@ impl FileWatchers {
     /// Refill the record from a walk of `root` on the blocking pool, which
     /// notifies `wake` when it finishes.
     ///
+    /// The walk waits for `watch` to make the watches of the tree around `root`.
+    /// A file that it misses then raises an event.
+    ///
     /// A walk still out is dropped. The changes the drain kept for it carry
     /// over to this one, because the record has not taken them yet.
     ///
@@ -157,6 +160,7 @@ impl FileWatchers {
         executor: &Executor,
         fs: Arc<dyn FsHost>,
         root: PathBuf,
+        watch: Option<Arc<TreeWatch>>,
         wake: Arc<Notify>,
         replaced: bool,
     ) {
@@ -174,6 +178,9 @@ impl FileWatchers {
             let walked = walked.clone();
             let registrations = self.registrations.clone();
             move || {
+                if let Some(watch) = watch {
+                    watch.make();
+                }
                 let mut files = list_watched_files(&*fs, &root, |path| {
                     registrations
                         .iter()

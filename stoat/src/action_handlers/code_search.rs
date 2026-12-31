@@ -29,7 +29,7 @@ pub(crate) fn open_code_search(stoat: &mut Stoat) -> UpdateEffect {
     // The file finder walks the same tree for the same reason, and the walk is
     // the fixed cost on a repository of many small files. Reading its list
     // costs a refcount and skips the walk entirely.
-    let walk_epoch = stoat.finder_path_epoch;
+    let walk_epoch = stoat.walk_epoch();
     let walked = stoat.finder_list();
 
     let ws = stoat.active_workspace_mut();
@@ -307,6 +307,7 @@ pub(crate) fn pump_code_search(stoat: &mut Stoat) -> bool {
 /// the paths and gets to be the one that hands them back on close.
 ///
 /// A root that is not watched gets no list, because no event would retire it.
+/// The same goes for a modal that opened while the watches were being made.
 fn publish_walk_to_finder_cache(stoat: &mut Stoat) {
     if stoat.finder_path_cache.is_some() || stoat.file_finder.is_some() || !stoat.root_is_watched()
     {
@@ -315,7 +316,7 @@ fn publish_walk_to_finder_cache(stoat: &mut Stoat) {
     let Some(finder) = stoat.code_search.as_ref() else {
         return;
     };
-    let Some(paths) = finder.walked.get() else {
+    let (Some(paths), Some(epoch)) = (finder.walked.get(), finder.walk_epoch) else {
         return;
     };
 
@@ -323,7 +324,7 @@ fn publish_walk_to_finder_cache(stoat: &mut Stoat) {
     stoat.finder_path_cache = Some(FinderPathCache {
         root: stoat.active_workspace().git_root.clone(),
         paths: Arc::clone(paths),
-        epoch: finder.walk_epoch,
+        epoch,
         display: None,
     });
 }

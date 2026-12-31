@@ -673,6 +673,24 @@ impl TestHarness {
         self.scheduler.run_held_blocking();
     }
 
+    /// [`Self::run_held_blocking`] from the job at `first` on, with what was
+    /// scheduled before it at the end.
+    pub fn run_held_blocking_from(&self, first: usize) {
+        self.scheduler.run_held_blocking_from(first);
+    }
+
+    /// Put an empty file at `path` right before its directory gets a watch, as
+    /// another program can do while the watches of a tree are made. No event
+    /// tells of it, and a walk that read the directory before has missed it.
+    pub fn make_file_among_watches(&self, path: impl Into<std::path::PathBuf>) {
+        let (fs, path) = (self.fake_fs().clone(), path.into());
+        self.fake_fs_watcher().set_watch_hook(Box::new(move |dir| {
+            if path.parent() == Some(dir) {
+                fs.insert_file(&path, "");
+            }
+        }));
+    }
+
     /// Advance the fake clock by `duration`, firing every timer that
     /// expires inside the window, then settle the harness so any pending
     /// commit produced by those wake-ups is routed through the main dispatch

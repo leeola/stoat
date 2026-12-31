@@ -482,6 +482,10 @@ fn config_errors_status(
 /// watches. The `refs` tree is watched whole, because a branch ref lives at the
 /// depth of its name. The ref of a `lee/topic` branch sits in `refs/heads/lee`.
 ///
+/// Each directory of the tree gets its watch before its entries are read. So
+/// none is left out that another program makes meanwhile. It is among those
+/// entries, or it raises an event.
+///
 /// Reads the tree, so it belongs on the blocking pool rather than the run loop.
 /// Failures are counted rather than reported one by one, since a watch limit
 /// reached partway through fails for every remaining directory.
@@ -495,16 +499,20 @@ fn watch_workspace_dirs(
     root: &Path,
     git_dirs: &GitDirs,
 ) -> (Vec<PathBuf>, bool) {
-    let refs = git_dirs.common.join("refs");
-    let dirs = fs.walk_workspace_dirs(root);
+    let (mut dirs, mut failed) = (Vec::new(), Vec::new());
+    let mut watched = 0usize;
+    let mut watch = |dir: &Path| match watcher.watch(dir) {
+        Ok(_) => watched += 1,
+        Err(_) => failed.push(dir.to_path_buf()),
+    };
+    fs.walk_workspace_dirs_streaming(root, &mut |dir| {
+        watch(&dir);
+        dirs.push(dir);
+    });
+    watch(&git_dirs.own);
+    watch(&git_dirs.common);
 
-    let (mut watched, mut failed) = (0usize, Vec::new());
-    for dir in dirs.iter().chain([&git_dirs.own, &git_dirs.common]) {
-        match watcher.watch(dir) {
-            Ok(_) => watched += 1,
-            Err(_) => failed.push(dir.clone()),
-        }
-    }
+    let refs = git_dirs.common.join("refs");
     match watcher.watch_recursive(&refs) {
         Ok(_) => watched += 1,
         Err(_) => failed.push(refs),
@@ -523,16 +531,55 @@ fn watch_workspace_dirs(
     (dirs, whole)
 }
 
-/// The watch of one working tree.
+/// The watches of one working tree.
+///
+/// A walk that passes a directory before its watch misses what arrives there in
+/// between, and no event tells of that. So a list outlives its walk only when
+/// the walk starts after the watches are made. A job that walks for such a list
+/// waits for them in [`Self::make`].
 pub(crate) struct TreeWatch {
+    fs: Arc<dyn FsHost>,
+    watcher: Arc<dyn FsWatchHost>,
+    tree: PathBuf,
     git_dirs: GitDirs,
-    /// Whether every directory has its watch.
+    made: OnceLock<MadeWatches>,
+    /// Whether a directory that arrived by an event got no watch.
+    gap: AtomicBool,
+    /// The directories that arrived since the walk of [`MadeWatches::dirs`].
+    arrived: std::sync::Mutex<BTreeSet<PathBuf>>,
+}
+
+impl TreeWatch {
+    /// Makes the watches, or waits for another job that is making them.
     ///
-    /// The job of [`Stoat::watch_active_root`] sets it at its end. A tree with a
-    /// directory left out keeps it unset, since a file made there raises no
-    /// event.
-    whole: Arc<AtomicBool>,
-    /// The directories that the last walk for the watch found.
+    /// Reads the tree, so it belongs on the blocking pool rather than the run
+    /// loop.
+    pub(crate) fn make(&self) -> &MadeWatches {
+        self.made.get_or_init(|| {
+            let (dirs, whole) = watch_workspace_dirs(
+                self.fs.as_ref(),
+                self.watcher.as_ref(),
+                &self.tree,
+                &self.git_dirs,
+            );
+            MadeWatches {
+                whole,
+                dirs: std::sync::Mutex::new(dirs.into_iter().collect()),
+            }
+        })
+    }
+
+    /// Whether every file that comes or goes in the tree raises an event.
+    fn is_whole(&self) -> bool {
+        self.made.get().is_some_and(|made| made.whole) && !self.gap.load(Ordering::Relaxed)
+    }
+}
+
+/// What [`TreeWatch::make`] did.
+pub(crate) struct MadeWatches {
+    /// Whether every directory of the tree got its watch.
+    whole: bool,
+    /// The directories that the last walk for the watches found.
     ///
     /// A directory that the ignore rules hide keeps its watch, but nobody reads
     /// what happens in it. So this record and not the watch tells what a change
@@ -540,9 +587,7 @@ pub(crate) struct TreeWatch {
     ///
     /// A job holds the lock for as long as it walks, so the run loop never
     /// takes it.
-    dirs: Arc<std::sync::Mutex<BTreeSet<PathBuf>>>,
-    /// The directories that arrived since that walk.
-    arrived: BTreeSet<PathBuf>,
+    dirs: std::sync::Mutex<BTreeSet<PathBuf>>,
 }
 
 /// Bring the record `dirs` of a tree below `top` to what a walk of `top` found,
@@ -1298,7 +1343,9 @@ pub struct Stoat {
     /// [`Self::finder_list_stands`].
     ///
     /// A finder that closes before its walk ends also leaves `None`, because no
-    /// event adds the files that the walk had yet to find.
+    /// event adds the files that the walk had yet to find. So does one whose walk
+    /// has no stamp from [`Self::walk_epoch`], unless the index build filed its
+    /// list meanwhile.
     pub finder_path_cache: Option<FinderPathCache>,
     /// Counts the changes that would make a cached workspace file list wrong.
     ///
@@ -2101,7 +2148,7 @@ pub struct Stoat {
     ///
     /// A tree that leaves the disk takes its watches along, so
     /// [`Self::note_left_trees`] takes its root out.
-    pub(crate) watched_roots: std::collections::HashMap<PathBuf, TreeWatch>,
+    pub(crate) watched_roots: std::collections::HashMap<PathBuf, Arc<TreeWatch>>,
     /// The wait before the next look for [`Workspace::left_tree`].
     pub(crate) left_tree_timer: Option<stoat_scheduler::Task<()>>,
     /// Events for the active workspace that the host's queue does not hold.
@@ -5048,35 +5095,39 @@ impl Stoat {
         let Some((tree, git_dirs)) = self.resolve_repo_root() else {
             return false;
         };
-        if self.watched_roots.contains_key(&tree) {
-            return true;
-        }
-        let whole = Arc::new(AtomicBool::new(false));
-        let dirs = Arc::<std::sync::Mutex<BTreeSet<PathBuf>>>::default();
-        let watch = TreeWatch {
-            git_dirs: git_dirs.clone(),
-            whole: whole.clone(),
-            dirs: dirs.clone(),
-            arrived: BTreeSet::new(),
-        };
-        self.watched_roots.insert(tree.clone(), watch);
+        self.watch_tree(tree, git_dirs);
+        true
+    }
 
-        // The walk reads the tree, which blocks the run loop on a large repo,
-        // so it runs on the blocking pool.
+    /// Watches the working tree at `tree`, unless it is watched already.
+    ///
+    /// The watches are made on the blocking pool, because that reads the tree.
+    fn watch_tree(&mut self, tree: PathBuf, git_dirs: GitDirs) {
+        if self.watched_roots.contains_key(&tree) {
+            return;
+        }
+        let watch = Arc::new(TreeWatch {
+            fs: self.fs_host.clone(),
+            watcher: self.fs_watch_host.clone(),
+            tree: tree.clone(),
+            git_dirs,
+            made: OnceLock::new(),
+            gap: AtomicBool::new(false),
+            arrived: std::sync::Mutex::default(),
+        });
+        self.watched_roots.insert(tree, watch.clone());
         self.executor
-            .spawn_blocking({
-                let watcher = self.fs_watch_host.clone();
-                let fs = self.fs_host.clone();
-                move || {
-                    let mut dirs = dirs.lock().expect("tree directories mutex");
-                    let (walked, made) =
-                        watch_workspace_dirs(fs.as_ref(), watcher.as_ref(), &tree, &git_dirs);
-                    dirs.extend(walked);
-                    whole.store(made, Ordering::Release);
-                }
+            .spawn_blocking(move || {
+                watch.make();
             })
             .detach();
-        true
+    }
+
+    /// The watches of the working tree that holds the root of `workspace`, or
+    /// `None` when that tree is not watched.
+    pub(crate) fn tree_watch(&self, workspace: WorkspaceId) -> Option<Arc<TreeWatch>> {
+        let tree = self.workspaces[workspace].repo_root.as_ref()?;
+        self.watched_roots.get(tree).cloned()
     }
 
     /// Reports the directories that a change of the ignore files in `changed`
@@ -5088,25 +5139,20 @@ impl Stoat {
     ///
     /// The look for it waits on the blocking pool while the watches of the tree
     /// are being made.
-    pub(crate) fn report_let_in_directories(&mut self, changed: Vec<PathBuf>) {
-        let tree = self.workspaces[self.active_workspace].repo_root.as_ref();
-        let Some(watch) = tree.and_then(|tree| self.watched_roots.get_mut(tree)) else {
+    pub(crate) fn report_let_in_directories(&self, changed: Vec<PathBuf>) {
+        let Some(watch) = self.tree_watch(self.active_workspace) else {
             return;
         };
 
         self.executor
-            .spawn_blocking({
-                let (dirs, arrived) = (watch.dirs.clone(), std::mem::take(&mut watch.arrived));
-                let (fs, watcher) = (self.fs_host.clone(), self.fs_watch_host.clone());
-                move || {
-                    let mut dirs = dirs.lock().expect("tree directories mutex");
-                    dirs.extend(arrived);
+            .spawn_blocking(move || {
+                let mut dirs = watch.make().dirs.lock().expect("tree directories mutex");
+                dirs.append(&mut watch.arrived.lock().expect("arrived directories mutex"));
 
-                    for rules in changed {
-                        let walked = fs.walk_workspace_dirs(&rules);
-                        for dir in renew_dirs_below(&mut dirs, &rules, walked) {
-                            watcher.report_found(&dir);
-                        }
+                for rules in changed {
+                    let walked = watch.fs.walk_workspace_dirs(&rules);
+                    for dir in renew_dirs_below(&mut dirs, &rules, walked) {
+                        watch.watcher.report_found(&dir);
                     }
                 }
             })
@@ -5115,23 +5161,17 @@ impl Stoat {
 
     /// Records that `dir` arrived in the active workspace's tree, so that
     /// [`Self::report_let_in_directories`] passes it by.
-    pub(crate) fn note_arrived_directory(&mut self, dir: &Path) {
-        let tree = self.workspaces[self.active_workspace].repo_root.as_ref();
-        if let Some(watch) = tree.and_then(|tree| self.watched_roots.get_mut(tree)) {
-            watch.arrived.insert(dir.to_path_buf());
+    pub(crate) fn note_arrived_directory(&self, dir: &Path) {
+        if let Some(watch) = self.tree_watch(self.active_workspace) {
+            let mut arrived = watch.arrived.lock().expect("arrived directories mutex");
+            arrived.insert(dir.to_path_buf());
         }
     }
 
     /// Records that a directory of the active workspace's tree has no watch.
-    ///
-    /// The tree gets a fresh mark for that, because the job of
-    /// [`Self::watch_active_root`] can still be about to set the one it holds.
-    pub(crate) fn note_unwatched_directory(&mut self) {
-        let Some(tree) = self.active_workspace().repo_root.clone() else {
-            return;
-        };
-        if let Some(watch) = self.watched_roots.get_mut(&tree) {
-            watch.whole = Arc::default();
+    pub(crate) fn note_unwatched_directory(&self) {
+        if let Some(watch) = self.tree_watch(self.active_workspace) {
+            watch.gap.store(true, Ordering::Relaxed);
         }
     }
 
@@ -5196,7 +5236,7 @@ impl Stoat {
         let whole = self
             .watched_roots
             .get(tree)
-            .is_some_and(|watch| watch.whole.load(Ordering::Acquire));
+            .is_some_and(|watch| watch.is_whole());
         if !whole || ws.git_root == *tree {
             return whole;
         }
@@ -5209,8 +5249,7 @@ impl Stoat {
     /// active workspace's root would find.
     ///
     /// Each reader of the list asks, because nothing can settle this as the list
-    /// is made. The index build ends its walk while the watches are still being
-    /// made, and a directory that arrives later can fail to get one.
+    /// is made. A directory that arrives later can fail to get a watch.
     pub fn finder_list_stands(&mut self) -> bool {
         let root = &self.active_workspace().git_root;
         let filed = self
@@ -5231,6 +5270,16 @@ impl Stoat {
         }
         let cache = self.finder_path_cache.as_ref()?;
         Some(Arc::clone(&cache.paths))
+    }
+
+    /// The stamp for the list of a walk that starts at this moment, or `None`
+    /// when that list must not outlive the finder that shows it.
+    ///
+    /// In a tree that is not watched, or not yet, the walk can miss a file that
+    /// no event tells of. The index build waits for the watches. A finder does
+    /// not, because the user looks at its rows.
+    pub fn walk_epoch(&mut self) -> Option<u64> {
+        self.root_is_watched().then_some(self.finder_path_epoch)
     }
 
     /// Resolves [`Workspace::repo_root`] again when the active workspace's root
@@ -5272,8 +5321,9 @@ impl Stoat {
     /// The tally of a working tree that the workspace leaves goes at once, so
     /// nothing of it shows under the root of another.
     ///
-    /// A repository that takes the place of [`Workspace::left_tree`] leaves the
-    /// workspace without an index, for [`Self::start_index_build`] to make.
+    /// A repository that takes the place of [`Workspace::left_tree`] is watched
+    /// at once. It leaves the workspace without an index, for
+    /// [`Self::start_index_build`] to make.
     fn resolve_repo_root(&mut self) -> Option<(PathBuf, GitDirs)> {
         let root = self.active_workspace().git_root.clone();
         let found = self.git_host.discover(&root).map(|repo| {
@@ -5304,7 +5354,9 @@ impl Stoat {
         if replaced {
             self.redraw_notify.notify_one();
         }
-        if replaced && found.is_some() {
+        if replaced && let Some((tree, git_dirs)) = &found {
+            // Ahead of the walks of the tree, which wait for its watches.
+            self.watch_tree(tree.clone(), git_dirs.clone());
             self.forget_tree();
         }
         found
@@ -5376,6 +5428,7 @@ impl Stoat {
             handles,
             git_root,
             index_dir,
+            self.tree_watch(self.active_workspace),
             self.finder_path_epoch,
         );
         self.active_workspace_mut().index_build = Some(build);
@@ -5387,10 +5440,11 @@ impl Stoat {
     /// one on its first open. Filing it here is what makes that first open
     /// instant on a repository large enough for the walk to be felt.
     ///
-    /// Takes only what nothing else holds. A finder open has the paths in hand,
-    /// and the events overtook a list whose epoch the tree moved past since the
-    /// build spawned. There is one cache for all workspaces, and it stands while
-    /// a finder over the active one can read it.
+    /// Takes only what nothing else holds. An open finder files its own list as
+    /// it closes, when its walk has a stamp. The events overtook a list whose
+    /// epoch the tree moved past since the build spawned. There is one cache for
+    /// all workspaces, and it stands while a finder over the active one can read
+    /// it.
     ///
     /// `display` holds the rows the build derived for `walked`, which spares
     /// the first open a row per path on the loop.
@@ -5401,10 +5455,11 @@ impl Stoat {
         epoch: u64,
         display: Option<DisplayCache>,
     ) {
-        if self.file_finder.is_some()
-            || epoch != self.finder_path_epoch
-            || self.finder_list_stands()
-        {
+        let finder_files_its_own = self
+            .file_finder
+            .as_ref()
+            .is_some_and(|finder| finder.walk_epoch.is_some());
+        if finder_files_its_own || epoch != self.finder_path_epoch || self.finder_list_stands() {
             return;
         }
         let Some(ws) = self.workspaces.get(workspace) else {
@@ -9464,32 +9519,68 @@ mod tests {
         assert_eq!(whole, [true, false, false, true]);
     }
 
+    /// A directory that arrives before the one around it has a watch raises no
+    /// event, and a walk that read that one before has missed it.
+    #[test]
+    fn a_directory_that_arrives_among_the_watches_gets_one() {
+        use crate::host::{FakeFs, FakeFsWatcher};
+
+        let fs = Arc::new(FakeFs::new());
+        fs.insert_files([
+            ("/repo/src/a.rs", "fn a() {}"),
+            ("/repo/.git/refs/heads/main", "sha"),
+        ]);
+        let watcher = FakeFsWatcher::new();
+        watcher.set_watch_hook(Box::new({
+            let fs = fs.clone();
+            move |dir| {
+                if dir == Path::new("/repo/src") {
+                    fs.insert_file("/repo/src/young/b.rs", "fn b() {}");
+                }
+            }
+        }));
+        let git_dirs = GitDirs {
+            own: PathBuf::from("/repo/.git"),
+            common: PathBuf::from("/repo/.git"),
+        };
+        watch_workspace_dirs(&*fs, &watcher, Path::new("/repo"), &git_dirs);
+
+        let watched = [
+            "/repo",
+            "/repo/.git",
+            "/repo/.git/refs",
+            "/repo/src",
+            "/repo/src/young",
+        ];
+        assert_eq!(watcher.watched_paths(), watched.map(PathBuf::from));
+    }
+
     /// The job that watches a tree knows nothing of a directory that arrives
     /// while it runs.
     #[test]
     fn an_unwatched_directory_outlasts_the_job_that_watches_its_tree() {
+        use crate::host::{FakeFs, FakeFsWatcher, FakeGit};
         use stoat_scheduler::TestScheduler;
 
-        let tree = PathBuf::from("/repo");
-        let executor = Arc::new(TestScheduler::new()).executor();
-        let mut stoat = Stoat::new(executor, Settings::default(), tree.clone());
-        stoat.active_workspace_mut().repo_root = Some(tree.clone());
-        let mark_of_the_job = Arc::new(AtomicBool::new(false));
-        let watch = TreeWatch {
-            git_dirs: GitDirs {
-                own: tree.join(".git"),
-                common: tree.join(".git"),
-            },
-            whole: mark_of_the_job.clone(),
-            dirs: Arc::default(),
-            arrived: BTreeSet::new(),
-        };
-        stoat.watched_roots.insert(tree, watch);
+        let whole = [false, true].map(|unwatched| {
+            let scheduler = Arc::new(TestScheduler::new());
+            let mut stoat = Stoat::new(scheduler.executor(), Settings::default(), "/repo".into());
+            let git = FakeGit::new();
+            git.add_repo("/repo");
+            stoat.set_git_host(Arc::new(git));
+            stoat.set_fs_host(Arc::new(FakeFs::new()));
+            stoat.set_fs_watch_host(Arc::new(FakeFsWatcher::new()));
 
-        stoat.note_unwatched_directory();
-        mark_of_the_job.store(true, Ordering::Release);
+            scheduler.hold_blocking();
+            stoat.watch_active_root();
+            if unwatched {
+                stoat.note_unwatched_directory();
+            }
+            scheduler.run_held_blocking();
+            stoat.root_is_watched()
+        });
 
-        assert!(!stoat.root_is_watched());
+        assert_eq!(whole, [true, false]);
     }
 
     #[test]

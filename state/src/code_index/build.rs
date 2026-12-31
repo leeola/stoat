@@ -10,6 +10,7 @@
 //! merge happens on the main thread, off the paint path.
 
 use crate::{
+    app::TreeWatch,
     buffer::{BufferId, TextBufferSnapshot},
     code_index::store,
     host::FsHost,
@@ -124,6 +125,9 @@ pub(crate) struct IndexBuild {
 /// here rather than at the call site keeps a decode of one entry per indexed
 /// file off the thread that paints the first frame.
 ///
+/// The walk waits for `watch` to make the watches of the tree. A file that it
+/// misses then raises an event, which brings the file in later.
+///
 /// The scan ends early only when the receiver of `tx` is gone. Dropping the
 /// returned [`Task`] does not end it. Progress is reported through `tx`, not
 /// the task value.
@@ -132,6 +136,7 @@ pub(crate) fn build_index(
     handles: IndexBuild,
     git_root: PathBuf,
     index_dir: Option<PathBuf>,
+    watch: Option<Arc<TreeWatch>>,
     walk_epoch: u64,
 ) -> Task<()> {
     let IndexBuild {
@@ -174,6 +179,9 @@ pub(crate) fn build_index(
         // recording it here spares that one entirely.
         let walked: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
         let cancelled = AtomicBool::new(false);
+        if let Some(watch) = watch {
+            watch.make();
+        }
         fs.walk_workspace_files_parallel(&git_root, &|batch| {
             for path in &batch {
                 // The receiver goes when the root moves or its workspace closes,
@@ -973,6 +981,7 @@ mod tests {
             },
             PathBuf::from("/repo"),
             index_dir,
+            None,
             0,
         );
         scheduler.run_until_parked();

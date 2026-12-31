@@ -780,8 +780,8 @@ impl FsHost for FakeFs {
         crate::fs::manual_walk(self, root)
     }
 
-    fn walk_workspace_dirs(&self, root: &Path) -> Vec<PathBuf> {
-        crate::fs::manual_walk_dirs(self, root)
+    fn walk_workspace_dirs_streaming(&self, root: &Path, on_dir: &mut dyn FnMut(PathBuf)) {
+        crate::fs::manual_walk_dirs(self, root, on_dir);
     }
 
     fn walk_workspace_files_streaming(

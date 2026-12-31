@@ -9,6 +9,10 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+/// Called with each path that a watch is about to be made of, installed through
+/// [`FakeFsWatcher::set_watch_hook`].
+pub type WatchHook = Box<dyn Fn(&Path) + Send + Sync>;
+
 /// In-memory [`FsWatchHost`] for tests. Events are produced either by
 /// explicit calls to [`Self::inject`] or, when paired with a [`FakeFs`]
 /// via [`Self::install_on`], automatically when [`FsHost::write`]
@@ -16,6 +20,7 @@ use std::{
 pub struct FakeFsWatcher {
     state: Mutex<FakeWatchState>,
     wake: Mutex<Option<WakeFn>>,
+    watch_hook: Mutex<Option<WatchHook>>,
 }
 
 struct FakeWatchState {
@@ -45,7 +50,15 @@ impl FakeFsWatcher {
                 queue: VecDeque::new(),
             }),
             wake: Mutex::new(None),
+            watch_hook: Mutex::new(None),
         }
+    }
+
+    /// Install a callback that runs before each watch is made. What it puts at
+    /// the path comes too early for an event, as what another program makes at
+    /// that moment does.
+    pub fn set_watch_hook(&self, hook: WatchHook) {
+        *self.watch_hook.lock().expect("FakeFsWatcher poisoned") = Some(hook);
     }
 
     /// Queue an event for `path` regardless of whether the path is
@@ -152,6 +165,10 @@ impl FakeFsWatcher {
 
 impl FsWatchHost for FakeFsWatcher {
     fn watch(&self, path: &Path) -> io::Result<WatchToken> {
+        if let Some(hook) = &*self.watch_hook.lock().expect("FakeFsWatcher poisoned") {
+            hook(path);
+        }
+
         let mut state = self.state.lock().expect("FakeFsWatcher poisoned");
         if state.failing.contains(path) {
             return Err(io::Error::other("the watch limit is reached"));

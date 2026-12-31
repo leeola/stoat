@@ -128,7 +128,10 @@ pub struct CodeSearchFinder {
     /// after that moment. An event arriving during one leaves the stamp behind
     /// the epoch, and the next finder open walks rather than trusting a list
     /// the event already moved past.
-    pub walk_epoch: u64,
+    ///
+    /// `None` where [`crate::app::Stoat::walk_epoch`] had no stamp at open. The
+    /// walk then publishes nothing.
+    pub walk_epoch: Option<u64>,
 }
 
 impl CodeSearchFinder {
@@ -137,7 +140,7 @@ impl CodeSearchFinder {
         executor: Executor,
         target_lang: Option<Arc<Language>>,
         walked: Option<Arc<Vec<PathBuf>>>,
-        walk_epoch: u64,
+        walk_epoch: Option<u64>,
     ) -> Self {
         let input = InputView::create(ws, executor.clone(), SubmitTarget::CodeSearch, "", "insert");
         let preview = Preview::new(ws, executor);

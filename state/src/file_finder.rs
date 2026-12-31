@@ -213,7 +213,10 @@ pub struct FileFinder {
     /// path it removed. Comparing the start stamp is what keeps that list out of
     /// the cache. A re-root keeps the older stamp, which can only under-report
     /// freshness and so is safe to leave alone.
-    pub walk_epoch: u64,
+    ///
+    /// `None` for a walk that [`crate::app::Stoat::walk_epoch`] has no stamp for.
+    /// Its list goes with the finder.
+    pub walk_epoch: Option<u64>,
     /// The shared walk / fuzzy-list / preview core. Its `all_paths` is the
     /// [`FinderScope::All`] base; Modified, Diff, and the two buffer scopes feed
     /// their own vecs through [`PathPicker::refilter_with_base`]. A scope toggle
@@ -315,7 +318,7 @@ impl FileFinder {
         walk: Option<(UnboundedReceiver<Vec<PathBuf>>, Task<()>)>,
         seed_paths: Vec<PathBuf>,
         seed_display: Option<DisplayCache>,
-        walk_epoch: u64,
+        walk_epoch: Option<u64>,
         modified: (UnboundedReceiver<Vec<PathBuf>>, Task<()>),
         diff_paths: Option<Vec<PathBuf>>,
         buffer_paths: Vec<PathBuf>,

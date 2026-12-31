@@ -1650,6 +1650,53 @@ fn a_failed_watch_leaves_no_list_to_read() {
     assert_eq!(listed, [["src/a.rs", "src/b.rs"]; 3]);
 }
 
+/// A file that comes before its folder has a watch raises no event, and a walk
+/// that passed the folder by then has missed it. No such list outlives its walk.
+#[test]
+fn a_file_made_among_the_watches_is_listed_by_the_next_finder() {
+    let listed = LISTINGS.map(|list| {
+        let mut h = TestHarness::default();
+        let root = seed_unwatched_workspace(&mut h, &[("src/a.rs", "fn a() {}")]);
+        h.fake_git().add_repo(&root);
+        h.make_file_among_watches(root.join("src/b.rs"));
+
+        h.hold_blocking();
+        h.stoat.watch_active_root();
+        list(&mut h);
+        h.run_held_blocking_from(1);
+        h.settle();
+        h.stoat.drain_index_updates();
+        h.type_keys("escape");
+
+        h.type_keys("space p");
+        base_paths(&h)
+    });
+
+    assert_eq!(listed, [["src/a.rs", "src/b.rs"]; 3]);
+}
+
+/// A finder that opens while the watches are made walks on its own and keeps
+/// nothing. The index build leaves the next one a list.
+#[test]
+fn an_early_finder_leaves_the_list_to_the_index_build() {
+    let mut h = TestHarness::default();
+    let root = seed_unwatched_workspace(&mut h, &[("src/a.rs", "fn a() {}")]);
+    h.fake_git().add_repo(&root);
+
+    h.hold_blocking();
+    h.stoat.start_index_build();
+    h.type_keys("space p");
+    h.run_held_blocking();
+    h.settle();
+    h.stoat.drain_index_updates();
+    h.type_keys("escape");
+
+    let walked = walked_dirs(&h);
+    h.type_keys("space p");
+    assert_eq!(walked_dirs(&h), walked, "the reopen listed no directories");
+    assert_eq!(base_paths(&h), ["src/a.rs"], "and lists the file");
+}
+
 /// The limit on watches can be reached by a folder that arrives in a tree whose
 /// other folders are all watched.
 #[test]

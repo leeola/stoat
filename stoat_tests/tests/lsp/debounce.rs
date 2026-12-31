@@ -514,6 +514,51 @@ fn a_change_during_the_walk_of_a_replaced_tree_is_reported_once() {
     assert_eq!(heard, [once.clone(), once]);
 }
 
+/// A file that comes before its directory has a watch raises no event. The walk
+/// that compares the trees finds it, whichever job the pool takes up first.
+#[test]
+fn a_file_made_among_the_watches_of_a_replaced_tree_reaches_the_server() {
+    let [kept, made] = ["/repo/src/kept.rs", "/repo/src/made.rs"];
+    let heard = [0, 1, 2].map(|first| {
+        let mut h = watched_tree(&[kept]);
+        watched_file_changes(&mut h, &[("/repo", FsEventKind::Renamed)]);
+        h.make_file_among_watches(made);
+
+        h.hold_blocking();
+        h.advance_clock(REPO_RETRY);
+        h.run_held_blocking_from(first);
+        watched_file_changes(&mut h, &[])
+    });
+
+    let differs = [
+        uris(&["/repo/a.rs", kept], FileChangeType::CHANGED),
+        uris(&[made], FileChangeType::CREATED),
+    ]
+    .concat();
+    assert_eq!(heard, [(); 3].map(|()| [differs.clone()]));
+}
+
+/// A server that registers its watchers while the tree gets its own has every
+/// file on record that raised no event. Each of them leaves with its directory.
+#[test]
+fn a_file_made_among_the_watches_is_on_the_record() {
+    let mut h = ignored_dir_harness();
+    h.fake_fs().insert_file(FOO_FILES[0], "");
+    h.make_file_among_watches(FOO_FILES[1]);
+
+    h.hold_blocking();
+    h.stoat.watch_active_root();
+    watch_rust_files(&mut h);
+    h.run_held_blocking_from(1);
+    h.settle();
+    take_off_disk(&h, "/repo/src/foo");
+
+    assert_eq!(
+        watched_file_changes(&mut h, &[("/repo/src/foo", FsEventKind::Renamed)]),
+        [uris(&FOO_FILES, FileChangeType::DELETED)],
+    );
+}
+
 /// The walk of one root says nothing about the files below another.
 #[test]
 fn a_replaced_tree_leaves_the_files_of_another_root_on_the_record() {

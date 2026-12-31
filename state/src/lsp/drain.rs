@@ -255,6 +255,7 @@ fn register_file_watchers(
     };
 
     let root = stoat.workspaces[stoat.lsp_workspace].git_root.clone();
+    let watch = stoat.tree_watch(stoat.lsp_workspace);
     let held = stoat.lsp_file_watchers.entry(server).or_default();
     for registration in compiled {
         held.registrations
@@ -265,6 +266,7 @@ fn register_file_watchers(
         &stoat.executor,
         stoat.fs_host.clone(),
         root,
+        watch,
         stoat.drain_notify.clone(),
         false,
     );
@@ -278,11 +280,13 @@ fn register_file_watchers(
 /// that of [`Stoat::lsp_workspace`].
 pub(crate) fn report_replaced_tree(stoat: &mut Stoat) {
     let root = stoat.active_workspace().git_root.clone();
+    let watch = stoat.tree_watch(stoat.active_workspace);
     for watchers in stoat.lsp_file_watchers.values_mut() {
         watchers.walk(
             &stoat.executor,
             stoat.fs_host.clone(),
             root.clone(),
+            watch.clone(),
             stoat.drain_notify.clone(),
             true,
         );

@@ -168,10 +168,20 @@ pub trait FsHost: Send + Sync {
     /// the same ignore stack through the same machinery, so the two agree on
     /// which trees the workspace contains. An ignored directory is skipped
     /// whole rather than descended into.
+    fn walk_workspace_dirs(&self, root: &Path) -> Vec<PathBuf> {
+        let mut dirs = Vec::new();
+        self.walk_workspace_dirs_streaming(root, &mut |dir| dirs.push(dir));
+        dirs.sort();
+        dirs
+    }
+
+    /// Streaming counterpart to [`Self::walk_workspace_dirs`]. Calls `on_dir`
+    /// with each directory in walker order.
     ///
-    /// Exists for callers that act per directory rather than per file, the
-    /// filesystem watch being the one that does.
-    fn walk_workspace_dirs(&self, root: &Path) -> Vec<PathBuf>;
+    /// Each directory goes to `on_dir` before its entries are read. A caller that
+    /// watches it there misses no entry. One from before the watch is still ahead
+    /// of the walk, and a later one raises an event.
+    fn walk_workspace_dirs_streaming(&self, root: &Path, on_dir: &mut dyn FnMut(PathBuf));
 
     /// Streaming counterpart to [`Self::walk_workspace_files`]. Calls
     /// `on_batch` repeatedly with chunks of paths as the walker discovers
@@ -294,25 +304,15 @@ pub fn manual_walk(fs: &dyn FsHost, root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Directory counterpart to [`manual_walk`], yielding `root` and every
-/// non-ignored directory beneath it, sorted.
+/// Directory counterpart to [`manual_walk`], which calls `on_dir` with `root`
+/// and every non-ignored directory beneath it, each before its entries are read.
 ///
 /// An ignored directory is skipped whole rather than descended into, which is
 /// the property a caller registering one watch per directory depends on.
-pub fn manual_walk_dirs(fs: &dyn FsHost, root: &Path) -> Vec<PathBuf> {
+pub fn manual_walk_dirs(fs: &dyn FsHost, root: &Path, on_dir: &mut dyn FnMut(PathBuf)) {
     let defaults = build_default_ignore(root);
     let mut stack: Vec<Gitignore> = Vec::new();
-    let mut out = vec![root.to_path_buf()];
-    walk_dirs(
-        fs,
-        root,
-        &IGNORE_FILE_NAMES,
-        &defaults,
-        &mut stack,
-        &mut out,
-    );
-    out.sort();
-    out
+    walk_dirs(fs, root, &IGNORE_FILE_NAMES, &defaults, &mut stack, on_dir);
 }
 
 /// Streaming counterpart to [`manual_walk`]. Calls `on_batch` whenever
@@ -490,17 +490,17 @@ fn walk_dir(
     stack.truncate(stack.len() - pushed);
 }
 
-/// Collect the non-ignored directories under `dir`, `dir` itself excluded so
-/// the caller decides whether the root belongs in the result.
+/// Hand `dir` and the non-ignored directories under it to `on_dir`.
 fn walk_dirs(
     fs: &dyn FsHost,
     dir: &Path,
     names: &[&str],
     defaults: &Gitignore,
     stack: &mut Vec<Gitignore>,
-    out: &mut Vec<PathBuf>,
+    on_dir: &mut dyn FnMut(PathBuf),
 ) {
     let pushed = push_dir_ignores(fs, dir, names, stack);
+    on_dir(dir.to_path_buf());
 
     let entries = match fs.list_dir(dir) {
         Ok(e) => e,
@@ -518,8 +518,7 @@ fn walk_dirs(
         if path_is_ignored(defaults, stack, &path, true) {
             continue;
         }
-        walk_dirs(fs, &path, names, defaults, stack, out);
-        out.push(path);
+        walk_dirs(fs, &path, names, defaults, stack, on_dir);
     }
 
     stack.truncate(stack.len() - pushed);
@@ -747,17 +746,12 @@ impl FsHost for LocalFs {
         out
     }
 
-    fn walk_workspace_dirs(&self, root: &Path) -> Vec<PathBuf> {
-        let walker = workspace_walk_builder(root).build();
-
-        let mut out = Vec::new();
-        for entry in walker.flatten() {
+    fn walk_workspace_dirs_streaming(&self, root: &Path, on_dir: &mut dyn FnMut(PathBuf)) {
+        for entry in workspace_walk_builder(root).build().flatten() {
             if entry.file_type().is_some_and(|t| t.is_dir()) {
-                out.push(entry.into_path());
+                on_dir(entry.into_path());
             }
         }
-        out.sort();
-        out
     }
 
     fn walk_workspace_files_streaming(
@@ -981,11 +975,12 @@ fn writable(path: &Path) -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use super::{FsHost, LocalFs, is_save_temp, process_umask};
+    use crate::fake::FakeFs;
     use std::{
         fs,
         ops::ControlFlow,
         os::unix::fs::{MetadataExt, PermissionsExt},
-        path::Path,
+        path::{Path, PathBuf},
     };
     use tempfile::TempDir;
 
@@ -1294,6 +1289,34 @@ mod tests {
             [Path::new(""), Path::new("src"), Path::new("src/deep")],
             "the root and its source directories only",
         );
+    }
+
+    /// A caller that watches each directory it gets relies on this order, on the
+    /// disk and in memory.
+    #[test]
+    fn a_directory_is_handed_out_before_its_entries_are_read() {
+        let tmp = TempDir::new().expect("tempdir");
+        let hosts: [(&dyn FsHost, &Path); 2] =
+            [(&LocalFs, tmp.path()), (&FakeFs::new(), Path::new("/repo"))];
+
+        let walked = hosts.map(|(host, root)| {
+            let mut dirs = Vec::new();
+            host.walk_workspace_dirs_streaming(root, &mut |dir| {
+                let made = dir.join("b");
+                if dirs.len() < 3 {
+                    host.create_dir_all(&made).expect("a directory to make");
+                }
+                dirs.push(
+                    dir.strip_prefix(root)
+                        .expect("under the root")
+                        .to_path_buf(),
+                );
+            });
+            dirs
+        });
+
+        let chain = ["", "b", "b/b", "b/b/b"].map(PathBuf::from).to_vec();
+        assert_eq!(walked, [chain.clone(), chain]);
     }
 
     /// The production counterpart of the in-memory walk's test.

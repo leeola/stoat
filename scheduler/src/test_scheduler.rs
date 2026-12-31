@@ -65,7 +65,15 @@ impl TestScheduler {
     /// Run the held blocking work in the order it was scheduled, and run later
     /// blocking work inline again.
     pub fn run_held_blocking(&self) {
-        let held = self.state.lock().held_blocking.take().unwrap_or_default();
+        self.run_held_blocking_from(0);
+    }
+
+    /// [`Self::run_held_blocking`] from the work at `first` on, with what was
+    /// scheduled before it at the end. The threads of a blocking pool keep no
+    /// order either.
+    pub fn run_held_blocking_from(&self, first: usize) {
+        let mut held = self.state.lock().held_blocking.take().unwrap_or_default();
+        held.rotate_left(first);
         for work in held {
             work();
         }
