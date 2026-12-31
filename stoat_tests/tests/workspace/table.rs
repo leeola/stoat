@@ -800,7 +800,7 @@ fn the_yaml_board_file_reads_its_rows_in_the_tree() {
                 (2, "runs-on", None, "string", nixos, None, None),
                 (2, "timeout", None, "int", "30", None, None),
                 (1, "jobs", None, "mapping \u{b7} 2", "", None, None),
-                (2, "test", None, "mapping \u{b7} 4", "", None, None),
+                (2, "test", None, "mapping \u{b7} 3", "", None, None),
                 (3, "<<", alias, "merge", "*defaults", None, merge),
                 (3, "runs-on", None, "string", nixos, None, from),
                 (3, "timeout", None, "int", "45", None, over),

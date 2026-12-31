@@ -6,6 +6,7 @@
 
 use crate::{
     doc::{Doc, NodeRef, csv},
+    shape,
     temporal::Temporal,
 };
 use rust_decimal::Decimal;
@@ -252,12 +253,16 @@ impl Value {
     }
 
     /// The count `len` answers, a list's elements, a record's fields, or a
-    /// string's characters.
+    /// string's characters. The `<<` of a YAML merge key is no field.
     pub fn len(&self) -> Option<usize> {
         match self {
             Value::Str(text) => Some(text.chars().count()),
             Value::List(elements) => Some(elements.len()),
-            Value::Record(record) => Some(record.fields.len()),
+            Value::Record(record) => {
+                let entries = record.fields.iter();
+                let fields = entries.filter(|(name, value)| shape::is_field(name, value));
+                Some(fields.count())
+            },
             Value::Tagged(tagged) => tagged.payload.as_ref()?.len(),
             Value::Node(node) => node.len(),
             _ => None,

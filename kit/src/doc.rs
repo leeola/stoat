@@ -318,6 +318,7 @@ struct Node {
     position: u32,
     first_child: Option<NodeId>,
     next_sibling: Option<NodeId>,
+    /// The count of the node's children, without the `<<` of a YAML merge key.
     child_count: u32,
     /// [`RECOVERED`], [`RESPELLED`], [`OPENED`], [`CLOSED`],
     /// [`KEY_REPAIRED`], and [`ALIASED`], each set or not.
@@ -958,6 +959,7 @@ impl DocBuilder {
             .and_then(|(source, _)| Some((source, self.records_of(source)?)));
         let name = self.intern(name);
         self.through(merge, Form::Merge, Some(name));
+        self.uncount(merge);
 
         let Some((source, records)) = read else {
             return (merge, MergedKeys::new());
@@ -980,6 +982,7 @@ impl DocBuilder {
         self.copyable(id)?;
         let records = self.records_of(id)?;
         self.set_form(id, Form::Merge);
+        self.uncount(id);
         Some(self.merge_records(id, records, None, skip))
     }
 
@@ -1030,6 +1033,7 @@ impl DocBuilder {
         }
         kept.reverse();
 
+        self.nodes[index(record)].child_count -= offset(entries.len() - kept.len());
         for id in entries {
             self.nodes[index(id)].next_sibling = None;
         }
@@ -1038,7 +1042,6 @@ impl DocBuilder {
             node.position = offset(position);
             node.next_sibling = kept.get(position + 1).copied();
         }
-        self.nodes[index(record)].child_count = offset(kept.len());
     }
 
     pub fn set_columns(&mut self, columns: Vec<DocColumn>) {
@@ -1158,6 +1161,13 @@ impl DocBuilder {
         let node = &mut self.nodes[index(id)];
         node.form = form;
         node.mark = name;
+    }
+
+    /// Takes `merge`, the `<<` of a merge key, out of the count of its record's fields.
+    fn uncount(&mut self, merge: NodeId) {
+        if let Some(record) = self.nodes[index(merge)].parent {
+            self.nodes[index(record)].child_count -= 1;
+        }
     }
 
     fn children(&self, id: NodeId) -> impl Iterator<Item = NodeId> {
@@ -1517,7 +1527,7 @@ impl NodeRef {
     }
 
     /// The count `len` answers, a list's elements, a record's fields, or a
-    /// string's characters.
+    /// string's characters. The `<<` of a YAML merge key is no field.
     pub fn len(&self) -> Option<usize> {
         match self.node().kind {
             NodeKind::List | NodeKind::Record => Some(self.node().child_count as usize),

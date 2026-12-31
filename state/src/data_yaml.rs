@@ -1322,6 +1322,18 @@ x: 1
         edited
     }
 
+    /// The rows that `query` gives over `text`.
+    fn rows_of(text: &str, query: &str) -> Vec<Row> {
+        let plan =
+            plan::plan(&parser::parse(query).node, &Own(doc(text))).expect("the query plans");
+        run::run(&plan, RunOptions::default())
+            .flat_map(|event| match event {
+                Event::Rows(rows) => rows,
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
     /// `text` once `query`, which ends in `set`, has written into it, or why it
     /// is refused. The text must read with no problem but those it had.
     fn try_set(text: &str, query: &str) -> Result<String, Diagnostic> {
@@ -2190,15 +2202,7 @@ x: 1
     #[test]
     fn a_merge_key_has_no_column() {
         let columns_of = |(text, query): (&str, &str)| {
-            let plan =
-                plan::plan(&parser::parse(query).node, &Own(doc(text))).expect("the query plans");
-            let rows: Vec<Row> = run::run(&plan, RunOptions::default())
-                .flat_map(|event| match event {
-                    Event::Rows(rows) => rows,
-                    _ => Vec::new(),
-                })
-                .collect();
-
+            let rows = rows_of(text, query);
             let grid = shape::columns(&rows);
             let names: Vec<&str> = grid.iter().map(|column| column.name.as_str()).collect();
 
@@ -2233,6 +2237,61 @@ x: 1
                 "m, b | 2 keys, 1 uneven | m VARCHAR, b BIGINT",
             ],
         );
+    }
+
+    /// A mapping counts the keys that a loader reads, so the `<<` of a merge key is
+    /// not among them, also after a step that makes a record. A mapping that merges an
+    /// empty one has no key, and its tree row still opens on the `<<`.
+    #[test]
+    fn a_merge_key_is_not_counted_as_a_key() {
+        let text = concat!(
+            "x: &x {a: 1}\ne: &e {}\nrows:\n- {<<: *x, b: 2}\n- {<<: [*x, {c: 3}]}\n",
+            "- {<<: *x, <<: {a: 4}}\n- {<<: *e}\n",
+        );
+        let counts = |steps: &str| {
+            let rows = rows_of(text, &format!("at rows | {steps}select {{n = len this}}"));
+            let counts: Vec<String> = rows.iter().map(|row| row.value.to_string()).collect();
+            counts.join(" ")
+        };
+        assert_eq!(
+            ["", "derive {k = 1} | "].map(counts),
+            [
+                "{n = 2} {n = 2} {n = 1} {n = 0}",
+                "{n = 3} {n = 3} {n = 2} {n = 1}",
+            ],
+        );
+
+        let rows = rows_of(text, "at rows");
+        let closed = HashSet::from(["[0]", "[1]", "[2]"].map(String::from));
+        let tree: Vec<String> = shape::tree_rows(&rows, &[], &closed, &HashSet::new(), 4)
+            .iter()
+            .map(|row| format!("{} {} {}", row.label, row.kind, row.value))
+            .collect();
+        assert_eq!(
+            tree,
+            [
+                "[0] mapping \u{b7} 2 {\u{2026}}",
+                "[1] mapping \u{b7} 2 {\u{2026}}",
+                "[2] mapping \u{b7} 1 {\u{2026}}",
+                "[3] mapping \u{b7} 0 ",
+                "<< merge *e",
+            ],
+        );
+    }
+
+    /// A record that an alias copies has no text of its own, so its preview shows its
+    /// fields, and the `<<` of a merge key is none. A record with a text shows that
+    /// text.
+    #[test]
+    fn a_copied_record_previews_without_its_merge_key() {
+        let doc = doc("x: &x {a: 1}\ny: &y {<<: *x, c: 5}\nz: *y\n");
+        let previews = ["y", "z"].map(|key| {
+            let value = Value::Node(child(&doc.root(), key));
+            let runs = shape::preview(&value, 40, |text| text.chars().count());
+            runs.into_iter().map(|run| run.text).collect::<String>()
+        });
+
+        assert_eq!(previews, ["{<<: *x, c: 5}", "{a: 1, c: 5}"]);
     }
 
     /// `@doc` counts a stream's documents from 1, one with no value too, for a
@@ -2288,7 +2347,7 @@ x: 1
                 row("runs-on", "string"),
                 row("timeout", "int"),
                 row("jobs", "mapping \u{b7} 2"),
-                row("test", "mapping \u{b7} 4"),
+                row("test", "mapping \u{b7} 3"),
                 row("<<", "merge"),
                 row("runs-on", "string"),
                 row("timeout", "int"),
@@ -3695,7 +3754,7 @@ x: 1
         });
 
         let entries = "4 p, 3 q, 2 <<, 1 k, 0 <<".to_string();
-        assert_eq!(read, [(Some(5), entries.clone()), (Some(5), entries)]);
+        assert_eq!(read, [(Some(3), entries.clone()), (Some(3), entries)]);
     }
 
     /// A pair that is an item of a list is a mapping of one entry, so a merge key

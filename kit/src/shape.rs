@@ -562,9 +562,9 @@ impl Runs {
 
     /// Adds a record's first [`PREVIEW_FIELDS`] fields, each after its name.
     fn record(&mut self, record: &Value) {
-        let entries = record.entries();
+        let fields = fields(record);
         self.push(PreviewRole::Mark, "{");
-        for (index, (name, field)) in entries.iter().take(PREVIEW_FIELDS).enumerate() {
+        for (index, (name, field)) in fields.iter().take(PREVIEW_FIELDS).enumerate() {
             if index > 0 {
                 self.push(PreviewRole::Mark, ", ");
             }
@@ -573,7 +573,7 @@ impl Runs {
             self.part(field);
         }
 
-        let close = match entries.len() > PREVIEW_FIELDS {
+        let close = match fields.len() > PREVIEW_FIELDS {
             true => ", \u{2026}}",
             false => "}",
         };
@@ -1668,7 +1668,10 @@ fn alias_note(node: &NodeRef) -> Option<String> {
 fn opens(value: &Value) -> bool {
     let inner = held(value);
     match inner.kind() {
-        Kind::Record => inner.len() > Some(0),
+        Kind::Record => match inner.origin() {
+            Some(node) => node.first_child().is_some(),
+            None => inner.len() > Some(0),
+        },
         Kind::List => inner.len() > Some(0) && !(is_tuple(value) && flat(&inner)),
         _ => false,
     }
@@ -1707,19 +1710,23 @@ fn flat(list: &Value) -> bool {
     })
 }
 
-/// The fields of `record` with their names, in order.
+/// The fields of `record` with their names, in order, as [`is_field`] tells them.
 ///
-/// A name that the record repeats is repeated here too. The `<<` of a YAML merge
-/// key is no field, since the entries it merged in stand beside it in the record.
-/// It is one once a query gives it another name.
+/// A name that the record repeats is repeated here too.
 pub(crate) fn fields(record: &Value) -> Vec<(Arc<str>, Value)> {
     let mut fields = record.entries();
-    fields.retain(|(name, value)| {
-        value
-            .origin()
-            .is_none_or(|node| node.form() != Form::Merge || node.key() != Some(name))
-    });
+    fields.retain(|(name, value)| is_field(name, value));
     fields
+}
+
+/// Whether `value`, the entry of a record under `name`, is a field.
+///
+/// The `<<` of a YAML merge key is none, since the entries it merged in stand
+/// beside it in the record. It is one once a query gives it another name.
+pub(crate) fn is_field(name: &str, value: &Value) -> bool {
+    value
+        .origin()
+        .is_none_or(|node| node.form() != Form::Merge || node.key() != Some(name))
 }
 
 /// The innermost payload under `value`'s tags, or `value` itself when it has
