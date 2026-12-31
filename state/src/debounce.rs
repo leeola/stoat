@@ -885,33 +885,34 @@ fn report_departed_files(
 ) {
     let fs = stoat.fs_host.clone();
     for (server, watchers) in &mut stoat.lsp_file_watchers {
-        let gone: Vec<PathBuf> = departed
+        let mut gone = departed
             .iter()
             .flat_map(|dir| watchers.take_departed_below(dir, |path| fs.exists(path)))
-            .collect();
-        if !gone.is_empty() {
+            .map(|path| (path, FileChangeType::DELETED))
+            .peekable();
+        if gone.peek().is_some() {
             changes
                 .entry(server.clone())
                 .or_default()
-                .extend(deletions(&gone));
+                .extend(file_events(gone));
         }
     }
 }
 
 /// Land each language server's finished walk of the files its watchers name.
 ///
-/// A file that left the disk while the walk was out goes to the server as a
-/// deletion here, because the drain leaves those files to the landing. Reports
-/// whether a notification went out, which is work a settle waits on.
+/// The server hears here of the changes that the drain leaves to the landing,
+/// see [`FileWatchers::land_walk`](crate::lsp::watched_files::FileWatchers::land_walk).
+/// Reports whether a notification went out, which is work a settle waits on.
 pub(crate) fn drain_watched_file_walks(stoat: &mut Stoat) -> bool {
     let fs = stoat.fs_host.clone();
     let mut reports = Vec::new();
     for (server, watchers) in &mut stoat.lsp_file_watchers {
-        let Some(gone) = watchers.land_walk(|path| fs.exists(path)) else {
+        let Some(unheard) = watchers.land_walk(|path| fs.exists(path)) else {
             continue;
         };
-        if !gone.is_empty() {
-            reports.push((server.clone(), deletions(&gone)));
+        if !unheard.is_empty() {
+            reports.push((server.clone(), file_events(unheard)));
         }
     }
 
@@ -922,14 +923,15 @@ pub(crate) fn drain_watched_file_walks(stoat: &mut Stoat) -> bool {
     reported
 }
 
-/// A deletion event for each of `paths`, leaving out a path that no URI names.
-fn deletions(paths: &[PathBuf]) -> Vec<FileEvent> {
-    paths
-        .iter()
-        .filter_map(|path| util::path_to_uri(path))
-        .map(|uri| FileEvent {
-            uri,
-            typ: FileChangeType::DELETED,
+/// An event for each of `changes`, leaving out a path that no URI names.
+fn file_events(changes: impl IntoIterator<Item = (PathBuf, FileChangeType)>) -> Vec<FileEvent> {
+    changes
+        .into_iter()
+        .filter_map(|(path, typ)| {
+            Some(FileEvent {
+                uri: util::path_to_uri(&path)?,
+                typ,
+            })
         })
         .collect()
 }

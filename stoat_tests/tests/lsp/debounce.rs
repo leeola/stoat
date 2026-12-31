@@ -1,5 +1,5 @@
 use futures::FutureExt;
-use lsp_types::{FileChangeType, GlobPattern};
+use lsp_types::{FileChangeType, GlobPattern, WatchKind};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -406,6 +406,185 @@ fn a_directory_moved_away_during_a_second_walk_is_reported_once() {
     );
 }
 
+/// The files of a tree that came back raise no event, and the server knows what
+/// it heard of the tree before.
+#[test]
+fn the_server_hears_how_a_tree_that_came_back_differs() {
+    let [kept, left, made] = ["/repo/a.rs", "/repo/src/left.rs", "/repo/src/made.rs"];
+    let heard = [true, false].map(|swapped| {
+        let mut h = watched_tree(&[left]);
+        take_off_disk(&h, "/repo/src");
+        if !swapped {
+            h.fake_fs()
+                .remove_file(Path::new(kept))
+                .expect("a seeded file");
+        }
+        watched_file_changes(&mut h, &[("/repo", FsEventKind::Removed)]);
+
+        for file in [kept, made] {
+            h.fake_fs().insert_file(file, "");
+        }
+        h.advance_clock(REPO_RETRY);
+        watched_file_changes(&mut h, &[])
+    });
+
+    let [deleted, changed, created] = [
+        FileChangeType::DELETED,
+        FileChangeType::CHANGED,
+        FileChangeType::CREATED,
+    ];
+    let swapped = [uris(&[kept], changed), uris(&[made], created)].concat();
+    assert_eq!(
+        heard,
+        [
+            [uris(&[left], deleted), swapped],
+            [uris(&[kept, left], deleted), uris(&[kept, made], created)],
+        ],
+    );
+}
+
+/// What was missed behind another workspace is dropped for a replaced tree, so
+/// the walk finds all of it.
+#[test]
+fn the_server_hears_of_a_tree_replaced_behind_another_workspace() {
+    let [left, made] = ["/repo/src/left.rs", "/repo/src/made.rs"];
+    let (mut h, home, away) = two_workspaces();
+    h.fake_fs().insert_file(left, "");
+    watch_rust_files(&mut h);
+    h.settle();
+
+    switch_active_workspace(&mut h.stoat, away);
+    take_off_disk(&h, "/repo/src");
+    h.fake_fs().insert_file(made, "");
+    let missed = [left, "/repo"].map(|path| (path, FsEventKind::Removed));
+    watched_file_changes(&mut h, &missed);
+    switch_active_workspace(&mut h.stoat, home);
+
+    let differs = [
+        uris(&["/repo/a.rs"], FileChangeType::CHANGED),
+        uris(&[left], FileChangeType::DELETED),
+        uris(&[made], FileChangeType::CREATED),
+    ];
+    assert_eq!(watched_file_changes(&mut h, &[]), [differs.concat()]);
+}
+
+/// A server that reads its project again can register its watchers again while
+/// the walk is out.
+#[test]
+fn a_change_during_the_walk_of_a_replaced_tree_is_reported_once() {
+    let [left, made] = ["/repo/src/left.rs", "/repo/src/made.rs"];
+    let heard = [false, true].map(|registers_again| {
+        let mut h = watched_tree(&[left]);
+        watched_file_changes(&mut h, &[("/repo/.git", FsEventKind::Created)]);
+        take_off_disk(&h, "/repo/src");
+
+        h.hold_blocking();
+        h.advance_clock(REPO_RETRY);
+        h.fake_fs().insert_file(made, "");
+        watched_file_changes(&mut h, &[(made, FsEventKind::Created)]);
+        if registers_again {
+            watch_rust_files(&mut h);
+        }
+        h.run_held_blocking();
+        watched_file_changes(&mut h, &[])
+    });
+
+    let differs = [
+        uris(&["/repo/a.rs"], FileChangeType::CHANGED),
+        uris(&[left], FileChangeType::DELETED),
+    ];
+    let once = [uris(&[made], FileChangeType::CREATED), differs.concat()];
+    assert_eq!(heard, [once.clone(), once]);
+}
+
+/// The walk of one root says nothing about the files below another.
+#[test]
+fn a_replaced_tree_leaves_the_files_of_another_root_on_the_record() {
+    let (mut h, home, away) = two_workspaces();
+    for file in [FOO_FILES[0], FOO_FILES[1], "/other/c.rs"] {
+        h.fake_fs().insert_file(file, "");
+    }
+    watch_rust_files(&mut h);
+    h.settle();
+
+    switch_active_workspace(&mut h.stoat, away);
+    take_off_disk(&h, "/repo/src/foo");
+    watched_file_changes(&mut h, &[("/other", FsEventKind::Renamed)]);
+    h.advance_clock(REPO_RETRY);
+    h.settle();
+    switch_active_workspace(&mut h.stoat, home);
+
+    assert_eq!(
+        watched_file_changes(&mut h, &[("/repo/src/foo", FsEventKind::Renamed)]),
+        [
+            uris(&["/other/c.rs"], FileChangeType::CREATED),
+            uris(&FOO_FILES, FileChangeType::DELETED),
+        ],
+    );
+}
+
+/// The walk of a tree passes by a link to a file, and an event puts the link on
+/// the record.
+#[test]
+fn a_link_of_a_replaced_tree_counts_as_changed() {
+    let [file, link] = FOO_FILES;
+    let mut h = watched_tree(&[file]);
+    h.fake_fs().insert_symlink(link, file);
+    watched_file_changes(
+        &mut h,
+        &[
+            (link, FsEventKind::Created),
+            ("/repo/.git", FsEventKind::Created),
+        ],
+    );
+
+    h.advance_clock(REPO_RETRY);
+    take_off_disk(&h, "/repo/src/foo");
+    assert_eq!(
+        watched_file_changes(&mut h, &[("/repo/src/foo", FsEventKind::Renamed)]),
+        [
+            uris(&[link], FileChangeType::CREATED),
+            uris(&["/repo/a.rs", file, link], FileChangeType::CHANGED),
+            uris(&FOO_FILES, FileChangeType::DELETED),
+        ],
+    );
+}
+
+#[test]
+fn a_replaced_tree_reports_the_changes_that_a_watcher_asks_for() {
+    let [kept, arrived] = ["/repo/a.rs", "/repo/b.rs"];
+    let [left, made] = ["/repo/src/left.rs", "/repo/src/made.rs"];
+    let heard = [WatchKind::Create, WatchKind::Change, WatchKind::Delete].map(|kind| {
+        let mut h = ignored_dir_harness();
+        h.stoat.watch_active_root();
+        h.fake_fs().insert_file(left, "");
+        let glob = GlobPattern::String("**/*.rs".into());
+        let watcher = test_fixture::watched_files_registration("w1", glob, Some(kind));
+        test_fixture::register_capability(&mut h, watcher);
+        h.settle();
+
+        h.fake_fs().insert_file(arrived, "");
+        let events = [arrived, "/repo/.git"].map(|path| (path, FsEventKind::Created));
+        watched_file_changes(&mut h, &events);
+
+        take_off_disk(&h, "/repo/src");
+        h.fake_fs().insert_file(made, "");
+        h.advance_clock(REPO_RETRY);
+        watched_file_changes(&mut h, &[])
+    });
+
+    assert_eq!(
+        heard,
+        [
+            [arrived, made]
+                .map(|file| uris(&[file], FileChangeType::CREATED))
+                .to_vec(),
+            vec![uris(&[kept, arrived], FileChangeType::CHANGED)],
+            vec![uris(&[left], FileChangeType::DELETED)],
+        ],
+    );
+}
+
 /// Register a `**/*.rs` file watcher from the harness's server.
 fn watch_rust_files(h: &mut stoat::test_harness::TestHarness) {
     let rust_files =
@@ -456,6 +635,13 @@ fn walk_out(files: &[&str]) -> stoat::test_harness::TestHarness {
 fn walk_landed(files: &[&str]) -> stoat::test_harness::TestHarness {
     let mut h = walk_out(files);
     h.settle();
+    h
+}
+
+/// [`walk_landed`], with a watch on the root that notices when its tree leaves.
+fn watched_tree(files: &[&str]) -> stoat::test_harness::TestHarness {
+    let mut h = walk_landed(files);
+    h.stoat.watch_active_root();
     h
 }
 

@@ -266,7 +266,27 @@ fn register_file_watchers(
         stoat.fs_host.clone(),
         root,
         stoat.drain_notify.clone(),
+        false,
     );
+}
+
+/// Report to each language server how the tree at the active workspace's root
+/// differs from the one whose place it took.
+///
+/// The reports go out as the walks that this starts land. A switch calls this
+/// before the servers follow the workspace that it enters, so the root is not
+/// that of [`Stoat::lsp_workspace`].
+pub(crate) fn report_replaced_tree(stoat: &mut Stoat) {
+    let root = stoat.active_workspace().git_root.clone();
+    for watchers in stoat.lsp_file_watchers.values_mut() {
+        watchers.walk(
+            &stoat.executor,
+            stoat.fs_host.clone(),
+            root.clone(),
+            stoat.drain_notify.clone(),
+            true,
+        );
+    }
 }
 
 /// Drop each file watcher of the server of `host` that `unregistrations` names

@@ -11,10 +11,11 @@
 //! A registration's globs compile once, when the server sends them. Each
 //! changed path is then tested against the compiled form.
 //!
-//! The editor also records the files on disk that each server's delete
-//! watchers name. A directory that moves away reaches the editor as one event
-//! on the directory, and no event names the files it held. The record is what
-//! lets the editor report each of those files deleted.
+//! The editor also records the files on disk that each server's watchers cover.
+//! A directory that moves away reaches the editor as one event on the
+//! directory, and no event names the files it held. The record is what lets the
+//! editor report each of those files deleted. It also shows how a tree differs
+//! from the one whose place it took, which raises no event for any file.
 //!
 //! See also:
 //! - [`crate::lsp::drain`] for the requests that hold and drop registrations.
@@ -29,7 +30,7 @@ use lsp_types::{
 };
 use serde::Deserialize;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ops::Bound,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -64,6 +65,11 @@ impl WatchedFilesRegistration {
             .iter()
             .any(|watcher| watcher.kind.contains(wanted) && watcher.matches(path))
     }
+
+    /// Whether the server asked to hear about any kind of change to `path`.
+    fn covers(&self, path: &Path) -> bool {
+        self.watchers.iter().any(|watcher| watcher.matches(path))
+    }
 }
 
 impl CompiledWatcher {
@@ -79,11 +85,13 @@ impl CompiledWatcher {
 
 /// One language server's file watchers, and the files on disk they name.
 ///
-/// The record holds the files below the language-server root that a delete
-/// watcher names, as the editor last saw the disk. A walk fills it when the
-/// server registers watchers, and the fs-watch drain keeps it current after
-/// that. A directory that leaves the disk takes the recorded files below it,
-/// and that is how they reach the server as deletions.
+/// The record holds the files below the language-server root that a watcher
+/// covers, as the editor last saw the disk. A walk fills it when the server
+/// registers watchers, and again when another tree takes the place of the one at
+/// the root. The fs-watch drain keeps it current after that.
+///
+/// A directory that leaves the disk takes the recorded files below it, and that
+/// is how they reach the server as deletions.
 #[derive(Default)]
 pub struct FileWatchers {
     pub registrations: Vec<WatchedFilesRegistration>,
@@ -98,9 +106,13 @@ impl FileWatchers {
             .any(|registration| registration.matches(path, change))
     }
 
-    /// Record the file that arrived at `path`, when a delete watcher names it.
+    /// Record the file that arrived at `path`, when a watcher covers it.
     pub(crate) fn note_arrival(&mut self, path: &Path) {
-        if self.matches(path, FileChangeType::DELETED) {
+        if self
+            .registrations
+            .iter()
+            .any(|registration| registration.covers(path))
+        {
             self.files.note(path, true);
         }
     }
@@ -136,49 +148,75 @@ impl FileWatchers {
     ///
     /// A walk still out is dropped. The changes the drain kept for it carry
     /// over to this one, because the record has not taken them yet.
+    ///
+    /// With `replaced`, another tree stands at `root` than the one on record.
+    /// No event tells how its files differ, so the landing returns that. A walk
+    /// that is dropped before it lands leaves this to the next one.
     pub(crate) fn walk(
         &mut self,
         executor: &Executor,
         fs: Arc<dyn FsHost>,
         root: PathBuf,
         wake: Arc<Notify>,
+        replaced: bool,
     ) {
+        let (changes, owed) = self
+            .files
+            .walk
+            .take()
+            .map(|walk| (walk.changes, walk.replaced))
+            .unwrap_or_default();
+        let replaced = replaced || owed;
+        let recorded = replaced.then(|| self.files.paths.clone());
+
         let walked = Arc::new(Mutex::new(None));
         let task = executor.spawn_blocking({
             let walked = walked.clone();
             let registrations = self.registrations.clone();
             move || {
-                let files = list_watched_files(&*fs, &root, |path| {
+                let mut files = list_watched_files(&*fs, &root, |path| {
                     registrations
                         .iter()
-                        .any(|registration| registration.matches(path, FileChangeType::DELETED))
+                        .any(|registration| registration.covers(path))
                 });
-                *walked.lock().expect("watched files walk mutex") = Some(files);
+
+                let mut unheard = recorded
+                    .map(|recorded| compare(&recorded, &mut files, &root, |path| fs.exists(path)))
+                    .unwrap_or_default();
+                unheard.retain(|path, change| {
+                    registrations
+                        .iter()
+                        .any(|registration| registration.matches(path, *change))
+                });
+
+                *walked.lock().expect("watched files walk mutex") =
+                    Some(WalkedTree { files, unheard });
                 wake.notify_one();
             }
         });
 
-        let changes = self
-            .files
-            .walk
-            .take()
-            .map(|walk| walk.changes)
-            .unwrap_or_default();
         self.files.walk = Some(FileWalk {
             _task: task,
             walked,
             changes,
+            replaced,
         });
     }
 
-    /// Land a finished walk, and return the files that left the disk while it
-    /// was out and that a delete watcher names. `stands` says of a file whether
-    /// the disk holds it.
+    /// Land a finished walk, and return the changes that the server asked for
+    /// and that the drain did not report. `stands` says of a file whether the
+    /// disk holds it.
     ///
-    /// The drain reports none of those, because the record it reads waits on
-    /// the walk. `None` while no walk has finished.
-    pub(crate) fn land_walk(&mut self, stands: impl Fn(&Path) -> bool) -> Option<Vec<PathBuf>> {
-        let walked = self
+    /// Those are the files that left the disk while the walk was out, because
+    /// the record that the drain reads waits on the walk. A replaced tree adds
+    /// each file that differs from the record.
+    ///
+    /// `None` while no walk has finished.
+    pub(crate) fn land_walk(
+        &mut self,
+        stands: impl Fn(&Path) -> bool,
+    ) -> Option<Vec<(PathBuf, FileChangeType)>> {
+        let WalkedTree { files, mut unheard } = self
             .files
             .walk
             .as_ref()?
@@ -193,8 +231,13 @@ impl FileWatchers {
             .map(|walk| walk.changes)
             .unwrap_or_default();
 
-        let departed = self.files.settle(walked, &changes);
-        Some(self.keep_standing(departed, stands))
+        for (path, _) in &changes {
+            unheard.remove(path);
+        }
+        let departed = self.files.settle(files, &changes);
+        let gone = self.keep_standing(departed, stands);
+        unheard.extend(gone.into_iter().map(|path| (path, FileChangeType::DELETED)));
+        Some(unheard.into_iter().collect())
     }
 
     /// Put each of `files` that `stands` on the disk back into the record, and
@@ -271,13 +314,26 @@ impl WatchedFiles {
 /// A walk of the language-server root on the blocking pool.
 struct FileWalk {
     _task: Task<()>,
-    walked: Arc<Mutex<Option<BTreeSet<PathBuf>>>>,
+    walked: Arc<Mutex<Option<WalkedTree>>>,
     /// Each path the drain saw arrive (`true`) or leave (`false`) since the
     /// walk started, in order.
     ///
     /// The walk reads each directory at some moment in that window, so its
     /// result does not show which of these came before that read.
     changes: Vec<(PathBuf, bool)>,
+    /// Whether the record is of another tree that stood at the root.
+    replaced: bool,
+}
+
+/// What a finished walk leaves for its landing.
+struct WalkedTree {
+    files: BTreeSet<PathBuf>,
+    /// How a replaced tree differs from the record, as far as the server asked
+    /// to hear of it. Empty for a tree that was not replaced.
+    ///
+    /// The job makes this and not the landing, because it tests each file
+    /// against each glob. A server can register several globs per package.
+    unheard: BTreeMap<PathBuf, FileChangeType>,
 }
 
 /// Compiles `registration` when it registers file watchers.
@@ -365,6 +421,37 @@ fn take_below(paths: &mut BTreeSet<PathBuf>, dir: &Path) -> Vec<PathBuf> {
         paths.remove(path);
     }
     below
+}
+
+/// How the tree at `root` differs from the one on record, with the files that a
+/// walk read there in `walked`.
+///
+/// A file on both sides counts as changed, since the record holds no text.
+///
+/// Two kinds of recorded files are not in `walked`, although they did not leave.
+/// The walk reads nothing below another root, and it passes by a link to a file,
+/// which only an event records. This adds them, for the record to keep them.
+fn compare(
+    recorded: &BTreeSet<PathBuf>,
+    walked: &mut BTreeSet<PathBuf>,
+    root: &Path,
+    stands: impl Fn(&Path) -> bool,
+) -> BTreeMap<PathBuf, FileChangeType> {
+    let (kept, left): (Vec<_>, Vec<_>) = recorded
+        .difference(walked)
+        .cloned()
+        .partition(|path| !path.starts_with(root) || stands(path));
+    walked.extend(kept);
+
+    let created = walked
+        .difference(recorded)
+        .map(|path| (path.clone(), FileChangeType::CREATED));
+    let changed = walked
+        .intersection(recorded)
+        .filter(|path| path.starts_with(root))
+        .map(|path| (path.clone(), FileChangeType::CHANGED));
+    let left = left.into_iter().map(|path| (path, FileChangeType::DELETED));
+    created.chain(changed).chain(left).collect()
 }
 
 /// The files that `keep` accepts, directly in each directory that the

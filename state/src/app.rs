@@ -5248,6 +5248,7 @@ impl Stoat {
         if self.live_reload || !self.active_workspace().diff_changes_views.is_empty() {
             auto_reload::catch_up_live_reload(self);
         }
+        crate::lsp::drain::report_replaced_tree(self);
     }
 
     /// Kick off a background build of the active workspace's code index, unless
