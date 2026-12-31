@@ -43,11 +43,10 @@ struct Walk<'a> {
     builder: DocBuilder,
     /// The count of the values open around the one being read.
     depth: usize,
-    /// The byte where the document being read starts. No alias of the document reads
-    /// an anchor above it.
-    document: usize,
-    /// The anchors of the text by their names, those of one name in text order,
-    /// collected for the first alias in the place of a key.
+    /// The document being read, or the tree's root for a text of at most one.
+    document: Node<'a>,
+    /// The anchors of `document` by their names, those of one name in text order,
+    /// collected for its first alias in the place of a key.
     anchors: OnceCell<HashMap<&'a str, Vec<Anchor<'a>>>>,
 }
 
@@ -132,21 +131,21 @@ enum Role {
 pub fn read(name: &str, text: Arc<str>, language: &Language) -> Arc<Doc> {
     let mut builder = DocBuilder::new(name, Arc::clone(&text));
     builder.set_format(Format::Yaml);
+    let Some(tree) = stoat_language::parse(language, &text, None) else {
+        builder.problem(syntax_error(
+            0..0,
+            "the YAML grammar could not parse the text".to_string(),
+        ));
+        return builder.finish();
+    };
+
     let mut walk = Walk {
         text: &text,
         builder,
         depth: 0,
-        document: 0,
+        document: tree.root_node(),
         anchors: OnceCell::new(),
     };
-    let Some(tree) = stoat_language::parse(language, &text, None) else {
-        walk.syntax(
-            0..0,
-            "the YAML grammar could not parse the text".to_string(),
-        );
-        return walk.builder.finish();
-    };
-
     walk.problems(tree.root_node());
     walk.stream(tree.root_node());
     walk.tokens(tree.root_node());
@@ -185,7 +184,7 @@ impl<'a> Walk<'a> {
             match problem {
                 Some((span, message)) => {
                     found = true;
-                    self.syntax(span, message);
+                    self.builder.problem(syntax_error(span, message));
                 },
                 None if node.has_error() && cursor.goto_first_child() => continue,
                 None => {},
@@ -204,23 +203,14 @@ impl<'a> Walk<'a> {
         let start = self.text.len() - tail.trim_start_matches(BLANK).len();
         let end = start + tail.trim_matches(BLANK).len();
         if end > start || (root.has_error() && !found) {
-            self.syntax(start..end, "syntax error".to_string());
+            self.builder
+                .problem(syntax_error(start..end, "syntax error".to_string()));
         }
-    }
-
-    fn syntax(&mut self, span: Range<usize>, message: String) {
-        self.builder.problem(Problem {
-            kind: ProblemKind::Syntax,
-            level: Level::Error,
-            span,
-            message,
-            fix: None,
-        });
     }
 
     /// Reads the tree's root, a stream of documents, or the error node a
     /// text reads as when the grammar could place none of it.
-    fn stream(&mut self, root: Node<'_>) {
+    fn stream(&mut self, root: Node<'a>) {
         if root.is_error() {
             let id = self.value(root, None, None);
             self.builder.mark_record(id);
@@ -237,7 +227,8 @@ impl<'a> Walk<'a> {
                 let list = self.builder.open_list(None, 0);
                 self.builder.set_form(list, Form::Documents);
                 for &document in documents {
-                    self.document = document.start_byte();
+                    self.document = document;
+                    self.anchors.take();
                     self.builder.end_anchors();
                     let id = self.held(document);
                     self.builder.mark_record(id);
@@ -632,22 +623,16 @@ impl<'a> Walk<'a> {
     /// The builder has only the anchors above the entry being read, and a merge key
     /// asks for the keys below it too. So these come from the tree.
     fn anchored(&self, alias: Node<'_>) -> Option<&Anchor<'a>> {
-        let anchors = self.anchors.get_or_init(|| self.collect_anchors(alias));
+        let anchors = self.anchors.get_or_init(|| self.collect_anchors());
         let named = anchors.get(self.name(alias))?;
         let above = named.partition_point(|anchor| anchor.at < alias.start_byte());
-        named[..above]
-            .last()
-            .filter(|anchor| anchor.at >= self.document)
+        named[..above].last()
     }
 
-    /// The anchors of the text by their names, from the tree that holds `node`.
-    fn collect_anchors(&self, node: Node<'_>) -> HashMap<&'a str, Vec<Anchor<'a>>> {
+    /// The anchors of the document being read by their names.
+    fn collect_anchors(&self) -> HashMap<&'a str, Vec<Anchor<'a>>> {
         let mut anchors: HashMap<&str, Vec<Anchor<'_>>> = HashMap::new();
-        let Some(root) = iter::successors(Some(node), Node::parent).last() else {
-            return anchors;
-        };
-
-        let mut cursor = root.walk();
+        let mut cursor = self.document.walk();
         loop {
             let node = cursor.node();
             if matches!(node.kind(), "block_node" | "flow_node")
@@ -741,9 +726,11 @@ impl<'a> Walk<'a> {
 
         let mut lines: Vec<_> = lines.collect();
         let indent = match header.chars().find_map(|c| c.to_digit(10)) {
-            Some(digit) => entry_start(node).map_or((digit as usize).saturating_sub(1), |at| {
-                self.column(at) + digit as usize
-            }),
+            Some(digit) => self
+                .entry_start(node)
+                .map_or((digit as usize).saturating_sub(1), |at| {
+                    self.column(at) + digit as usize
+                }),
             None => lines
                 .iter()
                 .find(|(_, line)| !line.trim_start_matches(' ').is_empty())
@@ -785,6 +772,17 @@ impl<'a> Walk<'a> {
         (out, node.start_byte() + text_end)
     }
 
+    /// The start of the mapping entry or the sequence item that holds `node`, whose
+    /// column a block scalar's indentation indicator counts from.
+    fn entry_start(&self, node: Node<'_>) -> Option<usize> {
+        // `Node::parent` searches from the tree's root, past each document above this one.
+        iter::successors(Some(self.document), |part| part.child_with_descendant(node))
+            .take_while(|&part| part != node)
+            .filter(|part| matches!(part.kind(), "block_mapping_pair" | "block_sequence_item"))
+            .last()
+            .map(|entry| entry.start_byte())
+    }
+
     /// Records a token for each leaf of the tree under `root`, in text order,
     /// and an error token over the text past the tree's end.
     ///
@@ -820,7 +818,15 @@ impl<'a> Walk<'a> {
                     parents.pop();
                 }
             }
-            role = role_of(parents.last().copied(), cursor.field_name(), cursor.node());
+
+            // The library looks for a field through each hidden node above the cursor, and
+            // the grammar nests the documents of a stream in such nodes. So only the parts
+            // of a pair, which alone have a field, ask for theirs.
+            let parent = parents.last().copied();
+            let field = parent
+                .filter(|&(parent, _)| is_pair(parent))
+                .and_then(|_| cursor.field_name());
+            role = role_of(parent, field, cursor.node());
         }
 
         let tail = trimmed(self.text, root.end_byte()..self.text.len());
@@ -896,6 +902,16 @@ impl<'a> Walk<'a> {
     }
 }
 
+fn syntax_error(span: Range<usize>, message: String) -> Problem {
+    Problem {
+        kind: ProblemKind::Syntax,
+        level: Level::Error,
+        span,
+        message,
+        fix: None,
+    }
+}
+
 /// The anchor and the content of `node`, a `block_node` or a `flow_node`,
 /// past its tag and its comments.
 fn parts(node: Node<'_>) -> (Option<Node<'_>>, Option<Node<'_>>) {
@@ -959,19 +975,6 @@ fn key_of(entry: Node<'_>) -> Option<Node<'_>> {
         true => entry.child_by_field_name("key"),
         false => Some(entry),
     }
-}
-
-/// The start of the mapping entry or the sequence item that holds `node`, whose
-/// column a block scalar's indentation indicator counts from.
-fn entry_start(node: Node<'_>) -> Option<usize> {
-    iter::successors(node.parent(), Node::parent)
-        .find(|ancestor| {
-            matches!(
-                ancestor.kind(),
-                "block_mapping_pair" | "block_sequence_item"
-            )
-        })
-        .map(|entry| entry.start_byte())
 }
 
 /// The documents of `stream`, the root of a tree.
@@ -1648,7 +1651,7 @@ x: 1
             let last = read.records().last().expect("a document").entries();
             last.into_iter().map(|(key, _)| key.to_string()).collect()
         };
-        let cases: [(&str, &[&str]); 15] = [
+        let cases: [(&str, &[&str]); 17] = [
             ("a: &x k\n*x : 1\n", &["a", "k"]),
             ("a: &x '1, 2'\n*x : 1\n", &["a", "1, 2"]),
             ("a: &x 0x1F\n*x : 1\n", &["a", "0x1F"]),
@@ -1665,6 +1668,11 @@ x: 1
             ("*x : 1\na: &x k\n", &["*x", "a"]),
             ("a: &x k\n---\n*x : 1\n", &["*x"]),
             ("a: &x k\n---\na: &x j\n*x : 1\n", &["a", "j"]),
+            ("a: &x k\n*x : 1\n---\n*x : 1\n", &["*x"]),
+            (
+                "a: &x k\n*x : 1\n---\na:\n  b: &x |2\n      j\n*x : 1\n",
+                &["a", "  j\n"],
+            ),
             ("? |\n  a\n  b\n: 1\n", &["a\nb\n"]),
             ("? >-\n  a\n  b\n: 1\n", &["a b"]),
         ];
@@ -1855,6 +1863,27 @@ x: 1
         assert_eq!(
             texts.map(|text| strings(&doc(text).root()).pop().flatten()),
             texts.map(|_| Some("  x\n".to_string())),
+        );
+    }
+
+    /// The digit of a header counts from the innermost entry that holds the scalar, in
+    /// each document of a stream.
+    #[test]
+    fn a_digit_counts_from_the_entry_that_holds_its_scalar() {
+        let doc = doc(concat!(
+            "a: |2\n    x\n",
+            "---\n",
+            "- b:\n    c: |2\n        y\n",
+            "- - |2\n      z\n",
+        ));
+
+        assert_eq!(
+            scalars(&doc.root()),
+            [
+                "$[0].a Str(\"  x\\n\")",
+                "$[1][0].b.c Str(\"  y\\n\")",
+                "$[1][1][0] Str(\"  z\\n\")",
+            ],
         );
     }
 
