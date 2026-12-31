@@ -802,6 +802,10 @@ pub trait GitRepo: Send + Sync {
     /// one. An amend usually rewrites a single path, so building the oid
     /// through [`Self::tree_with_updates`] leaves every other blob alone.
     ///
+    /// The index takes the tree's entry for each path the amend changes, so no
+    /// staged change takes the amend back. Every other path keeps what is
+    /// staged for it.
+    ///
     /// Fails when HEAD is orphan, the tree is unknown, or the backend rejects
     /// the write.
     fn amend_head(&self, tree_oid: &str, message: Option<&str>) -> Result<String, GitApplyError>;

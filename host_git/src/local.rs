@@ -1056,6 +1056,11 @@ impl GitRepo for LocalGitRepo {
         let new_tree = git2::Oid::from_str(tree_oid)
             .and_then(|oid| repo.find_tree(oid))
             .map_err(err_msg)?;
+
+        // The index goes first, so a refused write leaves the commit alone.
+        head.tree()
+            .and_then(|tree| carry_index(&repo, &tree, &new_tree))
+            .map_err(err_msg)?;
         let new_id = head
             .amend(Some("HEAD"), None, None, None, message, Some(&new_tree))
             .map_err(err_msg)?;
@@ -1870,6 +1875,35 @@ fn restore_index_mode(repo: &Repository, rel: &Path, mode: u32) -> Result<(), gi
     }
     entry.mode = mode;
     index.add(&entry)?;
+    index.write()
+}
+
+/// Give the index `to`'s entry for each path where `from` and `to` differ, and
+/// leave every other entry as it is.
+///
+/// git writes a commit from its index. Once HEAD moves from `from` to `to`, an
+/// index left on `from` reads as a staged change that takes the move back.
+fn carry_index(
+    repo: &Repository,
+    from: &git2::Tree<'_>,
+    to: &git2::Tree<'_>,
+) -> Result<(), git2::Error> {
+    let mut index = repo.index()?;
+    // A held handle keeps the index it loaded first. Without this reload, the
+    // write puts stale entries back over any index change made since that load.
+    index.read(false)?;
+
+    let diff = repo.diff_tree_to_tree(Some(from), Some(to), None)?;
+    for delta in diff.deltas() {
+        let Some(path) = delta_path(&delta) else {
+            continue;
+        };
+        let file = delta.new_file();
+        match delta.status() {
+            Delta::Deleted => index.remove_path(&path)?,
+            _ => index.add(&tree::index_entry(&path, file.id(), file.mode().into()))?,
+        }
+    }
     index.write()
 }
 

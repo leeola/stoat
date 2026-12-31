@@ -1443,6 +1443,56 @@ fn amend_head_replaces_tree_and_updates_head() {
     );
 }
 
+/// git writes a commit from its index, so an index left on the replaced commit
+/// makes the next commit take the amend back.
+#[test]
+fn amend_head_carries_the_index_onto_the_amended_commit() {
+    let tr = TestRepo::new();
+    tr.write_and_stage("run.sh", "v1")
+        .mark_executable("run.sh")
+        .write_and_stage("gone.rs", "gone")
+        .write_and_stage("other.rs", "other")
+        .commit("c1");
+    let repo = LocalGit::new().discover(tr.path()).unwrap();
+    let tree = repo
+        .tree_with_updates(
+            &tr.head_sha(),
+            &[
+                (PathBuf::from("run.sh"), Some("v2".to_string())),
+                (PathBuf::from("gone.rs"), None),
+                (PathBuf::from("sub/added.rs"), Some("added".to_string())),
+            ],
+        )
+        .expect("the amended tree builds");
+
+    repo.unstage_path(Path::new("run.sh")).unwrap();
+    tr.write_and_stage("run.sh", "staged")
+        .write_and_stage("other.rs", "staged");
+    repo.amend_head(&tree, None).expect("amend ok");
+
+    let entries: Vec<_> = {
+        let mut index = tr.repo.index().unwrap();
+        index.read(true).unwrap();
+        index
+            .iter()
+            .map(|entry| {
+                let rel = String::from_utf8(entry.path).unwrap();
+                let text = staged_blob(tr.path(), &rel).unwrap();
+                format!("{:o} {rel} {text}", entry.mode)
+            })
+            .collect()
+    };
+    assert_eq!(
+        entries,
+        [
+            "100644 other.rs staged",
+            "100755 run.sh v2",
+            "100644 sub/added.rs added",
+        ],
+        "each amended path should take the commit's entry, and no other path should change",
+    );
+}
+
 /// A review walk detaches HEAD before it amends, so the branch it returns to
 /// has to be carried onto the rewritten commit by ref alone.
 #[test]

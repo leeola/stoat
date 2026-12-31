@@ -3,7 +3,10 @@
 //! `rewrite_commit`, `create_commit`) and the rebase submodule.
 
 use git2::Repository;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 /// Materialize `tree` as a git tree object and return its oid. Handles
 /// nested paths (`sub/b.rs`) by constructing a staging index and
@@ -19,23 +22,30 @@ pub(super) fn build_tree_from_map(
     let mut index = git2::Index::new()?;
     for (path, content) in tree {
         let blob_oid = repo.blob(content.as_bytes())?;
-        let entry = git2::IndexEntry {
-            ctime: git2::IndexTime::new(0, 0),
-            mtime: git2::IndexTime::new(0, 0),
-            dev: 0,
-            ino: 0,
-            mode: 0o100644,
-            uid: 0,
-            gid: 0,
-            file_size: content.len() as u32,
-            id: blob_oid,
-            flags: 0,
-            flags_extended: 0,
-            path: path.to_string_lossy().as_bytes().to_vec(),
-        };
-        index.add(&entry)?;
+        index.add(&index_entry(path, blob_oid, 0o100644))?;
     }
     index.write_tree_to(repo)
+}
+
+/// The stage-0 index entry that holds the blob `id` at `path`.
+///
+/// It knows nothing of a file on disk. Its size of 0 makes a status compare the
+/// text, where any other size that is not the file's reads as a change.
+pub(super) fn index_entry(path: &Path, id: git2::Oid, mode: u32) -> git2::IndexEntry {
+    git2::IndexEntry {
+        ctime: git2::IndexTime::new(0, 0),
+        mtime: git2::IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        mode,
+        uid: 0,
+        gid: 0,
+        file_size: 0,
+        id,
+        flags: 0,
+        flags_extended: 0,
+        path: path.as_os_str().as_encoded_bytes().to_vec(),
+    }
 }
 
 /// Read a blob by oid into a UTF-8 string; returns None on lookup
