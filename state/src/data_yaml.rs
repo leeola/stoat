@@ -2818,6 +2818,35 @@ x: 1
         );
     }
 
+    /// The tag of a key belongs to the key, and an empty value spans its tag. An
+    /// anchor, a string and a comment can hold a `!` too, and an entry that a merge
+    /// key brings in has no text of its own.
+    #[test]
+    fn a_value_has_the_tag_in_front_of_it() {
+        let tag = |text: &str| {
+            let doc = doc(text);
+            let entry = doc.root().children().pop().expect("an entry");
+            entry.tag_span().map(|tag| doc.text()[tag].to_string())
+        };
+        for (text, expected) in [
+            ("a: !Ref A\n", Some("!Ref")),
+            ("- !!str 1\n", Some("!!str")),
+            ("a: &x !t\n  b: 1\n", Some("!t")),
+            ("- !<tag:x> &x [1]\n", Some("!<tag:x>")),
+            ("a: 1\n--- !t\nb: 1\n", Some("!t")),
+            ("? !k a\n: !t 1\n", Some("!t")),
+            ("!k a: 1\n", None),
+            ("- !k a: 1\n", None),
+            ("a: !t\n", None),
+            ("a: &!x 1\n", None),
+            ("a: '!t'\n", None),
+            ("a: # !t\n  1\n", None),
+            ("<<:\n  a: !t\n", None),
+        ] {
+            assert_eq!(tag(text).as_deref(), expected, "{text}");
+        }
+    }
+
     /// The first entry of a block takes the comments right above it, as a later
     /// one does. It takes none from above or beside the key or the dash that
     /// holds the block, nor from the document before its own.

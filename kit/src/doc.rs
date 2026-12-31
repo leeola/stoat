@@ -1705,6 +1705,29 @@ impl NodeRef {
         mark.map_or(entry.start, |mark| mark.start as usize)..entry.end
     }
 
+    /// The bytes of the tag in front of the node's value in a YAML file, such as
+    /// `!Ref`, or `None` for a value with no tag.
+    ///
+    /// The value reads without its tag, as `!!str 12` reads as 12. A tag with no
+    /// value behind it is the text of an empty value, so it does not count here. An
+    /// alias, and an entry that a merge key brings in, have their tag where
+    /// [`Self::original`] stands.
+    pub fn tag_span(&self) -> Option<Range<usize>> {
+        if self.doc.format != Format::Yaml || self.form() == Form::Merged {
+            return None;
+        }
+
+        let before = match self.key_span() {
+            Some(key) => self.doc.tokens_in(key.end..self.span().start),
+            None => &self.doc.tokens[self.opening()],
+        };
+        let text = &self.doc.text;
+        before.iter().map(Token::span).find(|token| {
+            // The name of an anchor can start with a `!` too.
+            text[token.clone()].starts_with('!') && !text[..token.start].ends_with('&')
+        })
+    }
+
     /// The byte of the node's opening bracket, such as the `{` of a JSON
     /// object, or `None` for a node the text opens with no bracket, such as a
     /// scalar or the root list of an NDJSON file.

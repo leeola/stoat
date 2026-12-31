@@ -2,7 +2,7 @@
 //! node by node along their paths.
 
 use crate::{
-    doc::{Doc, Form, NodeId, NodeRef},
+    doc::{Doc, Form, Format, NodeId, NodeRef},
     value::Kind,
 };
 use std::{collections::HashSet, iter, sync::Arc};
@@ -87,6 +87,7 @@ impl Walk {
         let (held_base, held_working) = (innermost(base), innermost(working));
         let change = match (held_base.kind(), held_working.kind()) {
             _ if merges(base) && merges(working) => Change::Same,
+            _ if !same_yaml_tag(base, working) => Change::Value,
             (Kind::Record, Kind::Record) if same_tags(base, working) => {
                 self.records(&held_base, &held_working, depth + 1)
             },
@@ -199,7 +200,9 @@ impl Walk {
 /// `1.0` and `1.00`, is a change. Two containers compare by what they hold,
 /// so the space between their nodes changes nothing. A tagged value, such
 /// as a RON struct, compares as the record or list it tags when both
-/// versions hold it under the same tags, and else by its text.
+/// versions hold it under the same tags, and else by its text. A value of a
+/// YAML file whose tag changes, as `!Ref a` to `!Sub a`, is a change whatever it
+/// holds.
 ///
 /// A value that a YAML alias copies in compares by the text at its anchor, so
 /// a change there counts once more at each alias. A merge key over a list
@@ -256,6 +259,19 @@ fn same_tags(base: &NodeRef, working: &NodeRef) -> bool {
             .map(|node| node.tag().map(str::to_string))
     };
     tags(base).eq(tags(working))
+}
+
+/// Whether the values of `base` and `working` have the same YAML tag in front of
+/// them, such as `!Ref`, or both have none.
+fn same_yaml_tag(base: &NodeRef, working: &NodeRef) -> bool {
+    if base.doc().format() != Format::Yaml {
+        return true;
+    }
+    let nodes = [spelled(base), spelled(working)];
+    let [base, working] = nodes
+        .each_ref()
+        .map(|node| node.doc().text().get(node.tag_span()?));
+    base == working
 }
 
 /// Whether `node` is an alias in the list of a YAML merge key.

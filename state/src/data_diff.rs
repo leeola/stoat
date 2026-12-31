@@ -1000,9 +1000,10 @@ pub fn pump_data_diffs(stoat: &mut Stoat) -> bool {
 /// bracket, such as a YAML block, starts on the line of its first entry, and
 /// that entry aligns in its place.
 ///
-/// A row tints a changed value on both sides, a separator that only one side
-/// has after a pair's node, and an added or removed entry that shares its
-/// lines. A tint over several lines splits at each line's end.
+/// A row tints a changed value on both sides, with the YAML tag in front of it
+/// when that changes, a separator that only one side has after a pair's node, and
+/// an added or removed entry that shares its lines. A tint over several lines
+/// splits at each line's end.
 ///
 /// A change is an added, removed, or changed pair, at the first row that holds
 /// a head line of the pair. Two changes on one row keep the diff's order.
@@ -1137,12 +1138,12 @@ fn mark_pair(pair: &NodePair, docs: [&Arc<Doc>; 2], marks: &mut [LineMarks; 2]) 
         }
     }
 
-    if pair.change == Change::Value {
-        for side in [Side::Base, Side::Working] {
-            if let Some(node) = node_on(side) {
-                let shown = stand_in(&node).unwrap_or(node);
-                marks[side.index()].tint(docs[side.index()], shown.span());
-            }
+    if pair.change == Change::Value
+        && let (Some(base), Some(working)) = (node_on(Side::Base), node_on(Side::Working))
+    {
+        let shown = [base, working].map(|node| stand_in(&node).unwrap_or(node));
+        for (side, span) in changed_spans(&shown).into_iter().enumerate() {
+            marks[side].tint(docs[side], span);
         }
     }
 
@@ -1156,6 +1157,24 @@ fn mark_pair(pair: &NodePair, docs: [&Arc<Doc>; 2], marks: &mut [LineMarks; 2]) 
     {
         marks[side.index()].tint(docs[side.index()], separator);
     }
+}
+
+/// The bytes to tint for a changed value, whose nodes on the base and on the
+/// working side are `shown`.
+///
+/// They start at the YAML tag in front of the value where the other side has
+/// another tag or none.
+fn changed_spans(shown: &[NodeRef; 2]) -> [Range<usize>; 2] {
+    let tags = shown
+        .each_ref()
+        .map(|node| node.doc().text().get(node.tag_span()?));
+    let retagged = tags[0] != tags[1];
+
+    shown.each_ref().map(|node| {
+        let value = node.span();
+        let tag = node.tag_span().filter(|_| retagged);
+        tag.map_or(value.start, |tag| tag.start)..value.end
+    })
 }
 
 /// The line pairs, base then working, that align the two sides of `diff`,
@@ -2142,6 +2161,56 @@ mod tests {
             ],
             ["+0 -0 ~2: *y | *z", "+0 -1 ~2: *y | *z", "+0 -1 ~1: 1 | 2"],
         );
+    }
+
+    /// A tag also comes, stays, and stands on no value.
+    #[test]
+    fn a_changed_yaml_tag_changes_its_value() {
+        for (head, work, marks) in [
+            ("a: !Ref A\n", "a: !Sub A\n", "+0 -0 ~1: !Ref A | !Sub A"),
+            ("- !Ref A\n", "- !Sub A\n", "+0 -0 ~1: !Ref A | !Sub A"),
+            (
+                "a: !One\n  b: 1\n",
+                "a: !Two\n  b: 1\n",
+                "+0 -0 ~1: !One | !Two;   b: 1 |   b: 1",
+            ),
+            (
+                "--- !One\na: 1\n",
+                "--- !Two\na: 1\n",
+                "+0 -0 ~1: !One | !Two; a: 1 | a: 1",
+            ),
+            ("a: 1\n", "a: !!str 1\n", "+0 -0 ~1: 1 | !!str 1"),
+            ("a: !Ref A\n", "a: !Ref B\n", "+0 -0 ~1: A | B"),
+            ("a: !One\n", "a: !Two\n", "+0 -0 ~1: !One | !Two"),
+        ] {
+            assert_eq!(yaml_marks(head, work), marks, "{work}");
+        }
+    }
+
+    /// An alias reads the tag at its anchor, and a merge key brings in the entries of
+    /// the anchored record without its tag. In the last two pairs of texts a value
+    /// takes the place of the alias.
+    #[test]
+    fn a_yaml_alias_compares_by_the_tag_at_its_anchor() {
+        for (head, work, marks) in [
+            (
+                "x: &x !One {a: 1}\ny: *x\nz:\n  <<: [*x]\n",
+                "x: &x !Two {a: 1}\ny: *x\nz:\n  <<: [*x]\n",
+                "+0 -0 ~2: !One {a: 1} | !Two {a: 1}; *x | *x",
+            ),
+            (
+                "x: &x !One {a: 1}\ny: *x\n",
+                "x: &x !One {a: 1}\ny: !One {a: 2}\n",
+                "+0 -0 ~1: *x | 2",
+            ),
+            (
+                "x: &x !One 1\ny: *x\n",
+                "x: &x !One 1\ny: !One 2\n",
+                "+0 -0 ~1: *x | !One 2",
+            ),
+        ] {
+            assert_eq!(yaml_marks(head, work), marks, "{work}");
+        }
     }
 
     /// Two items take their `id` from the record they merge, and one has its own.
