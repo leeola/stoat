@@ -153,8 +153,8 @@ impl Schema {
     ///
     /// A record's fields fill the columns of their names, and a name the
     /// record repeats counts once, with its last value, as a field read does.
-    /// A named struct is a record here, as it is to the grid. Any other value
-    /// fills the column `this`.
+    /// A named struct is a record here, as it is to the grid, and the `<<` of a
+    /// YAML merge key fills no column. Any other value fills the column `this`.
     pub fn add(&mut self, row: &Value) {
         self.rows += 1;
         if shape::held(row).kind() != Kind::Record {
@@ -163,11 +163,11 @@ impl Schema {
             return;
         }
 
-        let entries = row.entries();
-        for (name, _) in &entries {
+        let fields = shape::fields(row);
+        for (name, _) in &fields {
             self.column(name);
         }
-        for (name, value) in entries.iter().rev() {
+        for (name, value) in fields.iter().rev() {
             let column = self.column(name);
             if self.stamps[column] != self.rows {
                 self.count(column, value);
@@ -471,13 +471,13 @@ fn seen(value: &Value) -> Seen {
             value.children().iter().map(seen).fold(Seen::Nothing, join),
         )),
         Kind::Record => {
-            let entries = value.entries();
-            if entries.is_empty() || case_pair(entries.iter().map(|(name, _)| &**name)).is_some() {
+            let fields = shape::fields(value);
+            if fields.is_empty() || case_pair(fields.iter().map(|(name, _)| &**name)).is_some() {
                 return Seen::Json;
             }
 
             Seen::Struct(
-                entries
+                fields
                     .iter()
                     .map(|(name, value)| (Arc::clone(name), seen(value)))
                     .collect(),

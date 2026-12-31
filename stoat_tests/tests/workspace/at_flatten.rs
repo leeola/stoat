@@ -1171,7 +1171,8 @@ fn a_cell_with_no_text_of_its_own_takes_no_edit() {
     let parts = "flatten items\nselect {order_id, parts = @parent.items}";
     let yaml = "id: 1\nitems:\n  - &mug {sku: mug, qty: 2}\n  - <<: *mug\n    qty: &one 1\n  - \
                 {sku: cup, qty: *one}\n  - ? sku\n";
-    let in_yaml = |cell| enter_on(("orders.yaml", yaml), "flatten items", cell);
+    let aliased = "flatten items\nderive {alias = items.`<<`}";
+    let in_yaml = |cell| enter_on(("orders.yaml", yaml), aliased, cell);
     let refused = [
         enter_on(("orders.json", ITEMS_JSON), parts, (0, 1)),
         in_yaml((1, 1)),

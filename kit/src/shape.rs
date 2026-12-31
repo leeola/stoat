@@ -403,7 +403,7 @@ impl Found {
     /// of a nested record, tagged or not, in its place unless its path is one
     /// of [`Self::whole`].
     fn record(&mut self, record: &Value, prefix: &mut Vec<Arc<str>>) {
-        for (key, value) in record.entries() {
+        for (key, value) in fields(record) {
             prefix.push(key);
             if held(&value).kind() == Kind::Record
                 && prefix.len() < MAX_DEPTH
@@ -652,6 +652,9 @@ impl Runs {
 /// list, a tuple, a variant with no record under it, a scalar, and a record
 /// nested deeper are each one column. A row whose value is no record, tagged
 /// or not, has the one column `this`.
+///
+/// The `<<` of a YAML merge key has no column. The entries it merged in have
+/// theirs, as the record's own entries do.
 ///
 /// See also:
 /// - [`columns_under`] to keep the values at chosen paths one column each.
@@ -1671,6 +1674,21 @@ fn flat(list: &Value) -> bool {
         element.scalar().is_some()
             || (element.kind() == Kind::Tagged && element.payload().is_none())
     })
+}
+
+/// The fields of `record` with their names, in order.
+///
+/// A name that the record repeats is repeated here too. The `<<` of a YAML merge
+/// key is no field, since the entries it merged in stand beside it in the record.
+/// It is one once a query gives it another name.
+pub(crate) fn fields(record: &Value) -> Vec<(Arc<str>, Value)> {
+    let mut fields = record.entries();
+    fields.retain(|(name, value)| {
+        value
+            .origin()
+            .is_none_or(|node| node.form() != Form::Merge || node.key() != Some(name))
+    });
+    fields
 }
 
 /// The innermost payload under `value`'s tags, or `value` itself when it has

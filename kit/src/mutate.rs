@@ -915,21 +915,16 @@ fn write_variant(
     }
 }
 
-/// The entries of `record` that a write of it spells, each name once.
+/// The [`shape::fields`] of `record` that a write of it spells, each name once.
 ///
 /// A name that the record repeats stands at its first place with the last of its
 /// values, the one a field read gives. A `derive` of a field the record has makes
 /// such a name, and some readers refuse a file that repeats a key.
-///
-/// The `<<` of a YAML merge key is left out, since the entries it merged in stand
-/// beside it in the record.
 pub(crate) fn own_entries(record: &Value) -> Vec<(Arc<str>, Value)> {
-    let mut entries = record.entries();
-    entries.retain(|(_, child)| child.origin().is_none_or(|node| node.form() != Form::Merge));
-
-    let mut own: Vec<(Arc<str>, Value)> = Vec::with_capacity(entries.len());
-    let mut places = HashMap::with_capacity(entries.len());
-    for (name, value) in entries {
+    let fields = shape::fields(record);
+    let mut own: Vec<(Arc<str>, Value)> = Vec::with_capacity(fields.len());
+    let mut places = HashMap::with_capacity(fields.len());
+    for (name, value) in fields {
         let place = *places.entry(Arc::clone(&name)).or_insert(own.len());
         match own.get_mut(place) {
             Some((_, earlier)) => *earlier = value,

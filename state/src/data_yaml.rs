@@ -1176,8 +1176,10 @@ mod tests {
         edit::{self, TextEdit},
         mutate, plan,
         run::{self, Event, RunOptions},
-        shape::{self, Ink, RowTag, TreeRoot, ValueSpan},
+        shape::{self, Ink, Profile, RowTag, TreeRoot, ValueSpan},
+        sink::Schema,
         source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
+        span::Span,
         style,
         syntax::parser,
         value::{Kind, Scalar, Value},
@@ -2008,6 +2010,57 @@ x: 1
                 vec!["a", "b.c"],
                 vec![vec![text("1"), text("2")], vec![text("3"), None]],
             ),
+        );
+    }
+
+    /// The grid and a table have a column for each entry that a merge key brings
+    /// in, and none for its `<<`, also in a record inside a row. A query that gives
+    /// the `<<` another name gets a column of that name.
+    #[test]
+    fn a_merge_key_has_no_column() {
+        let columns_of = |(text, query): (&str, &str)| {
+            let plan =
+                plan::plan(&parser::parse(query).node, &Own(doc(text))).expect("the query plans");
+            let rows: Vec<Row> = run::run(&plan, RunOptions::default())
+                .flat_map(|event| match event {
+                    Event::Rows(rows) => rows,
+                    _ => Vec::new(),
+                })
+                .collect();
+
+            let grid = shape::columns(&rows);
+            let names: Vec<&str> = grid.iter().map(|column| column.name.as_str()).collect();
+
+            let mut schema = Schema::default();
+            for row in &rows {
+                schema.add(&row.value);
+            }
+            let table: Vec<String> = schema
+                .finish(Span::new(0, 0))
+                .expect("a table holds the rows")
+                .iter()
+                .map(|column| format!("{} {}", column.name, column.ty))
+                .collect();
+
+            let Profile { keys, warnings } = shape::profile(&grid, rows.len());
+            let [names, table] = [names.join(", "), table.join(", ")];
+            format!("{names} | {keys} keys, {warnings} uneven | {table}")
+        };
+        let flat = "x: &x {a: 1}\nrows:\n- {<<: *x, b: 2}\n- {a: 3, b: 4}\n";
+        let nested = "x: &x {a: 1}\nrows:\n- who: {<<: *x, b: 2}\n- who: {a: 3, b: 4}\n";
+
+        assert_eq!(
+            [
+                (flat, "at rows"),
+                (nested, "at rows"),
+                (flat, "at rows | select {m = `<<`, b}"),
+            ]
+            .map(columns_of),
+            [
+                "a, b | 2 keys, 0 uneven | a BIGINT, b BIGINT",
+                "who.a, who.b | 2 keys, 0 uneven | who STRUCT(\"a\" BIGINT, \"b\" BIGINT)",
+                "m, b | 2 keys, 1 uneven | m VARCHAR, b BIGINT",
+            ],
         );
     }
 
