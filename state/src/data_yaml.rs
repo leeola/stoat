@@ -11,7 +11,14 @@
 //! See also:
 //! - [`crate::table::read_doc`], which reads a `.yaml` or `.yml` table's source with [`read`].
 
-use std::{borrow::Cow, collections::HashSet, iter, ops::Range, sync::Arc};
+use std::{
+    borrow::Cow,
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
+    iter,
+    ops::Range,
+    sync::Arc,
+};
 use stoat_kit::{
     doc::{
         Doc, DocBuilder, Form, Format, MergedKeys, NodeId, json,
@@ -36,6 +43,21 @@ struct Walk<'a> {
     builder: DocBuilder,
     /// The count of the values open around the one being read.
     depth: usize,
+    /// The byte where the document being read starts. No alias of the document reads
+    /// an anchor above it.
+    document: usize,
+    /// The anchors of the text by their names, those of one name in text order,
+    /// collected for the first alias in the place of a key.
+    anchors: OnceCell<HashMap<&'a str, Vec<Anchor<'a>>>>,
+}
+
+/// An anchor, as an alias in the place of a key reads it.
+struct Anchor<'a> {
+    at: usize,
+    /// The string of the scalar it stands on, or `None` on a collection.
+    text: Option<Cow<'a, str>>,
+    /// Whether that scalar is the plain `<<`, which makes a merge key.
+    merges: bool,
 }
 
 /// How a flow scalar's text writes its characters.
@@ -85,6 +107,11 @@ enum Role {
 /// key gives the key, by the core schema too. An alias with no such anchor reads
 /// as a null and records a [`ProblemKind::MissingAnchor`] warning.
 ///
+/// A key reads as the string its scalar spells, and an alias in the place of a key
+/// as that of the scalar it reads. An alias of a plain `<<` is a merge key too. A
+/// collection in the place of a key reads as the text it is written with, and so
+/// does an alias there that reads no scalar.
+///
 /// A block mapping or sequence spans its entries and the comments below them
 /// that stand deeper than the key or the dash that holds it, up to the first
 /// that does not. That one and those after it stand with the entry below. The
@@ -109,6 +136,8 @@ pub fn read(name: &str, text: Arc<str>, language: &Language) -> Arc<Doc> {
         text: &text,
         builder,
         depth: 0,
+        document: 0,
+        anchors: OnceCell::new(),
     };
     let Some(tree) = stoat_language::parse(language, &text, None) else {
         walk.syntax(
@@ -208,6 +237,7 @@ impl<'a> Walk<'a> {
                 let list = self.builder.open_list(None, 0);
                 self.builder.set_form(list, Form::Documents);
                 for &document in documents {
+                    self.document = document.start_byte();
                     self.builder.end_anchors();
                     let id = self.held(document);
                     self.builder.mark_record(id);
@@ -555,19 +585,26 @@ impl<'a> Walk<'a> {
         (id, Some(keys))
     }
 
-    /// Whether `part` is a pair whose key is the plain scalar `<<`, as that of a
-    /// merge key is.
+    /// Whether `part` is a pair whose key is the plain scalar `<<` or an alias of one,
+    /// as that of a merge key is.
     fn is_merge_key(&self, part: Node<'_>) -> bool {
         is_pair(part)
             && part
                 .child_by_field_name("key")
                 .and_then(|key| parts(key).1)
-                .is_some_and(|key| key.kind() == "plain_scalar" && self.slice(key) == "<<")
+                .is_some_and(|key| match key.kind() {
+                    "alias" => self.anchored(key).is_some_and(|anchor| anchor.merges),
+                    _ => self.is_merge_word(key),
+                })
+    }
+
+    fn is_merge_word(&self, node: Node<'_>) -> bool {
+        node.kind() == "plain_scalar" && self.slice(node) == "<<"
     }
 
     /// The text of the key of `entry`, the content of a scalar, as `a b` for
-    /// `"a b"`, and else the key as written, as for an alias or a
-    /// collection. A pair with no key, as `: 2`, reads the key "".
+    /// `"a b"`, and else the key as written, as for a collection. An alias has the
+    /// text of the scalar it reads. A pair with no key, as `: 2`, reads the key "".
     fn key_text(&self, entry: Node<'_>) -> Cow<'a, str> {
         let content = key_of(entry).and_then(|key| match key.kind() {
             "block_node" | "flow_node" => parts(key).1,
@@ -577,35 +614,95 @@ impl<'a> Walk<'a> {
             return Cow::Borrowed("");
         };
 
-        let end = self.block_end(content, Some(entry.start_byte()));
-        let raw = self.text.get(content.start_byte()..end).unwrap_or_default();
-        match content.kind() {
-            "plain_scalar" => flow_text(raw, Quoting::Plain),
-            "single_quote_scalar" => flow_text(quoted(raw), Quoting::Single),
-            "double_quote_scalar" => flow_text(quoted(raw), Quoting::Double),
-            _ => Cow::Borrowed(raw),
+        let text = match content.kind() {
+            "alias" => self
+                .anchored(content)
+                .and_then(|anchor| anchor.text.clone()),
+            _ => self.string(content).map(|(text, _)| text),
+        };
+        text.unwrap_or_else(|| {
+            let end = self.block_end(content, Some(entry.start_byte()));
+            Cow::Borrowed(self.text.get(content.start_byte()..end).unwrap_or_default())
+        })
+    }
+
+    /// The anchor that `alias`, which stands in the place of a key, reads. That is the
+    /// last one of its name above it in its document.
+    ///
+    /// The builder has only the anchors above the entry being read, and a merge key
+    /// asks for the keys below it too. So these come from the tree.
+    fn anchored(&self, alias: Node<'_>) -> Option<&Anchor<'a>> {
+        let anchors = self.anchors.get_or_init(|| self.collect_anchors(alias));
+        let named = anchors.get(self.name(alias))?;
+        let above = named.partition_point(|anchor| anchor.at < alias.start_byte());
+        named[..above]
+            .last()
+            .filter(|anchor| anchor.at >= self.document)
+    }
+
+    /// The anchors of the text by their names, from the tree that holds `node`.
+    fn collect_anchors(&self, node: Node<'_>) -> HashMap<&'a str, Vec<Anchor<'a>>> {
+        let mut anchors: HashMap<&str, Vec<Anchor<'_>>> = HashMap::new();
+        let Some(root) = iter::successors(Some(node), Node::parent).last() else {
+            return anchors;
+        };
+
+        let mut cursor = root.walk();
+        loop {
+            let node = cursor.node();
+            if matches!(node.kind(), "block_node" | "flow_node")
+                && let (Some(anchor), content) = parts(node)
+            {
+                let text = match content {
+                    Some(content) => self.string(content).map(|(text, _)| text),
+                    None => Some(Cow::Borrowed("")),
+                };
+                anchors.entry(self.name(anchor)).or_default().push(Anchor {
+                    at: anchor.start_byte(),
+                    text,
+                    merges: content.is_some_and(|content| self.is_merge_word(content)),
+                });
+            }
+
+            if cursor.goto_first_child() {
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    return anchors;
+                }
+            }
         }
     }
 
     /// Adds the scalar `node` under `key`, read by the core schema.
     fn scalar(&mut self, node: Node<'_>, key: Option<&str>) -> NodeId {
-        let mut span = node.byte_range();
-        let raw = self.slice(node);
         if let Some(value) = self.core(node) {
-            return self.builder.scalar(key, span, value);
+            return self.builder.scalar(key, node.byte_range(), value);
         }
+
+        let (text, end) = self
+            .string(node)
+            .unwrap_or_else(|| (Cow::Borrowed(self.slice(node)), node.end_byte()));
+        let span = node.start_byte()..end;
+        self.builder.scalar(key, span, Scalar::Str(&text))
+    }
+
+    /// The string that `node`, a scalar, spells, and the byte where its text ends, or
+    /// `None` for a node of another kind.
+    fn string(&self, node: Node<'_>) -> Option<(Cow<'a, str>, usize)> {
+        let raw = self.slice(node);
         let text = match node.kind() {
             "plain_scalar" => flow_text(raw, Quoting::Plain),
-            "double_quote_scalar" => flow_text(quoted(raw), Quoting::Double),
             "single_quote_scalar" => flow_text(quoted(raw), Quoting::Single),
+            "double_quote_scalar" => flow_text(quoted(raw), Quoting::Double),
             "block_scalar" => {
                 let (text, end) = self.block(node);
-                span.end = end;
-                Cow::Owned(text)
+                return Some((Cow::Owned(text), end));
             },
-            _ => Cow::Borrowed(raw),
+            _ => return None,
         };
-        self.builder.scalar(key, span, Scalar::Str(&text))
+        Some((text, node.end_byte()))
     }
 
     /// The value that `node`, a scalar, reads as by the core schema, or `None` for
@@ -1505,6 +1602,7 @@ x: 1
             ("&y true", Scalar::Bool(true)),
             ("&y ", Scalar::Null),
             ("&y '12'", Scalar::Str("12")),
+            ("? &y |\n  a b\n", Scalar::Str("a b\n")),
             (r#"!t &y "\x41 b""#, Scalar::Str("A b")),
             ("&y [a, b]", Scalar::Str("[a, b]")),
         ];
@@ -1537,6 +1635,47 @@ x: 1
                 r#"$[0].k Null, $[0].d Str("k"), $[1].j Int(1), $[2] Str("j")"#,
                 r#"$.`<<` Null, $.d Str("<<")"#,
             ],
+        );
+    }
+
+    /// A key that is an alias has the text of the scalar it reads, and one that is a
+    /// block scalar its string. An alias of a collection keeps the text it is written
+    /// with, and so does one with no anchor above it in its document.
+    #[test]
+    fn a_key_reads_the_scalar_it_copies() {
+        let keys = |text: &str| -> Vec<String> {
+            let read = doc(text);
+            let last = read.records().last().expect("a document").entries();
+            last.into_iter().map(|(key, _)| key.to_string()).collect()
+        };
+        let cases: [(&str, &[&str]); 15] = [
+            ("a: &x k\n*x : 1\n", &["a", "k"]),
+            ("a: &x '1, 2'\n*x : 1\n", &["a", "1, 2"]),
+            ("a: &x 0x1F\n*x : 1\n", &["a", "0x1F"]),
+            ("a: &x >-\n  b\n  c\n*x : 1\n", &["a", "b c"]),
+            ("a: &x\n*x : 1\n", &["a", ""]),
+            ("a: &x k\nb: &x j\n*x : &x l\n", &["a", "b", "j"]),
+            ("&x a: 1\nb: 2\n? *x\n: 3\n", &["a", "b", "a"]),
+            (
+                "m: &m {k: 1}\n<<: *m\na: &x k\n*x : 2\n",
+                &["m", "<<", "a", "k"],
+            ),
+            ("a: &y {b: &x k}\n*x : 1\n", &["a", "k"]),
+            ("a: &x k\nb: &x [j]\n*x : 1\n", &["a", "b", "*x"]),
+            ("*x : 1\na: &x k\n", &["*x", "a"]),
+            ("a: &x k\n---\n*x : 1\n", &["*x"]),
+            ("a: &x k\n---\na: &x j\n*x : 1\n", &["a", "j"]),
+            ("? |\n  a\n  b\n: 1\n", &["a\nb\n"]),
+            ("? >-\n  a\n  b\n: 1\n", &["a b"]),
+        ];
+
+        assert_eq!(
+            cases.map(|(text, _)| keys(text)),
+            cases.map(|(_, keys)| keys)
+        );
+        assert_eq!(
+            set_over("a: &x k\n*x : 2\n", "set {k = 5}"),
+            "a: &x k\n*x : 5\n",
         );
     }
 
@@ -3579,8 +3718,12 @@ x: 1
                 r#"{"e, f": 5, "g h": 6, "- i": 7, "j: 1": 8}"#,
             ),
             both(
+                "\n  ? |\n    b\n    c\n  : 5\n  d: 6",
+                r#"{"b\nc\n": 5, d: 6}"#,
+            ),
+            both(
                 "\n  &z k: 9\n  !!int \"0\": 1\n  *x : 2",
-                r#"{"k": 9, "0": 1, "*x": 2}"#,
+                r#"{"k": 9, "0": 1, "1": 2}"#,
             ),
             both("\n  - 1\n  - - 0x2", "[1, [0x2]]"),
             both(
@@ -3605,7 +3748,7 @@ x: 1
             both(" [*x, 2]", "[1, 2]"),
             both(" [&y 1]", "[1]"),
             both(" {&y k: 1}", r#"{"k": 1}"#),
-            both(" {*x : 1}", r#"{"*x": 1}"#),
+            both(" {*x : 1}", r#"{"1": 1}"#),
         ];
         assert_eq!(
             cases.map(|(spelled, _)| copied(spelled)),
@@ -3802,7 +3945,7 @@ x: 1
     #[test]
     fn a_merge_key_can_be_the_one_pair_of_an_item() {
         let doc = doc(
-            "x: &x {a: 1, c: 2}\nl: [<<: *x, b: 1, <<: [*x, {d: 3}], ? <<: {d: 3}, \"<<\": *x, <<: 4]\n",
+            "x: &x {a: 1, c: 2}\nl: [<<: *x, b: 1, <<: [*x, {d: 3}], ? <<: {d: 3}, \"<<\": *x, &k <<: 4, *k : *x]\n",
         );
         let items = child(&doc.root(), "l").children();
         assert_eq!(
@@ -3814,7 +3957,32 @@ x: 1
                 "<< Merge, d Merged 3",
                 "<< Alias *x",
                 "<< Plain 4",
+                "<< Merge *x, a Merged *x 1, c Merged *x 2",
             ],
+        );
+    }
+
+    /// An alias of a `<<` is a merge key too, and an alias of a `<<` in quotes is a
+    /// field of that name.
+    #[test]
+    fn an_alias_of_a_merge_key_merges() {
+        let cases = [
+            (
+                "&k <<: *a\n  *k : *b",
+                "<< Merge *a, p Merged *a 1, << Merge *b, q Merged *b 2, r Overrides *b 3",
+            ),
+            (
+                "&k <<: {}\n  *k : [*a, {t: 4}]",
+                "<< Merge, << Merge, p Merged *a 1, q Merged *a 1, t Merged 4, r Plain 3",
+            ),
+            (
+                "k: {&k '<<': 1}\n  *k : *a",
+                "k Plain, << Alias *a, r Plain 3",
+            ),
+        ];
+        assert_eq!(
+            cases.map(|(entry, _)| merging(entry)),
+            cases.map(|(_, entries)| entries.to_string()),
         );
     }
 
