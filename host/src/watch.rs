@@ -42,6 +42,10 @@ pub trait FsWatchHost: Send + Sync {
     /// Begin watching `path` non-recursively. The returned token
     /// identifies the watch for [`Self::unwatch`]; ignoring it leaves
     /// the watch active for the host's lifetime.
+    ///
+    /// A watch can end with its directory, when that is deleted or moved away.
+    /// A directory that is made at `path` again needs another call, also while
+    /// the path still has a token.
     fn watch(&self, path: &Path) -> io::Result<WatchToken>;
 
     /// Begin watching `path` and everything beneath it. Like
@@ -116,7 +120,9 @@ struct LocalFsWatcherInner {
     watcher: RecommendedWatcher,
     next_id: u64,
     tokens: BTreeMap<WatchToken, PathBuf>,
-    refs: BTreeMap<PathBuf, usize>,
+    /// How many tokens a path has, and the mode that serves all of them. notify
+    /// itself keeps the mode of the last call.
+    refs: BTreeMap<PathBuf, (usize, RecursiveMode)>,
 }
 
 impl LocalFsWatcher {
@@ -175,11 +181,21 @@ impl LocalFsWatcher {
 
     fn watch_with_mode(&self, path: &Path, mode: RecursiveMode) -> io::Result<WatchToken> {
         let mut inner = self.inner.lock().expect("LocalFsWatcher poisoned");
-        let prior = inner.refs.get(path).copied().unwrap_or(0);
-        if prior == 0 {
+        let (prior, mode) = match inner.refs.get(path) {
+            Some(&(prior, RecursiveMode::Recursive)) => (prior, RecursiveMode::Recursive),
+            Some(&(prior, RecursiveMode::NonRecursive)) => (prior, mode),
+            None => (0, mode),
+        };
+
+        // An inotify watch belongs to a directory and not to its path, so the
+        // count cannot tell whether the directory that stands there has one.
+        // Where it does, the call changes nothing. FSEvents watches the path,
+        // and each call there restarts its stream.
+        if prior == 0 || cfg!(target_os = "linux") {
             inner.watcher.watch(path, mode).map_err(notify_to_io)?;
         }
-        inner.refs.insert(path.to_path_buf(), prior + 1);
+
+        inner.refs.insert(path.to_path_buf(), (prior + 1, mode));
         let token = WatchToken(inner.next_id);
         inner.next_id += 1;
         inner.tokens.insert(token, path.to_path_buf());
@@ -202,7 +218,7 @@ impl FsWatchHost for LocalFsWatcher {
             return;
         };
         let drop_path = match inner.refs.get_mut(&path) {
-            Some(count) => {
+            Some((count, _)) => {
                 *count = count.saturating_sub(1);
                 *count == 0
             },
@@ -342,15 +358,15 @@ mod tests {
         let watcher = LocalFsWatcher::new().expect("a watcher");
 
         let before = watcher.is_watching(&dir);
-        let token = watcher.watch(&dir).expect("a watch");
+        let tokens = [(); 2].map(|()| watcher.watch(&dir).expect("a watch"));
         fs::remove_dir(&dir).expect("an empty directory");
         let gone = watcher.is_watching(&dir);
-        watcher.unwatch(token);
+        let dropped = tokens.map(|token| {
+            watcher.unwatch(token);
+            watcher.is_watching(&dir)
+        });
 
-        assert_eq!(
-            (before, gone, watcher.is_watching(&dir)),
-            (false, true, false)
-        );
+        assert_eq!((before, gone, dropped), (false, true, [true, false]));
     }
 
     #[test]
@@ -377,6 +393,99 @@ mod tests {
                 merge_event_kind(prev, next),
                 expected,
                 "prev: {prev:?}, next: {next:?}",
+            );
+        }
+    }
+
+    /// The tests that wait for events from the disk. They run on Linux alone,
+    /// because FSEvents does not deliver events reliably below the temporary
+    /// directory.
+    #[cfg(target_os = "linux")]
+    mod inotify {
+        use crate::watch::{FsEventKind, FsWatchHost, LocalFsWatcher};
+        use std::{
+            fs,
+            path::Path,
+            thread,
+            time::{Duration, Instant},
+        };
+        use tempfile::TempDir;
+
+        /// The names below `root` that `watcher` reports as created, up to
+        /// `last`. Gives up on that one after ten seconds.
+        fn created_until(watcher: &LocalFsWatcher, root: &Path, last: &str) -> Vec<String> {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut names: Vec<String> = Vec::new();
+            while Instant::now() < deadline && names.last().is_none_or(|name| name != last) {
+                match watcher.try_recv() {
+                    Some(event) if event.kind == FsEventKind::Created => {
+                        let name = event.path.strip_prefix(root).expect("a path below root");
+                        names.push(name.display().to_string());
+                    },
+                    Some(_) => {},
+                    None => thread::sleep(Duration::from_millis(1)),
+                }
+            }
+            names
+        }
+
+        /// The count of a path outlives its directory, and it must not stand in
+        /// for a watch on the directory that takes the path next.
+        #[test]
+        fn a_directory_that_is_made_again_is_watched_again() {
+            let root = TempDir::new().expect("a temporary directory");
+            let dir = root.path().join("dir");
+            let watcher = LocalFsWatcher::new().expect("a watcher");
+            watcher.watch(root.path()).expect("a watch");
+            let make_and_fill = || {
+                fs::create_dir(&dir).expect("a directory");
+                let mut names = created_until(&watcher, root.path(), "dir");
+                watcher.watch(&dir).expect("a watch");
+                fs::write(dir.join("file"), "").expect("a file");
+                names.extend(created_until(&watcher, root.path(), "dir/file"));
+                names
+            };
+
+            let first = make_and_fill();
+            fs::remove_dir_all(&dir).expect("a directory to delete");
+            let after_a_delete = make_and_fill();
+            fs::rename(&dir, root.path().join("moved")).expect("a directory to move");
+            let after_a_move = make_and_fill();
+
+            assert_eq!(
+                [first, after_a_delete, after_a_move],
+                [["dir", "dir/file"]; 3]
+            );
+        }
+
+        /// A linked worktree of a bare repository watches `refs` whole, and the
+        /// workspace of that repository watches the same directory flat.
+        #[test]
+        fn a_flat_watch_leaves_a_recursive_one_whole() {
+            let reported = [false, true].map(|recursive| {
+                let root = TempDir::new().expect("a temporary directory");
+                let dir = root.path().join("dir");
+                let watcher = LocalFsWatcher::new().expect("a watcher");
+                if recursive {
+                    watcher.watch_recursive(root.path()).expect("a watch");
+                }
+                watcher.watch(root.path()).expect("a watch");
+
+                fs::create_dir(&dir).expect("a directory");
+                let mut names = created_until(&watcher, root.path(), "dir");
+                // notify's thread reports `dir` before it adds a watch there,
+                // and it answers this call after that.
+                watcher.watch(root.path()).expect("a watch");
+
+                fs::write(dir.join("file"), "").expect("a file");
+                fs::write(root.path().join("last"), "").expect("a file");
+                names.extend(created_until(&watcher, root.path(), "last"));
+                names
+            });
+
+            assert_eq!(
+                reported,
+                [vec!["dir", "last"], vec!["dir", "dir/file", "last"]]
             );
         }
     }
