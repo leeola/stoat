@@ -755,7 +755,7 @@ pub enum SpawnScope {
 }
 
 /// A finished off-thread workspace restore, produced by the blocking task and
-/// drained by `install_pending_workspace_restore`.
+/// drained by `install_pending_workspace_restores`.
 ///
 /// `outcome` carries the replayed buffer registry and the remaining workspace
 /// state, or the read/parse error. `path` names the session file that a
@@ -2311,11 +2311,14 @@ pub struct Stoat {
     /// A config reload clears it, because the reloaded config may wrap other
     /// tools under the same names.
     pub cli_specs: std::collections::HashMap<String, crate::user_command::run::CliSpecState>,
-    /// Landing slot for a finished `--continue` session restore, drained by
-    /// `install_pending_workspace_restore` in [`Self::drive_background`].
-    /// Shared rather than returned because the restore runs detached on
+    /// Finished session restores in the order they ended, drained by
+    /// `install_pending_workspace_restores` in [`Self::drive_background`].
+    ///
+    /// A queue rather than one slot, because a session can be picked while the
+    /// one of the start still restores, and both can end between two drains.
+    /// Shared rather than returned because a restore runs detached on
     /// [`Self::executor`] and cannot borrow `self`, like [`Self::pending_env`].
-    pub pending_workspace_restore: Arc<std::sync::Mutex<Option<PendingWorkspaceRestore>>>,
+    pub pending_workspace_restores: Arc<std::sync::Mutex<Vec<PendingWorkspaceRestore>>>,
     /// What the command line asks to open, held while the start restores a
     /// session into the workspace beside it.
     ///
@@ -3218,7 +3221,7 @@ impl Stoat {
             command_runs: Vec::new(),
             command_events: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_specs: std::collections::HashMap::new(),
-            pending_workspace_restore: Arc::new(std::sync::Mutex::new(None)),
+            pending_workspace_restores: Arc::new(std::sync::Mutex::new(Vec::new())),
             start_open: None,
             pending_workspace_saves: std::collections::HashMap::new(),
             windows_save_gate: Arc::default(),
@@ -5610,7 +5613,7 @@ impl Stoat {
     /// Kick off an off-thread restore of `workspace` from `path`.
     ///
     /// Shows a "restoring session" badge and replays the persisted buffers on
-    /// the blocking pool. `install_pending_workspace_restore` installs
+    /// the blocking pool. `install_pending_workspace_restores` installs
     /// the result on the next [`Self::drive_background`], or drops it if the
     /// workspace stopped being fresh while the restore ran. Keeping the read and
     /// op-log replay off the main thread lets the first frame paint immediately.
@@ -5619,7 +5622,7 @@ impl Stoat {
 
         let executor = self.executor.clone();
         let fs_host = self.fs_host.clone();
-        let pending = self.pending_workspace_restore.clone();
+        let pending = self.pending_workspace_restores.clone();
         self.spawn_woken(async move {
             let outcome = executor
                 .spawn_blocking({
@@ -5627,8 +5630,10 @@ impl Stoat {
                     move || crate::workspace::persist::read_restore_parts(&path, &*fs_host)
                 })
                 .await;
-            *pending.lock().expect("pending workspace restore mutex") =
-                Some(PendingWorkspaceRestore {
+            pending
+                .lock()
+                .expect("pending workspace restores mutex")
+                .push(PendingWorkspaceRestore {
                     workspace,
                     path: Some(path),
                     outcome,
@@ -5641,7 +5646,7 @@ impl Stoat {
     /// of a live workspace makes.
     ///
     /// Shows the "restoring session" badge and replays the buffers on the
-    /// blocking pool. `install_pending_workspace_restore` installs the
+    /// blocking pool. `install_pending_workspace_restores` installs the
     /// result as it installs a session restore, so the run loop pays for no op
     /// log replay.
     pub fn spawn_state_restore(
@@ -5652,13 +5657,15 @@ impl Stoat {
         self.show_restore_badge(workspace);
 
         let executor = self.executor.clone();
-        let pending = self.pending_workspace_restore.clone();
+        let pending = self.pending_workspace_restores.clone();
         self.spawn_woken(async move {
             let parts = executor
                 .spawn_blocking(move || crate::workspace::persist::restore_parts(state))
                 .await;
-            *pending.lock().expect("pending workspace restore mutex") =
-                Some(PendingWorkspaceRestore {
+            pending
+                .lock()
+                .expect("pending workspace restores mutex")
+                .push(PendingWorkspaceRestore {
                     workspace,
                     path: None,
                     outcome: Ok(parts),

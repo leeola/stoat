@@ -2272,7 +2272,7 @@ impl EventLoop for Stoat {
 
         crate::project_env::ensure_loaded(self);
         crate::project_env::install_pending(self);
-        install_pending_workspace_restore(self);
+        install_pending_workspace_restores(self);
         start_background_restore(self);
         respawn_global_terminals(self);
         action_handlers::review_walk::check_restored_walk(self);
@@ -3026,29 +3026,28 @@ fn handle_side_buttons(stoat: &mut Stoat, kind: MouseKind, mods: u8) -> Option<U
     })
 }
 
-/// Install a finished workspace restore, and open what the command line asked
-/// for on top of it.
+/// Install every finished workspace restore, in the order they ended, and open
+/// what the command line asked for on top of the start's.
 ///
-/// Drains [`Stoat::pending_workspace_restore`], a no-op when nothing finished.
-/// [`Stoat::start_open`] opens whatever became of the restore, so a session that
+/// Drains [`Stoat::pending_workspace_restores`], a no-op when nothing finished.
+/// [`Stoat::start_open`] opens whatever became of its restore, so a session that
 /// cannot be read costs no file of the command line.
-fn install_pending_workspace_restore(stoat: &mut Stoat) {
-    let pending = stoat
-        .pending_workspace_restore
-        .lock()
-        .expect("pending workspace restore mutex")
-        .take();
-    let Some(pending) = pending else {
-        return;
-    };
-
-    let workspace = pending.workspace;
-    install_workspace_restore(stoat, pending);
-    if let Some((_, open)) = stoat
-        .start_open
-        .take_if(|(restored, _)| *restored == workspace)
-    {
-        stoat.in_workspace(workspace, open);
+fn install_pending_workspace_restores(stoat: &mut Stoat) {
+    let landed = std::mem::take(
+        &mut *stoat
+            .pending_workspace_restores
+            .lock()
+            .expect("pending workspace restores mutex"),
+    );
+    for pending in landed {
+        let workspace = pending.workspace;
+        install_workspace_restore(stoat, pending);
+        if let Some((_, open)) = stoat
+            .start_open
+            .take_if(|(restored, _)| *restored == workspace)
+        {
+            stoat.in_workspace(workspace, open);
+        }
     }
 }
 

@@ -872,6 +872,39 @@ fn a_large_file_shows_in_the_session_that_is_restored_while_it_reads() {
     );
 }
 
+/// A reader can pick a session while the one of the start still restores, so two
+/// restores can end between two turns of the run loop. What the start opens
+/// waits for the session of the start.
+#[test]
+fn two_restores_that_end_in_one_turn_both_install() {
+    let mut h = TestHarness::with_size(80, 24);
+    let [left, right, new] =
+        ["left.txt", "right.txt", "new.txt"].map(|name| h.write_file(name, ""));
+    let sessions = [&left, &right].map(|file| {
+        let session = file.with_extension("ron");
+        let saved = h.create_workspace();
+        h.set_active_workspace(saved);
+        h.open_file(file);
+        h.stoat.workspaces[saved]
+            .save_state(&session, &*h.stoat.fs_host)
+            .expect("save state");
+        session
+    });
+
+    let [started, picked] = sessions.map(|session| {
+        let restored = h.create_workspace();
+        h.stoat.spawn_workspace_restore(restored, session);
+        restored
+    });
+    let asked = new.clone();
+    h.stoat.start_open = Some((started, Box::new(move |stoat| stoat.open_file(&asked))));
+    h.settle();
+    h.stoat.drive_background();
+
+    let open = [started, picked].map(|ws| h.stoat.workspaces[ws].buffers.open_paths());
+    assert_eq!(open, [vec![left, new], vec![right]]);
+}
+
 /// `stoat --continue new.txt` asks for a session and for a file. The restore
 /// installs only into a workspace that nobody has touched, so the file waits for
 /// it. A session that cannot be read costs the reader no file.
