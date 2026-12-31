@@ -1136,6 +1136,9 @@ pub fn type_note(node: &NodeRef) -> Option<String> {
 /// manifests of a deployment. So no note says how one differs from the others,
 /// and [`tree_rows`] gives their rows none.
 ///
+/// A copy that a YAML alias or merge key makes takes a note where it stands. The values
+/// in it take none, since the text of the value that it copies has them.
+///
 /// The notes cost a pass over the document's records and one over its nodes.
 pub fn doc_notes(doc: &Arc<Doc>) -> Vec<DocNote> {
     let mut notes = Vec::new();
@@ -1183,7 +1186,9 @@ pub fn doc_notes(doc: &Arc<Doc>) -> Vec<DocNote> {
             notes.push((node.span().start, note));
         }
         stack.extend(node.next_sibling());
-        stack.extend(node.first_child());
+        if !node.aliased() {
+            stack.extend(node.first_child());
+        }
     }
 
     notes.sort_by_key(|(start, _)| *start);

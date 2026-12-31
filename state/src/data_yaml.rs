@@ -1334,6 +1334,15 @@ x: 1
             .collect()
     }
 
+    /// The path and the words of each schema note of `text`.
+    fn schema_notes(text: &str) -> Vec<(String, String)> {
+        let doc = doc(text);
+        shape::doc_notes(&doc)
+            .into_iter()
+            .filter_map(|note| Some((doc.get(note.node)?.path(), note.text)))
+            .collect()
+    }
+
     /// `text` once `query`, which ends in `set`, has written into it, or why it
     /// is refused. The text must read with no problem but those it had.
     fn try_set(text: &str, query: &str) -> Result<String, Diagnostic> {
@@ -2145,13 +2154,6 @@ x: 1
     /// raise no schema note. A list inside a document still does.
     #[test]
     fn a_stream_s_documents_are_not_held_against_each_other() {
-        let notes = |text| -> Vec<(String, String)> {
-            let doc = doc(text);
-            shape::doc_notes(&doc)
-                .into_iter()
-                .filter_map(|note| Some((doc.get(note.node)?.path(), note.text)))
-                .collect()
-        };
         let mixed = ("$[0].a".to_string(), "mixed types".to_string());
 
         assert_eq!(
@@ -2159,8 +2161,32 @@ x: 1
                 "a: 1\nc: x\n---\nc: 3\n---\n- 4\n",
                 "a: [1, x]\n---\nb: 1\n"
             ]
-            .map(notes),
+            .map(schema_notes),
             [vec![], vec![mixed]],
+        );
+    }
+
+    /// The values in the copy at an alias stand on the lines of the anchored value, which
+    /// have the notes. The copy itself has a note of its own at the alias, and so has each
+    /// entry that a merge key brings in.
+    #[test]
+    fn an_anchored_value_has_its_schema_notes_once() {
+        let mixed = |path: &str| (path.to_string(), "mixed types".to_string());
+
+        assert_eq!(
+            [
+                "base: &base\n  ids: [1, a]\none: *base\ntwo: [*base]\nlast: [1, a]\n",
+                "ids: &ids [1, a]\none: *ids\n",
+                "base: &base\n  ids: [1, a]\n  net:\n    ids: [1, a]\njob:\n  <<: *base\n",
+            ]
+            .map(schema_notes),
+            [
+                vec![mixed("$.base.ids"), mixed("$.last")],
+                vec![mixed("$.ids"), mixed("$.one")],
+                ["$.base.ids", "$.base.net.ids", "$.job.ids"]
+                    .map(mixed)
+                    .to_vec(),
+            ],
         );
     }
 

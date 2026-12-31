@@ -2889,6 +2889,9 @@ fn note_start(node: &NodeRef) -> usize {
 
 /// Each container of `doc` that breaks over rows, in document order.
 ///
+/// The copies that YAML aliases and merge keys make are left out, since the brackets in
+/// them are those of the values they copy.
+///
 /// Without `gaps` a container breaks where its brackets stand on different
 /// lines of the text. With `gaps`, the gaps of `doc`'s canonical layout, it
 /// breaks where the layout puts its brackets on different rows.
@@ -2897,6 +2900,10 @@ fn spanning_containers(doc: &Arc<Doc>, gaps: Option<&[Gap]>) -> impl Iterator<It
     let mut nodes = vec![doc.root()];
     iter::from_fn(move || {
         while let Some(node) = nodes.pop() {
+            if node.aliased() {
+                continue;
+            }
+
             let brackets = node.open_bracket().zip(node.close_bracket());
             // A container that stays on one row holds none that breaks, so the
             // walk skips what it holds, and a file with no break costs one
@@ -3215,6 +3222,28 @@ mod tests {
                 ],
                 vec![(6..ron.len() - 1, label("2 keys"))],
             ),
+        );
+    }
+
+    /// The copies at an alias and at a merge key hold the brackets of the anchored
+    /// value, which folds once.
+    #[test]
+    fn a_yaml_value_folds_once_beside_its_aliases() {
+        let text = concat!(
+            "base: &base\n  net:\n    hosts: [\n      a,\n      b\n    ]\n",
+            "one: *base\nall:\n- *base\njob:\n  <<: *base\nlast: {\n  c: 1\n}\n",
+        );
+        let yaml = data_yaml::grammar(&LanguageRegistry::deferred());
+        let doc = table::read_doc("a", Arc::from(text), SourceFormat::Yaml, yaml.as_deref())
+            .expect("the text reads");
+        let at = |needle: &str| text.find(needle).expect("in the text");
+
+        assert_eq!(
+            fold_ranges(&doc, None),
+            [
+                (at("[") + 1..at("]"), " 2 items ".to_string()),
+                (at("{") + 1..at("}"), " 1 key ".to_string()),
+            ],
         );
     }
 
