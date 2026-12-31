@@ -1180,7 +1180,7 @@ mod tests {
         source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
         style,
         syntax::parser,
-        value::{Scalar, Value},
+        value::{Kind, Scalar, Value},
     };
     use stoat_language::LanguageRegistry;
 
@@ -1447,6 +1447,32 @@ x: 1
                 Some(Scalar::Float(f64::INFINITY)),
                 Some(Scalar::Str("0xFFFFFFFFFFFFFFFF")),
             ],
+        );
+    }
+
+    /// A tab ends a plain scalar as a space does, and between two words it is a
+    /// part of the text.
+    #[test]
+    fn a_tab_after_a_scalar_is_no_part_of_it() {
+        let items = doc("- 80\t# http\n- true\t\n- ~ \t \n- [1.5\t, 1\t2]\n")
+            .root()
+            .children();
+        let read = |node: &NodeRef| (node.text().to_string(), Value::Node(node.clone()).kind());
+
+        assert_eq!(
+            [&items[..3], &items[3].children()]
+                .concat()
+                .iter()
+                .map(read)
+                .collect::<Vec<_>>(),
+            [
+                ("80", Kind::Int),
+                ("true", Kind::Bool),
+                ("~", Kind::Null),
+                ("1.5", Kind::Decimal),
+                ("1\t2", Kind::String),
+            ]
+            .map(|(text, kind)| (text.to_string(), kind)),
         );
     }
 

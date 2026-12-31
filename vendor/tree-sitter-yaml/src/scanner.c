@@ -809,7 +809,8 @@ static ScanStatus scn_pln_cnt(Scanner *scanner, TSLexer *lexer, bool (*is_plain_
                 scanner->sch_stt = adv_sch_stt(scanner->sch_stt, scanner->cur_chr, &scanner->rlt_sch);
             } else if (is_lka_wsp) {
                 adv(scanner, lexer);
-                scanner->sch_stt = adv_sch_stt(scanner->sch_stt, scanner->cur_chr, &scanner->rlt_sch);
+                // A tab ends a number, a bool or a null as a space does. The table takes it for a part of the text.
+                scanner->sch_stt = adv_sch_stt(scanner->sch_stt, ' ', &scanner->rlt_sch);
             } else if (lexer->lookahead == ':') {
                 adv(scanner, lexer); // check later
             } else {
