@@ -2613,10 +2613,11 @@ impl Workspace {
     ///
     /// The changes view lists its files from the tally, so its lists go stale.
     /// The resolution notes belong to the merge the tally last saw, so a
-    /// tally with no merge ends them.
+    /// tally with no merge ends them. A root outside any repository has no
+    /// tally, and the notes wait for the way back.
     fn land_tally(&mut self) {
         self.diff_changes_epoch += 1;
-        if self.diff.merge.is_none() {
+        if self.diff.repo_hunk_tallies.is_some() && self.diff.merge.is_none() {
             self.resolved_conflicts.clear();
         }
     }

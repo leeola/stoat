@@ -740,25 +740,30 @@ fn j_and_k_walk_the_files_and_stop_at_the_ends() {
 }
 
 /// A landed tally keeps the resolution notes while a merge is in
-/// progress, and drops them once no merge is.
+/// progress, and drops them once no merge is. A root outside any repository
+/// tells nothing of the merge, so the notes wait for the way back.
 #[test]
 fn a_tally_with_no_merge_drops_the_resolution_notes() {
-    let notes_after_tally = |merging: bool| {
+    let notes_after_tally = |root: &str, merging: bool| {
         let mut h = repo_harness(|repo| {
             if merging {
                 repo.merge_in_progress("f00dfeed", Some("feature"), "Merge");
             }
         });
-        h.stoat
-            .active_workspace_mut()
-            .resolved_conflicts
+        let ws = h.stoat.active_workspace_mut();
+        ws.git_root = root.into();
+        ws.resolved_conflicts
             .insert(PathBuf::from("/repo/a.rs"), Note::Resolved);
         h.stoat.set_diff_warm_auto(true);
         h.settle_diff_jobs();
         h.stoat.active_workspace().resolved_conflicts.len()
     };
 
-    assert_eq!([notes_after_tally(true), notes_after_tally(false)], [1, 0]);
+    assert_eq!(
+        [("/repo", true), ("/repo", false), ("/plain", true)]
+            .map(|(root, merging)| notes_after_tally(root, merging)),
+        [1, 0, 1],
+    );
 }
 
 /// A list longer than the box scrolls to keep the selection in view, under

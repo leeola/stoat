@@ -219,8 +219,11 @@ pub enum WorktreeBase {
 static HEAD_BASE: DiffBase = DiffBase::Head;
 
 /// What one repository tally job reads.
+///
+/// The default stands for a root outside any repository, where nothing is read.
+#[derive(Default)]
 pub struct RepoTally {
-    tallies: HunkTallies,
+    tallies: Option<HunkTallies>,
     /// The files changed since the revision base, `None` under any other base.
     rev_changed: Option<Vec<PathBuf>>,
     /// The name the status bar gives HEAD, the branch it is on or its short
@@ -1179,18 +1182,15 @@ impl DiffState {
             let waker = stoat_scheduler::notify_waker(redraw_notify);
             let mut cx = Context::from_waker(&waker);
             if let Poll::Ready(tally) = Pin::new(job).poll(&mut cx) {
-                // A `None` answer means the root is outside a repo now, which
-                // says nothing about the last tally that was read inside one.
-                if let Some(tally) = tally {
-                    self.repo_hunk_tallies = Some(Arc::new(tally.tallies));
-                    self.rev_changed = tally.rev_changed;
-                    self.repo_head = tally.head;
-                    self.upstream = tally.upstream;
-                    self.rebasing = tally.rebasing;
-                    self.merge = tally.merge;
-                    landed = true;
-                }
+                let tally = tally.unwrap_or_default();
+                self.repo_hunk_tallies = tally.tallies.map(Arc::new);
+                self.rev_changed = tally.rev_changed;
+                self.repo_head = tally.head;
+                self.upstream = tally.upstream;
+                self.rebasing = tally.rebasing;
+                self.merge = tally.merge;
                 self.tally_job = None;
+                landed = true;
             }
         }
         if !self.tally_current && self.tally_job.is_none() {
@@ -1205,7 +1205,7 @@ impl DiffState {
                 let redraw = redraw_notify.clone();
                 move || {
                     let tally = git_host.discover(&git_root).map(|repo| RepoTally {
-                        tallies: repo.hunk_tallies(),
+                        tallies: Some(repo.hunk_tallies()),
                         head: repo
                             .head_branch()
                             .or_else(|| repo.resolve_rev("HEAD").map(|sha| short_sha(&sha))),

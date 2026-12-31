@@ -6,6 +6,7 @@ use slotmap::SlotMap;
 use std::{
     ops::{Range, RangeInclusive},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use stoat::{
     EventLoop,
@@ -24,7 +25,7 @@ use stoat::{
     diff_map::{DiffHunkStatus, DiffMap, DiffStatus},
     display_map::{DisplayPoint, InlayPoint},
     editor_state::{EditorId, EditorState},
-    host::{FakeRepoBuilder, FsEventKind, FsHost, git::FileKind},
+    host::{FakeGit, FakeRepoBuilder, FsEventKind, FsHost, git::FileKind},
     test_fixture::diff_changes::{map_of, numbered, scope_text},
     test_harness::TestHarness,
     workspace::{
@@ -992,6 +993,21 @@ fn a_landing_outside_the_stack_relists_it() {
         (before, excerpts(&h)),
         (listed(&["a.txt"]), listed(&["a.txt", "d.txt"])),
     );
+}
+
+/// A root keeps its folder when its `.git` goes, so no `:cd` tells the view.
+#[test]
+fn a_stack_empties_once_its_repository_is_gone() {
+    let mut h = TestHarness::with_size(100, 24);
+    h.stage_review_scenario("/repo", &[("a.txt", "a\n", "A\n")]);
+    stacked(&mut h);
+    let before = excerpts(&h);
+
+    h.allow_host_swap();
+    h.stoat.git_host = Arc::new(FakeGit::new());
+    h.stoat.active_workspace_mut().invalidate_all_diffs();
+    h.settle();
+    assert_eq!((before, excerpts(&h)), (listed(&["a.txt"]), listed(&[])));
 }
 
 /// A relist reads the root the workspace resolved, so a moved stamp lists

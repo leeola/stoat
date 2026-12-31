@@ -8,7 +8,7 @@ use std::{
 };
 use stoat::{
     EventLoop, MultiBuffer, action_handlers,
-    action_handlers::movement,
+    action_handlers::{movement, workspace::set_cwd},
     app,
     buffer::BufferId,
     buffer_lifecycle::{OPEN_SYNC_MAX_BYTES, install_pending_opens},
@@ -60,6 +60,27 @@ fn the_stored_tally_answers_both_the_totals_and_the_per_file_counts() {
         Some([(PathBuf::from("a.rs"), 3), (PathBuf::from("b.rs"), 1)].as_slice()),
         "and the per-file counts come off the same tally",
     );
+}
+
+/// The bar gives a branch and counts only for a root that is in a repository.
+#[test]
+fn a_cd_out_of_a_repository_ends_its_status() {
+    let mut h = TestHarness::with_size(40, 12);
+    h.stage_review_scenario("/repo", &[("a.rs", "one\n", "ONE\n")]);
+    h.fake_git().add_repo("/repo").set_head_branch("main");
+    h.fake_fs().insert_file("/plain/p.txt", "");
+    h.stoat.set_diff_warm_auto(true);
+    h.open_file(Path::new("/repo/a.rs"));
+
+    let statuses = ["/repo", "/plain", "/repo"].map(|root| {
+        set_cwd(&mut h.stoat, root);
+        h.settle_diff_jobs();
+        let status = h.stoat.active_workspace().repo_status()?;
+        Some((status.head?, status.unstaged))
+    });
+
+    let in_repo = Some(("main".to_string(), 1));
+    assert_eq!(statuses, [in_repo.clone(), None, in_repo]);
 }
 
 /// An untracked file has no HEAD blob, so its base resolves through a
