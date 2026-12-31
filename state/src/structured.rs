@@ -2721,6 +2721,9 @@ fn line_depths(doc: &Arc<Doc>) -> Vec<(usize, u8)> {
 /// 1, in the order their entries start in the text.
 ///
 /// A tagged node's payload stands a level under it, as its first child.
+///
+/// The copy at a YAML alias or merge key comes without the nodes in it, since their
+/// places are those of the value that it copies.
 fn in_text_order(doc: &Arc<Doc>) -> impl Iterator<Item = (NodeRef, u8)> {
     let mut stack: Vec<(NodeRef, u8)> = doc
         .root()
@@ -2731,10 +2734,12 @@ fn in_text_order(doc: &Arc<Doc>) -> impl Iterator<Item = (NodeRef, u8)> {
     iter::from_fn(move || {
         let (node, depth) = stack.pop()?;
         stack.extend(node.next_sibling().map(|sibling| (sibling, depth)));
-        stack.extend(
-            node.first_child()
-                .map(|child| (child, depth.saturating_add(1))),
-        );
+        if !node.aliased() {
+            stack.extend(
+                node.first_child()
+                    .map(|child| (child, depth.saturating_add(1))),
+            );
+        }
         Some((node, depth))
     })
 }
@@ -3585,6 +3590,21 @@ mod tests {
         assert_eq!(
             depths(SourceFormat::Yaml, yaml).1,
             [1, 2, 3, 3, 2, 2, 1, 1, 1, 0]
+        );
+    }
+
+    /// The copy at an alias holds the places of the anchored value, and the lines after
+    /// the alias still stand in the mappings around it.
+    #[test]
+    fn a_comment_after_a_yaml_alias_reads_the_depth_of_its_mapping() {
+        let yaml = concat!(
+            "base: &base\n  net: {a: 1}\none:\n  two:\n    x: *base\n    # in two\n    y: 2\n",
+            "  # in one\n  z:\n    <<: *base\n    # in z\n    k:\n      m: 1\n",
+        );
+
+        assert_eq!(
+            depths(SourceFormat::Yaml, yaml).1,
+            [1, 2, 1, 2, 3, 3, 3, 2, 2, 3, 3, 3, 4, 0]
         );
     }
 
