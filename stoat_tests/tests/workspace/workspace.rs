@@ -1393,6 +1393,30 @@ fn the_conflict_view_s_tab_counts_its_files() {
     );
 }
 
+/// A session that started in a folder of the repository marks the tab of an
+/// unmerged file, though the tally's paths start at the repository's root.
+#[test]
+fn a_session_in_a_folder_marks_the_tab_of_an_unmerged_file() {
+    let mut h = TestHarness::with_size(120, 24);
+    h.fake_git().add_repo("/repo").conflicted_file(
+        "sub/a.rs",
+        Some("base\n"),
+        Some("ours\n"),
+        Some("theirs\n"),
+    );
+    h.fake_fs().insert_file("/repo/sub/a.rs", b"ours\n");
+    h.stoat.active_workspace_mut().git_root = "/repo/sub".into();
+    h.stoat.sync_repo_root();
+    h.stoat.set_diff_warm_auto(true);
+    h.open_file(Path::new("/repo/sub/a.rs"));
+    h.settle_diff_jobs();
+
+    assert_eq!(
+        h.stoat.active_workspace().tab_conflict_mark(0),
+        Some(TabConflictMark::Conflicted),
+    );
+}
+
 /// A tagged file's tab splits its name at the extension, which follows as a
 /// suffix in the tag's scope. An untagged file keeps its whole name, and so
 /// does a renamed tab, whose name is the user's.

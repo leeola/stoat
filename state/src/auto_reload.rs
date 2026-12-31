@@ -1331,7 +1331,7 @@ fn set_live_reload(stoat: &mut Stoat, on: bool) {
 fn catch_up_live_reload(stoat: &mut Stoat) {
     let (repo_root, moved) = {
         let ws = stoat.active_workspace();
-        let repo_root = ws.repo_root.clone().unwrap_or_else(|| ws.git_root.clone());
+        let repo_root = ws.tree_root().to_path_buf();
         let moved: Vec<(PathBuf, SystemTime)> = ws
             .buffers
             .open_paths()

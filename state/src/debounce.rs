@@ -306,8 +306,7 @@ pub fn drain_fs_watch_events(stoat: &mut Stoat) {
     }
     let (git_root, repo_root) = {
         let ws = stoat.active_workspace();
-        let repo_root = ws.repo_root.clone().unwrap_or_else(|| ws.git_root.clone());
-        (ws.git_root.clone(), repo_root)
+        (ws.git_root.clone(), ws.tree_root().to_path_buf())
     };
     let lsp_root = stoat.workspaces[stoat.lsp_workspace].git_root.clone();
     let dot_git = repo_root.join(".git");

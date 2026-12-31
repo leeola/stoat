@@ -1587,6 +1587,28 @@ fn staging_one_hunk_leaves_a_nearby_hunk_alone() {
     );
 }
 
+/// A session that started in a folder of the repository stages a file by its
+/// path from the repository's root.
+#[test]
+fn a_session_in_a_folder_stages_the_hunk_of_its_file() {
+    let mut h = TestHarness::with_size(80, 14);
+    h.stage_review_scenario("/work", &[("sub/a.rs", "a\nb\n", "a\nZ\n")]);
+    h.stoat.active_workspace_mut().git_root = "/work/sub".into();
+    h.open_file(Path::new("/work/sub/a.rs"));
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("editor");
+    stoat::action_handlers::movement::set_cursor_row(editor, 1);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ToggleStageHunk);
+
+    assert_eq!(
+        h.fake_git().applied_patches(Path::new("/work")),
+        [
+            "diff --git a/sub/a.rs b/sub/a.rs\n--- a/sub/a.rs\n+++ b/sub/a.rs\n\
+          @@ -1,2 +1,2 @@\n a\n-b\n+Z\n"
+        ],
+    );
+}
+
 /// Hunks closer together than the context width. Context has to stop at the
 /// neighbor rather than restating its changed row as unchanged base text,
 /// which would silently revert the second change on apply.

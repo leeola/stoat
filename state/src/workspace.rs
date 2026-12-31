@@ -1436,7 +1436,7 @@ impl Workspace {
             return Some(TabConflictMark::Resolved);
         }
 
-        let relative = path.strip_prefix(&self.git_root).ok()?;
+        let relative = path.strip_prefix(self.tree_root()).ok()?;
         self.repo_conflicted_files()?
             .binary_search_by(|file| file.as_path().cmp(relative))
             .ok()
@@ -2483,6 +2483,16 @@ impl Workspace {
     /// merge in progress, before the first tally lands, and outside a repo.
     pub(crate) fn merge_state(&self) -> Option<&MergeState> {
         self.diff.merge.as_ref()
+    }
+
+    /// The root of the working tree that holds [`Self::git_root`], or
+    /// `git_root` itself while [`Self::repo_root`] is `None`.
+    ///
+    /// Every path of a tally starts here. A session that started in a folder of
+    /// the repository has its `git_root` below this root, so a path relative to
+    /// `git_root` matches no tally.
+    pub(crate) fn tree_root(&self) -> &Path {
+        self.repo_root.as_deref().unwrap_or(&self.git_root)
     }
 
     /// Hunks each changed file carries against HEAD, sorted by repo-relative

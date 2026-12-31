@@ -55,17 +55,22 @@ fn walking_history(commits: &[CommitSpec<'_>], tip_sha: &str, tip_text: &str) ->
         .head_file("a.rs", tip_text);
     h.stoat.active_workspace_mut().git_root = "/repo".into();
     h.fake_fs().insert_file("/repo/a.rs", tip_text.as_bytes());
+    walk_onto(&mut h, tip_sha);
+    h
+}
 
+/// Walk the repository at `/repo` onto its commit `sha`.
+fn walk_onto(h: &mut TestHarness, sha: &str) {
     let commit = {
         let repo = h
             .stoat
             .git_host
             .discover(&PathBuf::from("/repo"))
             .expect("repo");
-        repo.log_from(tip_sha, 1)
+        repo.log_from(sha, 1)
             .into_iter()
             .next()
-            .expect("the tip commit")
+            .expect("the commit")
     };
     stoat::action_handlers::review_walk::walk_one_commit(
         &mut h.stoat,
@@ -74,7 +79,6 @@ fn walking_history(commits: &[CommitSpec<'_>], tip_sha: &str, tip_text: &str) ->
         None,
     );
     h.settle();
-    h
 }
 
 fn cursor_to(h: &mut TestHarness, row: u32) {
@@ -90,6 +94,39 @@ fn committed(h: &TestHarness) -> Option<String> {
     repo.commit_tree(&head)?
         .get(&PathBuf::from("a.rs"))
         .cloned()
+}
+
+/// A session that started in a folder of the repository amends a file by its
+/// path from the repository's root, so the commit gains no other file.
+#[test]
+fn a_session_in_a_folder_amends_the_hunk_of_its_file() {
+    let mut h = TestHarness::with_size(80, 14);
+    h.seed_linear_history(
+        "/repo",
+        &[
+            ("c1", "root", &[("sub/a.rs", "a\nb\nc\n")]),
+            ("c2", "change c", &[("sub/a.rs", "a\nb\nX\n")]),
+        ],
+    );
+    h.fake_git()
+        .add_repo("/repo")
+        .branch("main", "c2")
+        .set_head_branch("main")
+        .head_file("sub/a.rs", "a\nb\nX\n");
+    h.stoat.active_workspace_mut().git_root = "/repo/sub".into();
+    h.fake_fs().insert_file("/repo/sub/a.rs", b"a\nb\nX\n");
+    walk_onto(&mut h, "c2");
+    cursor_to(&mut h, 2);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ToggleStageHunk);
+    h.settle();
+
+    let repo = h.stoat.git_host.discover(Path::new("/repo")).expect("repo");
+    let head = repo.resolve_rev("HEAD").expect("HEAD");
+    assert_eq!(
+        repo.commit_tree(&head),
+        Some([(PathBuf::from("sub/a.rs"), "a\nb\nc\n".to_string())].into()),
+    );
 }
 
 /// Unstaging takes the hunk out of the commit and leaves it on disk, which

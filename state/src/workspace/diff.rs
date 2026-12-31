@@ -1984,10 +1984,7 @@ pub fn repo_hunk_position(ws: &Workspace) -> Option<HunkPosition> {
         return None;
     }
     let path = ws.buffers.path_for(editor.buffer_id)?;
-    let relative = path
-        .strip_prefix(&ws.git_root)
-        .unwrap_or(path)
-        .to_path_buf();
+    let relative = path.strip_prefix(ws.tree_root()).unwrap_or(path);
     let totals = match ws.diff_base() {
         None => ws.repo_unstaged_hunk_totals()?,
         Some(_) => ws.repo_hunk_totals()?,
@@ -2010,7 +2007,7 @@ pub fn repo_hunk_position(ws: &Workspace) -> Option<HunkPosition> {
         (0, live.change_count(), 0, 0),
         |(before, total, files_before, files_other), (path, count)| {
             let changed = usize::from(*count > 0);
-            match path.cmp(&relative) {
+            match path.as_path().cmp(relative) {
                 Ordering::Less => (
                     before + count,
                     total + count,

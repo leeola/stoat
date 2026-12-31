@@ -973,7 +973,8 @@ fn queue_stage(stoat: &mut Stoat, unit: AmendUnit) -> UpdateEffect {
 
         Some(Box::new(move || {
             let buffer_text = text.to_string();
-            let rel = path.strip_prefix(&git_root).unwrap_or(&path);
+            let root = repo.workdir().unwrap_or(git_root);
+            let rel = path.strip_prefix(&root).unwrap_or(&path);
             let outcome = match (target, unit) {
                 (None, AmendUnit::Hunk) => index_hunk(&*repo, &path, rel, &buffer_text, cursor_row),
                 (None, AmendUnit::Line) => index_rows(

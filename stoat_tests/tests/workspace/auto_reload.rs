@@ -2155,6 +2155,22 @@ fn turning_follow_reload_on_lands_on_the_newest_file_that_moved() {
     );
 }
 
+/// A session started below the repository root follows a moved file anywhere
+/// in the repository, as it follows a watched write.
+#[test]
+fn turning_follow_reload_on_follows_a_file_outside_the_workspace_root() {
+    let (mut h, _, _) = live_reload_harness();
+    h.stoat.live_reload = false;
+    h.stoat.active_workspace_mut().git_root = "/repo/sub".into();
+    h.stoat.sync_repo_root();
+    h.fake_fs().insert_file("/repo/b.rs", b"x\nY\nZ\n");
+
+    toggle_follow_reload(&mut h.stoat);
+    h.advance_clock(FS_WATCH_DEBOUNCE);
+
+    assert_eq!(landing(&mut h), (PathBuf::from("/repo/b.rs"), true, 2));
+}
+
 /// A log moves on every line it gains, so an open log outside the repo, one
 /// under an ignored directory, a file in the git directory, and an ignored
 /// file are each newer than the moved working-tree file. None of them is

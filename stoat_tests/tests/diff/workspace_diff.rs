@@ -271,6 +271,39 @@ fn the_hunk_position_counts_the_focused_file_through_its_own_map() {
     );
 }
 
+/// A session that started in a folder of the repository counts its focused file
+/// once, though the tally's paths start at the repository's root.
+#[test]
+fn the_hunk_position_of_a_session_in_a_folder_counts_its_file_once() {
+    let mut h = TestHarness::with_size(40, 16);
+    h.stage_review_scenario(
+        "/position",
+        &[("a.rs", "one\n", "ONE\n"), ("sub/b.rs", "two\n", "TWO\n")],
+    );
+    h.fake_git()
+        .add_repo("/position")
+        .hunks("a.rs", 1)
+        .hunks("sub/b.rs", 1);
+    h.stoat.active_workspace_mut().git_root = "/position/sub".into();
+    h.stoat.sync_repo_root();
+    h.stoat.set_diff_warm_auto(true);
+    h.open_file(Path::new("/position/sub/b.rs"));
+    h.settle_diff_jobs();
+    app::focused_editor_mut(&mut h.stoat)
+        .expect("editor")
+        .set_diff_view(true);
+
+    assert_eq!(
+        repo_hunk_position(h.stoat.active_workspace()),
+        Some(HunkPosition {
+            file_at: 2,
+            file_total: 2,
+            hunk_at: Some(2),
+            hunk_total: 2,
+        }),
+    );
+}
+
 /// A removal of a file's last lines, in a file with no trailing newline,
 /// leaves no row after it. The walk lands on the last row, and the position
 /// names that removal rather than the hunk before it.
