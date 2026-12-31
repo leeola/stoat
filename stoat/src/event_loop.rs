@@ -965,7 +965,9 @@ impl EventLoop for Stoat {
         // A background walk stops at its next batch when its receiver closes,
         // and the runtime's shutdown waits for each walk that still runs. The
         // binary exits without dropping this struct, so the receivers close here.
-        self.index_update_rx.close();
+        for ws in self.workspaces.values_mut() {
+            ws.index_update_rx.close();
+        }
         self.file_finder = None;
         self.command_palette = None;
         self.pending_code_search = None;
@@ -3065,6 +3067,9 @@ fn install_pending_workspace_restores(stoat: &mut Stoat) {
 /// terminals and commits lists respawn. A target the reader switched away
 /// from waits for [`start_background_restore`] instead.
 ///
+/// A session brings its root along. A `:cd` that the reader typed while the
+/// restore ran gives way to it, and the code index starts over.
+///
 /// A restored dock focus returns to the split layout when its dock is gone or
 /// stands in a window other than the one that holds the focus. A background
 /// target is seated on its main layout whichever window holds the focus, so
@@ -3122,9 +3127,16 @@ fn install_workspace_restore(stoat: &mut Stoat, pending: PendingWorkspaceRestore
 
     let registry = stoat.language_registry.clone();
     let executor = stoat.executor.clone();
+    let redraw_notify = stoat.redraw_notify.clone();
+    let mut root_moved = false;
     if let Some(ws) = stoat.workspaces.get_mut(workspace) {
+        root_moved = ws.git_root != state.git_root;
         ws.install_restored(buffers, state, &executor);
         ws.assign_languages_from_paths(&registry);
+        if root_moved {
+            ws.reset_index(&executor, &redraw_notify);
+        }
+
         tracing::info!(
             target: "stoat::session",
             session = ?path,
@@ -3157,6 +3169,9 @@ fn install_workspace_restore(stoat: &mut Stoat, pending: PendingWorkspaceRestore
             ws.restored_in_background = true;
         }
         return;
+    }
+    if root_moved {
+        stoat.start_index_build();
     }
     stoat.active_workspace_mut().fit_dock_focus_to_seat();
     crate::lsp::drain::reopen_buffers(stoat, None);

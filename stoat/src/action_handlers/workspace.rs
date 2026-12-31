@@ -126,8 +126,10 @@ pub fn close_workspace(stoat: &mut Stoat) -> UpdateEffect {
 
 /// Shared tail of every workspace-switch action. Points [`Stoat::active_workspace`]
 /// at `next` and re-layouts the new active workspace to the current terminal size
-/// so the first render after the switch shows correctly-sized panes, and watches
-/// its root, so a workspace entered after launch hears the writes under it.
+/// so the first render after the switch shows correctly-sized panes.
+///
+/// A root that has no watch or no code index gets one here, so a workspace made
+/// after launch hears the writes under it and knows its symbols.
 ///
 /// The entered workspace's `last_active` takes the switch's instant, which is
 /// what orders the workspace picker's rows by recency.
@@ -176,7 +178,7 @@ pub fn switch_active_workspace(stoat: &mut Stoat, next: WorkspaceId) {
         });
     }
 
-    stoat.watch_active_root();
+    stoat.start_index_build();
     if from != next {
         debounce::hand_over_file_events(stoat, from);
         let ws = stoat.active_workspace();
@@ -860,7 +862,8 @@ pub(super) fn rename_workspace(stoat: &mut Stoat, name: &str) {
 /// The new root shows as news rather than as an alert, since the report of its
 /// direnv load yields to an alert.
 ///
-/// The new root is watched, so writes under it reach the diff and follow.
+/// The new root is watched, so writes under it reach the diff and follow. When
+/// the root moved, its code index starts over through [`Workspace::reset_index`].
 ///
 /// Every diff and the count of changed files are taken again, in the repository
 /// of the new root.
@@ -899,10 +902,16 @@ pub fn set_cwd(stoat: &mut Stoat, path: &str) {
         {
             let ws_id = stoat.active_workspace;
             let carried = session_to_carry(stoat);
+            let executor = stoat.executor.clone();
+            let redraw_notify = stoat.redraw_notify.clone();
             {
                 let ws = stoat.active_workspace_mut();
                 history::rekey(ws, &abs);
+                let moved = ws.git_root != abs;
                 ws.git_root = abs;
+                if moved {
+                    ws.reset_index(&executor, &redraw_notify);
+                }
                 // Each diff on hand was taken in the repository of the old root,
                 // and the new root has its own diff to warm.
                 ws.invalidate_all_diffs();
@@ -917,7 +926,7 @@ pub fn set_cwd(stoat: &mut Stoat, path: &str) {
             // No event of the old root reaches the workspace from here on, so a
             // list of its files is out of date by the time the root is back.
             stoat.finder_path_epoch += 1;
-            stoat.watch_active_root();
+            stoat.start_index_build();
 
             if stoat.env_auto_load && stoat.settings.direnv_load.unwrap_or(true) {
                 if stoat.settings.direnv_reload_on_cd.unwrap_or(true) {

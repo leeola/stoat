@@ -603,15 +603,10 @@ fn write_buffer_to_disk(
     // ride the reindex pipeline off the run loop.
     if !stoat.persistence_disabled {
         let executor = stoat.executor.clone();
-        let index_update_tx = stoat.index_update_tx.clone();
         let redraw_notify = stoat.redraw_notify.clone();
-        stoat.active_workspace_mut().enqueue_reindex(
-            &executor,
-            &index_update_tx,
-            &redraw_notify,
-            buffer_id,
-            true,
-        );
+        stoat
+            .active_workspace_mut()
+            .enqueue_reindex(&executor, &redraw_notify, buffer_id, true);
     }
     maybe_apply_config_save(
         stoat,
@@ -848,11 +843,9 @@ fn finish_pending_save(stoat: &mut Stoat, pending: &PendingSave) {
     // a later open warm-loads becomes worth writing.
     if !stoat.persistence_disabled {
         let executor = stoat.executor.clone();
-        let index_update_tx = stoat.index_update_tx.clone();
         let redraw_notify = stoat.redraw_notify.clone();
         stoat.active_workspace_mut().enqueue_reindex(
             &executor,
-            &index_update_tx,
             &redraw_notify,
             pending.buffer_id,
             true,

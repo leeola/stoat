@@ -16,7 +16,6 @@ use crate::{
     paths,
     picker::DisplayCache,
     syntax_parse,
-    workspace::WorkspaceId,
 };
 use codegraph::{
     FileEntry, FileId, FileShard, Manifest, SCHEMA_VERSION, build_shard, decode_shard,
@@ -40,6 +39,13 @@ use stoat_text::{LineEnding, Rope, patch::Patch};
 use tokio::sync::{Notify, mpsc::UnboundedSender};
 
 /// A unit of index progress delivered from the build job to the event loop.
+///
+/// Each workspace has a channel of its own for these, so an update does not say
+/// which one it is for.
+///
+/// See also:
+/// - [`Workspace::index_update_tx`](crate::workspace::Workspace::index_update_tx) for how long a
+///   sender reaches the workspace.
 pub enum IndexUpdate {
     /// One file's shard, ready to merge into the graph.
     ///
@@ -49,15 +55,10 @@ pub enum IndexUpdate {
     /// The drain skips it for a file that the graph has already. An open buffer
     /// or a change on disk can put the file there ahead of the scan, and the
     /// buffer can hold text that the disk lacks.
-    Shard {
-        workspace: WorkspaceId,
-        rel_path: String,
-        shard: FileShard,
-    },
+    Shard { rel_path: String, shard: FileShard },
     /// The scan finished. Resolve cross-file references and persist the
     /// manifest listing every covered file.
     Complete {
-        workspace: WorkspaceId,
         manifest: Manifest,
         /// Every file the build's walk yielded, which is the same tree the
         /// file finder walks on its first open.
@@ -81,7 +82,6 @@ pub enum IndexUpdate {
     /// that arrive without a later save (external edits); a buffer edit
     /// sends `false` and defers persistence to the save path.
     Reindex {
-        workspace: WorkspaceId,
         file: FileId,
         rel_path: String,
         shard: FileShard,
@@ -92,11 +92,7 @@ pub enum IndexUpdate {
     },
     /// A file that vanished from disk. The drain evicts its symbols, deletes
     /// its shard, drops its manifest entry, and re-resolves.
-    Remove {
-        workspace: WorkspaceId,
-        file: FileId,
-        rel_path: String,
-    },
+    Remove { file: FileId, rel_path: String },
 }
 
 /// The shared handles a build job captures while it runs. It holds the
@@ -118,7 +114,7 @@ pub(crate) struct IndexBuild {
     pub(crate) drain: Arc<Notify>,
 }
 
-/// Spawn the index build job for `workspace` rooted at `git_root`.
+/// Spawn the index build job for the workspace rooted at `git_root`.
 ///
 /// `index_dir` is where the index persists, or `None` when persistence is off,
 /// in which case nothing is read or written and every file is extracted fresh.
@@ -128,14 +124,13 @@ pub(crate) struct IndexBuild {
 /// here rather than at the call site keeps a decode of one entry per indexed
 /// file off the thread that paints the first frame.
 ///
-/// The returned [`Task`] must be kept alive for the build to run to
-/// completion. Dropping it can cancel the in-flight scan. Progress is
-/// reported through `tx`, not the task value.
+/// The scan ends early only when the receiver of `tx` is gone. Dropping the
+/// returned [`Task`] does not end it. Progress is reported through `tx`, not
+/// the task value.
 pub(crate) fn build_index(
     executor: &Executor,
     handles: IndexBuild,
     git_root: PathBuf,
-    workspace: WorkspaceId,
     index_dir: Option<PathBuf>,
     walk_epoch: u64,
 ) -> Task<()> {
@@ -181,9 +176,10 @@ pub(crate) fn build_index(
         let cancelled = AtomicBool::new(false);
         fs.walk_workspace_files_parallel(&git_root, &|batch| {
             for path in &batch {
-                // The run loop closes the receiver on quit. Stop the walk instead
-                // of scanning the rest of the tree while the runtime blocks on
-                // shutdown.
+                // The receiver goes when the root moves or its workspace closes,
+                // and the run loop closes it on quit. Nothing reads the rest of
+                // the tree then, and the runtime blocks on this walk to shut
+                // down.
                 if tx.is_closed() {
                     cancelled.store(true, Ordering::Relaxed);
                     return ControlFlow::Break(());
@@ -218,14 +214,7 @@ pub(crate) fn build_index(
                         rel_path: rel_path.clone(),
                         content_hash: shard.content_hash,
                     });
-                if tx
-                    .send(IndexUpdate::Shard {
-                        workspace,
-                        rel_path,
-                        shard,
-                    })
-                    .is_err()
-                {
+                if tx.send(IndexUpdate::Shard { rel_path, shard }).is_err() {
                     cancelled.store(true, Ordering::Relaxed);
                     return ControlFlow::Break(());
                 }
@@ -270,7 +259,6 @@ pub(crate) fn build_index(
         let walked = walked.into_inner().expect("walked paths poisoned");
         let display = DisplayCache::derive(&walked, &git_root, None, paths::home_dir());
         let _ = tx.send(IndexUpdate::Complete {
-            workspace,
             manifest,
             walked,
             walk_epoch,
@@ -289,7 +277,6 @@ pub(crate) fn build_index(
 /// Inputs for re-indexing one edited buffer off the main thread.
 pub(crate) struct ReindexTarget {
     pub(crate) git_root: PathBuf,
-    pub(crate) workspace: WorkspaceId,
     pub(crate) language: Arc<Language>,
     pub(crate) path: PathBuf,
     /// The buffer as it stands. Its edit history since `previous` names the
@@ -361,7 +348,6 @@ pub(crate) fn reindex_buffer(
     executor.spawn_blocking(move || {
         let ReindexTarget {
             git_root,
-            workspace,
             language,
             path,
             snapshot,
@@ -379,7 +365,6 @@ pub(crate) fn reindex_buffer(
         ) {
             let file = file_id(&rel_path);
             let _ = tx.send(IndexUpdate::Reindex {
-                workspace,
                 file,
                 rel_path,
                 shard,
@@ -394,7 +379,6 @@ pub(crate) fn reindex_buffer(
 /// Inputs for re-indexing one file from disk after a change outside the editor.
 pub(crate) struct ExternalReindex {
     pub(crate) git_root: PathBuf,
-    pub(crate) workspace: WorkspaceId,
     pub(crate) path: PathBuf,
     /// `path` relative to `git_root`, and the id derived from it. Both are
     /// resolved by the caller, which needs them anyway to look up `expected`.
@@ -434,7 +418,6 @@ pub(crate) fn reindex_path(
     executor.spawn_blocking(move || {
         let ExternalReindex {
             git_root,
-            workspace,
             path,
             rel_path,
             file,
@@ -448,11 +431,7 @@ pub(crate) fn reindex_path(
         };
 
         let Some(text) = read_utf8(fs.as_ref(), &path) else {
-            let _ = tx.send(IndexUpdate::Remove {
-                workspace,
-                file,
-                rel_path,
-            });
+            let _ = tx.send(IndexUpdate::Remove { file, rel_path });
             redraw.notify_one();
             return;
         };
@@ -467,7 +446,6 @@ pub(crate) fn reindex_path(
             extract_shard(&language, &git_root, &path, &Rope::from(text.as_str()))
         {
             let _ = tx.send(IndexUpdate::Reindex {
-                workspace,
                 file,
                 rel_path,
                 shard,
@@ -951,7 +929,6 @@ mod tests {
         buffer::{BufferId, TextBuffer},
         code_index::store,
         host::{FakeFs, FakeFsOp, FsHost},
-        workspace::WorkspaceId,
     };
     use codegraph::{FileEntry, Manifest, SCHEMA_VERSION};
     use futures::FutureExt;
@@ -995,7 +972,6 @@ mod tests {
                 drain: drain.clone(),
             },
             PathBuf::from("/repo"),
-            WorkspaceId::default(),
             index_dir,
             0,
         );

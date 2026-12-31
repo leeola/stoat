@@ -1277,7 +1277,6 @@ pub fn drain_pending_index_edits(stoat: &mut Stoat) -> bool {
 /// reading the file. What stays here is the graph lookup naming what the
 /// job expects to find, which costs one map read.
 fn reindex_external_path(stoat: &mut Stoat, path: PathBuf) {
-    let workspace = stoat.active_workspace;
     let git_root = stoat.active_workspace().git_root.clone();
     let Some(rel_path) = crate::code_index::build::relpath(&git_root, &path) else {
         return;
@@ -1287,13 +1286,12 @@ fn reindex_external_path(stoat: &mut Stoat, path: PathBuf) {
     let handles = crate::code_index::build::IndexBuild {
         fs: stoat.fs_host.clone(),
         languages: stoat.language_registry.clone(),
-        tx: stoat.index_update_tx.clone(),
+        tx: stoat.active_workspace().index_update_tx.clone(),
         redraw: stoat.redraw_notify.clone(),
         drain: stoat.drain_notify.clone(),
     };
     let target = crate::code_index::build::ExternalReindex {
         git_root,
-        workspace,
         path,
         rel_path,
         file,

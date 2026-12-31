@@ -4980,7 +4980,6 @@ fn glide_tick_snaps_a_gap_wider_than_three_viewports() {
 fn cold_build_shard_merges_into_the_workspace_graph() {
     let (mut stoat, _) = stoat_rooted("/repo");
 
-    let workspace = stoat.active_workspace;
     let shard = codegraph::FileShard {
         content_hash: [0u8; 32],
         symbols: vec![codegraph::Symbol {
@@ -4996,9 +4995,9 @@ fn cold_build_shard_merges_into_the_workspace_graph() {
         edges: vec![],
     };
     stoat
+        .active_workspace()
         .index_update_tx
         .send(IndexUpdate::Shard {
-            workspace,
             rel_path: "a.rs".to_string(),
             shard,
         })
@@ -5197,7 +5196,6 @@ fn batched_reindex_drain_cross_links_like_sequential() {
 
     let callees_after = |drain_between: bool| -> Vec<codegraph::SymbolKey> {
         let (mut stoat, _) = stoat_rooted("/repo");
-        let workspace = stoat.active_workspace;
 
         let symbol = |key, file, name: &str| codegraph::Symbol {
             key,
@@ -5210,7 +5208,6 @@ fn batched_reindex_drain_cross_links_like_sequential() {
             body_hash: [0u8; 32],
         };
         let reindex = |file, rel_path: &str, symbols, edges| IndexUpdate::Reindex {
-            workspace,
             file,
             rel_path: rel_path.to_string(),
             shard: codegraph::FileShard {
@@ -5223,6 +5220,7 @@ fn batched_reindex_drain_cross_links_like_sequential() {
         };
 
         stoat
+            .active_workspace()
             .index_update_tx
             .send(reindex(
                 file_a,
@@ -5244,6 +5242,7 @@ fn batched_reindex_drain_cross_links_like_sequential() {
             stoat.drain_index_updates();
         }
         stoat
+            .active_workspace()
             .index_update_tx
             .send(reindex(
                 file_b,
@@ -5273,17 +5272,11 @@ fn batched_reindex_drain_cross_links_like_sequential() {
     );
 }
 
-#[test]
-fn a_capped_drain_leaves_the_remainder_for_the_next_tick() {
-    let (mut stoat, _) = stoat_rooted("/repo");
-    let workspace = stoat.active_workspace;
-
-    let total = INDEX_DRAIN_CAP + 1;
-    for i in 0..total {
-        stoat
-            .index_update_tx
+/// Send `ws` the shards of `files` files that hold no symbol.
+fn send_empty_shards(ws: &Workspace, files: usize) {
+    for i in 0..files {
+        ws.index_update_tx
             .send(IndexUpdate::Shard {
-                workspace,
                 rel_path: format!("f{i}.rs"),
                 shard: codegraph::FileShard {
                     content_hash: [0u8; 32],
@@ -5291,8 +5284,16 @@ fn a_capped_drain_leaves_the_remainder_for_the_next_tick() {
                     edges: vec![],
                 },
             })
-            .unwrap();
+            .expect("the workspace holds the receiver");
     }
+}
+
+#[test]
+fn a_capped_drain_leaves_the_remainder_for_the_next_tick() {
+    let (mut stoat, _) = stoat_rooted("/repo");
+
+    let total = INDEX_DRAIN_CAP + 1;
+    send_empty_shards(stoat.active_workspace(), total);
 
     stoat.drain_index_updates();
     assert_eq!(
@@ -5309,10 +5310,28 @@ fn a_capped_drain_leaves_the_remainder_for_the_next_tick() {
     );
 }
 
+/// The user hops through the graph of the workspace in front, and the build of
+/// another one can fill turn after turn.
+#[test]
+fn a_drain_merges_the_active_workspace_first() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let behind = h.stoat.active_workspace;
+    let front = h.create_workspace();
+    h.set_active_workspace(front);
+    send_empty_shards(&h.stoat.workspaces[behind], INDEX_DRAIN_CAP);
+    send_empty_shards(&h.stoat.workspaces[front], 1);
+
+    h.stoat.drain_index_updates();
+
+    assert_eq!(
+        [front, behind].map(|id| h.stoat.workspaces[id].index_generation),
+        [1, INDEX_DRAIN_CAP as u64 - 1],
+    );
+}
+
 #[test]
 fn reindex_replaces_a_files_symbols_in_the_graph() {
     let (mut stoat, _) = stoat_rooted("/repo");
-    let workspace = stoat.active_workspace;
     let file = codegraph::FileId(7);
 
     let symbol = |key: u8, name: &str| codegraph::Symbol {
@@ -5327,9 +5346,9 @@ fn reindex_replaces_a_files_symbols_in_the_graph() {
     };
 
     stoat
+        .active_workspace()
         .index_update_tx
         .send(IndexUpdate::Shard {
-            workspace,
             rel_path: "a.rs".to_string(),
             shard: codegraph::FileShard {
                 content_hash: [0u8; 32],
@@ -5345,9 +5364,9 @@ fn reindex_replaces_a_files_symbols_in_the_graph() {
     );
 
     stoat
+        .active_workspace()
         .index_update_tx
         .send(IndexUpdate::Reindex {
-            workspace,
             file,
             rel_path: "a.rs".to_string(),
             shard: codegraph::FileShard {
@@ -5710,7 +5729,7 @@ fn a_save_reindexes_with_persist_where_an_edit_does_not() {
     // environment dependency this test exists without.
     let persists = |stoat: &mut Stoat| {
         let mut seen = Vec::new();
-        while let Ok(update) = stoat.index_update_rx.try_recv() {
+        while let Ok(update) = stoat.active_workspace_mut().index_update_rx.try_recv() {
             if let IndexUpdate::Reindex { persist, .. } = update {
                 seen.push(persist);
             }
@@ -16383,11 +16402,17 @@ fn a_quit_closes_the_receivers_that_background_walks_stop_on() {
         let root = stoat.active_workspace().git_root.clone();
         stoat.pending_code_search = code_search::spawn_code_search(stoat, root, "fn");
     }
-    /// Whether the index channel is closed and whether the finder, the
-    /// palette, and a code search scan are held.
+    fn enter_another_workspace(stoat: &mut Stoat) {
+        action_handlers::dispatch(stoat, &stoat_action::NewWorkspace);
+    }
+    /// Whether the index channel of every workspace is closed and whether the
+    /// finder, the palette, and a code search scan are held.
     fn held(stoat: &Stoat) -> [bool; 4] {
         [
-            stoat.index_update_tx.is_closed(),
+            stoat
+                .workspaces
+                .values()
+                .all(|ws| ws.index_update_tx.is_closed()),
             stoat.file_finder.is_some(),
             stoat.command_palette.is_some(),
             stoat.pending_code_search.is_some(),
@@ -16400,11 +16425,13 @@ fn a_quit_closes_the_receivers_that_background_walks_stop_on() {
             around_a_quit(open_finder, held),
             around_a_quit(open_palette, held),
             around_a_quit(start_code_search, held),
+            around_a_quit(enter_another_workspace, held),
         ],
         [
             ([false, true, false, false], CLOSED),
             ([false, false, true, false], CLOSED),
             ([false, false, false, true], CLOSED),
+            ([false, false, false, false], CLOSED),
         ],
     );
 }

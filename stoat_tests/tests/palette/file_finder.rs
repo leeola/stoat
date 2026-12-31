@@ -7,7 +7,7 @@ use std::{
 };
 use stoat::{
     EventLoop,
-    action_handlers::workspace::set_cwd,
+    action_handlers::workspace::{set_cwd, switch_active_workspace},
     app::ModalKind,
     buffer_registry::OpenOrigin,
     debounce,
@@ -3276,6 +3276,63 @@ fn the_index_build_seeds_the_rows_the_first_open_lists() {
     assert!(
         Arc::ptr_eq(&finder_display_rows(&h), &seeded),
         "the open lists the rows the build derived"
+    );
+}
+
+/// One list is kept for all roots. A list of another root, or one from before
+/// the last `:cd`, is of no use to a finder and gives way.
+#[test]
+fn the_index_build_after_a_cd_leaves_the_first_open_nothing_to_walk() {
+    let mut h = TestHarness::default();
+    seed_finder_workspace(&mut h, &[("a.rs", "")]);
+    h.fake_git().add_repo("/elsewhere");
+    h.fake_fs()
+        .insert_files([("/elsewhere/c.rs", b""), ("/plain/p.rs", b"")]);
+    h.stoat.start_index_build();
+    h.stoat.drain_index_updates();
+
+    let opens = [&["/elsewhere"][..], &["/plain", "/elsewhere"]].map(|roots| {
+        for root in roots {
+            set_cwd(&mut h.stoat, root);
+            h.settle();
+            h.stoat.drain_index_updates();
+        }
+        let walked = walked_dirs(&h);
+        h.type_keys("space p");
+        let open = (walked_dirs(&h) - walked, base_paths(&h));
+        h.type_keys("escape");
+        open
+    });
+
+    let unwalked = (0, vec!["c.rs".to_string()]);
+    assert_eq!(opens, [unwalked.clone(), unwalked]);
+}
+
+/// The user opens the finder over the root in front, also while the index of a
+/// workspace behind it is still being built.
+#[test]
+fn a_build_behind_the_front_takes_no_list_from_it() {
+    let mut h = TestHarness::default();
+    seed_finder_workspace(&mut h, &[("a.rs", "")]);
+    h.fake_git().add_repo("/elsewhere");
+    h.fake_fs().insert_file("/elsewhere/c.rs", "");
+    let front = h.stoat.active_workspace;
+    let behind = h.create_workspace();
+    h.stoat.workspaces[behind].git_root = PathBuf::from("/elsewhere");
+
+    h.hold_blocking();
+    for workspace in [behind, front] {
+        switch_active_workspace(&mut h.stoat, workspace);
+    }
+    h.run_held_blocking();
+    h.settle();
+    h.stoat.drain_index_updates();
+    let walked = walked_dirs(&h);
+    h.type_keys("space p");
+
+    assert_eq!(
+        (walked_dirs(&h), base_paths(&h)),
+        (walked, vec!["a.rs".to_string()]),
     );
 }
 

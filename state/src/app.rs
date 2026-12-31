@@ -1410,11 +1410,6 @@ pub struct Stoat {
     /// receiver and routes each to [`Self::handle_agent_control`].
     pub(crate) agent_control_tx: Sender<AgentControl>,
     pub agent_control_rx: Receiver<AgentControl>,
-    /// Per-file shards from the cold-build scan, drained each tick into the
-    /// owning workspace's [`Workspace::code_graph`]. Unbounded so the
-    /// streaming build never blocks on a full channel.
-    pub index_update_tx: UnboundedSender<IndexUpdate>,
-    pub index_update_rx: UnboundedReceiver<IndexUpdate>,
     /// Window focus, resize, and close events forwarded by the reader task that
     /// connects to stoatty's `STOATTY_WINDOW_SOCKET`. Drained each tick into
     /// [`Self::handle_window_ipc`].
@@ -1457,9 +1452,6 @@ pub struct Stoat {
     /// which arrive independently and in either order, so this keeps whichever
     /// lands second from claiming twice and the release from going out unclaimed.
     pub zoom_claimed: bool,
-    /// Cold-build worker, held only to keep the spawned scan alive while it
-    /// runs. Progress arrives through [`Self::index_update_rx`].
-    _index_build_task: Option<stoat_scheduler::Task<()>>,
     /// Wake-up signal for [`Self::run`]'s `tokio::select!`. Background
     /// tasks call `notify_one()` to kick the loop into a fresh
     /// `UpdateEffect::Redraw` once their result is ready, so the user
@@ -2951,7 +2943,6 @@ impl Stoat {
         let (pty_tx, pty_rx) = tokio::sync::mpsc::channel(256);
         let (agent_event_tx, agent_event_rx) = tokio::sync::mpsc::channel(256);
         let (agent_control_tx, agent_control_rx) = tokio::sync::mpsc::channel(256);
-        let (index_update_tx, index_update_rx) = tokio::sync::mpsc::unbounded_channel();
         let (window_ipc_tx, window_ipc_rx) = tokio::sync::mpsc::unbounded_channel();
         let (diff_refresh_tx, diff_refresh_rx) = tokio::sync::mpsc::channel(256);
         let (signature_help_tx, signature_help_rx) = tokio::sync::mpsc::channel(256);
@@ -3044,8 +3035,6 @@ impl Stoat {
             agent_event_rx,
             agent_control_tx,
             agent_control_rx,
-            index_update_tx,
-            index_update_rx,
             window_ipc_tx,
             window_ipc_rx,
             stoatty_rx,
@@ -3056,7 +3045,6 @@ impl Stoat {
             window_ipc_connected: false,
             window_memory: WindowMemory::Off,
             zoom_claimed: false,
-            _index_build_task: None,
             redraw_notify,
             drain_notify,
             parse_notify: Arc::new(tokio::sync::Notify::new()),
@@ -5070,20 +5058,30 @@ impl Stoat {
         found
     }
 
-    /// Kick off a background cold build of the active workspace's code index.
+    /// Kick off a background build of the active workspace's code index, unless
+    /// its root has one.
     ///
     /// The scan runs on the blocking pool and streams shards back through
-    /// [`Self::index_update_rx`], which [`Self::drain_index_updates`] merges
-    /// each tick. The worker task is held so the scan is not cancelled.
+    /// [`Workspace::index_update_rx`], which [`Self::drain_index_updates`]
+    /// merges each tick. It goes on when another workspace becomes active.
     ///
     /// Indexing and the recursive fs-watch only run when the workspace root is
     /// inside a git repository. A non-repo root, such as stoat launched from a
     /// bare home directory, returns early without building or watching, so the
-    /// index never spans an unbounded tree.
+    /// index never spans an unbounded tree. The next call looks for a repository
+    /// again.
+    ///
+    /// See also:
+    /// - [`Workspace::reset_index`] for a root that moved, before this builds the index of the
+    ///   other one.
     pub fn start_index_build(&mut self) {
-        let workspace = self.active_workspace;
+        let watched = self.watch_active_root();
+        if self.active_workspace().index_build.is_some() {
+            return;
+        }
+
         let git_root = self.active_workspace().git_root.clone();
-        if !self.watch_active_root() {
+        if !watched {
             tracing::info!(
                 target: "stoat::app",
                 root = %git_root.display(),
@@ -5096,18 +5094,18 @@ impl Stoat {
         let handles = crate::code_index::build::IndexBuild {
             fs: self.fs_host.clone(),
             languages: self.language_registry.clone(),
-            tx: self.index_update_tx.clone(),
+            tx: self.active_workspace().index_update_tx.clone(),
             redraw: self.redraw_notify.clone(),
             drain: self.drain_notify.clone(),
         };
-        self._index_build_task = Some(crate::code_index::build::build_index(
+        let build = crate::code_index::build::build_index(
             &self.executor,
             handles,
             git_root,
-            workspace,
             index_dir,
             self.finder_path_epoch,
-        ));
+        );
+        self.active_workspace_mut().index_build = Some(build);
     }
 
     /// File a completed index build's walk as the finder's cached path list.
@@ -5116,9 +5114,10 @@ impl Stoat {
     /// one on its first open. Filing it here is what makes that first open
     /// instant on a repository large enough for the walk to be felt.
     ///
-    /// Takes only what nothing else holds. A cache already filed stands, a
-    /// finder open has the paths in hand, and an epoch the tree moved past
-    /// since the build spawned names a list the events already overtook.
+    /// Takes only what nothing else holds. A finder open has the paths in hand,
+    /// and the events overtook a list whose epoch the tree moved past since the
+    /// build spawned. There is one cache for all workspaces, and it stands while
+    /// a finder over the active one can read it.
     ///
     /// `display` holds the rows the build derived for `walked`, which spares
     /// the first open a row per path on the loop.
@@ -5129,10 +5128,12 @@ impl Stoat {
         epoch: u64,
         display: Option<DisplayCache>,
     ) {
-        if self.finder_path_cache.is_some()
-            || self.file_finder.is_some()
-            || epoch != self.finder_path_epoch
-        {
+        let front = &self.active_workspace().git_root;
+        let stands = self
+            .finder_path_cache
+            .as_ref()
+            .is_some_and(|cache| cache.root == *front && cache.epoch == self.finder_path_epoch);
+        if stands || self.file_finder.is_some() || epoch != self.finder_path_epoch {
             return;
         }
         let Some(ws) = self.workspaces.get(workspace) else {
@@ -5181,7 +5182,8 @@ impl Stoat {
         dir
     }
 
-    /// Merge pending index updates into their workspace graphs.
+    /// Merge pending index updates into their workspace graphs, those of the
+    /// active workspace first.
     ///
     /// Reindex and remove updates apply without re-resolving inline. Every
     /// touched workspace has its cross-file references re-resolved once after
@@ -5209,18 +5211,11 @@ impl Stoat {
             std::collections::HashMap::new();
         let mut writes: std::collections::HashMap<PathBuf, IndexWrites> =
             std::collections::HashMap::new();
-        while let Ok(update) = self.index_update_rx.try_recv() {
+        while let Some((workspace, update)) = self.next_index_update() {
             drained += 1;
+            let ws = &mut self.workspaces[workspace];
             match update {
-                IndexUpdate::Shard {
-                    workspace,
-                    rel_path,
-                    shard,
-                } => {
-                    let Some(ws) = self.workspaces.get_mut(workspace) else {
-                        continue;
-                    };
-
+                IndexUpdate::Shard { rel_path, shard } => {
                     // Merged on top of a reindex, the shard would double each
                     // name of the file, and a call to a doubled name links to
                     // nothing.
@@ -5232,7 +5227,6 @@ impl Stoat {
                     }
                 },
                 IndexUpdate::Complete {
-                    workspace,
                     manifest,
                     walked,
                     walk_epoch,
@@ -5246,7 +5240,6 @@ impl Stoat {
                     }
                 },
                 IndexUpdate::Reindex {
-                    workspace,
                     file,
                     rel_path,
                     shard,
@@ -5255,9 +5248,6 @@ impl Stoat {
                 } => {
                     let to_persist =
                         persist.then(|| (codegraph::encode_shard(&shard), shard.content_hash));
-                    let Some(ws) = self.workspaces.get_mut(workspace) else {
-                        continue;
-                    };
                     if let Some(extraction) = extraction {
                         ws.store_index_extraction(extraction);
                     }
@@ -5276,14 +5266,7 @@ impl Stoat {
                         });
                     }
                 },
-                IndexUpdate::Remove {
-                    workspace,
-                    file,
-                    rel_path,
-                } => {
-                    let Some(ws) = self.workspaces.get_mut(workspace) else {
-                        continue;
-                    };
+                IndexUpdate::Remove { file, rel_path } => {
                     ws.code_graph.apply_remove(file);
                     ws.file_paths.remove(&file);
                     ws.index_generation += 1;
@@ -5358,6 +5341,19 @@ impl Stoat {
                 "index update drain exceeded the slow threshold",
             );
         }
+    }
+
+    /// The next update to merge and the workspace it is for.
+    ///
+    /// The active workspace goes first, since that is where a hop waits for the
+    /// graph.
+    fn next_index_update(&mut self) -> Option<(WorkspaceId, IndexUpdate)> {
+        if let Ok(update) = self.active_workspace_mut().index_update_rx.try_recv() {
+            return Some((self.active_workspace, update));
+        }
+        self.workspaces
+            .iter_mut()
+            .find_map(|(id, ws)| Some((id, ws.index_update_rx.try_recv().ok()?)))
     }
 
     /// Load the windows file at `path` for the start's reopen of the
@@ -8458,7 +8454,6 @@ impl Stoat {
                 syntax_styles,
                 redraw_notify,
                 parse_notify,
-                index_update_tx,
                 ..
             } = self;
             workspaces[*active_workspace].drive_parse_jobs(
@@ -8466,7 +8461,6 @@ impl Stoat {
                 syntax_styles,
                 redraw_notify,
                 parse_notify,
-                index_update_tx,
                 retention,
             )
         };

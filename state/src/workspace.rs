@@ -409,6 +409,20 @@ pub struct Workspace {
     /// recover a symbol's file from its graph id. The graph keys files by a
     /// one-way hash, so this is the only way back to a path.
     pub file_paths: IndexedFiles,
+    /// Where each job that indexes files of this workspace sends what it finds,
+    /// for [`crate::app::Stoat::drain_index_updates`] to merge into
+    /// [`Self::code_graph`].
+    ///
+    /// Unbounded, so a build that streams a tree never blocks on a full channel.
+    /// [`Self::reset_index`] puts another channel here, and a job of the root
+    /// before it then sends to nobody.
+    pub index_update_tx: UnboundedSender<IndexUpdate>,
+    pub index_update_rx: UnboundedReceiver<IndexUpdate>,
+    /// The build of the root's index, held on after its scan is over.
+    ///
+    /// [`crate::app::Stoat::start_index_build`] starts none for a root that has
+    /// one.
+    pub(crate) index_build: Option<Task<()>>,
     /// Byte ranges changed against HEAD for each file with a working-tree
     /// diff, in the working-tree text's byte space. Rebuilt by
     /// [`scan_changed_ranges`] so diff-filtered navigation asks whether a
@@ -744,6 +758,7 @@ impl Workspace {
         let uid = WorkspaceUid::now(executor);
         let name = name::default_workspace_name(uid);
         let (index_fire_tx, index_fire_rx) = mpsc::unbounded_channel();
+        let (index_update_tx, index_update_rx) = mpsc::unbounded_channel();
 
         Self {
             id: WorkspaceId::default(),
@@ -797,6 +812,9 @@ impl Workspace {
             code_graph: CodeGraph::new(),
             index_generation: 0,
             file_paths: IndexedFiles::default(),
+            index_update_tx,
+            index_update_rx,
+            index_build: None,
             changed_ranges: HashMap::new(),
             changed_ranges_memo: HashMap::new(),
             #[cfg(any(test, feature = "test-support"))]
@@ -2762,12 +2780,11 @@ impl Workspace {
         syntax_styles: &SyntaxStyles,
         redraw_notify: &Arc<Notify>,
         parse_notify: &Arc<Notify>,
-        index_update_tx: &UnboundedSender<IndexUpdate>,
         retention: usize,
     ) -> Vec<ParseLanding> {
         // Ahead of this pass's parses, so a buffer that has gone quiet is
         // extracted before anything arms its timer again.
-        self.drain_index_debounce(executor, index_update_tx, redraw_notify);
+        self.drain_index_debounce(executor, redraw_notify);
 
         let mut installed: Vec<ParseLanding> = Vec::new();
         let waker = stoat_scheduler::notify_waker(parse_notify);
@@ -3271,19 +3288,14 @@ impl Workspace {
     ///
     /// Reads each buffer's rope here rather than carrying it through the timer,
     /// so the extract sees the text as it stands now.
-    fn drain_index_debounce(
-        &mut self,
-        executor: &Executor,
-        index_update_tx: &UnboundedSender<IndexUpdate>,
-        redraw_notify: &Arc<Notify>,
-    ) {
+    fn drain_index_debounce(&mut self, executor: &Executor, redraw_notify: &Arc<Notify>) {
         let mut fired = Vec::new();
         while let Ok(buffer_id) = self.index_fire_rx.try_recv() {
             fired.push(buffer_id);
         }
 
         for buffer_id in fired {
-            self.enqueue_reindex(executor, index_update_tx, redraw_notify, buffer_id, false);
+            self.enqueue_reindex(executor, redraw_notify, buffer_id, false);
         }
     }
 
@@ -3327,7 +3339,6 @@ impl Workspace {
     pub fn enqueue_reindex(
         &mut self,
         executor: &Executor,
-        index_update_tx: &UnboundedSender<IndexUpdate>,
         redraw_notify: &Arc<Notify>,
         buffer_id: BufferId,
         persist: bool,
@@ -3348,7 +3359,6 @@ impl Workspace {
         };
         let target = ReindexTarget {
             git_root: self.git_root.clone(),
-            workspace: self.id,
             language,
             path,
             snapshot,
@@ -3358,11 +3368,41 @@ impl Workspace {
         };
         let task = reindex_buffer(
             executor,
-            index_update_tx.clone(),
+            self.index_update_tx.clone(),
             redraw_notify.clone(),
             target,
         );
         self.index_jobs.insert(buffer_id, task);
+    }
+
+    /// Start the code index over, for a [`Self::git_root`] that moved.
+    ///
+    /// The index knows a file by its path below the root, so nothing in it holds
+    /// for another root, and neither does a trail over its symbols. No job of
+    /// the root before reaches the workspace from here on, and a build of that
+    /// root stops its scan.
+    ///
+    /// Each open buffer is indexed again, by its own text. The files on disk
+    /// take a [`crate::app::Stoat::start_index_build`].
+    pub fn reset_index(&mut self, executor: &Executor, redraw_notify: &Arc<Notify>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.index_update_tx = tx;
+        self.index_update_rx.close();
+        let left = (
+            std::mem::replace(&mut self.index_update_rx, rx),
+            std::mem::take(&mut self.code_graph),
+            std::mem::take(&mut self.file_paths),
+        );
+        // Freeing the index of a large tree takes longer than a frame.
+        executor.spawn_blocking(move || drop(left)).detach();
+
+        self.index_build = None;
+        self.index_generation += 1;
+        self.trail = None;
+
+        for buffer in self.buffers.summaries() {
+            self.enqueue_reindex(executor, redraw_notify, buffer.id, false);
+        }
     }
 
     /// A copy of the diff memo for a scan that runs off the run loop.
@@ -3533,7 +3573,6 @@ mod tests {
     };
     use stoat_language::LanguageRegistry;
     use stoat_scheduler::{Task, TestScheduler};
-    use tokio::sync::mpsc;
 
     #[test]
     fn assign_languages_from_paths_detects_rust() {
@@ -3559,8 +3598,7 @@ mod tests {
             .open(Path::new("/repo/data.json"), "{\"a\": 1}\n");
         ws.assign_languages_from_paths(&LanguageRegistry::standard());
 
-        let (tx, _rx) = mpsc::unbounded_channel();
-        ws.enqueue_reindex(&executor, &tx, &crate::test_notify(), id, false);
+        ws.enqueue_reindex(&executor, &crate::test_notify(), id, false);
         assert_eq!(
             (
                 ws.buffers.language_for(id).map(|l| l.name),
@@ -3582,14 +3620,13 @@ mod tests {
         let (id, buffer) = ws.buffers.open(Path::new("/repo/a.rs"), "fn a() {}\n");
         ws.assign_languages_from_paths(&LanguageRegistry::standard());
 
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut settle = |ws: &mut Workspace| {
-            ws.enqueue_reindex(&executor, &tx, &crate::test_notify(), id, false);
+        let settle = |ws: &mut Workspace| {
+            ws.enqueue_reindex(&executor, &crate::test_notify(), id, false);
             scheduler.run_until_parked();
             let Ok(IndexUpdate::Reindex {
                 extraction: Some(extraction),
                 ..
-            }) = rx.try_recv()
+            }) = ws.index_update_rx.try_recv()
             else {
                 panic!("a buffer settle sends its extraction");
             };
