@@ -2121,6 +2121,29 @@ mod tests {
         );
     }
 
+    /// The second item merges another record and keeps its own `name`, also where the
+    /// first one goes. A `<<` in quotes is a field like any other.
+    #[test]
+    fn yaml_items_pair_by_no_merge_key() {
+        let text = |items: &str| {
+            let anchors = "x: &x {name: d}\ny: &y {name: d, b: 1}\nz: &z {name: d, b: 2}\n";
+            format!("{anchors}l:\n{items}")
+        };
+        let marks = |base, working| yaml_marks(&text(base), &text(working));
+        let merging = "- {<<: *x, name: p}\n- {<<: *y, name: q}\n";
+        assert_eq!(
+            [
+                marks(merging, "- {<<: *x, name: p}\n- {<<: *z, name: q}\n"),
+                marks(merging, "- {<<: *z, name: q}\n"),
+                marks(
+                    "- {'<<': p, v: 1}\n- {'<<': q, v: 1}\n",
+                    "- {'<<': q, v: 2}\n"
+                ),
+            ],
+            ["+0 -0 ~2: *y | *z", "+0 -1 ~2: *y | *z", "+0 -1 ~1: 1 | 2"],
+        );
+    }
+
     /// Two items take their `id` from the record they merge, and one has its own.
     #[test]
     fn yaml_items_pair_by_a_key_that_a_merge_key_brings_in() {

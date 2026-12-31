@@ -191,7 +191,9 @@ impl Walk {
 ///
 /// An array's key is the first key, in its first element's order, that
 /// every element of both versions holds as a scalar whose text is unique in
-/// each version. An array with an element that is no record has none.
+/// each version. An array with an element that is no record has none. The `<<`
+/// of a YAML merge key is never one, since an element that merges another record
+/// is still the same element.
 ///
 /// Two scalars compare by their text, so a value spelled another way, as
 /// `1.0` and `1.00`, is a change. Two containers compare by what they hold,
@@ -304,10 +306,12 @@ fn key_texts<'a>(elements: &'a [NodeRef], key: &str) -> Vec<&'a str> {
 
 /// The text of the field `key` of `element`, or `None` when the element has
 /// no such field or the field holds no scalar.
+///
+/// The `<<` of a YAML merge key is no field, though it reads as a null over an alias.
 fn scalar_text<'a>(element: &'a NodeRef, key: &str) -> Option<&'a str> {
     let field = element
         .child(key)
-        .filter(|field| field.scalar().is_some())?;
+        .filter(|field| field.form() != Form::Merge && field.scalar().is_some())?;
     element.doc().text().get(spelled(&field).span())
 }
 
