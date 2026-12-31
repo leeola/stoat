@@ -45,8 +45,7 @@ const TWO_COMMITS: &[CommitSpec<'static>] = &[
 /// window's first row while the tab bar hides. Its header row reads the
 /// label and the subject, both bold, and from the right the meta and the
 /// read-only chip, and a rule closes the header. The key line on the inner
-/// rect's last row reads every key, and the border row under it is blank
-/// between its corners.
+/// rect's last row reads every key, and the frame closes under it.
 #[test]
 fn the_cell_box_reads_its_header_row_and_key_line() {
     let mut h = preview_open();
@@ -77,7 +76,7 @@ fn the_cell_box_reads_its_header_row_and_key_line() {
                 &format!("\u{2502}Commit two{meta:>84}  preview \u{b7} read-only \u{2502}"),
                 &format!("\u{2502}{}\u{2502}", "\u{2500}".repeat(116)),
                 &format!("\u{2502} {keys:<115}\u{2502}"),
-                &format!("\u{2514}{}\u{2518}", " ".repeat(116)),
+                &format!("\u{2514}{}\u{2518}", "\u{2500}".repeat(116)),
             ],
             "Committwo",
         ),

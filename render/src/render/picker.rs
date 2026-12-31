@@ -862,10 +862,15 @@ pub(crate) fn footer_rect(modal: Rect) -> Rect {
 ///
 /// With `plate`, the line is the plate's: its first row blanks to the plate's
 /// ground, and every part draws as a run at the [`TypeRole::Caption`] size,
-/// [`PLATE_FOOTER_NUDGE`] px off the row, with no fill and no rule. Otherwise
-/// every row of `rect` fills with `ui.modal.footer` and the parts draw in the
+/// [`PLATE_FOOTER_NUDGE`] px off the row, with no fill and no rule.
+///
+/// Otherwise `rect` fills with `ui.modal.footer` and the parts draw in the
 /// first row's cells. Under a live scene a hairline in `ui.border.inactive`
 /// along the top of that row rules the line off from the body above it.
+///
+/// The fill leaves out a row that holds the box's bottom border. The frame
+/// draws that border in the cells wherever no panel can, as in a terminal
+/// without stoatty, so it must paint before the key line.
 pub(crate) fn modal_footer(
     buf: &mut Buffer,
     rect: Rect,
@@ -916,6 +921,11 @@ fn paint_cell_footer(
     let style = theme.get(scope::UI_MODAL_FOOTER);
     let row_end = rect.x + rect.width;
     for y in rect.y..rect.y + rect.height {
+        // This row holds the bottom border of a frame that no panel draws. A
+        // live scene has such a frame too, for a color with no RGB value.
+        if y > rect.y && buf[(rect.x, y)].symbol() != " " {
+            break;
+        }
         for x in rect.x..row_end {
             buf[(x, y)].set_char(' ').set_style(style);
         }
@@ -3159,10 +3169,13 @@ mod tests {
         test_support::{ROW_SELECT, match_theme, rounded_row_boxes, rounded_row_theme, row_boxes},
         *,
     };
-    use crate::render::test_fixture::render_picker::{
-        FINDER_HEADER, PLATE_CHIP_FILL, PLATE_CHIP_TEXT, PLATE_GROUND, PLATE_LABEL, PLATE_MUTED,
-        PLATE_TEXT, painted_title_header, plate_caret_bar, plate_chip_bar, plate_commands,
-        plate_header_theme, plate_run, title_meta,
+    use crate::render::{
+        chrome,
+        test_fixture::render_picker::{
+            FINDER_HEADER, PLATE_CHIP_FILL, PLATE_CHIP_TEXT, PLATE_GROUND, PLATE_LABEL,
+            PLATE_MUTED, PLATE_TEXT, painted_title_header, plate_caret_bar, plate_chip_bar,
+            plate_commands, plate_header_theme, plate_run, title_meta,
+        },
     };
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::{buffer::Cell, style::Color};
@@ -3733,6 +3746,50 @@ mod tests {
                     rule_frame(20),
                 ),
             ],
+        );
+    }
+
+    /// A box's border stands in its cells outside a live scene, and in a live
+    /// one under a color with no RGB value. The key line leaves the row of the
+    /// bottom one as the frame drew it.
+    #[test]
+    fn the_cell_footer_keeps_a_border_drawn_in_cells() {
+        let theme = footer_theme();
+        let footer = Footer {
+            hints: &FOOTER_HINTS,
+            ..Footer::default()
+        };
+        let modal = Rect::new(0, 0, 30, 4);
+        let bottom = |live: bool, border: Color| {
+            let mut buf = Buffer::empty(modal);
+            let mut scene = stoat_widgets::ApcScene::new();
+            scene.set_live(live);
+            let style = Style::default().fg(border).bg(Color::Rgb(1, 2, 3));
+            chrome::list_plate(&mut buf, modal, style, &theme, &mut scene);
+            modal_footer(
+                &mut buf,
+                footer_rect(modal),
+                &footer,
+                None,
+                &theme,
+                &mut scene,
+            );
+
+            let rows = [2, 3].map(|y| test_support::row_text(&buf, y));
+            let colors = (style.fg, style.bg);
+            let framed = (0..30)
+                .map(|x| &buf[(x, 3)])
+                .all(|cell| (Some(cell.fg), Some(cell.bg)) == colors);
+            (rows, framed)
+        };
+
+        let rows = [
+            "\u{2502} Enter open  C-f/C-b page   \u{2502}".to_owned(),
+            format!("\u{2514}{}\u{2518}", "\u{2500}".repeat(28)),
+        ];
+        assert_eq!(
+            [bottom(false, Color::Rgb(9, 9, 9)), bottom(true, Color::Red)],
+            [(rows.clone(), true), (rows, true)],
         );
     }
 

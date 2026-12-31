@@ -874,6 +874,44 @@ fn the_lists_color_the_chars_that_match() {
     );
 }
 
+/// A box that the cells draw closes at its bottom, under a key line as without
+/// one. The card of a line is the one box whose text stands on its border.
+#[test]
+fn a_box_in_cells_closes_at_its_bottom() {
+    let mut unclosed = Vec::new();
+    let mut boxless = Vec::new();
+    for &(surface, open) in LISTS.iter().chain(&PLATES).chain(&GIT) {
+        let mut h = in_cells();
+        open(&mut h, NARROW);
+        h.snapshot();
+
+        let shown = h.rendered_text();
+        let mut bottoms = shown
+            .lines()
+            .filter_map(|row| row.split_once('\u{2514}')?.1.split_once('\u{2518}'))
+            .map(|(bottom, _)| bottom)
+            .peekable();
+        if bottoms.peek().is_none() {
+            boxless.push(surface);
+        } else if bottoms.any(|bottom| !bottom.chars().all(|ch| ch == '\u{2500}')) {
+            unclosed.push(surface);
+        }
+    }
+    assert_eq!(
+        (unclosed, boxless),
+        (
+            vec!["the card of a line"],
+            vec![
+                "the prompt of a run",
+                "the commits",
+                "the steps of a rebase",
+                "the files of a stopped rebase",
+            ],
+        ),
+        "the boxes with more than a line at their bottom, and the surfaces with no box",
+    );
+}
+
 /// A line of a hover that its box cuts counts a mark with its char, and ends
 /// before a glyph that does not fit. The row of its keys ends in the box too.
 #[test]
