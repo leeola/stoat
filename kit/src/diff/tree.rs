@@ -2,7 +2,7 @@
 //! node by node along their paths.
 
 use crate::{
-    doc::{Doc, NodeId, NodeRef},
+    doc::{Doc, Form, NodeId, NodeRef},
     value::Kind,
 };
 use std::{collections::HashSet, iter, sync::Arc};
@@ -86,13 +86,14 @@ impl Walk {
 
         let (held_base, held_working) = (innermost(base), innermost(working));
         let change = match (held_base.kind(), held_working.kind()) {
+            _ if merges(base) && merges(working) => Change::Same,
             (Kind::Record, Kind::Record) if same_tags(base, working) => {
                 self.records(&held_base, &held_working, depth + 1)
             },
             (Kind::List, Kind::List) if same_tags(base, working) => {
                 self.lists(&held_base, &held_working, depth + 1)
             },
-            _ if base.text() == working.text() => Change::Same,
+            _ if same_text(base, working) => Change::Same,
             _ => Change::Value,
         };
         self.pairs[at].change = change;
@@ -110,18 +111,23 @@ impl Walk {
 
     /// Pushes the pairs of the elements of two lists, which pair by the
     /// lists' array key when they have one and else by index.
+    ///
+    /// The records of two YAML merge keys pair by the aliases that they come through.
     fn lists(&mut self, base: &NodeRef, working: &NodeRef, depth: u16) -> Change {
+        let merge = base.form() == Form::Merge && working.form() == Form::Merge;
         let base = base.children();
         let working = working.children();
-        let order = match array_key(&base, &working) {
-            Some(key) => {
-                let order = super::merge_order(&key_texts(&base, &key), &key_texts(&working, &key));
-                if !self.array_keys.contains(&key) {
-                    self.array_keys.push(key);
-                }
-                order
-            },
-            None => super::by_position(base.len(), working.len()),
+
+        let order = if merge {
+            super::merge_order(&alias_names(&base), &alias_names(&working))
+        } else if let Some(key) = array_key(&base, &working) {
+            let order = super::merge_order(&key_texts(&base, &key), &key_texts(&working, &key));
+            if !self.array_keys.contains(&key) {
+                self.array_keys.push(key);
+            }
+            order
+        } else {
+            super::by_position(base.len(), working.len())
         };
         self.members(order, &base, &working, depth)
     }
@@ -137,12 +143,17 @@ impl Walk {
         depth: u16,
     ) -> Change {
         let mut change = Change::Same;
-        for pair in order {
-            let member = match pair {
-                (Some(b), Some(w)) => self.pair(&base[b], &working[w], depth),
-                (Some(b), None) => self.lone(Some(&base[b]), None, depth),
-                (None, Some(w)) => self.lone(None, Some(&working[w]), depth),
-                (None, None) => continue,
+        for (base_at, working_at) in order {
+            let base = base_at.map(|at| &base[at]);
+            let working = working_at.map(|at| &working[at]);
+            let mut held = [base, working].into_iter().flatten();
+            if held.all(NodeRef::merged_in_place) {
+                continue;
+            }
+
+            let member = match (base, working) {
+                (Some(base), Some(working)) => self.pair(base, working, depth),
+                _ => self.lone(base, working, depth),
             };
             if member != Change::Same {
                 change = Change::Inside;
@@ -187,6 +198,13 @@ impl Walk {
 /// so the space between their nodes changes nothing. A tagged value, such
 /// as a RON struct, compares as the record or list it tags when both
 /// versions hold it under the same tags, and else by its text.
+///
+/// A value that a YAML alias copies in compares by the text at its anchor, so
+/// a change there counts once more at each alias. A merge key over a list
+/// pairs its aliases by name, and what they bring in changes beside it. An
+/// entry that comes from a record in the merge key's own text has its pair in
+/// that record, and one beside the merge key only when its counterpart comes
+/// from elsewhere.
 pub fn diff(base: &Arc<Doc>, working: &Arc<Doc>) -> TreeDiff {
     let mut walk = Walk::default();
     walk.pair(&base.root(), &working.root(), 0);
@@ -238,6 +256,20 @@ fn same_tags(base: &NodeRef, working: &NodeRef) -> bool {
     tags(base).eq(tags(working))
 }
 
+/// Whether `node` is an alias in the list of a YAML merge key.
+///
+/// The entries that it brings in stand beside the merge key, so it compares by the
+/// name of its anchor, as the alias of a merge key without a list does.
+fn merges(node: &NodeRef) -> bool {
+    node.form() == Form::Alias && node.parent().is_some_and(|list| list.form() == Form::Merge)
+}
+
+/// The anchor that each of `records`, the elements of a merge key's list, comes
+/// through, or `None` for a record of the list's own text.
+fn alias_names(records: &[NodeRef]) -> Vec<Option<&str>> {
+    records.iter().map(NodeRef::alias).collect()
+}
+
 /// The key two lists' elements pair by, or `None` when they have none.
 ///
 /// The key is the first key, in the order of the first element, that every
@@ -276,7 +308,23 @@ fn scalar_text<'a>(element: &'a NodeRef, key: &str) -> Option<&'a str> {
     let field = element
         .child(key)
         .filter(|field| field.scalar().is_some())?;
-    element.doc().text().get(field.span())
+    element.doc().text().get(spelled(&field).span())
+}
+
+/// Whether the same text spells the values of `base` and `working`.
+fn same_text(base: &NodeRef, working: &NodeRef) -> bool {
+    if !base.aliased() && !working.aliased() {
+        return base.text() == working.text();
+    }
+    spelled(base).text() == spelled(working).text()
+}
+
+/// The node whose text spells the value of `node`, which is the anchored one for
+/// what a YAML alias or merge key copies in.
+fn spelled(node: &NodeRef) -> NodeRef {
+    iter::successors(Some(node.clone()), NodeRef::original)
+        .last()
+        .unwrap_or_else(|| node.clone())
 }
 
 #[cfg(test)]

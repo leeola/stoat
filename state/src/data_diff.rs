@@ -26,8 +26,9 @@ use crate::{
 use ratatui::layout::Rect;
 use slotmap::new_key_type;
 use std::{
-    collections::BTreeSet,
-    mem,
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+    iter, mem,
     ops::{Range, RangeInclusive},
     path::PathBuf,
     sync::Arc,
@@ -37,7 +38,7 @@ use stoat_kit::{
         table::{self as table_diff, DiffColumn, RowPair, TableDiff},
         tree::{self as tree_diff, Change, NodePair, Side as TreeSide, TreeDiff},
     },
-    doc::{Doc, NodeId},
+    doc::{Doc, Form, NodeId, NodeRef},
 };
 use stoat_language::Language;
 use stoat_scheduler::Executor;
@@ -849,6 +850,20 @@ impl LineMarks {
             }
         }
     }
+
+    /// Leave each line the tints that show, in the order of its text.
+    ///
+    /// Each change that a YAML alias brings in tints the alias, and can do so on a
+    /// line that is lone. A tint inside another one goes.
+    fn settle(&mut self) {
+        for (lone, tints) in self.lone.iter().zip(&mut self.tints) {
+            if *lone {
+                tints.clear();
+            }
+            tints.sort_by_key(|tint| (tint.start, Reverse(tint.end)));
+            tints.dedup_by(|tint, before| tint.end <= before.end);
+        }
+    }
 }
 
 /// Close the data diff that pane `pane_id` shows and put back the view it
@@ -1001,6 +1016,7 @@ pub fn tree_rows(
     for pair in &diff.pairs {
         mark_pair(pair, docs, &mut marks);
     }
+    marks.iter_mut().for_each(LineMarks::settle);
 
     let rows = align(&anchors(docs, diff), marks);
     let changes = tree_changes(docs, diff, &rows);
@@ -1098,6 +1114,9 @@ fn row_node(sides: &TreeSides, row: usize) -> Option<(Side, NodeId)> {
 
 /// Mark on `marks` the lines that `pair`'s lone node owns and the bytes the
 /// pair tints, in the text of each side's document of `docs`.
+///
+/// A node that a YAML alias or merge key copies in owns no line, and tints the
+/// value of its [`stand_in`].
 fn mark_pair(pair: &NodePair, docs: [&Arc<Doc>; 2], marks: &mut [LineMarks; 2]) {
     let node_on = |side: Side| {
         let id = [pair.base, pair.working][side.index()]?;
@@ -1111,13 +1130,18 @@ fn mark_pair(pair: &NodePair, docs: [&Arc<Doc>; 2], marks: &mut [LineMarks; 2]) 
     if let Some(side) = lone
         && let Some(node) = node_on(side)
     {
-        marks[side.index()].own_or_tint(docs[side.index()], node.marked_span());
+        let (marks, doc) = (&mut marks[side.index()], docs[side.index()]);
+        match stand_in(&node) {
+            Some(shown) => marks.tint(doc, shown.span()),
+            None => marks.own_or_tint(doc, node.marked_span()),
+        }
     }
 
     if pair.change == Change::Value {
         for side in [Side::Base, Side::Working] {
             if let Some(node) = node_on(side) {
-                marks[side.index()].tint(docs[side.index()], node.span());
+                let shown = stand_in(&node).unwrap_or(node);
+                marks[side.index()].tint(docs[side.index()], shown.span());
             }
         }
     }
@@ -1127,7 +1151,8 @@ fn mark_pair(pair: &NodePair, docs: [&Arc<Doc>; 2], marks: &mut [LineMarks; 2]) 
         TreeSide::Working => Side::Working,
     });
     if let Some(side) = comma
-        && let Some(separator) = node_on(side).and_then(|node| node.separator())
+        && let Some(node) = node_on(side).filter(|node| stand_in(node).is_none())
+        && let Some(separator) = node.separator()
     {
         marks[side.index()].tint(docs[side.index()], separator);
     }
@@ -1137,16 +1162,25 @@ fn mark_pair(pair: &NodePair, docs: [&Arc<Doc>; 2], marks: &mut [LineMarks; 2]) 
 /// each below the one before on both sides, then the line past each side's
 /// last.
 ///
-/// Each but the last is the pair of head lines of a pair that holds a node on
+/// Each but the last is the pair of head lines of a pair that has an entry on
 /// both sides. A container gives its place to an entry that opens it on either
 /// side, since the line it starts on there is the entry's.
+///
+/// A pair with a node that a YAML alias or merge key copies in stands at its
+/// [`change_line`] where the entries leave room for it, so that what an alias
+/// brings in moves no two entries apart.
 fn anchors(docs: [&Arc<Doc>; 2], diff: &TreeDiff) -> Vec<[u32; 2]> {
     let mut anchors: Vec<([u32; 2], &NodePair)> = Vec::new();
+    let mut copied = Vec::new();
     for pair in &diff.pairs {
-        let (Some(base), Some(working)) = (
-            head_line(docs[0], pair.base),
-            head_line(docs[1], pair.working),
-        ) else {
+        let lines = |line_of: fn(&Arc<Doc>, Option<NodeId>) -> Option<u32>| {
+            Some([
+                line_of(docs[0], pair.base)?,
+                line_of(docs[1], pair.working)?,
+            ])
+        };
+        let Some([base, working]) = lines(head_line) else {
+            copied.extend(lines(change_line));
             continue;
         };
 
@@ -1164,9 +1198,25 @@ fn anchors(docs: [&Arc<Doc>; 2], diff: &TreeDiff) -> Vec<[u32; 2]> {
         }
     }
 
+    let mut lines: BTreeMap<u32, u32> =
+        anchors.into_iter().map(|(lines, _)| lines.into()).collect();
+    for [base, working] in copied {
+        // An anchor on `base` is both of these, and so leaves no room.
+        let above = lines.range(..=base).next_back();
+        let below = lines.range(base..).next();
+        if above.is_none_or(|(_, &beside)| beside < working)
+            && below.is_none_or(|(_, &beside)| beside > working)
+        {
+            lines.insert(base, working);
+        }
+    }
+
     let past = docs.map(|doc| doc.line_count() + 1);
-    let lines = anchors.into_iter().map(|(lines, _)| lines);
-    lines.chain([past]).collect()
+    lines
+        .into_iter()
+        .map(<[u32; 2]>::from)
+        .chain([past])
+        .collect()
 }
 
 /// Whether the entry of `pair` opens the container `holder` on either side of
@@ -1174,15 +1224,8 @@ fn anchors(docs: [&Arc<Doc>; 2], diff: &TreeDiff) -> Vec<[u32; 2]> {
 /// the two starts.
 ///
 /// A YAML list or mapping has no bracket, so it starts where its first entry
-/// does, or at the dash before it. An entry inside the copy of a YAML alias
-/// opens nothing, since it stands at its original, above the alias.
+/// does, or at the dash before it.
 fn opens_with(docs: [&Arc<Doc>; 2], holder: &NodePair, pair: &NodePair) -> bool {
-    // The entries that a YAML merge key copies in share one start, and none of
-    // them holds another.
-    if pair.depth <= holder.depth {
-        return false;
-    }
-
     let sides = [
         (docs[0], holder.base, pair.base),
         (docs[1], holder.working, pair.working),
@@ -1198,9 +1241,49 @@ fn opens_with(docs: [&Arc<Doc>; 2], holder: &NodePair, pair: &NodePair) -> bool 
 /// The line, from 1, that node `id` of `doc` starts its entry on, its key's
 /// line where it has a key, and the line of the mark that opens it in a YAML
 /// file, such as the dash of a list item.
+///
+/// A node that is not [`written`] has no line.
 fn head_line(doc: &Arc<Doc>, id: Option<NodeId>) -> Option<u32> {
+    Some(doc.position(written(doc, id)?.marked_span().start).0)
+}
+
+/// The line, from 1, that a change of node `id` of `doc` shows on, its
+/// [`head_line`] or that of the value of its [`stand_in`].
+fn change_line(doc: &Arc<Doc>, id: Option<NodeId>) -> Option<u32> {
     let node = doc.get(id?)?;
-    Some(doc.position(node.marked_span().start).0)
+    let start = stand_in(&node).map_or(node.marked_span().start, |shown| shown.span().start);
+    Some(doc.position(start).0)
+}
+
+/// Node `id` of `doc`, or `None` for one that a YAML alias or merge key copies in,
+/// which has no entry of its own in the text.
+fn written(doc: &Arc<Doc>, id: Option<NodeId>) -> Option<NodeRef> {
+    doc.get(id?).filter(|node| stand_in(node).is_none())
+}
+
+/// The node whose entry shows `node` in the text, or `None` for a `node` that has
+/// an entry of its own there, as one whose value is an alias does.
+///
+/// It is the alias that brings `node` in. A merge key that holds a record or a list
+/// in its own text answers the node in there that `node` copies, or the alias that
+/// brings that one in.
+fn stand_in(node: &NodeRef) -> Option<NodeRef> {
+    if !node.aliased() {
+        return None;
+    }
+    let copied = iter::successors(Some(node.clone()), NodeRef::parent).take_while(NodeRef::aliased);
+    let top = copied.last()?;
+    if top.form() != Form::Merged {
+        return (top.id() != node.id()).then_some(top);
+    }
+
+    let brought = |key: &NodeRef| key.form() == Form::Merge && key.span().end == top.span().start;
+    let key = iter::successors(top.parent()?.first_child(), NodeRef::next_sibling).find(brought)?;
+    if key.scalar().is_some() {
+        return Some(key);
+    }
+    let held = node.copy_of()?;
+    Some(stand_in(&held).unwrap_or(held))
 }
 
 /// The rows that print each side's lines in order, aligned on `anchors`, with
@@ -1246,7 +1329,7 @@ fn align(anchors: &[[u32; 2]], mut marks: [LineMarks; 2]) -> Vec<TreeRow> {
 }
 
 /// The added, removed, and changed pairs of `diff`, each at the first of
-/// `rows` that holds a head line of the pair, in row order.
+/// `rows` that holds a [`change_line`] of the pair, in row order.
 fn tree_changes(docs: [&Arc<Doc>; 2], diff: &TreeDiff, rows: &[TreeRow]) -> Vec<TreeChange> {
     let row_of =
         [Side::Base, Side::Working].map(|side| rows_by_line(docs[side.index()], rows, side));
@@ -1259,7 +1342,7 @@ fn tree_changes(docs: [&Arc<Doc>; 2], diff: &TreeDiff, rows: &[TreeRow]) -> Vec<
             let heads = [pair.base, pair.working]
                 .into_iter()
                 .zip(docs)
-                .map(|(id, doc)| head_line(doc, id));
+                .map(|(id, doc)| change_line(doc, id));
             let row = heads
                 .zip(&row_of)
                 .filter_map(|(line, rows)| *rows.get(line? as usize)?)
@@ -1324,7 +1407,7 @@ fn inside_edges(docs: [&Arc<Doc>; 2], diff: &TreeDiff) -> [Vec<bool>; 2] {
     for pair in inside {
         for (side, id) in [pair.base, pair.working].into_iter().enumerate() {
             let doc = docs[side];
-            let Some(node) = id.and_then(|id| doc.get(id)) else {
+            let Some(node) = written(doc, id) else {
                 continue;
             };
             let opens = doc.position(node.marked_span().start).0;
@@ -1356,7 +1439,11 @@ fn fold_heads(
     // The pairs stand in display order, each container before what it holds,
     // so a node inside a counted one comes before any node past its end.
     let mut outer: Option<(usize, Range<usize>)> = None;
-    for node in diff.pairs.iter().filter_map(|pair| base.get(pair.base?)) {
+    let nodes = diff
+        .pairs
+        .iter()
+        .filter_map(|pair| written(base, pair.base));
+    for node in nodes {
         let start = node.marked_span().start;
         let Some(row) = row_of
             .get(base.position(start).0 as usize)
@@ -1807,8 +1894,8 @@ mod tests {
         );
     }
 
-    /// Each entry that a merge key copies in stands at its alias, and each
-    /// entry of the value that an alias copies in stands at its original.
+    /// Each entry that a merge key copies in stands at its alias, and so does each
+    /// entry of the value that an alias copies in. The originals keep their lines.
     #[test]
     fn a_yaml_alias_stays_beside_the_entry_it_stands_for() {
         let rows = |head, work| sides_in(SourceFormat::Yaml, head, work).rows;
@@ -1819,6 +1906,7 @@ mod tests {
                     "x: &x {a: 1, b: 2}\ny:\n  a: 3\n  b: 4\n",
                 ),
                 rows("- &x\n  a: 1\n# about 2\n- a: 1\n", "- &x\n  a: 1\n- *x\n"),
+                rows("x: &x\n  - 1\ny: *x\n", "x: &x\n  - 1\ny:\n  - 1\n"),
             ],
             [
                 vec![
@@ -1835,6 +1923,222 @@ mod tests {
                     same([Some(3), None]),
                     same([Some(4), Some(3)]),
                 ],
+                vec![
+                    same([Some(1), Some(1)]),
+                    same([Some(2), Some(2)]),
+                    same([Some(3), Some(3)]),
+                    same([None, Some(4)]),
+                ],
+            ],
+        );
+    }
+
+    /// A merge key takes over the entry above `b`, or the one below it, or stays below
+    /// an entry of its own that comes in.
+    #[test]
+    fn a_yaml_merge_key_moves_no_entry_off_its_counterpart() {
+        let rows = |head: &str, work: &str| {
+            let text = |entries: &str| format!("x: &x {{a: 1}}\ny:\n{entries}");
+            let (head, work) = (text(head), text(work));
+            sides_in(SourceFormat::Yaml, &head, &work).rows.split_off(2)
+        };
+        let merge = row([None, Some(3)], RowKind::Added, [&[], &[]]);
+        assert_eq!(
+            [
+                rows("  a: 1\n  b: 1\n", "  <<: *x\n  b: 1\n"),
+                rows("  b: 1\n  a: 1\n", "  <<: *x\n  b: 1\n"),
+                rows("  <<: *x\n", "  a: 1\n  <<: *x\n"),
+            ],
+            [
+                vec![
+                    merge.clone(),
+                    same([Some(3), None]),
+                    same([Some(4), Some(4)]),
+                ],
+                vec![merge, same([Some(3), Some(4)]), same([Some(4), None])],
+                vec![same([None, Some(3)]), same([Some(3), Some(4)])],
+            ],
+        );
+    }
+
+    /// The value behind an alias and the one behind a merge key change with the
+    /// anchored one.
+    #[test]
+    fn a_change_that_a_yaml_alias_brings_in_shows_at_the_alias() {
+        let text = |v: u32| format!("x: &x\n  a: {v}\ny: *x\nz:\n  <<:\n    *x\n");
+        let sides = sides_in(SourceFormat::Yaml, &text(1), &text(2));
+        let tinted = |line, at| {
+            let spans: &[(usize, usize)] = &[at];
+            row([Some(line), Some(line)], RowKind::Tinted, [spans, spans])
+        };
+        assert_eq!(
+            (
+                sides.rows,
+                sides
+                    .changes
+                    .iter()
+                    .map(|change| change.row)
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                vec![
+                    same([Some(1), Some(1)]),
+                    tinted(2, (11, 12)),
+                    tinted(3, (16, 18)),
+                    same([Some(4), Some(4)]),
+                    same([Some(5), Some(5)]),
+                    tinted(6, (32, 34)),
+                ],
+                vec![1, 2, 5],
+            ),
+        );
+    }
+
+    /// The counts of the added, removed, and changed entries between two YAML texts,
+    /// and what each row tints on its base and on its working line.
+    ///
+    /// The line of an added or removed entry has no tint and is left out.
+    fn yaml_marks(head: &str, work: &str) -> String {
+        let sides = sides_in(SourceFormat::Yaml, head, work);
+        let marks = sides.rows.iter().map(|row| {
+            let tints = [(head, &row.tints[0]), (work, &row.tints[1])].map(|(text, spans)| {
+                let parts: Vec<&str> = spans.iter().map(|span| &text[span.clone()]).collect();
+                parts.join(" ")
+            });
+            tints.join(" | ")
+        });
+        let marks: Vec<String> = marks.filter(|mark| mark != " | ").collect();
+
+        let diff = &sides.diff;
+        let [added, removed, changed] = [diff.added, diff.removed, diff.changed];
+        format!("+{added} -{removed} ~{changed}: {}", marks.join("; "))
+    }
+
+    /// `V` is 1 in the base and 2 in the working text. It counts where it is written
+    /// and at each alias over it, and a line tints an alias once for all it brings in.
+    #[test]
+    fn a_yaml_merge_key_shows_each_change_where_it_comes_in() {
+        for (text, marks) in [
+            (
+                "x: &x {a: V, b: V}\nm:\n  <<: *x\n",
+                "+0 -0 ~4: 1 1 | 2 2; *x | *x",
+            ),
+            (
+                "x: &x {a: V}\nz: &z {b: 1}\nm:\n  <<: *z\n  <<: *x\n",
+                "+0 -0 ~2: 1 | 2; *x | *x",
+            ),
+            (
+                "x: &x {a: V}\nz: &z {b: 1}\nm:\n  <<: [*z, *x]\n",
+                "+0 -0 ~2: 1 | 2; *x | *x",
+            ),
+            (
+                "v: &v V\nx: &x {a: *v}\nm:\n  <<: *x\n",
+                "+0 -0 ~3: 1 | 2; *v | *v; *x | *x",
+            ),
+            ("z: &z {b: 1}\nm:\n  <<: [*z, {a: V}]\n", "+0 -0 ~1: 1 | 2"),
+            (
+                "m: &m\n  <<: {a: V}\nn: *m\no:\n  <<: *m\n",
+                "+0 -0 ~3: 1 | 2; *m | *m; *m | *m",
+            ),
+        ] {
+            let [head, work] = ["1", "2"].map(|value| text.replace('V', value));
+            assert_eq!(yaml_marks(&head, &work), marks, "{text}");
+        }
+    }
+
+    /// Of two records with one key the first one of the list counts, so a change of
+    /// the order changes the value, and one of the value behind it does not.
+    #[test]
+    fn the_records_of_a_yaml_merge_key_pair_by_their_aliases() {
+        let text = |v: u32, merge: &str| {
+            format!("x: &x {{a: 1}}\nz: &z {{a: {v}, b: 1}}\nm:\n  <<: {merge}\n  c: 1\n")
+        };
+        let marks = |v, merge| yaml_marks(&text(2, "[*x, *z]"), &text(v, merge));
+        assert_eq!(
+            [
+                marks(2, "[*z, *x]"),
+                marks(3, "[*x, *z]"),
+                marks(2, "[*z]"),
+                marks(2, "[*x, {b: 1}, *z]"),
+                marks(2, "*x"),
+            ],
+            [
+                "+0 -0 ~1: *x , | *z ,",
+                "+0 -0 ~1: 2 | 3",
+                "+0 -1 ~1: *x, | *z",
+                "+1 -0 ~0:  | {b: 1},",
+                "+0 -1 ~1: [*x, *z] | *x",
+            ],
+        );
+    }
+
+    /// The entry of the mapping itself goes, and the one in the merge key's record
+    /// takes its place.
+    #[test]
+    fn an_entry_of_a_yaml_merge_key_s_record_compares_with_one_beside_it() {
+        assert_eq!(
+            yaml_marks("m:\n  <<: {a: 2}\n  a: 1\n", "m:\n  <<: {a: 2}\n"),
+            "+0 -0 ~1:  | 2; 1 | ",
+        );
+    }
+
+    /// The last entry goes from the anchored record, or from the record that stands
+    /// in place of the alias.
+    #[test]
+    fn a_separator_tints_at_a_yaml_anchor_when_it_goes_from_there() {
+        let marks = |work| yaml_marks("x: &x {a: 1, b: 2}\ny: *x\n", work);
+        assert_eq!(
+            [
+                marks("x: &x {a: 1}\ny: *x\n"),
+                marks("x: &x {a: 1, b: 2}\ny: {a: 1}\n"),
+            ],
+            ["+0 -2 ~0: , b: 2 | ; *x | ", "+0 -1 ~0: *x | "],
+        );
+    }
+
+    /// The copy that an alias reads as goes, and the anchored value keeps its
+    /// lines unmarked and beside each other.
+    #[test]
+    fn a_yaml_alias_that_goes_leaves_its_anchor_alone() {
+        let anchored = "- &x\n  id: 1\n  v: 1\n";
+        let sides = sides_in(
+            SourceFormat::Yaml,
+            &format!("{anchored}- *x\n"),
+            &format!("{anchored}- id: 3\n"),
+        );
+        assert_eq!(
+            sides.rows,
+            [
+                same([Some(1), Some(1)]),
+                same([Some(2), Some(2)]),
+                same([Some(3), Some(3)]),
+                row(
+                    [Some(4), Some(4)],
+                    RowKind::Tinted,
+                    [&[(22, 24)], &[(26, 27)]]
+                ),
+            ],
+        );
+    }
+
+    /// Two items take their `id` from the record they merge, and one has its own.
+    #[test]
+    fn yaml_items_pair_by_a_key_that_a_merge_key_brings_in() {
+        let text = |items: &str| format!("x: &x {{id: 1}}\ny: &y {{id: 2}}\nl:\n{items}");
+        let sides = sides_in(
+            SourceFormat::Yaml,
+            &text("- <<: *x\n- <<: *y\n- id: 3\n"),
+            &text("- <<: *y\n- id: 3\n"),
+        );
+        assert_eq!(
+            sides.rows,
+            [
+                same([Some(1), Some(1)]),
+                same([Some(2), Some(2)]),
+                same([Some(3), Some(3)]),
+                row([Some(4), None], RowKind::Removed, [&[], &[]]),
+                same([Some(5), Some(4)]),
+                same([Some(6), Some(5)]),
             ],
         );
     }
@@ -2019,6 +2323,37 @@ mod tests {
         assert_eq!(sides.folds, [fold]);
     }
 
+    /// The copy of the anchored `p` takes a change where the working text spells
+    /// it out.
+    #[test]
+    fn a_change_inside_a_yaml_copy_splits_no_run_at_its_anchor() {
+        let anchored = "x: &x\n  p:\n    a: 1\n    b: 1\n    c: 1\n  q: 1\nz: 1\n";
+        let sides = sides_in(
+            SourceFormat::Yaml,
+            &format!("{anchored}y: *x\n"),
+            &format!("{anchored}y:\n  p:\n    a: 2\n    b: 1\n    c: 1\n  q: 1\n"),
+        );
+        let fold = Fold {
+            rows: 1..6,
+            count: 2,
+            keyed: true,
+        };
+        assert_eq!(sides.folds, [fold]);
+    }
+
+    /// The run holds two anchored entries and the alias that copies them.
+    #[test]
+    fn a_fold_counts_no_entry_that_a_yaml_alias_copies() {
+        let text = |v: u32| format!("a: {v}\nx: &x\n  p: 1\n  q: 1\ny: *x\nz: 1\nb: {v}\n");
+        let sides = sides_in(SourceFormat::Yaml, &text(1), &text(2));
+        let fold = Fold {
+            rows: 2..5,
+            count: 3,
+            keyed: true,
+        };
+        assert_eq!(sides.folds, [fold]);
+    }
+
     #[test]
     fn a_fold_opens_until_the_next_read_lands() {
         let body = || DataDiffBody::Tree(json_sides(SETTINGS_HEAD, SETTINGS_WORK));
@@ -2108,6 +2443,19 @@ mod tests {
         assert_eq!(
             paths(&mut state, [1]),
             [Some((Side::Working, "$[1].b".to_string()))]
+        );
+    }
+
+    /// An anchored record and its entry, an alias, and a mapping with a merge
+    /// key.
+    #[test]
+    fn a_yaml_line_stands_for_the_entry_written_on_it() {
+        let text = |v: u32| format!("x: &x\n  a: {v}\ny: *x\nz:\n  <<: *x\n");
+        let mut state = landed(sides_in(SourceFormat::Yaml, &text(1), &text(2)));
+        let at = |path: &str| Some((Side::Working, path.to_string()));
+        assert_eq!(
+            paths(&mut state, [0, 1, 2, 3, 4]),
+            [at("$.x"), at("$.x.a"), at("$.y"), at("$.z"), at("$.z.`<<`")],
         );
     }
 

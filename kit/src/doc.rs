@@ -1612,7 +1612,7 @@ impl NodeRef {
     ///
     /// Each node of a copy answers one, where [`Self::original`] leads from the top
     /// of a copy inside another straight to the anchor of the inner one.
-    pub(crate) fn copy_of(&self) -> Option<NodeRef> {
+    pub fn copy_of(&self) -> Option<NodeRef> {
         let above = |node: &NodeRef| node.parent().filter(NodeRef::aliased);
         let top = iter::successors(Some(self.clone()), above).last()?;
         let original = top.original()?;
