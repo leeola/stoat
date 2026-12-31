@@ -27,6 +27,7 @@ use crate::{
     doc::{Form, Format, NodeRef},
     plan::{Bounds, Builtin, CastType, Expr, Members, PathExpr, Root, Seg, SegKind},
     run::Hit,
+    shape,
     source::Row,
     span::Span,
     syntax::ast::{BinaryOp, MetaField},
@@ -1486,8 +1487,8 @@ pub(crate) fn walk(
 /// level past the last of `bounds.depth` and pushes no match shallower than the
 /// first. It looks inside a match it pushes only when `bounds.nested` is set.
 ///
-/// It never looks inside the `<<` of a YAML merge key, since the entries that one
-/// brings in stand beside it.
+/// The `<<` of a YAML merge key matches its name alone, and the walk never looks
+/// inside it, since the entries that it brings in stand beside it.
 fn descend(value: &Value, kind: &SegKind, bounds: Bounds, level: u32, out: &mut Vec<(Value, u32)>) {
     let entries = value.entries();
     let children: Vec<(Option<Arc<str>>, Value)> = if entries.is_empty() {
@@ -1508,20 +1509,20 @@ fn descend(value: &Value, kind: &SegKind, bounds: Bounds, level: u32, out: &mut 
     let count = children.len();
     let (first, last) = bounds.depth;
     for (at, (key, child)) in children.into_iter().enumerate() {
+        let merges = key
+            .as_deref()
+            .is_some_and(|key| !shape::is_field(key, &child));
         let matched = level >= first
             && match kind {
                 SegKind::Field(name) => key.as_deref() == Some(&**name),
                 SegKind::Index(index) => list && position(*index, count) == Some(at),
                 SegKind::Spread => list,
-                SegKind::Wildcard => true,
+                SegKind::Wildcard => !merges,
                 SegKind::Meta(_) => false,
             };
         if matched {
             out.push((child.clone(), level));
         }
-        let merges = child
-            .origin()
-            .is_some_and(|node| node.form() == Form::Merge);
         if level < last && (bounds.nested || !matched) && !merges {
             descend(&child, kind, bounds, level + 1, out);
         }

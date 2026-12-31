@@ -5,7 +5,7 @@
 //! is undetermined, which is neither true nor false.
 
 use crate::{
-    doc::{Doc, NodeRef, csv},
+    doc::{Doc, Form, NodeRef, csv},
     shape,
     temporal::Temporal,
 };
@@ -217,19 +217,28 @@ impl Value {
 
     /// The values a list, a record, or a tagged value's payload holds, in
     /// order.
+    ///
+    /// The `<<` of a YAML merge key is none of them, since the entries it brings
+    /// in stand beside it.
     pub fn children(&self) -> Vec<Value> {
         match self {
             Value::List(elements) => elements.to_vec(),
             Value::Record(record) => record
                 .fields
                 .iter()
+                .filter(|(name, value)| shape::is_field(name, value))
                 .map(|(_, value)| value.clone())
                 .collect(),
             Value::Tagged(tagged) => tagged
                 .payload
                 .as_ref()
                 .map_or_else(Vec::new, Value::children),
-            Value::Node(node) => node.children().into_iter().map(Value::Node).collect(),
+            Value::Node(node) => node
+                .children()
+                .into_iter()
+                .filter(|child| child.form() != Form::Merge)
+                .map(Value::Node)
+                .collect(),
             _ => Vec::new(),
         }
     }

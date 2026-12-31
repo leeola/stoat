@@ -3889,6 +3889,43 @@ x: 1
         assert_eq!(paths, ["$.a.t.d", "$.b.t.d", "$.b.u.d", "$.c.t.d"]);
     }
 
+    /// The rows of a mapping are the values that a loader reads in it, so the `<<` of a
+    /// merge key gives none, and an edit of every row is no edit of the merge key. The
+    /// `<<` still reads by its name.
+    #[test]
+    fn a_merge_key_gives_no_row_of_its_mapping() {
+        let text = "x: &x {a: 1}\nm: {<<: *x, b: 2}\nn: {<<: [*x, {c: 3}]}\n";
+        let values = |query: &str| {
+            let rows = rows_of(text, query);
+            let values: Vec<String> = rows.iter().map(|row| row.value.to_string()).collect();
+            values.join(" ")
+        };
+        let made = "select {rows = [m, n]} | at rows | derive {k = 1} | at this";
+        let cases = [
+            ("at m", "1 2"),
+            ("at m.*", "1 2"),
+            ("at m.**", "1 2"),
+            ("at n", "1 3"),
+            ("at n.**", "1 3"),
+            (made, "1 2 1 1 3 1"),
+            ("at n.`<<`", "{a = 1} {c = 3}"),
+            ("at n.**.`<<`", "[{a = 1}, {c = 3}]"),
+            (
+                "select {v = n.`<<`} | at **",
+                "[{a = 1}, {c = 3}] {a = 1} 1 {c = 3} 3",
+            ),
+        ];
+        assert_eq!(
+            cases.map(|(query, _)| values(query)),
+            cases.map(|(_, values)| values.to_string()),
+        );
+
+        let jobs =
+            |k: &str| format!("e: &e {{}}\nm:\n  <<: *e\n  p: {{k: {k}}}\n  q: {{k: {k}}}\n");
+        let edited = try_set(&jobs("1"), "at m | set many:true {k = 5}");
+        assert_eq!(edited.expect("the edit writes"), jobs("5"));
+    }
+
     /// A merge key over a list reads the aliases and the records in it, and opens like
     /// any list. An entry that comes from a record in the text of the merge key has a
     /// note on the `<<`, since no anchor holds it.
@@ -4162,13 +4199,12 @@ x: 1
     }
 
     /// The `<<` of a merge key takes no value of a `set`, since a loader reads
-    /// nothing but a record there. That goes for a `set` over each entry of the
-    /// mapping too.
+    /// nothing but a record there. That goes for a `set` over each `<<` of a file too.
     #[test]
     fn a_merge_key_takes_no_value() {
         let refusals = |merge: &str| {
             let text = format!("x: &x {{a: 1}}\nm: {{<<: {merge}, a: 2}}\n");
-            ["set {m.`<<` = 6}", "at m\nset many:true {this = 6}"].map(|query| {
+            ["set {m.`<<` = 6}", "at **.`<<`\nset many:true {this = 6}"].map(|query| {
                 try_set(&text, query).map_err(|refusal| (refusal.code, refusal.message))
             })
         };
