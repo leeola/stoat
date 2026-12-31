@@ -2860,7 +2860,8 @@ fn escape_note(node: &NodeRef) -> Option<String> {
 /// same rule.
 ///
 /// The copy that a YAML alias reads as is not walked into either, since what it
-/// holds stands on the lines of the anchored value.
+/// holds stands on the lines of the anchored value. An entry that is
+/// [`NodeRef::merged_in_place`] is left out, since its original has the note.
 fn noted_nodes(doc: &Arc<Doc>) -> impl Iterator<Item = NodeRef> {
     let doc = Arc::clone(doc);
     let mut nodes = vec![doc.root()];
@@ -2874,7 +2875,8 @@ fn noted_nodes(doc: &Arc<Doc>) -> impl Iterator<Item = NodeRef> {
                     .get(note_start(&node)..node.span().end)
                     .is_some_and(|text| text.contains('\n'));
                 if spans_lines {
-                    nodes.extend(node.children().into_iter().rev());
+                    let children = node.children().into_iter().rev();
+                    nodes.extend(children.filter(|child| !child.merged_in_place()));
                 }
             },
             _ => {},
@@ -3397,6 +3399,30 @@ mod tests {
                 quiet(1, "2 keys"),
                 quiet(2, "1 key"),
                 quiet(5, "1 key"),
+            ],
+        );
+    }
+
+    /// An entry of a record in the text of a merge key has its note where it stands in
+    /// that text. One that comes through an alias has its note at the merge key.
+    #[test]
+    fn a_yaml_merge_key_notes_each_size_once() {
+        let text = concat!(
+            "base: &base\n  net: {a: 1}\njob:\n  <<:\n    tls: {b: 1, c: 2}\n",
+            "  own: {d: 1}\nall:\n  <<: *base\n",
+        );
+        let quiet = |line, text: &str| (line, NoteKind::Quiet, text.to_string(), None);
+        assert_eq!(
+            notes(SourceFormat::Yaml, text),
+            [
+                quiet(0, "object \u{b7} 3 keys \u{b7} 1 key"),
+                quiet(1, "1 key"),
+                quiet(2, "2 keys"),
+                quiet(3, "1 key"),
+                quiet(4, "2 keys"),
+                quiet(5, "1 key"),
+                quiet(6, "1 key"),
+                quiet(7, "1 key"),
             ],
         );
     }

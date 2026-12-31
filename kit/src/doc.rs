@@ -1587,6 +1587,15 @@ impl NodeRef {
         self.node().flags & ALIASED != 0
     }
 
+    /// Whether the node is an entry that a YAML merge key brought in from a record in
+    /// the merge key's own text, such as `a` of `<<: {a: 1}`.
+    ///
+    /// The original stands in the same merge key, so a note at both would say the same
+    /// thing twice in one place.
+    pub fn merged_in_place(&self) -> bool {
+        self.form() == Form::Merged && self.alias().is_none()
+    }
+
     /// The node that a YAML alias or merge key copied this one from, or `None` for
     /// a node that stands where its text does.
     ///

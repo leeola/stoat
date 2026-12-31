@@ -1137,7 +1137,8 @@ pub fn type_note(node: &NodeRef) -> Option<String> {
 /// and [`tree_rows`] gives their rows none.
 ///
 /// A copy that a YAML alias or merge key makes takes a note where it stands. The values
-/// in it take none, since the text of the value that it copies has them.
+/// in it take none, since the text of the value that it copies has them. An entry that is
+/// [`NodeRef::merged_in_place`] takes none either, since its original stands beside it.
 ///
 /// The notes cost a pass over the document's records and one over its nodes.
 pub fn doc_notes(doc: &Arc<Doc>) -> Vec<DocNote> {
@@ -1174,6 +1175,7 @@ pub fn doc_notes(doc: &Arc<Doc>) -> Vec<DocNote> {
     };
     while let Some(node) = stack.pop() {
         let text = match node.kind() {
+            _ if node.merged_in_place() => None,
             Kind::List if node.form() == Form::Tuple => None,
             Kind::List => holds_many_types(&node).then_some("mixed types"),
             _ => number_note(&node),

@@ -2168,16 +2168,21 @@ x: 1
 
     /// The values in the copy at an alias stand on the lines of the anchored value, which
     /// have the notes. The copy itself has a note of its own at the alias, and so has each
-    /// entry that a merge key brings in.
+    /// entry that a merge key brings in through one. A record in the text of a merge key has
+    /// its notes in that text alone.
     #[test]
     fn an_anchored_value_has_its_schema_notes_once() {
-        let mixed = |path: &str| (path.to_string(), "mixed types".to_string());
+        let note = |path: &str, words: &str| (path.to_string(), words.to_string());
+        let mixed = |path: &str| note(path, "mixed types");
+        let large = |path: &str| note(path, "above 2^53: shown as typed, never rounded");
 
         assert_eq!(
             [
                 "base: &base\n  ids: [1, a]\none: *base\ntwo: [*base]\nlast: [1, a]\n",
                 "ids: &ids [1, a]\none: *ids\n",
                 "base: &base\n  ids: [1, a]\n  net:\n    ids: [1, a]\njob:\n  <<: *base\n",
+                "job:\n  <<:\n    ids: [1, a]\n    n: 9007199254740993\n",
+                "ids: &ids [1, a]\njob:\n  <<: [{one: *ids}, {two: [1, a]}]\n  own: [1, a]\n",
             ]
             .map(schema_notes),
             [
@@ -2186,6 +2191,15 @@ x: 1
                 ["$.base.ids", "$.base.net.ids", "$.job.ids"]
                     .map(mixed)
                     .to_vec(),
+                vec![mixed("$.job.`<<`.ids"), large("$.job.`<<`.n")],
+                [
+                    "$.ids",
+                    "$.job.`<<`[0].one",
+                    "$.job.`<<`[1].two",
+                    "$.job.own",
+                ]
+                .map(mixed)
+                .to_vec(),
             ],
         );
     }
