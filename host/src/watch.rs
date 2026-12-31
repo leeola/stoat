@@ -23,6 +23,12 @@ pub enum FsEventKind {
     /// another tree.
     Removed,
     Renamed,
+    /// A path that stands there, although no event told of its arrival.
+    ///
+    /// Nobody is known to have written it, so a caller that looks for writes
+    /// passes it by. No platform reports this kind. It comes from
+    /// [`FsWatchHost::report_found`].
+    Found,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -77,6 +83,12 @@ pub trait FsWatchHost: Send + Sync {
     /// drain loop); does not block.
     fn try_recv(&self) -> Option<FsWatchEvent>;
 
+    /// Queue `path` as [`FsEventKind::Found`].
+    ///
+    /// A caller that looks through the tree on another thread reports here what
+    /// it finds, so that the drain reads it in line with the other events.
+    fn report_found(&self, path: &Path);
+
     /// Install a callback the host runs when the queue goes from empty
     /// to occupied.
     ///
@@ -99,19 +111,29 @@ pub trait FsWatchHost: Send + Sync {
 /// since a new directory needs its own watch. A merged event reported as a
 /// modification leaves that directory unwatched.
 ///
-/// A removal after one of them is a rename, which gives no direction and sends
-/// the caller to the disk. It can be the removal of an earlier file or directory
-/// at the path, see [`FsEventKind::Removed`].
+/// A path that is found adds nothing to an arrival. With a modification, before
+/// or after it, it makes a creation, which is both an arrival and a write.
+///
+/// A removal after one of these three kinds is a rename, which gives no direction
+/// and sends the caller to the disk. It can be the removal of an earlier file or
+/// directory at the path, see [`FsEventKind::Removed`].
 ///
 /// Every other pair takes the later kind, which is the one that describes
 /// the file's present state.
 pub fn merge_event_kind(prev: Option<FsEventKind>, next: FsEventKind) -> FsEventKind {
     match (prev, next) {
-        (Some(FsEventKind::Created), FsEventKind::Modified) => FsEventKind::Created,
-        (Some(FsEventKind::Renamed), FsEventKind::Modified) => FsEventKind::Renamed,
-        (Some(FsEventKind::Created | FsEventKind::Renamed), FsEventKind::Removed) => {
+        (Some(FsEventKind::Created), FsEventKind::Modified | FsEventKind::Found) => {
+            FsEventKind::Created
+        },
+        (Some(FsEventKind::Renamed), FsEventKind::Modified | FsEventKind::Found) => {
             FsEventKind::Renamed
         },
+        (Some(FsEventKind::Modified), FsEventKind::Found)
+        | (Some(FsEventKind::Found), FsEventKind::Modified) => FsEventKind::Created,
+        (
+            Some(FsEventKind::Created | FsEventKind::Renamed | FsEventKind::Found),
+            FsEventKind::Removed,
+        ) => FsEventKind::Renamed,
         _ => next,
     }
 }
@@ -167,29 +189,7 @@ impl LocalFsWatcher {
                 return;
             };
 
-            let was_empty = {
-                let mut q = queue_for_handler
-                    .lock()
-                    .expect("LocalFsWatcher queue poisoned");
-                let was_empty = q.is_empty();
-                for path in event.paths {
-                    let merged = merge_event_kind(q.get(&path).copied(), kind);
-                    q.insert(path, merged);
-                }
-                was_empty && !q.is_empty()
-            };
-
-            // Only the empty-to-occupied edge, so a burst wakes the drain
-            // once rather than per event. The drain empties the map, which
-            // is what arms the next edge.
-            if was_empty
-                && let Some(wake) = wake_for_handler
-                    .lock()
-                    .expect("LocalFsWatcher wake poisoned")
-                    .as_ref()
-            {
-                wake();
-            }
+            enqueue(&queue_for_handler, &wake_for_handler, event.paths, kind);
         })
         .map_err(notify_to_io)?;
 
@@ -279,6 +279,15 @@ impl FsWatchHost for LocalFsWatcher {
             .map(|(path, kind)| FsWatchEvent { path, kind })
     }
 
+    fn report_found(&self, path: &Path) {
+        enqueue(
+            &self.queue,
+            &self.wake,
+            [path.to_path_buf()],
+            FsEventKind::Found,
+        );
+    }
+
     fn set_wake(&self, wake: WakeFn) {
         *self.wake.lock().expect("LocalFsWatcher wake poisoned") = Some(wake);
     }
@@ -315,6 +324,35 @@ impl FsWatchHost for NoopFsWatcher {
 
     fn try_recv(&self) -> Option<FsWatchEvent> {
         None
+    }
+
+    fn report_found(&self, _path: &Path) {}
+}
+
+/// Queue an event of `kind` for each of `paths`, and run the wake if they are
+/// the first to wait.
+///
+/// Only the empty-to-occupied edge wakes, so a burst wakes the drain once
+/// rather than per event. The drain empties the map, which is what arms the
+/// next edge.
+fn enqueue(
+    queue: &Mutex<BTreeMap<PathBuf, FsEventKind>>,
+    wake: &Mutex<Option<WakeFn>>,
+    paths: impl IntoIterator<Item = PathBuf>,
+    kind: FsEventKind,
+) {
+    let was_empty = {
+        let mut q = queue.lock().expect("LocalFsWatcher queue poisoned");
+        let was_empty = q.is_empty();
+        for path in paths {
+            let merged = merge_event_kind(q.get(&path).copied(), kind);
+            q.insert(path, merged);
+        }
+        was_empty && !q.is_empty()
+    };
+
+    if was_empty && let Some(wake) = wake.lock().expect("LocalFsWatcher wake poisoned").as_ref() {
+        wake();
     }
 }
 
@@ -357,7 +395,10 @@ fn directory_id(_path: &Path) -> Option<(u64, u64)> {
 mod tests {
     use super::*;
     use notify::event::{AccessKind, CreateKind, DataChange, RemoveKind, RenameMode};
-    use std::fs;
+    use std::{
+        fs, iter,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
     use tempfile::TempDir;
 
     #[test]
@@ -420,11 +461,37 @@ mod tests {
         assert_eq!((before, gone, dropped), (false, true, [true, false]));
     }
 
+    /// The thread that finds a path is not the one that drains the queue, so the
+    /// drain has to be woken for it.
+    #[test]
+    fn found_paths_wake_the_drain_once() {
+        let watcher = LocalFsWatcher::new().expect("a watcher");
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counter = wakes.clone();
+        watcher.set_wake(Box::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }));
+
+        let paths = ["/a", "/b"].map(PathBuf::from);
+        for path in &paths {
+            watcher.report_found(path);
+        }
+        let queued: Vec<FsWatchEvent> = iter::from_fn(|| watcher.try_recv()).collect();
+
+        let kind = FsEventKind::Found;
+        assert_eq!(
+            (wakes.load(Ordering::Relaxed), queued),
+            (1, paths.map(|path| FsWatchEvent { path, kind }).to_vec()),
+        );
+    }
+
     /// An arrival is kept, because a caller that acts on it still has to see
-    /// it. A removal after it leaves open which of the two the disk shows.
+    /// it. A removal after it leaves open which of the two the disk shows. A
+    /// path that was found and written counts as created, since neither kind
+    /// says both.
     #[test]
     fn merging_keeps_an_arrival_and_otherwise_takes_the_later_kind() {
-        use FsEventKind::{Created, Modified, Removed, Renamed};
+        use FsEventKind::{Created, Found, Modified, Removed, Renamed};
 
         let cases = [
             (None, Modified, Modified),
@@ -439,6 +506,13 @@ mod tests {
             (Some(Modified), Created, Created),
             (Some(Modified), Removed, Removed),
             (Some(Removed), Created, Created),
+            (None, Found, Found),
+            (Some(Created), Found, Created),
+            (Some(Renamed), Found, Renamed),
+            (Some(Modified), Found, Created),
+            (Some(Found), Modified, Created),
+            (Some(Removed), Found, Found),
+            (Some(Found), Removed, Renamed),
         ];
         for (prev, next, expected) in cases {
             assert_eq!(

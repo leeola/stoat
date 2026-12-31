@@ -267,13 +267,17 @@ impl<'a> DepartedPaths<'a> {
 /// again when it stops there, so a checkout's worth of paths drains over
 /// several turns instead of stalling one.
 ///
-/// A directory that arrives is watched and its entries are queued as created
-/// events, which the next turn takes ahead of the host's queue under the same
-/// cap.
+/// A directory that arrives is watched and its entries are queued as events of
+/// the same kind, which the next turn takes ahead of the host's queue under the
+/// same cap.
 ///
 /// The root of a working tree is the exception. An event there, or on the
 /// tree's git directory, can be the last one of that tree. Its workspaces look
 /// for the tree again from then on, and read all of it once it is back.
+///
+/// A directory that a change of the ignore rules lets in stood there before, so
+/// [`Stoat::report_let_in_directories`] looks for it. It is found rather than
+/// created, and no follow lands on a file in it, since nobody wrote one.
 ///
 /// The follow test, the ignore verdict, and the `.git` test read
 /// [`repo_root`](crate::workspace::Workspace::repo_root), and the finder and
@@ -390,10 +394,7 @@ pub fn drain_fs_watch_events(stoat: &mut Stoat) {
         }
 
         if (stoat.live_reload || !stoat.active_workspace().diff_changes_views.is_empty())
-            && matches!(
-                kind,
-                FsEventKind::Modified | FsEventKind::Created | FsEventKind::Renamed
-            )
+            && kind != FsEventKind::Removed
             && stoat
                 .active_workspace()
                 .buffers
@@ -407,13 +408,7 @@ pub fn drain_fs_watch_events(stoat: &mut Stoat) {
         // source-tree change rather than build churn. Anything that adds or
         // removes a path moves the set a walk lists, and a plain content edit
         // does not.
-        if !in_git_dir
-            && path.starts_with(&repo_root)
-            && matches!(
-                kind,
-                FsEventKind::Created | FsEventKind::Removed | FsEventKind::Renamed
-            )
-        {
+        if !in_git_dir && path.starts_with(&repo_root) && kind != FsEventKind::Modified {
             // Read before anything decides what to do with the path, since a
             // directory and a file lead in different directions below. The
             // stat is affordable here because the ignored-directory filter
@@ -427,12 +422,12 @@ pub fn drain_fs_watch_events(stoat: &mut Stoat) {
             // Watches are per directory, so one that arrives after startup is
             // invisible until it gets its own, and what it already holds raised
             // no event.
-            if matches!(kind, FsEventKind::Created | FsEventKind::Renamed)
+            if kind != FsEventKind::Removed
                 && arrived.as_ref().is_some_and(|meta| meta.is_dir)
                 && path != repo_root
                 && !dir_ignored(stoat, &path, &repo_root, &mut repo)
             {
-                adopt_directory(stoat, &path);
+                adopt_directory(stoat, &path, kind);
             }
 
             if path.starts_with(&git_root)
@@ -464,6 +459,10 @@ pub fn drain_fs_watch_events(stoat: &mut Stoat) {
         }
         if !in_git_dir && path.starts_with(&repo_root) {
             tally_stale = true;
+            if is_ignore_file && let Some(dir) = path.parent() {
+                let ws = stoat.active_workspace_mut();
+                ws.changed_rules.push(dir.to_path_buf());
+            }
         }
         if path.starts_with(&git_root) && stoat.language_registry.for_path(&path).is_some() {
             arm_index_external_edit_debounce(stoat, path);
@@ -484,6 +483,14 @@ pub fn drain_fs_watch_events(stoat: &mut Stoat) {
     // the loop for them.
     if !stoat.fs_watch_backlog.is_empty() {
         stoat.drain_notify.notify_one();
+        return;
+    }
+
+    // A directory that waits in the backlog is not on the record of the tree
+    // yet, and the look takes it for one that the rules let in.
+    let changed = std::mem::take(&mut stoat.active_workspace_mut().changed_rules);
+    if !changed.is_empty() {
+        stoat.report_let_in_directories(changed);
     }
 }
 
@@ -550,7 +557,7 @@ pub fn hand_over_file_events(stoat: &mut Stoat, left: WorkspaceId) {
     }
 }
 
-/// Watch a directory that arrived in the tree, and queue a created event for
+/// Watch a directory that arrived in the tree, and queue an event of `kind` for
 /// each entry it holds.
 ///
 /// A tool that makes a directory and writes into it at once is done before this
@@ -565,11 +572,12 @@ pub fn hand_over_file_events(stoat: &mut Stoat, left: WorkspaceId) {
 /// A directory that gets no watch raises no event for what is made in it later,
 /// so its tree counts as unwatched from then on. One that cannot be read holds
 /// nothing that a walk finds, and changes nothing.
-fn adopt_directory(stoat: &mut Stoat, dir: &Path) {
+fn adopt_directory(stoat: &mut Stoat, dir: &Path, kind: FsEventKind) {
     let watched = stoat.fs_watch_host.watch(dir).is_ok();
     let Ok(entries) = stoat.fs_host.list_dir(dir) else {
         return;
     };
+    stoat.note_arrived_directory(dir);
     if !watched {
         stoat.note_unwatched_directory();
     }
@@ -577,7 +585,7 @@ fn adopt_directory(stoat: &mut Stoat, dir: &Path) {
         entries
             .into_iter()
             .filter(|entry| !entry.is_symlink)
-            .map(|entry| (dir.join(entry.name.as_str()), FsEventKind::Created)),
+            .map(|entry| (dir.join(entry.name.as_str()), kind)),
     );
 }
 

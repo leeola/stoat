@@ -209,6 +209,10 @@ impl FsWatchHost for FakeFsWatcher {
             .pop_front()
     }
 
+    fn report_found(&self, path: &Path) {
+        self.inject(path, FsEventKind::Found);
+    }
+
     fn set_wake(&self, wake: WakeFn) {
         *self.wake.lock().expect("FakeFsWatcher poisoned") = Some(wake);
     }

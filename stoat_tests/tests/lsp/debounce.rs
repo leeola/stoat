@@ -1157,6 +1157,149 @@ fn an_ignore_edit_retires_the_cached_verdicts() {
     assert_eq!(edit_ignore_file(".ignore"), (true, 1));
 }
 
+/// No event tells of a directory that stood there before the rules let it in. A
+/// buffer of a file in it can be behind the disk, where nothing watched the
+/// file.
+#[test]
+fn a_directory_that_an_ignore_edit_lets_in_is_adopted() {
+    let mut h = ignored_dir_harness();
+    h.stoat.live_reload = true;
+    let_gen_in(&mut h);
+
+    let deep = HashSet::from([PathBuf::from("/repo/gen/sub/a.rs")]);
+    assert_eq!(
+        (
+            watch_counts(&h, ["/repo/gen", "/repo/gen/sub", "/repo/out"]),
+            h.stoat.index_pending_external_edits.clone(),
+            h.stoat.live_reload_pending.clone(),
+        ),
+        ([1, 1, 0], deep.clone(), deep),
+    );
+}
+
+/// The rules were written, and the files that they let in were not.
+#[test]
+fn a_follow_stays_with_the_rules_that_let_a_directory_in() {
+    let mut h = ignored_dir_harness();
+    h.stoat.follow_changes = true;
+    let_gen_in(&mut h);
+
+    assert_eq!(
+        h.stoat.follow_pending,
+        Some(PathBuf::from("/repo/.gitignore")),
+    );
+}
+
+/// What happens in a hidden directory goes unread. The directory can also be
+/// made again there, and its watch ended with the one before.
+#[test]
+fn a_directory_that_the_rules_hid_is_read_again_when_they_let_it_in() {
+    let mut h = ignored_dir_harness();
+    let_gen_in(&mut h);
+    h.stoat.index_pending_external_edits.clear();
+
+    edit_rules(&mut h, "gen/\nout/\n");
+    edit_rules(&mut h, "out/\n");
+
+    assert_eq!(
+        (
+            watch_counts(&h, ["/repo/gen", "/repo/gen/sub", "/repo/out"]),
+            h.stoat.index_pending_external_edits.clone(),
+        ),
+        (
+            [2, 2, 0],
+            HashSet::from([PathBuf::from("/repo/gen/sub/a.rs")]),
+        ),
+    );
+}
+
+/// A directory without a watch can be one that failed to get it. All of it would
+/// be read again after each change of the rules.
+#[test]
+fn an_ignore_edit_reads_nothing_again_where_a_watch_failed() {
+    let mut h = ignored_dir_harness();
+    h.fake_fs().insert_file("/repo/full/a.rs", "");
+    h.fake_fs_watcher().fail_watches_of("/repo/full");
+    let_gen_in(&mut h);
+
+    assert_eq!(
+        h.stoat.index_pending_external_edits,
+        HashSet::from([PathBuf::from("/repo/gen/sub/a.rs")]),
+    );
+}
+
+/// The rules in a directory reach no further than the directory, and all of it
+/// arrives by itself.
+#[test]
+fn a_directory_that_brings_ignore_rules_is_read_once() {
+    let mut h = ignored_dir_harness();
+    h.stoat.watch_active_root();
+    h.fake_fs().insert_files([
+        ("/repo/new/.gitignore", "out/\n"),
+        ("/repo/new/a/b/c.rs", ""),
+    ]);
+    let seen = h.fake_fs().ops().len();
+    h.fake_fs_watcher()
+        .inject(Path::new("/repo/new"), FsEventKind::Created);
+    drain_until_quiet(&mut h);
+
+    let lists_the_root =
+        |op: &FakeFsOp| matches!(op, FakeFsOp::ListDir { path } if path == Path::new("/repo"));
+    assert_eq!(
+        (
+            watch_counts(&h, ["/repo/new", "/repo/new/a", "/repo/new/a/b"]),
+            h.fake_fs().ops()[seen..].iter().any(lists_the_root),
+        ),
+        ([1; 3], false),
+    );
+}
+
+/// The workspace in front can be in another tree, or in the same one. There it
+/// makes the watches of what the rules let in before the one behind reads it.
+#[test]
+fn a_directory_let_in_behind_another_workspace_is_read_on_the_way_back() {
+    let edits = ["/other", "/repo"].map(|front| {
+        let (mut h, home, away) = two_workspaces();
+        root_at(&mut h, away, front);
+        switch_active_workspace(&mut h.stoat, away);
+        let_gen_in(&mut h);
+
+        switch_active_workspace(&mut h.stoat, home);
+        drain_until_quiet(&mut h);
+        h.stoat.index_pending_external_edits.clone()
+    });
+
+    let deep = PathBuf::from("/repo/gen/sub/a.rs");
+    assert_eq!(edits, [(); 2].map(|()| HashSet::from([deep.clone()])));
+}
+
+/// Watch the active workspace's tree while the rules of `/repo` keep `gen` and
+/// `out` out, open the file in `gen`, and then change the rules to let `gen` in.
+fn let_gen_in(h: &mut stoat::test_harness::TestHarness) {
+    h.fake_fs().insert_files([
+        ("/repo/.gitignore", "gen/\nout/\n"),
+        ("/repo/gen/sub/a.rs", ""),
+        ("/repo/out/b.rs", ""),
+    ]);
+    h.stoat.watch_active_root();
+    h.open_file(Path::new("/repo/gen/sub/a.rs"));
+    edit_rules(h, "out/\n");
+}
+
+fn edit_rules(h: &mut stoat::test_harness::TestHarness, rules: &str) {
+    let file = Path::new("/repo/.gitignore");
+    h.fake_fs().insert_file(file, rules);
+    h.fake_fs_watcher().inject(file, FsEventKind::Modified);
+    drain_until_quiet(h);
+}
+
+fn watch_counts<const N: usize>(
+    h: &stoat::test_harness::TestHarness,
+    dirs: [&str; N],
+) -> [usize; N] {
+    dirs.map(|dir| h.fake_fs_watcher().watch_count(Path::new(dir)))
+}
+
 /// A worktree can lie in a directory that the checkout around it ignores, so the
 /// verdict of either repository says nothing about the other.
 #[test]

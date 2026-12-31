@@ -238,6 +238,9 @@ pub struct Workspace {
     /// another workspace was active, for this one to read when it is active
     /// again.
     pub(crate) missed_events: MissedEvents,
+    /// The directories whose ignore files changed, until the drain of the file
+    /// events looks for what the rules let in.
+    pub(crate) changed_rules: Vec<PathBuf>,
     /// The [`Self::git_root`] that [`Self::repo_root`] was resolved for, or
     /// `None` before the first resolution.
     ///
@@ -790,6 +793,7 @@ impl Workspace {
             repo_root: None,
             git_dirs: None,
             missed_events: MissedEvents::default(),
+            changed_rules: Vec::new(),
             repo_root_for: None,
             repo_root_at: None,
             left_tree: None,
