@@ -508,6 +508,10 @@ pub trait GitRepo: Send + Sync {
 
     /// Apply a unified-diff patch to the index. Most callers will want
     /// to drive this through the review-apply flow rather than directly.
+    ///
+    /// The entry that the patch changes keeps its mode, and a patch with LF line
+    /// ends takes the entry's own. A file with no entry gets the mode and the
+    /// line ends that `git add` stores for the file on disk.
     fn apply_to_index(&self, patch: &str) -> Result<(), GitApplyError>;
 
     /// Read the full tree at `sha` as a map of repo-relative path to
@@ -816,6 +820,12 @@ pub trait GitRepo: Send + Sync {
     /// `None` removes it. Every path the updates do not name keeps the entry
     /// oid it already had, so an untouched blob is never read, never re-hashed,
     /// and never required to be UTF-8. Returns the new tree's oid.
+    ///
+    /// A file that the tree holds keeps its mode, and content with LF line ends
+    /// takes the file's own. A file that the tree lacks gets the mode and the
+    /// line ends that `git add` stores for the file on disk. With no such file
+    /// on disk, the first parent of `base_sha` gives them, so a deleted file
+    /// comes back as it was stored.
     ///
     /// Writes objects but no commit and no ref, so a caller that builds a tree
     /// and then fails leaves the branch where it was.

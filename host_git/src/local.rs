@@ -68,6 +68,9 @@ const UNSTAGED: Status = Status::WT_NEW
 /// pushing the rest of the message out of view.
 const QUOTED_LINE_MAX: usize = 80;
 
+/// The mode of a file that git stores as executable.
+const EXECUTABLE: u32 = 0o100755;
+
 /// The start of the message git gives the reflog entry a push writes to a
 /// remote-tracking ref.
 const PUSH_REFLOG_PREFIX: &[u8] = b"update by push";
@@ -571,24 +574,21 @@ impl GitRepo for LocalGitRepo {
     fn apply_to_index(&self, patch: &str) -> Result<(), GitApplyError> {
         let repo = self.repo.lock().expect("git repo lock");
 
-        // The patch states no mode, and libgit2 writes the post-image entry at
-        // 100644 then. A mode header needs the blob ids of an `index` line,
-        // which the patch builder does not have, so the mode is read here and
-        // put back after the apply.
+        // The patch states no mode but the 100644 of a file it adds, so libgit2
+        // writes the post-image entry at 100644. A mode header needs the blob
+        // ids of an `index` line, which the patch builder does not have, so the
+        // mode is read here and set after the apply.
         let rel = patch_target_path(patch);
-        let prior_mode = match rel {
-            Some(rel) => index_mode(&repo, rel).map_err(err_msg)?,
-            None => None,
+        let stored = match rel {
+            Some(rel) => stored_in_index(&repo, rel).map_err(err_msg)?,
+            None => StoredAs::default(),
         };
 
         // The patch builder works in normalized text, and the apply compares
         // the pre-image byte for byte against the blob, so a blob committed
         // with CRLF needs its endings in the hunk. A patch that already
         // carries `\r\n`, as a conflict resolution's does, goes as written.
-        let crlf = !patch.contains("\r\n")
-            && rel
-                .and_then(|rel| index_blob_text(&repo, rel))
-                .is_some_and(|text| LineEnding::detect(&text) == LineEnding::Crlf);
+        let crlf = !patch.contains("\r\n") && stored.ending == LineEnding::Crlf;
         let crlf_patch;
         let patch = match crlf {
             true => {
@@ -602,8 +602,8 @@ impl GitRepo for LocalGitRepo {
         if let Err(err) = repo.apply(&diff, ApplyLocation::Index, None) {
             return Err(apply_error(&repo, patch, &err));
         }
-        if let (Some(rel), Some(mode)) = (rel, prior_mode) {
-            restore_index_mode(&repo, rel, mode).map_err(err_msg)?;
+        if let Some(rel) = rel {
+            restore_index_mode(&repo, rel, stored.mode).map_err(err_msg)?;
         }
         Ok(())
     }
@@ -663,10 +663,10 @@ impl GitRepo for LocalGitRepo {
         updates: &[(PathBuf, Option<String>)],
     ) -> Result<String, GitApplyError> {
         let repo = self.repo.lock().expect("git repo lock");
-        let base = git2::Oid::from_str(base_sha)
+        let commit = git2::Oid::from_str(base_sha)
             .and_then(|oid| repo.find_commit(oid))
-            .and_then(|commit| commit.tree())
             .map_err(err_msg)?;
+        let base = commit.tree().map_err(err_msg)?;
 
         // The blobs are written before the builder runs because upsert takes an
         // oid, and a blob written for an update the builder then rejects is
@@ -676,31 +676,30 @@ impl GitRepo for LocalGitRepo {
         for (path, content) in updates {
             match content {
                 Some(content) => {
-                    // An update arrives as normalized text, so a blob the base
-                    // tree holds with CRLF gets its endings back. A text that
-                    // already carries `\r\n` goes as written.
+                    let stored = stored_in_commit(&repo, &commit, path).map_err(err_msg)?;
+                    let mode = match stored.mode {
+                        EXECUTABLE => git2::FileMode::BlobExecutable,
+                        _ => git2::FileMode::Blob,
+                    };
+
+                    // An update arrives as normalized text, so a file stored
+                    // with CRLF gets its endings back. A text that already
+                    // carries `\r\n` goes as written.
                     let ending = match content.contains("\r\n") {
                         true => LineEnding::Lf,
-                        false => tree_blob_ending(&repo, &base, path),
+                        false => stored.ending,
                     };
                     let content = ending.restore(content);
-                    written.push((path, repo.blob(content.as_bytes()).map_err(err_msg)?))
+                    let blob = repo.blob(content.as_bytes()).map_err(err_msg)?;
+                    written.push((path, blob, mode));
                 },
                 None => {
                     builder.remove(path);
                 },
             }
         }
-        for (path, blob) in &written {
-            // An update replaces a file's contents only, so a script the base
-            // tree holds as executable stays executable.
-            let mode = match base.get_path(path) {
-                Ok(entry) if entry.filemode() == i32::from(git2::FileMode::BlobExecutable) => {
-                    git2::FileMode::BlobExecutable
-                },
-                _ => git2::FileMode::Blob,
-            };
-            builder.upsert(path, *blob, mode);
+        for (path, blob, mode) in written {
+            builder.upsert(path, blob, mode);
         }
 
         builder
@@ -1799,18 +1798,118 @@ fn apply_error(repo: &Repository, patch: &str, err: &git2::Error) -> GitApplyErr
     .build()
 }
 
-/// The line ending of the blob `tree` holds at `path`, or [`LineEnding::Lf`]
-/// when the path holds no UTF-8 blob.
-fn tree_blob_ending(repo: &Repository, tree: &git2::Tree<'_>, path: &Path) -> LineEnding {
-    tree.get_path(path)
+/// What git stores of a file besides its text.
+///
+/// The staging keys hand over normalized text, which carries neither the mode
+/// nor the line ends, so each write adds both. The default is a plain file with
+/// LF line ends.
+struct StoredAs {
+    mode: u32,
+    ending: LineEnding,
+}
+
+impl Default for StoredAs {
+    fn default() -> Self {
+        Self {
+            mode: git2::FileMode::Blob.into(),
+            ending: LineEnding::Lf,
+        }
+    }
+}
+
+/// How the index stores the file at `rel`, or how `git add` would store it when
+/// it has no entry.
+fn stored_in_index(repo: &Repository, rel: &Path) -> Result<StoredAs, git2::Error> {
+    let entry = {
+        let mut index = repo.index()?;
+        // A held handle keeps the index it loaded first, and another process
+        // sometimes rewrites the file after that load.
+        index.read(false)?;
+        staged_entry(&index, rel)
+    };
+    let stored = stored_as(repo, entry.map(|entry| (entry.mode, entry.id)), rel)?;
+    Ok(stored.unwrap_or_default())
+}
+
+/// How `commit` stores the file at `rel`, or how `git add` would store it when
+/// the commit lacks it.
+///
+/// A file that is gone from the disk too is one that the commit deletes, so the
+/// first parent answers for it.
+fn stored_in_commit(
+    repo: &Repository,
+    commit: &Commit<'_>,
+    rel: &Path,
+) -> Result<StoredAs, git2::Error> {
+    let entry_in = |commit: &Commit<'_>| {
+        let entry = commit.tree().ok()?.get_path(rel).ok()?;
+        Some((entry.filemode() as u32, entry.id()))
+    };
+    let stored = match stored_as(repo, entry_in(commit), rel)? {
+        Some(stored) => Some(stored),
+        None => {
+            let parent = commit.parent(0).ok();
+            stored_as(repo, parent.as_ref().and_then(entry_in), rel)?
+        },
+    };
+    Ok(stored.unwrap_or_default())
+}
+
+/// How git stores the file at `rel`, or `None` when neither `entry` nor the disk
+/// holds it.
+///
+/// `entry` is the mode and the blob of the entry that a write replaces. A blob
+/// with no line end does not tell the ending, so the file on disk gives it, and
+/// a file with no entry takes both from there.
+fn stored_as(
+    repo: &Repository,
+    entry: Option<(u32, git2::Oid)>,
+    rel: &Path,
+) -> Result<Option<StoredAs>, git2::Error> {
+    if let Some((mode, id)) = entry
+        && let Some(ending) = blob_ending(repo, id)
+    {
+        return Ok(Some(StoredAs { mode, ending }));
+    }
+
+    let added = added_entry(repo, rel)?;
+    let ending = added
+        .as_ref()
+        .and_then(|added| blob_ending(repo, added.id))
+        .unwrap_or_default();
+    let mode = match (entry, added) {
+        (Some((mode, _)), _) => mode,
+        (None, Some(added)) if added.mode == EXECUTABLE => EXECUTABLE,
+        // Text stored under a link's mode would read as the link's target.
+        (None, Some(_)) => git2::FileMode::Blob.into(),
+        (None, None) => return Ok(None),
+    };
+    Ok(Some(StoredAs { mode, ending }))
+}
+
+/// The entry that `git add` stores for the file at `rel`, or `None` when the
+/// disk holds no such file. The index keeps what it has.
+///
+/// git decides the mode and the line ends by the attributes and the settings of
+/// the repository, so it is asked for the entry.
+fn added_entry(repo: &Repository, rel: &Path) -> Result<Option<IndexEntry>, git2::Error> {
+    let mut index = repo.index()?;
+    let entry = index
+        .add_path(rel)
         .ok()
-        .and_then(|entry| repo.find_blob(entry.id()).ok())
-        .and_then(|blob| {
-            std::str::from_utf8(blob.content())
-                .ok()
-                .map(LineEnding::detect)
-        })
-        .unwrap_or(LineEnding::Lf)
+        .and_then(|()| staged_entry(&index, rel));
+    // Every `Index` of one `Repository` is the same index in memory. Without a
+    // forced reload the entry goes to disk with the next write.
+    index.read(true)?;
+    Ok(entry)
+}
+
+/// The ending of the lines in the blob `id`, or `None` when it holds no line end
+/// or is not UTF-8.
+fn blob_ending(repo: &Repository, id: git2::Oid) -> Option<LineEnding> {
+    let blob = repo.find_blob(id).ok()?;
+    let text = std::str::from_utf8(blob.content()).ok()?;
+    text.contains('\n').then(|| LineEnding::detect(text))
 }
 
 /// `patch` with each hunk line ending in `\r\n`, for a blob that uses CRLF.
@@ -1850,16 +1949,6 @@ fn staged_entry(index: &Index, rel: &Path) -> Option<IndexEntry> {
         Component::Normal(_) => index.get_path(rel, 0),
         _ => None,
     }
-}
-
-/// The mode of the stage-0 index entry at `rel`, or `None` when the index
-/// holds no such entry.
-fn index_mode(repo: &Repository, rel: &Path) -> Result<Option<u32>, git2::Error> {
-    let mut index = repo.index()?;
-    // A held handle keeps the index it loaded first, and another process
-    // sometimes rewrites the file after that load.
-    index.read(false)?;
-    Ok(staged_entry(&index, rel).map(|entry| entry.mode))
 }
 
 /// Put `mode` back on the index entry at `rel` after an apply that wrote it at
@@ -2732,6 +2821,46 @@ mod tests {
             repo.find_blob(entry.id()).unwrap().content().to_vec()
         };
         assert_eq!(blob, b"one\r\nTWO\r\n");
+    }
+
+    /// A path that the base tree lacks joins as `git add` stores the file on
+    /// disk. A file that the base commit deletes comes back as the commit before
+    /// holds it.
+    #[test]
+    fn tree_with_updates_gives_a_joining_path_its_mode_and_endings() {
+        let (dir, repo, _) = seeded_repo();
+        let [gone, added] = ["gone.sh", "added.sh"].map(|name| dir.path().join(name));
+        std::fs::write(&gone, b"one\r\n").unwrap();
+        std::fs::set_permissions(&gone, Permissions::from_mode(0o755)).unwrap();
+        let held = commit_files(&repo, &dir, &[("gone.sh", b"one\r\n")]);
+
+        let git = discover(&dir);
+        let base = {
+            let updates = [(PathBuf::from("gone.sh"), None)];
+            let tree = git.tree_with_updates(&held, &updates).unwrap();
+            git.create_commit(Some(&held), &tree, "drop", "test", "t@t")
+                .unwrap()
+        };
+        std::fs::rename(&gone, &added).unwrap();
+
+        let updates =
+            ["gone.sh", "added.sh"].map(|path| (PathBuf::from(path), Some("two\n".to_string())));
+        let oid = git
+            .tree_with_updates(&base, &updates)
+            .expect("the update writes a tree");
+
+        let tree = repo.find_tree(Oid::from_str(&oid).unwrap()).unwrap();
+        let stored = ["gone.sh", "added.sh"].map(|path| {
+            let entry = tree.get_path(Path::new(path)).unwrap();
+            let blob = repo.find_blob(entry.id()).unwrap();
+            (entry.filemode(), blob.content().to_vec())
+        });
+        assert_eq!(stored, [(); 2].map(|()| (0o100755, b"two\r\n".to_vec())));
+        assert_eq!(
+            git.index_content(&added),
+            None,
+            "the index should not take the file"
+        );
     }
 
     /// A conflict resolved by deleting a file, and a rebased pick over a commit

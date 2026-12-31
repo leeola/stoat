@@ -5,6 +5,8 @@
 use git2::{FileMode, Oid, Repository, Signature};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs::Permissions,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 use stoat::{
@@ -166,12 +168,18 @@ impl TestRepo {
 }
 
 fn staged_blob(workdir: &Path, rel: &str) -> Option<String> {
+    staged_file(workdir, rel).map(|(_, text)| text)
+}
+
+/// The mode and the text that the index holds at `rel`.
+fn staged_file(workdir: &Path, rel: &str) -> Option<(u32, String)> {
     let repo = Repository::open(workdir).ok()?;
     let mut index = repo.index().ok()?;
     index.read(true).ok()?;
     let entry = index.get_path(Path::new(rel), 0)?;
     let blob = repo.find_blob(entry.id).ok()?;
-    std::str::from_utf8(blob.content()).ok().map(String::from)
+    let text = std::str::from_utf8(blob.content()).ok()?;
+    Some((entry.mode, text.to_string()))
 }
 
 /// Each changed file as its path, whether it is staged, and whether it is
@@ -973,18 +981,70 @@ fn apply_to_index_keeps_an_executable_mode() {
     let repo = LocalGit::new().discover(tr.path()).unwrap();
     repo.apply_to_index(patch).expect("apply ok");
 
-    let mode = {
-        let repo = Repository::open(tr.path()).expect("open repo");
-        let mut index = repo.index().expect("index");
-        index.read(true).expect("read index");
-        index.get_path(Path::new("run.sh"), 0).expect("entry").mode
-    };
     assert_eq!(
-        (mode, staged_blob(tr.path(), "run.sh")),
-        (
-            u32::from(FileMode::BlobExecutable),
-            Some("echo new\n".to_string()),
-        ),
+        staged_file(tr.path(), "run.sh"),
+        Some((0o100755, "echo new\n".to_string())),
+    );
+}
+
+/// A patch carries neither the mode nor the line ends of the file it adds, so
+/// both are what `git add` stores for the file on disk, which goes by the
+/// attributes of the repository. The patch for a link holds the text behind it,
+/// so the link goes in as a plain file.
+#[test]
+fn apply_to_index_adds_a_file_with_its_mode_and_endings() {
+    let tr = TestRepo::new();
+    tr.commit_file(".gitattributes", "*.txt text\n")
+        .write("run.sh", "one\r\ntwo\r\n")
+        .write("note.txt", "one\r\ntwo\r\n");
+    std::fs::set_permissions(tr.join("run.sh"), Permissions::from_mode(0o755)).expect("set mode");
+    std::os::unix::fs::symlink("run.sh", tr.join("link.sh")).expect("make link");
+    let repo = LocalGit::new().discover(tr.path()).unwrap();
+
+    let stored = ["run.sh", "note.txt", "link.sh"].map(|rel| {
+        let patch = format!(
+            "diff --git a/{rel} b/{rel}\n\
+             new file mode 100644\n\
+             --- /dev/null\n\
+             +++ b/{rel}\n\
+             @@ -0,0 +1,1 @@\n\
+             +one\n"
+        );
+        repo.apply_to_index(&patch).expect("apply ok");
+        staged_file(tr.path(), rel)
+    });
+    assert_eq!(
+        stored,
+        [
+            (0o100755, "one\r\n"),
+            (0o100644, "one\n"),
+            (0o100644, "one\n"),
+        ]
+        .map(|(mode, text)| Some((mode, text.to_string()))),
+    );
+}
+
+/// A blob with no line end does not tell which endings the file has, so they
+/// come from the file on disk. The mode is still the entry's, also when another
+/// handle changed it after this one first read the index.
+#[test]
+fn apply_to_index_fills_an_empty_blob_with_the_endings_on_disk() {
+    let tr = TestRepo::new();
+    tr.commit_file("run.sh", "");
+    let repo = LocalGit::new().discover(tr.path()).unwrap();
+    assert_eq!(repo.index_content(&tr.join("run.sh")).as_deref(), Some(""));
+    tr.mark_executable("run.sh").write("run.sh", "one\r\n");
+
+    let patch = "diff --git a/run.sh b/run.sh\n\
+                 --- a/run.sh\n\
+                 +++ b/run.sh\n\
+                 @@ -0,0 +1,1 @@\n\
+                 +one\n";
+    repo.apply_to_index(patch).expect("apply ok");
+
+    assert_eq!(
+        staged_file(tr.path(), "run.sh"),
+        Some((0o100755, "one\r\n".to_string())),
     );
 }
 
