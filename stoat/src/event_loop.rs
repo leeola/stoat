@@ -3072,6 +3072,11 @@ fn install_pending_workspace_restores(stoat: &mut Stoat) {
 ///
 /// A restore that does not install leaves the session file alone, because the
 /// workspace goes on under a uid of its own.
+///
+/// A session that another process has open installs as a copy, under the uid
+/// that the workspace waited with. With one uid in both processes, each would
+/// overwrite the other's session file and take the socket that the other's
+/// shells and agents call back over.
 fn install_workspace_restore(stoat: &mut Stoat, pending: PendingWorkspaceRestore) {
     let PendingWorkspaceRestore {
         workspace,
@@ -3085,7 +3090,7 @@ fn install_workspace_restore(stoat: &mut Stoat, pending: PendingWorkspaceRestore
             .remove_by_source(crate::badge::BadgeSource::SessionRestore);
     }
 
-    let (buffers, state) = match outcome {
+    let (buffers, mut state) = match outcome {
         Ok(parts) => parts,
         Err(err) => {
             tracing::warn!(
@@ -3097,22 +3102,27 @@ fn install_workspace_restore(stoat: &mut Stoat, pending: PendingWorkspaceRestore
         },
     };
 
-    if !stoat
+    let Some(waited_as) = stoat
         .workspaces
         .get(workspace)
-        .is_some_and(|ws| ws.is_fresh())
-    {
+        .filter(|ws| ws.is_fresh())
+        .map(|ws| ws.uid)
+    else {
         tracing::warn!(
             ?path,
             "workspace changed before session restore landed; dropping restore"
         );
         return;
+    };
+
+    let copied = stoat.session_is_open_elsewhere(state.uid);
+    if copied {
+        state.make_copy(waited_as, state.parent.unwrap_or(state.uid));
     }
 
     let registry = stoat.language_registry.clone();
     let executor = stoat.executor.clone();
     if let Some(ws) = stoat.workspaces.get_mut(workspace) {
-        let waited_as = ws.uid;
         ws.install_restored(buffers, state, &executor);
         ws.assign_languages_from_paths(&registry);
         tracing::info!(
@@ -3124,8 +3134,16 @@ fn install_workspace_restore(stoat: &mut Stoat, pending: PendingWorkspaceRestore
         );
 
         let uid = ws.uid;
+        let told = copied.then(|| {
+            let name = ws.display_name();
+            format!("copied session {name}, open in another stoat")
+        });
         if let Err(err) = stoat.move_term_session(waited_as, uid) {
             tracing::warn!(target: "stoat::session", %uid, %err, "session socket bind failed");
+        }
+        if let Some(told) = told {
+            // The direnv report of a start replaces every message but an alert.
+            stoat.set_status(told);
         }
     }
     // A window remembered from the last run may be about to open, and the

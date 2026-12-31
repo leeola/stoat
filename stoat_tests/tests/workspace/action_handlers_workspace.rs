@@ -12,7 +12,7 @@ use stoat::{
         workspace_picker_create_sub, workspace_picker_delete, workspace_picker_rename_start,
         workspace_picker_select,
     },
-    app::{Stoat, UpdateEffect},
+    app::{MessageKind, Stoat, UpdateEffect},
     badge::BadgeSource,
     dump,
     dump::DumpId,
@@ -711,7 +711,7 @@ fn a_session_picked_while_the_start_restores_leaves_the_starts_open() {
 /// The server tasks are enqueued but never polled, since they need a live
 /// reactor. So the socket is served only after the scheduler ran the restore.
 fn served_over_the_install(
-    mut harness: TestHarness,
+    harness: &mut TestHarness,
     session: WorkspaceUid,
     answered: bool,
 ) -> [Vec<WorkspaceUid>; 2] {
@@ -733,24 +733,42 @@ fn served_over_the_install(
 }
 
 /// The socket of a session answers for its uid, so a workspace that waited for
-/// one serves that socket once the restore ends. Another process that has the
-/// session open keeps it, since the shells in there call back over it.
+/// one serves that socket once the restore ends. A session that another process
+/// has open comes back as a copy under the workspace's own uid, so the two
+/// processes share neither the socket nor the file. The copy stands in the
+/// session's family.
 #[test]
-fn a_restored_session_serves_its_socket_unless_another_process_does() {
-    let serves_the_session = |open_elsewhere: bool| {
+fn a_session_that_another_process_has_open_restores_as_a_copy() {
+    let restored = |open_elsewhere: bool, parent: Option<WorkspaceUid>| {
         let mut harness = TestHarness::default();
         let (saved, _) = picker_over_an_edited_launch(&mut harness);
         let uid = harness.stoat.workspaces[saved].uid;
+        harness.stoat.workspaces[saved].parent = parent;
         workspace_picker_close_session(&mut harness.stoat);
         workspace_picker_select(&mut harness.stoat);
+        let own = harness.stoat.active_workspace().uid;
 
-        served_over_the_install(harness, uid, open_elsewhere)
-            .map(|uids| uids.iter().map(|&served| served == uid).collect::<Vec<_>>())
+        let served = served_over_the_install(&mut harness, uid, open_elsewhere);
+        let ws = harness.stoat.active_workspace();
+        (
+            served == [[own], [ws.uid]],
+            ws.uid == uid,
+            ws.family_root() == parent.unwrap_or(uid),
+            ws.display_name() == "alpha",
+            harness.stoat.pending_message.as_deref()
+                == Some("copied session alpha, open in another stoat")
+                && harness.stoat.pending_message_kind == MessageKind::Alert,
+        )
     };
 
+    let copy = (true, false, true, true, true);
     assert_eq!(
-        [false, true].map(serves_the_session),
-        [[vec![false], vec![true]], [vec![false], vec![]]]
+        [
+            restored(false, None),
+            restored(true, None),
+            restored(true, Some(WorkspaceUid(7))),
+        ],
+        [(true, true, true, true, false), copy, copy]
     );
 }
 
@@ -762,7 +780,11 @@ fn a_copied_workspace_keeps_its_socket() {
     stoat::action_handlers::dispatch(&mut harness.stoat, &stoat_action::CopyWorkspace);
     let uid = harness.stoat.active_workspace().uid;
 
-    assert_eq!(served_over_the_install(harness, uid, true), [[uid], [uid]]);
+    let served = served_over_the_install(&mut harness, uid, true);
+    assert_eq!(
+        (served, harness.stoat.pending_message.as_deref()),
+        ([vec![uid], vec![uid]], None)
+    );
 }
 
 /// A session and the workspace that it restores into are one session to the

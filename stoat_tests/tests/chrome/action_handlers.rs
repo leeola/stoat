@@ -15,6 +15,7 @@ use stoat::{
         Axis, DockPanel, DockSide, DockVisibility, FloatSize, FocusTarget, Pane, PaneId, Placement,
         View,
     },
+    rebase::{ActiveRebase, RebasePause, RebaseState},
     review_walk::{ReturnRef, ReviewWalk},
     selection::SelectionsCollection,
     table::TABLE_RUN_DEBOUNCE,
@@ -3278,6 +3279,35 @@ fn copy_workspace_leaves_a_blame_checkout_with_its_source() {
             h.stoat.active_workspace().review_walk.is_some(),
         ),
         (true, false),
+    );
+}
+
+/// A copy leaves a rebase with its source too, since the half-applied git state
+/// belongs to the workspace that started it.
+#[test]
+fn copy_workspace_leaves_a_rebase_with_its_source() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let plan = RebaseState::new("/repo".into(), "c0".into(), Vec::new());
+    let mut active = ActiveRebase::new(plan.clone(), None);
+    active.pause = Some(RebasePause::Edit {
+        cherry_picked_commit: "c1".into(),
+    });
+    let ws = h.stoat.active_workspace_mut();
+    ws.rebase = Some(plan);
+    ws.rebase_active = Some(active);
+    let source = h.stoat.active_workspace;
+
+    h.type_action("CopyWorkspace()");
+    h.settle();
+    h.stoat.drive_background();
+
+    let rebases = |id| {
+        let ws = &h.stoat.workspaces[id];
+        (ws.rebase.is_some(), ws.rebase_active.is_some())
+    };
+    assert_eq!(
+        [source, h.stoat.active_workspace].map(rebases),
+        [(true, true), (false, false)]
     );
 }
 

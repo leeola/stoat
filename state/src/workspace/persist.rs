@@ -319,6 +319,20 @@ fn list_ron_files_by_mtime_desc(dir: &Path, fs: &dyn FsHost) -> io::Result<Vec<P
 }
 
 impl WorkspaceStateV1 {
+    /// Make this the state of a copy that saves under `uid`, in the family that
+    /// `family` is the root of.
+    ///
+    /// A rebase in flight and a blame checkout stay with the source. The rebase
+    /// ties to half-applied git state. The checkout's walk ties to the source's
+    /// HEAD and stash, and a second return would pop one stash twice.
+    pub fn make_copy(&mut self, uid: WorkspaceUid, family: WorkspaceUid) {
+        self.uid = uid;
+        self.parent = Some(family);
+        self.rebase = None;
+        self.rebase_active = None;
+        self.blame_checkout = None;
+    }
+
     /// Re-take every pending anchor against the seed its buffer restores from,
     /// and clear the list.
     ///

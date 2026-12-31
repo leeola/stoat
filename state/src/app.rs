@@ -8373,24 +8373,25 @@ impl Stoat {
     /// A workspace waits for a saved session under a uid of its own, so its
     /// socket moves when the session installs. Nothing changes when `from` is
     /// not served.
-    ///
-    /// Another process can have the same session open. A socket that answers
-    /// stays with that process, because its shells and agents call back over
-    /// it. The workspace here then has none until something spawns in it, and
-    /// that spawn takes the socket.
     pub fn move_term_session(&mut self, from: WorkspaceUid, to: WorkspaceUid) -> io::Result<()> {
         if from == to || self.agent_servers.remove(&from).is_none() {
             return Ok(());
         }
-
-        let answers = self.agent_socket_dir.as_deref().is_some_and(|dir| {
-            UnixStream::connect(crate::run::agent_socket_path_in(dir, to)).is_ok()
-        });
-        if answers {
-            tracing::info!(target: "stoat::session", uid = %to, "another process serves the session");
-            return Ok(());
-        }
         self.serve_term_session(to)
+    }
+
+    /// Whether another process answers on the socket of the session `uid`, as
+    /// one does for every session that it has open.
+    ///
+    /// The system accepts the connection for that process, so one that is busy
+    /// or stopped counts too and holds up no caller. Always false without
+    /// [`Self::set_serve_agent_sockets`].
+    pub fn session_is_open_elsewhere(&self, uid: WorkspaceUid) -> bool {
+        self.serve_agent_sockets
+            && !self.agent_servers.contains_key(&uid)
+            && self.agent_socket_dir.as_deref().is_some_and(|dir| {
+                UnixStream::connect(crate::run::agent_socket_path_in(dir, uid)).is_ok()
+            })
     }
 
     /// Whether any visible surface shows run `run_id`.

@@ -16,11 +16,11 @@ use std::{
 /// `extension == "ron"` state scans, so a resume never mistakes one for a state
 /// file.
 ///
-/// One wart is the single-instance assumption. Workspace status (active,
-/// background, inactive) is derived in-process against the one running instance
-/// at listing time. There is no cross-process liveness tracking, so a second
-/// concurrent instance would see the other's open workspaces as inactive. Stoat
-/// assumes one instance.
+/// One wart is that a listing knows only its own instance. Workspace status
+/// (active, background, inactive) is derived in-process at listing time, so the
+/// open workspaces of another instance show as inactive. A restore does look for
+/// other instances with [`crate::app::Stoat::session_is_open_elsewhere`], and it
+/// brings a session that is open in one of them back as a copy.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceMeta {
     pub uid: WorkspaceUid,
