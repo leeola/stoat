@@ -170,6 +170,7 @@ impl WriteSet {
 
 /// What a `set` gives a value that the file holds.
 struct Given {
+    value: Value,
     text: String,
     /// Whether the value stays as it is, by [`stays`].
     stays: bool,
@@ -279,6 +280,16 @@ impl Adds {
             self.records.len() - 1
         });
         self.records[place].push(path, added)
+    }
+
+    /// The keys that `record` gains, less those whose value it reads without them.
+    fn gained(&self, record: NodeId) -> impl Iterator<Item = &str> {
+        self.places
+            .get(&record)
+            .into_iter()
+            .flat_map(|&place| &self.records[place].entries)
+            .filter(|entry| entry.merged().is_none())
+            .map(|entry| &*entry.key)
     }
 }
 
@@ -488,7 +499,8 @@ fn spell_like(value: &Value, like: &Like<'_>, format: Format, bracketed: bool) -
 ///
 /// A mapping lacks a key that a YAML merge key brings in, so the key goes in too
 /// and overrides the merged entry. It does not where that entry holds the value
-/// already, unless the step changes the value at the anchor.
+/// already, unless the step changes the value at the anchor or gives the key to a
+/// merged record that wins over the anchored one.
 ///
 /// After a `flatten`, a path through the list it took writes into the row's own
 /// element, and a path beside that list into the record the rows share.
@@ -623,6 +635,7 @@ pub(crate) fn write_set(
             let given = Given {
                 stays: stays(&target, &value, &text, bracketed),
                 merges: Merges::of(&value),
+                value: value.clone(),
                 text,
             };
             if let Some(mapping) = mapping {
@@ -683,14 +696,7 @@ pub(crate) fn write_set(
         let last = forms.at(record).and_then(Forms::last_entry);
         last.map_or("", style::spelled_key)
     };
-    fill(
-        &mut writes,
-        adds.records,
-        &spelled,
-        spell_gain,
-        neighbor,
-        step,
-    )?;
+    fill(&mut writes, adds, &spelled, spell_gain, neighbor, step)?;
 
     let lost = |doc| lost_anchor(doc, &writes, step).or_else(|| lost_record(doc, &spelled, step));
     if let Some(refusal) = doc.and_then(lost) {
@@ -1233,23 +1239,26 @@ fn covered(node: Option<NodeRef>, written: &HashMap<NodeId, Given>) -> bool {
 /// empty where the file has none.
 fn fill<'a>(
     writes: &mut Vec<Write>,
-    adds: Vec<Add>,
+    adds: Adds,
     written: &HashMap<NodeId, Given>,
     spell: impl Fn(&NodeRef, &str, &Value) -> String,
     neighbor: impl Fn(&NodeRef) -> &'a str,
     step: Span,
 ) -> Result<(), Diagnostic> {
-    let gaining: HashSet<NodeId> = adds
+    let kept: HashSet<NodeId> = adds
+        .records
         .iter()
-        .filter(|add| add.entries.iter().any(|entry| entry.merged().is_none()))
-        .map(|add| add.parent.id())
+        .flat_map(|add| &add.entries)
+        .filter_map(Entry::merged)
+        .filter(|merged| keeps_value(merged, written, &adds))
+        .map(NodeRef::id)
         .collect();
     let goes_in = |entry: &Entry| match entry.merged() {
-        Some(merged) => !keeps_value(merged, written, &gaining),
+        Some(merged) => !kept.contains(&merged.id()),
         None => true,
     };
 
-    for mut add in adds {
+    for mut add in adds.records {
         if let Some(path) = add.overlapped(written) {
             return Err(conflict(step, &path));
         }
@@ -1279,37 +1288,122 @@ fn fill<'a>(
 }
 
 /// Whether `entry`, which a YAML merge key brought in, keeps its value through a
-/// step that writes the values `written` and gives the records `gaining` a value
-/// that they lack.
+/// step that writes the values `written` and gives records the keys `adds`.
 ///
 /// The step can change the value at the anchor, a value that holds it, or one
-/// inside it. A merge key can have brought it into the anchored record in turn, and
-/// a list of records can hold that record as an alias.
-fn keeps_value(
-    entry: &NodeRef,
-    written: &HashMap<NodeId, Given>,
-    gaining: &HashSet<NodeId>,
-) -> bool {
+/// inside it, and it can give the key to a record that wins over the anchored one. A
+/// merge key can have brought the value into the anchored record in turn, and a list
+/// of records can hold that record as an alias.
+fn keeps_value(entry: &NodeRef, written: &HashMap<NodeId, Given>, adds: &Adds) -> bool {
     let mut source = entry.clone();
-    while let Some(original) = source.copy_of() {
+    let mut rivals = Vec::new();
+    let stays = loop {
+        let Some(original) = source.copy_of() else {
+            break untouched(source, written, adds);
+        };
+        rivals.extend(stronger(&source, &original));
+
         if let Some(given) = written.get(&original.id()) {
-            return given.stays;
+            break given.stays;
         }
         if replaced(&original, written) {
-            return false;
+            break false;
         }
         source = original;
-    }
+    };
+    stays && !any_gains(rivals, entry.key().unwrap_or_default(), written, adds)
+}
 
-    let mut unread = vec![source];
+/// Whether a step that writes the values `written` and gives records the keys `adds`
+/// leaves `node` as it is, with each value inside it.
+fn untouched(node: NodeRef, written: &HashMap<NodeId, Given>, adds: &Adds) -> bool {
+    let mut unread = vec![node];
     while let Some(node) = unread.pop() {
         let changes = written.get(&node.id()).is_some_and(|given| !given.stays);
-        if changes || gaining.contains(&node.id()) {
+        if changes || adds.gained(node.id()).next().is_some() {
             return false;
         }
         unread.extend(node.children());
     }
     true
+}
+
+/// The records, and the lists of them, that win over the record of `original` in the
+/// mapping that merges it in as `entry`.
+///
+/// None of them holds the key of `entry`, or the mapping would read it there. The
+/// records of a later merge key win over those of an earlier one, and in one list a
+/// record wins over those after it. A mapping that is a copy has none, since its
+/// original tells.
+fn stronger(entry: &NodeRef, original: &NodeRef) -> Vec<NodeRef> {
+    let mapping = entry
+        .parent()
+        .filter(|mapping| entry.form() == Form::Merged && !mapping.aliased());
+    let (Some(mapping), Some(record)) = (mapping, original.parent()) else {
+        return Vec::new();
+    };
+
+    let list = record.parent().filter(|parent| parent.kind() == Kind::List);
+    let parts = |value: NodeRef| match list.as_ref() == Some(&value) {
+        true => value.children(),
+        false => vec![value],
+    };
+    mapping
+        .children()
+        .iter()
+        .rev()
+        .filter_map(NodeRef::merged_value)
+        .flat_map(parts)
+        .take_while(|part| *part != record)
+        .collect()
+}
+
+/// Whether one of `parts`, records that lack `key` and lists of such, has it after a
+/// step that writes the values `written` and gives records the keys `adds`.
+///
+/// A record can gain the key itself, by a record that it merges, or with a new value
+/// that takes its place or that of its list.
+fn any_gains(
+    mut parts: Vec<NodeRef>,
+    key: &str,
+    written: &HashMap<NodeId, Given>,
+    adds: &Adds,
+) -> bool {
+    // Records can merge one another in far more ways than there are records.
+    let mut seen = HashSet::new();
+    while let Some(part) = parts.pop() {
+        if !seen.insert(part.id()) {
+            continue;
+        }
+
+        if let Some(given) = written.get(&part.id()).filter(|given| !given.stays) {
+            if brings_key(&given.value, key) {
+                return true;
+            }
+            continue;
+        }
+        if adds.gained(part.id()).any(|gained| gained == key) {
+            return true;
+        }
+
+        match part.original() {
+            Some(original) => parts.push(original),
+            None if part.kind() == Kind::List => parts.extend(part.children()),
+            None => parts.extend(part.children().iter().filter_map(NodeRef::merged_value)),
+        }
+    }
+    false
+}
+
+/// Whether a merge key that reads `value` brings in `key`, from a record or from one in
+/// a list.
+fn brings_key(value: &Value, key: &str) -> bool {
+    let value = shape::held(value);
+    match value.kind() {
+        Kind::Record => shape::fields(&value).iter().any(|(name, _)| **name == *key),
+        Kind::List => value.children().iter().any(|item| brings_key(item, key)),
+        _ => false,
+    }
 }
 
 /// The mapping that merges `node` in, when a key of its own there can override

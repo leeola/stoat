@@ -4166,17 +4166,20 @@ x: 1
     /// mapping too.
     #[test]
     fn a_merge_key_takes_no_value() {
-        let text = "x: &x {a: 1}\nm: {<<: *x, a: 2}\n";
-        let queries = ["set {m.`<<` = 6}", "at m\nset many:true {this = 6}"];
+        let refusals = |merge: &str| {
+            let text = format!("x: &x {{a: 1}}\nm: {{<<: {merge}, a: 2}}\n");
+            ["set {m.`<<` = 6}", "at m\nset many:true {this = 6}"].map(|query| {
+                try_set(&text, query).map_err(|refusal| (refusal.code, refusal.message))
+            })
+        };
+        let refused = |message: &str| [(); 2].map(|()| Err((Code::Alias, message.to_string())));
 
         assert_eq!(
-            queries.map(
-                |query| try_set(text, query).map_err(|refusal| (refusal.code, refusal.message))
-            ),
-            queries.map(|_| Err((
-                Code::Alias,
-                "this value comes through `*x`, so edit the anchor".to_string()
-            ))),
+            ["*x", "[*x]"].map(refusals),
+            [
+                refused("this value comes through `*x`, so edit the anchor"),
+                refused("this value comes through `<<`, so edit it there"),
+            ],
         );
     }
 
@@ -4355,6 +4358,72 @@ x: 1
         assert_eq!(
             cases.map(|(fields, _)| set_over(&file([x, y, ""]), &format!("set {{{fields}}}"))),
             cases.map(|(_, edited)| file(edited)),
+        );
+    }
+
+    /// A record that wins over the one a mapping reads a key from can gain the key in the
+    /// same step, itself, by a record that it merges, or with a new value. The mapping needs
+    /// a key of its own then. It takes none where the record that gains the key gives way.
+    #[test]
+    fn a_merged_value_gives_way_to_a_gained_key() {
+        let file = |c: &str| {
+            let records = "a: &a {p: 1, k: &k {r: 2}}\nb: &b {r: &r 2}\nl: &l [*a]";
+            let lone = "w: &w {<<: *a}\nx: &x {<<: *a, r: *r}";
+            let lists = "m: &m {<<: [*b, *a]}\nn: &n {<<: [*a, *b]}";
+            format!("{records}\n{lone}\n{lists}\nc: {{{c}}}\n")
+        };
+        let set = |c: &str, fields: &str| set_over(&file(c), &format!("set {{{fields}}}"));
+        let hidden = [
+            ("<<: [*a, *b]", "a.r = 5"),
+            ("<<: *b, <<: *a", "a.r = 5"),
+            ("<<: *k, <<: *a", "a.r = 5"),
+            ("<<: *b, <<: *l", "a.r = 5"),
+            ("<<: [*w, *b]", "a.r = 5"),
+            ("<<: [*w, *b]", "w = w, a.r = 5"),
+            ("<<: *n", "a.r = 5"),
+            ("<<: *b, <<: *a", "a.r = 5, b.r = 2"),
+            ("<<: [*a, *b]", "a = {r = 5}"),
+            ("<<: [*a, *b]", "a = n"),
+            ("<<: *b, <<: *l", "l = [{r = 5}]"),
+        ];
+        let read = [
+            ("<<: [*b, *a]", "a.r = 5"),
+            ("<<: *a, <<: *b", "a.r = 5"),
+            ("<<: [*m]", "a.r = 5"),
+            ("<<: *x", "a.r = 5"),
+            ("<<: *n", "a.r = 5, n.r = 2"),
+            ("<<: [*a, *b]", "a.q = 5"),
+            ("<<: [*a, *b]", "a = {q = 5}"),
+            ("<<: *b, <<: *l", "l = [{q = 5}]"),
+            ("<<: [*w, *b]", "w = {q = 5}, a.r = 5"),
+        ];
+
+        assert_eq!(
+            hidden.map(|(c, step)| set(c, &format!("{step}, c.r = 2"))),
+            hidden.map(|(c, step)| set(&format!("{c}, r: 2"), step)),
+        );
+        assert_eq!(
+            read.map(|(c, step)| set(c, &format!("{step}, c.r = 2"))),
+            read.map(|(c, step)| set(c, step)),
+        );
+        assert_eq!(
+            ["<<: [*a, *b]", "<<: *b, <<: *a"].map(|c| set(c, "b.p = 5, c.p = 1")),
+            ["<<: [*a, *b]", "<<: *b, <<: *a"].map(|c| file(c).replace("&r 2", "&r 2, p: 5")),
+        );
+    }
+
+    /// Mappings can merge one record in more ways than a step could follow.
+    #[test]
+    fn a_set_ends_over_a_record_merged_in_many_ways() {
+        let file = |a: &str| {
+            let merges: String = (1..64)
+                .map(|at| format!("a{at}: &a{at} {{<<: *a{0}, <<: *a{0}}}\n", at - 1))
+                .collect();
+            format!("a0: &a0 {{{a}}}\n{merges}b: &b {{r: 2}}\nc: {{<<: *b, <<: *a63}}\n")
+        };
+        assert_eq!(
+            set_over(&file("p: 1"), "set {a0.q = 5, c.r = 2}"),
+            file("p: 1, q: 5")
         );
     }
 
