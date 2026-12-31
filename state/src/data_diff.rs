@@ -811,16 +811,18 @@ impl LineMarks {
     /// Mark the lines of `entry`, bytes of `doc`, lone when the entry owns
     /// them, and else tint the entry.
     ///
-    /// An entry owns its lines when only blank space precedes its first byte
-    /// on its line and only blank space follows its last.
+    /// An entry owns its lines when only blank space and the dashes of YAML
+    /// list items precede its first byte on its line, and only blank space
+    /// follows its last. An item's span leaves its dash out.
     fn own_or_tint(&mut self, doc: &Doc, entry: Range<usize>) {
         let lines = lines_of(doc, &entry);
         let text = doc.text();
-        let blank =
-            |bytes: Range<usize>| text.get(bytes).is_some_and(|text| text.trim().is_empty());
+        let blank = |text: &str| text.trim().is_empty();
         let owned = match (doc.line_span(*lines.start()), doc.line_span(*lines.end())) {
             (Some(first), Some(last)) => {
-                blank(first.start..entry.start) && blank(entry.end.min(last.end)..last.end)
+                let before = text.get(first.start..entry.start);
+                let after = text.get(entry.end.min(last.end)..last.end);
+                before.is_some_and(|text| text.split('-').all(blank)) && after.is_some_and(blank)
             },
             _ => false,
         };
@@ -971,13 +973,13 @@ pub fn pump_data_diffs(stoat: &mut Stoat) -> bool {
 /// pairs, and the diff's changes in row order.
 ///
 /// Each side prints its own lines in order. A line that an added or removed
-/// entry owns, with only blank space beside the entry, stands alone in its row
-/// across from a blank half, a removed line before an added one at one place.
-/// Every other line pairs with a line of the other side. The two sides align
-/// on the head lines of the pairs that hold a node on each, a head line being
-/// the line an entry starts on. A pair whose head lines do not both stand
-/// below the last aligned ones aligns nothing, so keys that moved inside an
-/// object leave the later rows aligned.
+/// entry owns, with only blank space or the dashes of YAML list items beside
+/// the entry, stands alone in its row across from a blank half, a removed line
+/// before an added one at one place. Every other line pairs with a line of the
+/// other side. The two sides align on the head lines of the pairs that hold a
+/// node on each, a head line being the line an entry starts on. A pair whose
+/// head lines do not both stand below the last aligned ones aligns nothing, so
+/// keys that moved inside an object leave the later rows aligned.
 ///
 /// A row tints a changed value on both sides, a separator that only one side
 /// has after a pair's node, and an added or removed entry that shares its
@@ -1384,11 +1386,13 @@ mod tests {
     };
     use crate::{
         buffer::BufferId,
+        data_yaml,
         host::{FakeFs, FakeGit},
         table::{self, SourceFormat},
         test_fixture::table::{SALES_HEAD, SALES_WORK, SETTINGS_HEAD, SETTINGS_WORK},
     };
     use std::{ops::Range, path::PathBuf, sync::Arc};
+    use stoat_language::LanguageRegistry;
     use stoat_text::Rope;
 
     /// The Structured Diff of `head` and `work`, two JSON texts of one file.
@@ -1399,8 +1403,10 @@ mod tests {
     /// The Structured Diff of `head` and `work`, two texts of one file in
     /// `format`.
     fn sides_in(format: SourceFormat, head: &str, work: &str) -> TreeSides {
+        let yaml = data_yaml::grammar(&LanguageRegistry::deferred());
         let read = |text: &str| {
-            table::read_doc("settings", Arc::from(text), format, None).expect("the text reads")
+            table::read_doc("settings", Arc::from(text), format, yaml.as_deref())
+                .expect("the text reads")
         };
         TreeSides::new(read(head), read(work))
     }
@@ -1574,6 +1580,32 @@ mod tests {
                 diffed("{\n  \"b\": 2, \"a\": 1\n}\n"),
             ],
             [shared(&[(10, 11), (12, 18)], 2), shared(&[(4, 11)], 1)],
+        );
+    }
+
+    /// An item that goes and one that comes, the first key of an item, and an
+    /// item of a list in a list.
+    #[test]
+    fn a_yaml_entry_behind_a_dash_owns_its_line() {
+        let rows = |head, work| sides_in(SourceFormat::Yaml, head, work).rows;
+        let removed = |line| row([Some(line), None], RowKind::Removed, [&[], &[]]);
+        let added = |line| row([None, Some(line)], RowKind::Added, [&[], &[]]);
+        assert_eq!(
+            [
+                rows("- id: 1\n  v: 1\n- id: 2\n", "- id: 2\n- id: 3\n"),
+                rows("- 0\n- a: 1\n  b: 2\n", "- 0\n- c: 1\n  b: 2\n"),
+                rows("- - id: 1\n  - id: 2\n", "- - id: 2\n"),
+            ],
+            [
+                vec![removed(1), removed(2), same([Some(3), Some(1)]), added(2)],
+                vec![
+                    same([Some(1), Some(1)]),
+                    removed(2),
+                    added(2),
+                    same([Some(3), Some(3)]),
+                ],
+                vec![removed(1), same([Some(2), Some(1)])],
+            ],
         );
     }
 
